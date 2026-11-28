@@ -210,9 +210,12 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   (and the web search `-p` was given) are allowed, and nothing else is
   offered (`--tools ""`). A new session is given `--session-id`;
 - starts Claude Code in a pseudo-terminal of its own (200x50), no tmux,
-  and answers what it asks of the terminal. On macOS and Linux it is a
-  pty in a session of its own (`child_unix.go`). On Windows it is a
-  pseudo console (ConPTY, `child_windows.go`): `CreatePseudoConsole` on
+  and answers what it asks of the terminal. The terminal is
+  [TUI driving](tui-driving.md)'s `tuidrive.Term`, the same for any
+  agent; what is Claude Code's own (its screens, the paste, the
+  transcript) stays in `internal/claudetui`. On macOS and Linux it is a
+  pty in a session of its own (`term_unix.go`). On Windows it is a
+  pseudo console (ConPTY, `term_windows.go`): `CreatePseudoConsole` on
   two pipes, and `CreateProcess` with the console as an attribute and
   `STARTF_USESTDHANDLES` with no handles, since without it a child
   took the helper's own standard handles (the bridge's pipes) and drew
@@ -535,7 +538,7 @@ an appeal and the request goes on to the next account or member
 drops the marks.
 
 On Windows 10 the helper doesn't use Windows' own ConPTY when it can
-avoid it (#5205; `console` in `child_windows.go`). In order: a `conpty`
+avoid it (#5205; `console` in `internal/tuidrive/term_windows.go`). In order: a `conpty`
 folder beside magpie.exe holding `conpty.dll` and `OpenConsole.exe`, the
 user's own; then, below build 22000 (`win11`), the pair a release carries
 (`internal/conptypair`): Microsoft.Windows.Console.ConPTY
@@ -862,10 +865,10 @@ last drawn (`TestShimWaitsPastTheBanner`, `TestUsageDrawn`). Its result (`local_
 do, "Current session: 99% used · resets 7pm (Asia/Shanghai)" (`usageText`,
 tested on the bytes Claude Code 2.1.316 drew, `testdata/usage-2.1.316.bin`),
 for `provider.parseClaudeUsage`.
-The helper reads the screen as a terminal shows it (`grid`,
-[`screen.go`](../../internal/claudetui/screen.go), 200 by 50, the size
+The helper reads the screen as a terminal shows it (`tuidrive.Grid`,
+[`screen.go`](../../internal/tuidrive/screen.go), 200 by 50, the size
 the pseudo-terminal and Windows' pseudo console are made, from one
-`screenCols`/`screenRows`; an 80 by 24 grid of the 200 by 50 Unix
+`tuidrive.Cols`/`tuidrive.Rows`; an 80 by 24 grid of the 200 by 50 Unix
 terminal drew the panel's rows over one another, #4988), beside the stream:
 Windows' pseudo console sends only the cells that changed, skipping one
 that holds the same letter ("Settin\x1b[1Cs"), and a window drawn only
@@ -1852,6 +1855,47 @@ Claude Code 2.1.311 against a mock API got 8 concurrent subagent-like
 requests. It kept 6 Claude Code and 6 helpers, and the list named the same
 6 pids that `ps` showed. Quitting magpie ended all 12 within a second.
 
+### What a hidden run shows (`?screen=1`, #8075)
+
+An interactive run's Claude Code draws into a terminal no one sees
+(`tuidrive.Term`, 200x50 in the helper), and one that seemed stuck said
+nothing of where until it ended (FremontDango on Discord). Asked with
+`?screen=1`, the list gives each run's `screen`, the terminal's rows as
+drawn (`Term.Screen`: boxes and spacing kept, the blank rows under them
+left out), or `screenWhy` when there is none: a `-p` run draws no screen,
+one not drawn yet, or one whose read failed. Without it nothing is read, so
+`magpie claude-code runs` and its polls cost what they did.
+
+The gateway asks the helper over its stdin (`subscriptionRun.screen`): a
+`control_request` of subtype `claudetui.ScreenRequest` with a `screen-`
+request id, answered by a `control_response` whose `response.rows` are the
+screen. The helper reads its stdin from the start, in a goroutine of its
+own (`reading`), so it answers while Claude Code is still starting, while
+a turn is typed in and while its reply is read (`looked`, which writes past
+everything held); every other line goes on, in order, to the loop that was
+there before (`take`), so `initialize` is still answered after `ready`.
+The gateway's reader (`readOutput`) hands a `screen-` reply to its waiter
+before anything else is done with the line, so it never settles a turn's
+unstreamed message. Each run is asked at once and given `screenWait` (2s);
+a run that doesn't answer in time says so and holds up no other.
+
+Nothing leaves the process unmasked: `screenSafe` replaces the home folder
+in each of its spellings, and any other user's (`homeSafe`, which
+`logSafe` uses too), and scrubs tokens and keys as the logs do
+(`redact.Scrub`). Nothing is typed into the terminal; there is no route
+that does.
+
+`magpie claude-code screen [pid]` prints each run's line and its screen,
+or why there is none. The Claude Code provider editor's Claude Code runs as
+row has Show screen in the interactive mode (`claudemode.js`), which opens
+each run's screen under the row and reads `GET /api/claude/screens` every
+second while it is open (`claudescreen.js`, imported on the first press):
+the GUI's Go side asks the gateway (`claude_screens.go`), since the
+gateway's route answers no page. `TestClaudeRunsShowTheScreen`,
+`TestShimShowsItsScreenWhileStarting`, `TestScreenAsDrawn`,
+`TestClaudeCodeScreenPrintsEachRunsScreen`, `TestClaudeScreensAskTheGateway`,
+`claude-screen.test.cjs`.
+
 ## How large one Claude Code process may grow (`claudeRunBudget`, #3256)
 
 `claudeRoom` bounds how many Claude Code processes run, not how large each
@@ -2380,7 +2424,9 @@ Regions Policy, before Claude subscription requests go out from there.
   malformed code, a non-200 or a failed request are **Unknown**, which is
   neither fine nor unsupported: it draws nothing and holds nothing.
 - **When.** `egress.Keep` (started by the gateway's
-  `ListenAndServe`) looks up at the start, again when the network or the
+  `ListenAndServe`, and by the window's `startBackend`, one at a time in a
+  process: a window whose gateway another magpie serves looks up for its
+  own page and tray too) looks up at the start, again when the network or the
   set of proxy choices changes (a fingerprint of the interfaces' addresses
   and the choices, polled every 20s), every 15 minutes otherwise, and
   when the GUI's Check again or a never-looked-up choice asks
@@ -2396,7 +2442,10 @@ Regions Policy, before Claude subscription requests go out from there.
   Anthropic's, when `mine`), with Check again (`POST /api/egress/check`),
   and the tray's tooltip begins with a warning (`trayEgressTip`). The
   Claude editor's Advanced shows the way out itself, address · region,
-  with Check (`wayOutRow`). Neither says anything
+  with Check (`wayOutRow`). With none in the list it read (one read
+  before the first lookup ended), the editor looks it up once as it
+  opens (`wayOutShown`, at most every 30s); a lookup that failed reads
+  "Couldn't look it up", not "Not looked up yet". Neither says anything
   of bans or of keeping an account safe: the policy is Anthropic's, and
   magpie can only say where the way out is.
 - **The hold** (Claude editor → Advanced → Hold requests outside supported
@@ -2511,7 +2560,7 @@ go test -tags nogui ./internal/gateway/ -run 'TestClaudeSyntheticResume|TestClau
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeClientCache' -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeLeanPrompt' -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeTUIChosen$' -count=1
-go test ./internal/claudetui/ -count=1
+go test ./internal/claudetui/ ./internal/tuidrive/ -count=1
 go test -tags nogui ./internal/claudecode/ -count=1
 go test -tags nogui ./internal/claudecode/ -run TestKeepCurrent -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeCodeGivenTheBridgeForASOCKSProxy$' -count=1

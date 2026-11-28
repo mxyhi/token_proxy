@@ -294,15 +294,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 1);
           const guessed = page.locator(`${view} .lib-mems .lib-mem`).first();
           assert.match(await guessed.textContent(), /Codex/);
+          // and the list says agents don't use these until kept, in the
+          // reader's language (af3g453f on X took them for memories in use)
+          const note = page.locator(`${view} .lib-memreview`);
+          assert.equal(await note.count(), 1);
+          if (lang === "en") assert.equal(await note.textContent(), "Agents don't use these until you keep them.");
+          else assert.doesNotMatch(await note.textContent(), /Agents don't/);
           await guessed.click();
           await page.locator(`${view} .lib-memdetail .lib-acts button`).nth(1).click();
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 0);
+          assert.equal(await note.count(), 0, "the note stays over an empty list");
           s = sent.findLast((x) => x.path === "/api/memory");
           assert.deepEqual(s.body, { id: "m3", status: "active" });
 
           // deleted, on a second click
           await page.locator(`${view} .lib-memstatus .opt`).first().click();
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 4);
+          assert.equal(await page.locator(`${view} .lib-memreview`).count(), 0, "In use has the To review note");
           await page.locator(`${view} .lib-mems .lib-mem`, { hasText: "Never push" }).click();
           const del = page.locator(`${view} .lib-memdetail .danger`);
           await del.click();
@@ -377,9 +385,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator(`${view} .lib-mems .lib-mem`, { hasText: "Ships on Tuesdays" }).waitFor();
 
         if (width === 980) {
-          // a model picked through the app's menu, not a <select>
+          // a model picked in the one model picker, the Agents page's (its
+          // rail, its search), not a <select> or a menu of the page's own
           await drow.locator(".lib-distmodel").click();
-          await page.locator(".proto-menu .pm-item", { hasText: "Model One" }).click();
+          const pop = page.locator("#pop.model-picker:not([hidden])");
+          await pop.waitFor();
+          assert.ok(await pop.locator("#pickerRail:not([hidden]) .rail-item").count() >= 3, "the picker's rail");
+          assert.ok(await pop.locator("#q").isVisible(), "the picker's search");
+          assert.equal(await page.locator(".proto-menu").count(), 0, "a menu of the page's own");
+          assert.equal(await pop.locator("#list li[data-i]").count(), 3, "Automatic and the two models");
+          await pop.locator("#list li[data-i]", { hasText: "Model One" }).click();
           await page.waitForFunction(() => /Model One/.test(document.querySelector("#view-library .lib-distmodel")?.textContent || ""));
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1" });
           assert.equal(await page.locator(`${view} select`).count(), 0, "a native select");
@@ -414,6 +429,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await drow.locator(".sub.err").waitFor();
           assert.match(await drow.locator(".sub.err").textContent(), /429: too many requests/);
           assert.ok(sent.some((x) => x.path === "/api/memory/distill/run"));
+          // Automatic, the picker's first row: no model of its own again
+          await drow.locator(".lib-distmodel").click();
+          await pop.waitFor();
+          assert.equal(await pop.locator("#list li.cur", { hasText: "Model One" }).count(), 1);
+          await pop.locator("#list li.reset").first().click();
+          await page.waitForFunction(() => !/Model One/.test(document.querySelector("#view-library .lib-distmodel")?.textContent || ""));
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "" });
         }
 
         // tidied now: what it set aside leaves To review, and is undone once

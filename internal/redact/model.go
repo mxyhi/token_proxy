@@ -319,6 +319,11 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 	if publicID(s, a, b) {
 		return false
 	}
+	if kind == "SECRET" && tronAddress(v) && !secretCued(s, a) {
+		// a TRON address is public as an EVM one is (below): masked, the
+		// agent read a placeholder where USDT's contract was (#7973)
+		return false
+	}
 	if evmRe.MatchString(v) {
 		// a wallet's or a contract's address (0x and 40 hex digits) is
 		// public, on its chain for anyone to read, and the vendor's model
@@ -339,7 +344,8 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 		}
 		return strings.Trim(v, digits) != "" || cued(s, a, accountCues)
 	case "PHONE":
-		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || unicode.IsLetter(rune(v[0])) {
+		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || unicode.IsLetter(rune(v[0])) ||
+			notOnePhone(s, a, v) || amountOrCount(s, a, b) || idWordBefore(s, a, false) {
 			return false
 		}
 		return strings.Trim(v, digits) != "" || v[0] == '0' || cued(s, a, phoneCues)
@@ -380,6 +386,9 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 			return numberNamedSecret(s, a)
 		}
 		if wordsOnly(v) && !assignedSecret(s, a) {
+			return false
+		}
+		if codeName(v) && !credentialAt(s, a) {
 			return false
 		}
 		return !hexRe.MatchString(v) || secretCued(s, a)
@@ -446,6 +455,193 @@ var wordsOnlyRe = lazyre.New(`^_*[a-z]+(?:[-._][a-z]+)*_*/?$`)
 // PASSWORD=opensesame, "password": "letmeinplease", the wifi password is
 // purplemonkey.
 func wordsOnly(v string) bool { return wordsOnlyRe.MatchString(v) }
+
+// codeName says v, which the model took for a secret, is a name in code:
+// a class's or a product's (Speechmatics, JazzCash), an identifier
+// (dev_worker5), a host's or a route's name (edge-san-jose-01), a
+// program's version as a user agent writes it (Mozilla/5.0), or a field
+// read through a class (PaymentClient.merchant_api_key). The agent read a
+// placeholder where each was (StringKe, #7973). A name has its digits, if
+// any, as a short number at a word's end (worker5, x86_64, jose-01), and
+// its capitals at its words' starts; a key scatters both through it
+// (k3Xq9vB2mZ, key-3ax6xnjp29jd6f), so neither shape takes one. A word
+// that is a password still (Sunshine, PurpleMonkey) is masked where it is
+// given a secret's name or put where a password goes (credentialAt).
+func codeName(v string) bool {
+	if len(v) < 8 {
+		return false
+	}
+	// JazzCash, PaymentClient; not XkQpLmZnBv, a random run's capitals
+	up := 0
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 'A' && v[i] <= 'Z' {
+			up++
+		}
+	}
+	if 3*up > len(v) {
+		return false
+	}
+	if numberedName(v) {
+		return true
+	}
+	if scatteredDigits(v) {
+		return false
+	}
+	for _, re := range []*lazyre.RE{pascalRe, camelNameRe, snakeIdentRe, hostNameRe, agentVersionRe, classFieldRe} {
+		if re.MatchString(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// numberedName says v is a program's or a product's name in camel case
+// whose words a number joins: Fail2Ban, OAuth2Proxy, K8sClient, S3Bucket,
+// Win32Api, Base64Encoder, Neo4jDriver, i18nHelper. The local model took
+// Fail2Ban in "服务器上安没安装Fail2Ban这个软件" for a secret, and from
+// then on it went as {{SECRET_…}} wherever the user wrote it, as known
+// (Eiv92wa on X). A number there is one such names have (a digit, or a
+// width or a count as 32, 64, 256 and i18n's 18), with a word after it,
+// and each word written as one: a capital and two lower-case letters at
+// least, an acronym, or a letter after the number (K8s, log4j). What a
+// password is written with is in none of that: a year (Summer2026Prod),
+// digits at its end (Welcome1), digits for letters (P4ssword, Passw0rd),
+// capitals at random (Pw7nK4xQ9rTe).
+func numberedName(v string) bool {
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
+	const (
+		lowerWord = iota + 1
+		capWord
+		acronym
+		number
+		letter // a lower-case letter after a number: the s of K8s
+	)
+	camel, numbers, prev := false, 0, 0
+	for i := 0; i < len(v); {
+		j := i
+		cur := 0
+		switch c := v[i]; {
+		case digit(c):
+			for j < len(v) && digit(v[j]) {
+				j++
+			}
+			if i == 0 || j == len(v) || !nameNumbers[v[i:j]] || prev == letter {
+				return false
+			}
+			numbers++
+			cur = number
+		case lower(c):
+			for j < len(v) && lower(v[j]) {
+				j++
+			}
+			switch {
+			case prev == number && j-i == 1:
+				cur = letter
+			case prev == 0:
+				cur = lowerWord
+			default:
+				// a run in lower case after a number (P4ssword)
+				return false
+			}
+		case upper(c):
+			for j < len(v) && upper(v[j]) {
+				j++
+			}
+			if j == len(v) || !lower(v[j]) {
+				// an acronym: never after a word in lower case (the nK of
+				// Pw7nK4, a random run's), nor long
+				if prev == lowerWord || prev == letter || j-i > 5 {
+					return false
+				}
+				cur = acronym
+				break
+			}
+			if j-1 > i {
+				// OAuth: the acronym is all but the capital its word starts with
+				if prev == lowerWord || prev == letter {
+					return false
+				}
+				i = j - 1
+			}
+			for j < len(v) && lower(v[j]) {
+				j++
+			}
+			if j-i < 3 {
+				return false
+			}
+			camel, cur = true, capWord
+		default:
+			return false
+		}
+		prev, i = cur, j
+	}
+	return camel && numbers >= 1 && numbers <= 2
+}
+
+// nameNumbers are the numbers a name in camel case is written with:
+// one digit, a width or a size (Win32, Base64, Sha256, H264, X509), and
+// the counted letters of i18n, l10n and a11y.
+var nameNumbers = map[string]bool{
+	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
+	"10": true, "11": true, "16": true, "18": true, "32": true, "64": true,
+	"128": true, "256": true, "264": true, "265": true, "384": true, "509": true, "512": true,
+}
+
+// scatteredDigits says v has a digit inside a run of letters and digits
+// rather than at its end (k3x9, 3ax6), or a run of more than four digits:
+// what a key, not a name, is written with.
+func scatteredDigits(v string) bool {
+	for _, w := range strings.FieldsFunc(v, func(r rune) bool { return !(r < 0x80 && wordByte(byte(r))) || r == '_' }) {
+		lead := strings.TrimRight(w, digits)
+		if strings.ContainsAny(lead, digits) || len(w)-len(lead) > 4 {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// a class's or a product's name: one word, a capital and lower case
+	pascalRe = lazyre.New(`^[A-Z][a-z]{3,23}$`)
+	// a product's name in camel case (JazzCash, PayPal, YouTube)
+	camelNameRe = lazyre.New(`^[A-Z][a-z]+(?:[A-Z][a-z]+){1,4}$`)
+	// an identifier: lower case, digits and underscores, at least one
+	snakeIdentRe = lazyre.New(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$`)
+	// a host's, a route's or a repository's name: lower-case words joined
+	// by dashes (edge-san-jose-01), at least one dash
+	hostNameRe = lazyre.New(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$`)
+	// a program's version as a user agent or a log writes it (Mozilla/5.0,
+	// nginx/1.25.3)
+	agentVersionRe = lazyre.New(`^[A-Za-z][A-Za-z0-9.]*/\d+(?:\.\d+)+$`)
+	// a field read through a class (PaymentClient.merchant_api_key)
+	classFieldRe = lazyre.New(`^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+)
+
+// credentialAt says the value at s[a] is where a password or a key goes,
+// whatever it looks like: given a secret's name (assignedSecret) or
+// called one (secretCued, credCues: pw, auth, login), after a user's name
+// and a colon or a % with nothing between (curl -u user:password, a
+// Basic sign-in, smbclient -U user%password), or as a command's flag's
+// value (mysql -p X, redis-cli -a X, --pass X). A name in code goes as a
+// flag's value too (--host edge-1); it is masked there, as it was before
+// #7973, since which flag takes a password is the command's to say.
+func credentialAt(s string, a int) bool {
+	if assignedSecret(s, a) || secretCued(s, a) || cued(s, a, credCues) {
+		return true
+	}
+	if a >= 2 && (s[a-1] == ':' || s[a-1] == '%') && wordByte(s[a-2]) {
+		return true
+	}
+	before := strings.TrimRight(s[max(0, a-32):a], " \t\"'=")
+	return flagRe.MatchString(before[strings.LastIndexAny(before, " \t\"'")+1:])
+}
+
+var (
+	credCues = []string{"pw", "auth", "login", "cred"}
+	flagRe   = lazyre.New(`^--?[A-Za-z][A-Za-z0-9-]*$`)
+)
 
 // assignedSecret says the value at s[a] is given to a secret's name: the
 // name, then =, :, is or 是 (and the quotes around them), right before it.
@@ -894,6 +1090,36 @@ func epochNumber(v string) bool {
 	return strings.Trim(v, digits) == ""
 }
 
+// notOnePhone says v, which the model took for a phone number, is
+// numbers of another kind, by its shape alone:
+//   - more digits than one phone number has (E.164's 15, after a +, 00 or
+//     011 to dial out): a list of ports, pids or Unix times the model
+//     took in whole (3000 3425 8080 13912);
+//   - a date at its start, a version's or a file's (2026-11-28,
+//     2026.11.28.1391234);
+//   - decimals only (39.9042 116.4074, a coordinate);
+//   - a negative number (a Telegram chat's -1001391234567).
+func notOnePhone(s string, a int, v string) bool {
+	d := strings.TrimLeft(v, "+ ")
+	for _, p := range []string{"00", "011"} {
+		if strings.HasPrefix(d, p) {
+			d = d[len(p):]
+		}
+	}
+	if countDigits(d) > 15 || dateLead.MatchString(v) {
+		return true
+	}
+	if f := strings.Fields(v); len(f) > 1 && !slices.ContainsFunc(f, func(w string) bool { return !decimalRe.MatchString(w) }) {
+		return true
+	}
+	if v[0] == '-' {
+		return true
+	}
+	// the model's span may leave the minus out: a '-' with no digit or
+	// letter before it is a sign, not a group's dash (010-12345678)
+	return a > 0 && s[a-1] == '-' && (a == 1 || !wordByte(s[a-2]))
+}
+
 func countDigits(v string) int {
 	n := 0
 	for i := 0; i < len(v); i++ {
@@ -928,6 +1154,8 @@ var (
 	// mixed (EIP-55's checksum)
 	evmRe     = lazyre.New(`^0[xX][0-9a-fA-F]{40}$`)
 	decimalRe = lazyre.New(`^\d+\.\d+$`)
+	// a date at the start of a value: 2026-11-28, 2026/11/28, 2026.11.28
+	dateLead = lazyre.New(`^(?:19|20)\d\d([-/.])(?:0?[1-9]|1[0-2])([-/.])(?:0?[1-9]|[12]\d|3[01])(?:$|[^0-9])`)
 	// a number written in hex as code and notes write one, of 64 bits at
 	// most: a memory address (0x004EA5E0), a constant, a flag. The model
 	// took such an address in reverse-engineering notes for a secret, and

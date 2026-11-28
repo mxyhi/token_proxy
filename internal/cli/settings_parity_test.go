@@ -182,6 +182,7 @@ const (
 
 // cliForRoute is the command that does what a route does, as `magpie …`.
 var cliForRoute = map[string]string{
+	"GET /api/claude/screens":              "magpie claude-code screen",
 	"GET /api/agent-models/{id}":           "magpie models",
 	"GET /api/settings":                    "magpie settings list",
 	"POST /api/settings":                   "magpie settings set",
@@ -212,6 +213,7 @@ var cliForRoute = map[string]string{
 	"GET /api/import/{id}":                 "magpie import",
 	"GET /api/settings/https":              "magpie https",
 	"POST /api/settings/https":             "magpie https on",
+	"POST /api/settings/lan":               "magpie lan on",
 	"POST /api/settings/https/ca":          "magpie https ca",
 	"POST /api/settings/https/import":      "magpie https import",
 	"POST /api/settings/https/remove":      "magpie https remove",
@@ -254,6 +256,8 @@ var cliForRoute = map[string]string{
 var notYet = map[string]string{
 	"POST /api/agent-fast":                       A,  // agent_models.go
 	"POST /api/agent-models/{id}":                A,  // agent_models.go
+	"GET /api/agents-off":                        A,  // agents_off.go
+	"POST /api/agents-off":                       A,  // agents_off.go
 	"GET /api/agents/cli":                        A,  // api.go
 	"GET /api/agents/install":                    A,  // api.go
 	"GET /api/agents/preview/{id}":               A,  // api.go
@@ -297,6 +301,8 @@ var notYet = map[string]string{
 	"POST /api/settings/agent-telemetry":         A,  // api.go
 	"POST /api/settings/bark":                    S2, // api.go: Bark server, key and daily time
 	"POST /api/bark/test":                        S2, // api.go: a test push to Bark
+	"POST /api/settings/alert-channels":          S2, // api.go: Telegram's bot token and chat, Discord's webhook
+	"POST /api/alert-channels/test":              S2, // api.go: a test message to Telegram or Discord
 	"POST /api/settings/allowips":                S2, // api.go
 	"POST /api/settings/bare-ids":                S2, // api.go
 	"POST /api/settings/busy-load":               S2, // api.go
@@ -329,7 +335,6 @@ var notYet = map[string]string{
 	"POST /api/settings/github-token":            S2, // api.go
 	"POST /api/settings/guide":                   W,  // api.go
 	"POST /api/settings/join":                    S2, // join.go: the join password, set or turned off
-	"POST /api/settings/lan":                     S2, // api.go
 	"POST /api/settings/log/reveal":              W,  // api.go
 	"POST /api/settings/login":                   S2, // api.go
 	"POST /api/settings/minimax-checkin":         S2, // api.go

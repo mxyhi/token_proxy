@@ -203,6 +203,11 @@ type SubscriptionQuota struct {
 	// account's balance with others (balance_shared.go): the name of the
 	// first of them, whose card shows it once for all
 	SharedBalance string `json:"sharedBalance,omitempty"`
+	// SamePlan is set on a ChatGPT API account's row in the account lists
+	// (LoginUsageShown) that shows the reading of the Codex account that
+	// is the same ChatGPT account: that Codex account's user, whose card
+	// a refresh reads again (samePlanReadings). Never cached.
+	SamePlan string `json:"samePlan,omitempty"`
 	// Until is when the plan's paid time ends: it renews then when Renew
 	// is "auto", is over when "off", and either when "" (the vendor
 	// doesn't say which).
@@ -1178,7 +1183,7 @@ func claudeScopeModel(name string) string {
 // codexSubscriptionUsage is the card of the Codex account user, signed in
 // in dir.
 func codexSubscriptionUsage(ctx context.Context, dir, user string) SubscriptionQuota {
-	q := SubscriptionQuota{Provider: "codex", Name: "Codex", Icon: "codex-color", Windows: []QuotaWindow{}}
+	q := SubscriptionQuota{Provider: "codex", Name: "ChatGPT", Icon: "codex-color", Windows: []QuotaWindow{}}
 	if holding(ctx) {
 		q.Error = errNotAsked.Error()
 		return q
@@ -1437,6 +1442,12 @@ func copilotSubscriptionUsage(ctx context.Context, githubToken, host string) Sub
 		Reset     string                      `json:"quota_reset_date_utc"`
 		ResetDay  string                      `json:"quota_reset_date"`
 	}
+	if err := copilotHeld(githubToken); err != nil {
+		// GitHub turned the account away under its terms: not asked
+		// again till the hold ends (copilot_tos.go)
+		q.Error = err.Error()
+		return q
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, copilotUserURL(host), nil)
 	if err == nil {
 		req.Header.Set("Authorization", "token "+githubToken)
@@ -1449,7 +1460,9 @@ func copilotSubscriptionUsage(ctx context.Context, githubToken, host string) Sub
 		if err == nil {
 			defer res.Body.Close()
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-			if res.StatusCode < 200 || res.StatusCode >= 300 {
+			if copilotToSRefused(res.StatusCode, b) {
+				err = copilotToSHeld(githubToken, res.Header, res.Status, b)
+			} else if res.StatusCode < 200 || res.StatusCode >= 300 {
 				err = &accountStatusError{status: res.StatusCode}
 			} else {
 				err = json.Unmarshal(b, &data)

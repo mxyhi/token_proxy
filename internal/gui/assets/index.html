@@ -296,7 +296,7 @@
         <div id="lightweightSegs"></div>
       </div>
       <div class="row pref" id="keepAwakeRow">
-        <div class="who"><div class="name" data-t>Prevent sleep</div><div class="sub" data-t>Keeps this computer awake while magpie runs tasks</div></div>
+        <div class="who"><div class="name" data-t>Prevent sleep</div><div class="sub" data-t data-on="Keeps this computer awake while magpie runs tasks; closing the lid still puts it to sleep" data-display="Keeps this computer and its screen awake while magpie runs tasks; closing the lid still puts it to sleep">Keeps this computer awake while magpie runs tasks; closing the lid still puts it to sleep</div></div>
         <div id="keepAwakeSegs"></div>
       </div>
       <div class="row pref" id="wslAgentsRow" hidden>
@@ -308,7 +308,7 @@
         <button type="button" id="sessionTerminalSelect" class="sess-pick session-terminal-select" aria-label="Session terminal" aria-haspopup="menu" aria-expanded="false" data-ta></button>
       </div>
     </div>
-    <details class="prefs-more" id="generalMore" hidden>
+    <details class="adv-fold prefs-more" id="generalMore" hidden>
       <summary data-t>Advanced</summary>
       <div class="list prefs">
         <div class="row pref" id="gpuRow">
@@ -382,7 +382,7 @@
       </div>
       <div id="provPrefLinks"></div>
     </div>
-    <details class="prefs-more" id="usageMore">
+    <details class="adv-fold prefs-more" id="usageMore">
       <summary data-t>Advanced</summary>
       <div class="list prefs">
         <div class="row pref app-only" id="trayCurrencyRow">
@@ -421,8 +421,16 @@
         <div class="who"><div class="name" data-t>Bark</div><div class="sub" data-t>Every notification magpie shows goes here too, even while the system's notifications are off</div></div>
         <div id="barkBox" class="bark-box"></div>
       </div>
+      <div class="row pref" id="telegramRow">
+        <div class="who"><div class="name" data-t>Telegram</div></div>
+        <div id="telegramBox" class="bark-box"></div>
+      </div>
+      <div class="row pref" id="discordRow">
+        <div class="who"><div class="name" data-t>Discord</div></div>
+        <div id="discordBox" class="bark-box"></div>
+      </div>
       <div class="row pref" id="barkDailyRow" hidden>
-        <div class="who"><div class="name" data-t>Bark daily summary</div></div>
+        <div class="who"><div class="name" data-t>Daily summary</div></div>
         <div id="barkDailySegs" class="warm-at"></div>
       </div>
     </div>
@@ -467,7 +475,7 @@
     <div class="list prefs" id="passkeyList" hidden></div>
     <div class="row-head" id="remoteHead"><span class="label" data-t>Another magpie</span></div>
     <div class="list prefs" id="remoteList"></div>
-    <details class="prefs-more" id="netMore">
+    <details class="adv-fold prefs-more" id="netMore">
       <summary data-t>Advanced</summary>
       <div class="list prefs" id="netMoreList"></div>
     </details>
@@ -477,7 +485,7 @@
     <div class="list prefs" id="imagesList"></div>
     <div class="row-head"><span class="label" data-t>Web search</span></div>
     <div class="list prefs" id="searchList"></div>
-    <details class="prefs-more" id="searchMore" hidden>
+    <details class="adv-fold prefs-more" id="searchMore" hidden>
       <summary data-t>Advanced</summary>
       <div class="list prefs" id="searchMoreList"></div>
     </details>
@@ -603,16 +611,6 @@
     <div class="row pref warm-now" id="claudeWarmNowRow" hidden>
       <div class="who"><div class="name" data-t>Warm up now</div><div class="sub" id="claudeWarmNowSub"></div></div>
       <div id="claudeWarmNowBox"></div>
-    </div>
-  </div>
-  <div class="list prefs" id="agyWarmList" data-feature="warmups">
-    <div class="row pref">
-      <div class="who"><div class="name" data-t>Warm up on reset</div><div class="sub" id="agyWarmSub" title="Nothing is sent while the computer sleeps: a window that resets then starts when it wakes, and counts from then." data-tt></div></div>
-      <div id="agyWarmSegs"></div>
-    </div>
-    <div class="row pref warm-now" id="agyWarmNowRow" hidden>
-      <div class="who"><div class="name" data-t>Warm up now</div><div class="sub" id="agyWarmNowSub"></div></div>
-      <div id="agyWarmNowBox"></div>
     </div>
   </div>
   <div class="list prefs" id="wbList" data-feature="warmups">

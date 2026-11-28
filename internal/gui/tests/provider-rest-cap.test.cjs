@@ -126,8 +126,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await mode(page, "custom").click();
       assert.equal(await mins(page).isVisible(), true, "the minutes box shows for Custom");
       await mins(page).fill("5");
+      await page.locator(".editor input.first-token").fill("45");
       body = await save(page, posts);
       assert.equal(body.restCap, 5);
+      assert.equal(body.firstToken, 45, "Slow to start and Failure rest save together");
 
       await reopen(page, "Relay");
       await mode(page, "custom").click();

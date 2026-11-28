@@ -208,8 +208,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(200);
         assert.deepEqual(posts.shift(), { what: "subagents/agents", body: { name: "reviewer", agents: ["claude", "codex", "cursor"] } });
         assert.deepEqual(agentsOf("reviewer"), ["claude", "codex", "cursor"]);
-        await press(page, v.locator(".lib-tabs button").nth(5));
-        await press(page, v.locator(".lib-tabs button").nth(6));
+        // On a phone the tab strip is hidden behind the page's menu.
+        for (const name of [w("Environment variables"), w("Subagents") + " · 1"]) {
+          await v.locator(".sub-menu").click();
+          await page.locator(".sub-menu-pop .pm-item").filter({ has: page.locator(".pm-name", { hasText: name }) }).click();
+        }
         await v.locator(".lib-subagents-cursor").filter({ hasText: w("The Cursor app has these subagents; its cursor-agent command reads only a project's own .cursor/agents.") }).waitFor();
         await v.locator(".lib-subagents-noskills").filter({ hasText: w("{agents} can't bind skills to a subagent: theirs gets its prompt, and every skill the agent has.", { agents: "Codex, Cursor" }) }).waitFor();
 

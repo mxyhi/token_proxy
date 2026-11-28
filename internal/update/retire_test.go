@@ -3,6 +3,8 @@
 package update
 
 import (
+	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,6 +92,7 @@ func TestRetiredHelper(t *testing.T) {
 	if os.Getenv(helperEnv) == "" {
 		t.Skip("the process TestRetiredKeptWhileRunFrom runs from the old app")
 	}
+	os.Stdout.WriteString("ready\n")
 	time.Sleep(time.Minute)
 }
 
@@ -113,12 +116,26 @@ func TestRetiredKeptWhileRunFrom(t *testing.T) {
 	if b, err := exec.Command("cp", self, exe).CombinedOutput(); err != nil {
 		t.Fatalf("cp: %v %s", err, b)
 	}
-	web := exec.Command(exe, "-test.run=^TestRetiredHelper$")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	web := exec.CommandContext(ctx, exe, "-test.run=^TestRetiredHelper$")
 	web.Env = append(os.Environ(), helperEnv+"=1")
+	out, err := web.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := web.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer web.Process.Kill()
+	defer func() {
+		web.Process.Kill()
+		web.Wait()
+	}()
+	// Start returns before the helper is ready. Move its app only once it
+	// is running, so lsof can observe the executable this test keeps alive.
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("the old app did not start: %q (%v)", line, err)
+	}
 	staged := filepath.Join(stageDir(apps), stagedName)
 	app(t, staged, "new")
 	if err := Install(staged, bundle); err != nil {

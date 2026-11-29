@@ -1,4 +1,4 @@
-name: Token Proxy prelease
+name: Token Proxy release
 
 on:
   push:
@@ -13,6 +13,33 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    if: github.repository == 'mxyhi/token_proxy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name)
+          if [[ "$(gh api "repos/$GH_REPO/commits/$tag" -q .sha)" == "$GITHUB_SHA" ]]; then
+            echo 'This commit is already the published stable release.'
+            exit 0
+          fi
+          if [[ "$tag" == v0.1.231 ]]; then
+            version=0.2.0
+          elif [[ "$tag" =~ ^v0\.2\.(0|[1-9][0-9]*)$ ]]; then
+            patch=${BASH_REMATCH[1]}
+            version=0.2.$((patch+1))
+          else
+            echo "Unexpected stable release: $tag" >&2; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   installer:
     name: Installer (${{ matrix.os }})
     strategy:
@@ -33,7 +60,8 @@ jobs:
     uses: ./.github/workflows/test.yml
 
   build:
-    if: github.ref == 'refs/heads/main'
+    needs: version
+    if: needs.version.outputs.version != ''
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +85,7 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Build installation packages
         env:
-          VERSION: 0.2.0-prelease.${{ github.run_number }}
+          VERSION: ${{ needs.version.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: sh build/token-proxy-release.sh "$TARGET" "$VERSION"
       - uses: actions/upload-artifact@v6
@@ -69,7 +97,7 @@ jobs:
 
   publish:
     # 构建可与测试并行；只有同一提交的全部检查通过才对外发布。
-    needs: [test, build, installer]
+    needs: [version, test, build, installer]
     if: github.ref == 'refs/heads/main' && github.repository == 'mxyhi/token_proxy'
     runs-on: ubuntu-latest
     permissions:
@@ -77,7 +105,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: prelease-0.2.0-${{ github.run_number }}
+      TAG: v${{ needs.version.outputs.version }}
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -100,27 +128,20 @@ jobs:
             test -s "token-proxy-$target.zip"
           done
           sha256sum token-proxy-* > SHA256SUMS
+          # Tauri clients still read /releases/latest/download/latest.json.
+          # Its signed packages remain on their original tag.
+          gh release download v0.1.231 --pattern latest.json
+          echo 'bc53d499f0afb60973c8415fcd1b9808b69731201422d0b692bb0d8d2f8d1429  latest.json' | sha256sum -c -
       - name: Prepare release draft
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const params = {owner: context.repo.owner, repo: context.repo.repo};
-            try {
-              await github.rest.repos.getReleaseByTag({...params, tag: process.env.TAG});
-            } catch (error) {
-              if (error.status !== 404) throw error;
-              await github.rest.repos.createRelease({
-                ...params,
-                tag_name: process.env.TAG,
-                target_commitish: context.sha,
-                name: `Token Proxy ${process.env.TAG}`,
-                body: `基于 Magpie 的迁移预发布。提交：${context.sha}\n\nmacOS/Linux 安装 curl、jq 后可运行：\n\n\`\`\`sh\ncurl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh | sh\n\`\`\`\n\n脚本校验 SHA256SUMS，Unix 命令为 token-proxy。Linux 需要 GTK 3 和 WebKitGTK 4.1；Windows 请下载 ZIP。macOS 未做开发者签名/公证。应用不自动更新；可重新运行脚本或手动下载升级。默认网关端口 9208，配置目录为 ~/.config/token-proxy-magpie。旧版 Tauri 可使用 token-proxy migrate-tauri 离线迁移；请先备份、验证，再删除旧版，详见 docs/token-proxy-migration.md。`,
-                draft: true,
-                prerelease: true,
-                make_latest: "false",
-              });
-            }
-      - name: Upload packages and publish prerelease
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" -q .sha)" = "$GITHUB_SHA"
+          if gh release view "$TAG" --json isDraft,targetCommitish > existing.json; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' existing.json
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Token Proxy $TAG" --notes "Token Proxy 正式版。提交：$GITHUB_SHA。应用可检查新版本；请从此页下载安装包或重新运行仓库的 install.sh（校验 SHA-256）。macOS 未做 Apple 开发者签名或公证。旧 Tauri 用户请按 docs/token-proxy-migration.md 手动迁移。"
+          fi
+      - name: Upload packages and publish stable release
         run: |
           gh release upload "$TAG" dist/* --clobber
-          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release edit "$TAG" --draft=false --prerelease=false --latest

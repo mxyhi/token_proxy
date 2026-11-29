@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const installer = resolve('install.sh');
-function fixture(t, { os = 'Linux', arch = 'aarch64', corrupt = false, missing = false, failDownload = false, invalidJSON = false, oldApp = false, failMove = false } = {}) {
+function fixture(t, { os = 'Linux', arch = 'aarch64', corrupt = false, missing = false, failDownload = false, invalidJSON = false, oldApp = false, failMove = false, tag = 'v0.2.0', prerelease = tag.startsWith('prelease-'), draft = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'token-proxy-install-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tools = join(dir, 'tools'), bin = join(dir, 'custom bin'), apps = join(dir, 'apps');
@@ -33,17 +33,9 @@ function fixture(t, { os = 'Linux', arch = 'aarch64', corrupt = false, missing =
     assert.equal(spawnSync('tar', ['-czf', archive, '-C', payload, 'token-proxy', 'LICENSE', 'THIRD_PARTY_NOTICES']).status, 0);
     writeFileSync(join(bin, 'token-proxy'), 'previous application');
   }
-  const tag = 'prelease-0.2.0-4';
   const url = `https://github.com/mxyhi/token_proxy/releases/download/${tag}`;
-  const release = { tag_name: tag, prerelease: true, draft: false, published_at: '2026-11-25T06:36:16Z', assets: [file, 'SHA256SUMS'].filter(n => !missing || n !== file).map(name => ({ name, size: 10, state: 'uploaded', browser_download_url: `${url}/${name}` })) };
-  writeFileSync(join(dir, 'release.json'), JSON.stringify(release));
-  const releases = [
-    { ...release, tag_name: 'prelease-0.2.0-99', draft: true, published_at: '2026-12-01T00:00:00Z' },
-    { ...release, tag_name: 'v0.1.231', prerelease: false },
-    { ...release, tag_name: 'prelease-0.2.0-3', published_at: '2026-11-24T00:00:00Z' },
-    release,
-  ];
-  writeFileSync(join(dir, 'releases.json'), invalidJSON ? '{bad' : JSON.stringify(releases));
+  const release = { tag_name: tag, prerelease, draft, published_at: '2026-11-25T06:36:16Z', assets: [file, 'SHA256SUMS'].filter(n => !missing || n !== file).map(name => ({ name, size: 10, state: 'uploaded', browser_download_url: `${url}/${name}` })) };
+  writeFileSync(join(dir, 'release.json'), invalidJSON ? '{bad' : JSON.stringify(release));
   const sum = corrupt ? '0'.repeat(64) : createHash('sha256').update(readFileSync(archive)).digest('hex');
   writeFileSync(join(dir, 'SHA256SUMS'), `${sum}  ${file}\n`);
   writeFileSync(join(tools, 'uname'), `#!/bin/sh\ncase "$1" in -s) echo ${os};; -m) echo ${arch};; esac\n`, { mode: 0o755 });
@@ -53,7 +45,7 @@ const path = require('node:path');
 const args = process.argv.slice(2), url = args.at(-1), out = args[args.indexOf('-o') + 1];
 fs.appendFileSync(process.env.TEST_DIR + '/requests', url + '\\n');
 let source;
-if (url === 'https://api.github.com/repos/mxyhi/token_proxy/releases?per_page=100') source = 'releases.json';
+if (url === 'https://api.github.com/repos/mxyhi/token_proxy/releases/latest') source = 'release.json';
 else if (url === 'https://api.github.com/repos/mxyhi/token_proxy/releases/tags/${tag}') source = 'release.json';
 else if (url === '${url}/${file}') { if (${failDownload}) process.exit(22); source = '${file}'; }
 else if (url === '${url}/SHA256SUMS') source = 'SHA256SUMS';
@@ -68,7 +60,7 @@ fs.copyFileSync(path.join(process.env.TEST_DIR, source), out);
   return { run, dir, bin, apps, file };
 }
 
-for (const arch of ['aarch64', 'x86_64']) test(`Linux ${arch}: selects published prerelease, checks archive and keeps official command`, t => {
+for (const arch of ['aarch64', 'x86_64']) test(`Linux ${arch}: selects published stable release, checks archive and keeps official command`, t => {
   const f = fixture(t, { arch });
   const r = f.run();
   assert.equal(r.status, 0, r.stderr);
@@ -78,16 +70,17 @@ for (const arch of ['aarch64', 'x86_64']) test(`Linux ${arch}: selects published
 });
 for (const [name, options] of [
   ['checksum mismatch', { corrupt: true }], ['missing asset', { missing: true }],
+  ['draft', { draft: true }], ['prerelease in latest', { prerelease: true }],
   ['network failure', { failDownload: true }], ['malformed response', { invalidJSON: true }],
 ]) test(`${name}: fails and keeps previous installation`, t => {
   const f = fixture(t, options), r = f.run();
   assert.notEqual(r.status, 0, r.stdout);
   assert.equal(readFileSync(join(f.bin, 'token-proxy'), 'utf8'), 'previous application');
 });
-test('pinned prerelease fetches its metadata and does not query latest', t => {
-  const f = fixture(t), r = f.run([], { TOKEN_PROXY_TAG: 'prelease-0.2.0-4' });
+for (const tag of ['v0.2.0', 'prelease-0.2.0-16']) test(`pinned ${tag} only asks for that tag`, t => {
+  const f = fixture(t, { tag }), r = f.run([], { TOKEN_PROXY_TAG: tag });
   assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(readFileSync(join(f.dir, 'requests'), 'utf8'), /per_page/);
+  assert.doesNotMatch(readFileSync(join(f.dir, 'requests'), 'utf8'), /releases\/latest/);
 });
 test('invalid tags and unknown flags make no requests', t => {
   const f = fixture(t);

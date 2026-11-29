@@ -1126,6 +1126,8 @@ See `TestGatewayPauseAndResume`, `TestGatewayPauseRollsBack`,
 `TestGatewayResumesOnWire`, `TestGatewayPauseFileUnreadable`,
 `TestTrayMenuLabels` and `gateway-pause.test.cjs`.
 
+Token Proxy 的版本行从本仓库 GitHub Latest 检查正式版本；有新版时打开对应发布页，安装方式见[迁移说明](../token-proxy-migration.md#安装与升级)。
+
 ### The Update pill and its 3-day ×
 
 The header's Update pill (window and tray panel alike) lights as soon as a

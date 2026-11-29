@@ -228,6 +228,17 @@ func updateCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if update.ManualOnly {
+		switch {
+		case !update.ReleaseVersion(version):
+			fmt.Printf("Token Proxy %s · 源码构建，最新正式版 %s · %s\n", version, rel.Version, rel.URL)
+		case update.Newer(rel.Version, version):
+			fmt.Printf("Token Proxy %s 可升级到 %s，请从 %s 下载\n", version, rel.Version, rel.URL)
+		default:
+			fmt.Printf("Token Proxy %s · 无更新（最新正式版 %s）\n", version, rel.Version)
+		}
+		return nil
+	}
 	if !update.Newer(rel.Version, version) {
 		if update.Released(version) {
 			if ch := update.Channel(); ch != "" && update.Newer(version, rel.Version) {

@@ -3559,7 +3559,7 @@ with a link builder: <https://usemagpie.ai/docs/import>.
 
 ## Install
 
-**Token Proxy 预发布：** 安装方式、依赖和升级限制以[迁移说明](token-proxy-migration.md#安装与升级)为准。macOS/Linux 安装 `curl`、`jq` 后运行：
+**Token Proxy 正式版：** 安装方式、依赖和升级限制以[迁移说明](token-proxy-migration.md#安装与升级)为准。macOS/Linux 安装 `curl`、`jq` 后运行：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh | sh

@@ -82,6 +82,13 @@ func NotesBack(ctx context.Context, upto string, n int, lang string) ([]Note, er
 
 // askNotes is the site's list for q, each release's notes in lang.
 func askNotes(ctx context.Context, q url.Values, lang string) ([]Note, error) {
+	if ManualOnly {
+		rel, err := manualLatest(ctx, lang)
+		if err != nil {
+			return nil, err
+		}
+		return []Note{{Version: rel.Version, Notes: rel.Notes, URL: rel.URL}}, nil
+	}
 	if lang != "" {
 		q.Set("lang", lang)
 	}

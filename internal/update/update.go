@@ -44,15 +44,16 @@ import (
 // Site is magpie's home; its /api/latest is the update feed.
 const Site = "https://usemagpie.ai"
 
-// ManualOnly is set once at startup by distributions without their own signed feed.
-// Keep the upstream signature checks intact; never install an upstream release over a fork.
+// ManualOnly is set once at startup by distributions without their own signed
+// feed. Such a distribution can check its stable GitHub release, but only
+// offers its release page: its packages are not accepted by Magpie's updater.
 var ManualOnly bool
 
 const ManualReleases = "https://github.com/mxyhi/token_proxy/releases"
 
-func manualUpdateError() error {
-	return fmt.Errorf("Token Proxy 预发布版请从 %s 下载升级", ManualReleases)
-}
+var manualLatestURL = "https://api.github.com/repos/mxyhi/token_proxy/releases/latest"
+
+var stableTag = lazyre.New(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // Feed is where the newest release is described. MAGPIE_UPDATE_FEED points
 // it elsewhere, for testing an update against a local server.
@@ -160,7 +161,7 @@ func LatestEvery(ctx context.Context, lang string) (*Release, error) {
 // knows it, so a failed feed is never answered from GitHub.
 func LatestStable(ctx context.Context) (*Release, error) {
 	if ManualOnly {
-		return nil, manualUpdateError()
+		return manualLatest(ctx, "")
 	}
 	u, err := url.Parse(Feed())
 	if err != nil {
@@ -174,7 +175,7 @@ func LatestStable(ctx context.Context) (*Release, error) {
 
 func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
 	if ManualOnly {
-		return nil, manualUpdateError()
+		return manualLatest(ctx, lang)
 	}
 	if githubOnly() {
 		return githubLatest(ctx, lang)
@@ -233,11 +234,42 @@ func latestFrom(ctx context.Context, feed, lang string) (*Release, error) {
 // source ("dev", "0bcb2cc-dirty", git describe's "v0.1.0-3-g0bcb2cc");
 // only releases update themselves.
 func Released(v string) bool {
-	if ManualOnly {
-		return false
-	}
+	return !ManualOnly && ReleaseVersion(v)
+}
+
+// ReleaseVersion recognizes a packaged version even when installation is manual.
+func ReleaseVersion(v string) bool {
 	s := parse(v)
 	return s != nil && !describe.MatchString(s.pre) && !strings.Contains(s.pre, "dirty")
+}
+
+func manualLatest(ctx context.Context, lang string) (*Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manualLatestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("Token Proxy GitHub Releases: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Token Proxy GitHub Releases: %s", res.Status)
+	}
+	var gh struct {
+		Tag        string `json:"tag_name"`
+		Body       string `json:"body"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&gh); err != nil {
+		return nil, fmt.Errorf("Token Proxy 更新源响应无效: %w", err)
+	}
+	if gh.Draft || gh.Prerelease || !stableTag.MatchString(gh.Tag) {
+		return nil, fmt.Errorf("Token Proxy GitHub Releases: invalid stable release %q", gh.Tag)
+	}
+	return &Release{Version: strings.TrimPrefix(gh.Tag, "v"), Notes: InLang(gh.Body, lang), URL: ManualReleases + "/tag/" + gh.Tag}, nil
 }
 
 // describe matches what git describe adds after a tag: commits since, hash.

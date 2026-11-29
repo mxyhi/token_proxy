@@ -274,6 +274,9 @@ var (
 // only ever offered the release page. The app's own binary copied out of
 // its .app isn't replaced by the terminal build.
 func (u *updater) place(goos string, gui bool) {
+	if update.ManualOnly {
+		return
+	}
 	// a package's copy is its manager's to update, an app in Nix's store
 	// as much as a binary: the bundle's own check would say "read-only"
 	// and send the user to move it to Applications
@@ -571,7 +574,7 @@ func (u *updater) run() {
 		lang = notesLang(trayLang(s.Lang, systemLang))
 	}
 	channel := s.UpdateChannel
-	if channel != settings.UpdateStable && channel != settings.UpdateDaily {
+	if update.ManualOnly || (channel != settings.UpdateStable && channel != settings.UpdateDaily) {
 		channel = ""
 	}
 	rel, err := update.LatestIn(cctx, lang)
@@ -646,6 +649,9 @@ func (u *updater) run() {
 	}
 	if err != nil {
 		u.state, u.err = "error", err.Error()
+		if update.ManualOnly {
+			u.latest = nil // a failed version check must not read as a failed download
+		}
 		return
 	}
 	u.latest, u.notesIn, u.channel = rel, lang, channel
@@ -658,13 +664,13 @@ func (u *updater) run() {
 		}
 	}
 	switch {
-	case !update.Released(Version):
+	case !update.ReleaseVersion(Version):
 		u.state = "source"
 		return
 	case !update.Newer(rel.Version, Version):
 		u.state = "latest"
 		return
-	case u.bundle == "" && u.exe == "":
+	case update.ManualOnly || u.bundle == "" && u.exe == "":
 		u.state = "available" // the user fetches it from the release page
 		return
 	case u.byClock && u.blocked != nil && u.blocked.Version == rel.Version:

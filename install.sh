@@ -1,5 +1,5 @@
 #!/bin/sh
-# Token Proxy 预发布安装器；只消费自有仓库发布的完整安装包。
+# Token Proxy 安装器；只消费自有仓库发布的完整安装包。
 set -eu
 
 repo=mxyhi/token_proxy
@@ -8,8 +8,8 @@ bin=${TOKEN_PROXY_BIN_DIR:-$HOME/.local/bin}
 die() { printf 'Token Proxy: %s\n' "$*" >&2; exit 1; }
 case "${1:-}" in
   -h|--help)
-    printf '%s\n' '安装最新 Token Proxy 预发布（需要 curl、jq）。' \
-      'TOKEN_PROXY_TAG 可指定 prelease 标签；TOKEN_PROXY_BIN_DIR、TOKEN_PROXY_APP_DIR 可指定安装目录。' \
+    printf '%s\n' '安装最新 Token Proxy 正式版（需要 curl、jq）。' \
+      'TOKEN_PROXY_TAG 可指定 v 版本标签或旧 prelease 标签；TOKEN_PROXY_BIN_DIR、TOKEN_PROXY_APP_DIR 可指定安装目录。' \
       'Linux 需要 glibc、GTK 3 和 WebKitGTK 4.1；Windows 请手动下载。'
     exit 0 ;;
 esac
@@ -41,17 +41,18 @@ cleanup() {
 trap cleanup EXIT
 get() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 "$@"; }
 api="https://api.github.com/repos/$repo/releases"
+preview=false
 if [ -n "$tag" ]; then
-  printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^prelease-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || die '无效的预发布标签'
-  get -o "$tmp/release.json" "$api/tags/$tag" || die '读取指定预发布失败'
+  case "$tag" in prelease-*) preview=true ;; esac
+  printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^(v[0-9]+\.[0-9]+\.[0-9]+|prelease-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)$' || die '无效的发行标签'
+  get -o "$tmp/release.json" "$api/tags/$tag" || die '读取指定版本失败'
 else
-  get -o "$tmp/releases.json" "$api?per_page=100" || die '读取预发布列表失败'
-  # /latest 排除 prerelease；按发布时间选，避免稳定版或草稿混入。
-  jq -e '[.[] | select(.draft == false and .prerelease == true)
-    | select(.tag_name | test("^prelease-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+$"))]
-    | sort_by(.published_at) | last' "$tmp/releases.json" > "$tmp/release.json" || die '找不到预发布版本'
+  get -o "$tmp/release.json" "$api/latest" || die '读取最新正式版失败'
 fi
-jq -e '.draft == false and .prerelease == true' "$tmp/release.json" >/dev/null || die '目标不是已发布的预发布版本'
+jq -e --arg tag "$tag" --argjson preview "$preview" '
+  .draft == false and .prerelease == $preview and
+  (if $tag != "" then .tag_name == $tag else (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) end)' \
+  "$tmp/release.json" >/dev/null || die '发行标签或发布状态不符'
 tag=$(jq -er '.tag_name' "$tmp/release.json")
 base="https://github.com/$repo/releases/download/$tag"
 for asset in "$file" SHA256SUMS; do
@@ -78,7 +79,7 @@ if [ "$os" = darwin ]; then
   # 同名的旧 Tauri 应用不能当作此发行版直接替换。
   if [ -e "$app" ] || [ -L "$app" ]; then
     id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") || die '无法识别已有应用'
-    [ "$id" = com.mxyhi.token-proxy.magpie ] && [ ! -L "$app" ] || die '同名应用不是此预发布；请用 TOKEN_PROXY_APP_DIR 指定其他目录'
+    [ "$id" = com.mxyhi.token-proxy.magpie ] && [ ! -L "$app" ] || die '同名应用不是此发行版；请用 TOKEN_PROXY_APP_DIR 指定其他目录'
   fi
   if [ -e "$bin/token-proxy" ] || [ -L "$bin/token-proxy" ]; then
     [ -L "$bin/token-proxy" ] && [ "$(readlink "$bin/token-proxy")" = "$app/Contents/MacOS/magpie" ] || die 'token-proxy 命令已存在；请指定其他 TOKEN_PROXY_BIN_DIR'

@@ -1,9 +1,9 @@
-# Token Proxy · Magpie 基座预发布
+# Token Proxy · Magpie 基座正式版
 
 `main` 基于 [yetone/magpie](https://github.com/yetone/magpie)，逐步移植旧版 Token Proxy 的功能。
-下载：[Token Proxy 预发布](https://github.com/mxyhi/token_proxy/releases)；源码与反馈：[mxyhi/token_proxy](https://github.com/mxyhi/token_proxy)。
+下载：[Token Proxy 正式版](https://github.com/mxyhi/token_proxy/releases/latest)；源码与反馈：[mxyhi/token_proxy](https://github.com/mxyhi/token_proxy)。
 
-每次推送 `main` 自动测试并构建 macOS、Windows、Linux 安装包，全部成功后发布 GitHub 预发布。
+每次推送 `main` 自动测试并构建 macOS、Windows、Linux 安装包，全部成功后发布 GitHub 正式版。
 当前包未做 Apple 开发者签名/公证；可重新运行安装脚本升级，也可手动下载；配置保存在 `~/.config/token-proxy-magpie`，不自动导入旧版 Tauri 数据。
 内部 Go 模块路径、可执行文件名和协议暂时保留；Unix 安装脚本提供 `token-proxy` 命令，Windows 包内仍为 `magpie.exe`，详见 [迁移说明](docs/token-proxy-migration.md)。
 
@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh |
 
 <div align="center">
 
-<a href="https://github.com/mxyhi/token_proxy/releases"><img src="site/public/img/icon-256.png" width="112" alt="magpie"></a>
+<a href="https://github.com/mxyhi/token_proxy/releases/latest"><img src="site/public/img/icon-256.png" width="112" alt="magpie"></a>
 
 # magpie
 
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh |
 买过的套餐加进 magpie 一次，所有 Agent 都能用。<br>
 套餐不再绑死在买它的那个 Agent 上，一个用完了，下一个自动接上。
 
-[![Token Proxy 预发布](https://img.shields.io/badge/Token_Proxy-pre--release-111111)](https://github.com/mxyhi/token_proxy/releases) [![Stars](https://img.shields.io/github/stars/yetone/magpie?style=flat&color=111111)](https://github.com/yetone/magpie/stargazers) [![Discord](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord&logoColor=white)](https://discord.gg/vGSnD3ZKQF) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
+[![Token Proxy 正式版](https://img.shields.io/badge/Token_Proxy-stable-111111)](https://github.com/mxyhi/token_proxy/releases/latest) [![Stars](https://img.shields.io/github/stars/yetone/magpie?style=flat&color=111111)](https://github.com/yetone/magpie/stargazers) [![Discord](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord&logoColor=white)](https://discord.gg/vGSnD3ZKQF) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)
 
 Thanks to [Kimi](https://usemagpie.ai/go/kimi-cn/readme) for supporting magpie and the open source community.
@@ -38,7 +38,7 @@ Thanks to [Kimi](https://usemagpie.ai/go/kimi-cn/readme) for supporting magpie a
 <a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/x6ai/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-x6ai-dark.svg"><img src="site/public/img/sponsor-x6ai.svg" width="200" height="50" alt="x6.ai"></picture></a><br>
 <a href="https://usemagpie.ai/go/ccodes/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-ccodes-dark.png"><img src="site/public/img/sponsor-ccodes.png" width="200" height="50" alt="Ccode-AI"></picture></a>
 
-**[下载 Token Proxy 预发布](https://github.com/mxyhi/token_proxy/releases)** &nbsp;·&nbsp; **[上游文档](https://usemagpie.ai/docs/zh/start)** &nbsp;·&nbsp; **[完整参考（英文）](docs/reference.md)** &nbsp;·&nbsp; **[插件](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[下载 Token Proxy 正式版](https://github.com/mxyhi/token_proxy/releases/latest)** &nbsp;·&nbsp; **[上游文档](https://usemagpie.ai/docs/zh/start)** &nbsp;·&nbsp; **[完整参考（英文）](docs/reference.md)** &nbsp;·&nbsp; **[插件](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
@@ -62,17 +62,17 @@ Thanks to [Kimi](https://usemagpie.ai/go/kimi-cn/readme) for supporting magpie a
 
 如果你用不止一个 Agent、不止一个 provider 或不止一个账号，它就适合你。如果你只用一个 Agent、只用它自家的订阅，而且够用，那就不需要 magpie。
 
-本预发布提供 macOS、Windows 和 Linux 安装包。上游文档中的 Docker、Nix、Termux 安装方式属于官方 Magpie，本分支尚未发布这些产物。
+本正式版提供 macOS、Windows 和 Linux 安装包。上游文档中的 Docker、Nix、Termux 安装方式属于官方 Magpie，本分支尚未发布这些产物。
 
 ## 快速开始
 
-**1 · 安装**。从 **[Token Proxy 预发布](https://github.com/mxyhi/token_proxy/releases)** 下载，或在 macOS/Linux 上安装 `curl`、`jq` 后运行：
+**1 · 安装**。从 **[Token Proxy 正式版](https://github.com/mxyhi/token_proxy/releases/latest)** 下载，或在 macOS/Linux 上安装 `curl`、`jq` 后运行：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh | sh
 ```
 
-<sub>预发布包未做 Apple 开发者签名/公证，不支持自动更新；安装脚本会按 GitHub Release 的 SHA-256 校验文件。macOS 安装到 /Applications（不可写时使用 ~/Applications）；若有同名旧版应用，请设置 TOKEN_PROXY_APP_DIR 指向其他目录。Unix 命令为 ~/.local/bin/token-proxy。Linux 安装桌面程序；Linux 运行需要 GTK 3 和 WebKitGTK 4.1。配置目录为 ~/.config/token-proxy-magpie，不会自动迁移旧版 Tauri 或官方 Magpie 数据。</sub>
+<sub>应用可检查正式版并打开下载页，安装包须手动安装。macOS 包未做 Apple 开发者签名或公证；安装脚本会按 GitHub Release 的 SHA-256 校验文件。macOS 安装到 /Applications（不可写时使用 ~/Applications）；若有同名旧版应用，请设置 TOKEN_PROXY_APP_DIR 指向其他目录。Unix 命令为 ~/.local/bin/token-proxy。Linux 安装桌面程序；Linux 运行需要 GTK 3 和 WebKitGTK 4.1。配置目录为 ~/.config/token-proxy-magpie，不会自动迁移旧版 Tauri 或官方 Magpie 数据。</sub>
 
 **2 · 添加 provider**。打开 Token Proxy，进入 **Providers → 添加 provider**。选一个预设、粘贴 key，或者登录一个订阅。
 

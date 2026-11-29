@@ -196,11 +196,6 @@ func codexNoAccount() bool {
 var others = []*Agent{
 	{ID: "magpie", Name: "magpie", Icon: "magpie", UA: []string{"magpie"}},
 	{ID: "curl", Name: "curl", Icon: "curl", UA: []string{"curl"}},
-	// PI-Desktop (vastsa/PI-Desktop) runs Pi's own library, which says
-	// "pi (…)"; given a User-Agent of its own in its provider's settings
-	// ("pi-desktop/0.1.0"), it is told apart from Pi by that name, which
-	// Pi's "pi-" would take otherwise (#1966, dgmico)
-	{ID: "pi-desktop", Name: "PI-Desktop", Icon: "pi", UA: []string{"pi-desktop"}},
 	// FlowDown (wiki.qaq.flow) and Bob (com.hezongyidev.Bob) set no
 	// User-Agent of their own: FlowDown's sources have none, and Bob's
 	// requests go out through the system's networking, which names the
@@ -401,6 +396,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		obsidian(home, cfg),
 		tuanjieCowork(home),
 		newMax(home),
+		piDesktop(home),
 		liveAgent(home),
 		raycast(home),
 		kiroCrew(home),
@@ -1275,7 +1271,7 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			break
 		}
 	}
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	// the file as the agent reads it: in OpenCode 2's words for an
 	// OpenCode 2, asked each time, as an update may have come since
 	file := func() ocFile { return openCodeFileAt(at, path, id, block) }
@@ -1396,7 +1392,7 @@ func openCodeRefAt(at place, path, id, v string) (string, error) {
 		return openCodeJoin(own+"/"+ref, variant), nil
 	}
 	v = openCodeJoin(v, variant)
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	return v, openCodeFileAt(at, path, id, block).sync(true)
 }
 

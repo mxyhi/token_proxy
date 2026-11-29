@@ -372,7 +372,7 @@ function toneCheck(img) {
     swap();
   }, { once: true });
 }
-const pngIcons = new Set(["aigocode", "crush", "zcode", "alma", "hanako", "cindy", "lody", "typesafe", "atomcode", "snow", "mlx-serve", "gpustack", "mothx", "zoo-code", "kimi-code-desktop", "catpaw", "openbot", "avibe", "kun", "nowledge-mem", "orca"]);
+const pngIcons = new Set(["aigocode", "crush", "zcode", "alma", "hanako", "cindy", "lody", "typesafe", "atomcode", "snow", "mlx-serve", "gpustack", "mothx", "zoo-code", "kimi-code-desktop", "catpaw", "openbot", "avibe", "kun", "nowledge-mem", "orca", "pi-desktop"]);
 
 // lazy: a picture in a long list (Plugins' rows) is asked for near the
 // screen: each SVG an <img> draws is a ~0.6 MB webview document, kept (#909)
@@ -3368,7 +3368,7 @@ function closeAgentModels() {
   document.removeEventListener("mousedown", m.outside, true);
   document.removeEventListener("keydown", m.keys, true);
   document.removeEventListener("scroll", m.scrolled, true);
-  removeEventListener("resize", closeAgentModels);
+  removeEventListener("resize", m.resized);
   if (!m.changed) return;
   // its pickers drop what was taken out at once, so the one opened next
   // (the mousedown on it is what closed the list) has it gone (#927); what
@@ -3425,8 +3425,10 @@ async function openAgentModels(a, anchor, ev) {
   // magpie's (DeepSeek Harness's), which ownHidden leaves out (#1642)
   // joins: shown only its picks, it takes in the models ticked in a
   // provider's editor too (eiyuuzaki2333 on X)
-  let models, ordered = false, only = false, own = false, ownHidden = false, joins = false;
-  try { [{ models, ordered, only = false, own = false, ownHidden = false, joins = false }] = await Promise.all([api("agent-models/" + encodeURIComponent(a.id)), import("./agentjoin.js").catch(() => {}), import("./modelorder.js").catch(() => {})]); }
+  // left: providers it leaves out, serving only through routing groups,
+  // which it names (agentleft.js; Sec_211 on X)
+  let models, ordered = false, only = false, own = false, ownHidden = false, joins = false, left;
+  try { [{ models, ordered, only = false, own = false, ownHidden = false, joins = false, left = [] }] = await Promise.all([api("agent-models/" + encodeURIComponent(a.id)), import("./agentjoin.js").catch(() => {}), import("./modelorder.js").catch(() => {}), import("./agentleft.js").catch(() => {})]); }
   catch (e) {
     if (agentModelsLoading === loading) { loading.drop(); statusErr(e); }
     return;
@@ -3522,9 +3524,10 @@ async function openAgentModels(a, anchor, ev) {
   // its models alone, so a long list is one click away rather than a
   // scroll down past the others (蓝猫 on Discord); a search looks in all
   let railed = false, pick = "";
+  const to = (n) => { pick = n; q.value = ""; list.scrollTop = 0; draw(); }, lo = self.amLeft?.(left, a.name, to);
   const rail = el("div", "am-rail"), body = el("div", "am-body");
   const lay = () => {
-    railed = groups.length > 2 && innerWidth >= 600;
+    railed = groups.length + left.length > 2 && innerWidth >= 600;
     box.classList.toggle("railed", railed);
     if (railed) body.replaceChildren(rail, list);
     box.replaceChildren(head, tools, railed ? body : list, foot);
@@ -3548,7 +3551,7 @@ async function openAgentModels(a, anchor, ev) {
       b.setAttribute("aria-pressed", String(pick === name));
       b.append(lead, el("span", "rn", label), el("span", "c", `${on}/${ms.length}`));
       b.title = label;
-      b.onclick = () => { pick = name; q.value = ""; list.scrollTop = 0; draw(); };
+      b.onclick = () => to(name);
       const k = el("button", "am-rk" + (on === ms.length ? " on" : on ? " part" : ""));
       k.type = "button";
       k.setAttribute("role", "checkbox");
@@ -3572,6 +3575,7 @@ async function openAgentModels(a, anchor, ev) {
         draw();
       });
     }
+    if (!byMaker) lo?.rail(rail, pick);
     rail.scrollTop = top;
   };
   // under "Shown", one just turned off stays until the view changes
@@ -3797,6 +3801,7 @@ async function openAgentModels(a, anchor, ev) {
       }
       list.append(sec);
     }
+    if (!onlyShown) lo?.list(list, pick, words);
     if (!list.childNodes.length) list.append(el("div", "am-none", t("No matches.")));
     list.scrollTop = top;
     // anything else done in the list takes back a first click there
@@ -3895,8 +3900,7 @@ async function openAgentModels(a, anchor, ev) {
   draw();
 
   document.body.append(box);
-  // under the line, or over it where there's no room; the list scrolls
-  const r = anchor.getBoundingClientRect(), pad = 8, top = popTop(pad);
+  const pad = 8;
   // its width, the rail's room or not, again when the grouping changes it
   function place() {
     const r = me.anchor.getBoundingClientRect(), w = Math.min(railed ? 580 : 380, innerWidth - pad * 2);
@@ -3906,16 +3910,14 @@ async function openAgentModels(a, anchor, ev) {
     box.style.setProperty("--ox", Math.max(18, Math.min(w - 18, r.left + Math.min(r.width, 60) / 2 - x)) + "px");
   }
   place();
-  const below = innerHeight - r.bottom - 8 - pad, above = r.top - 8 - top;
-  const want = Math.min(560, box.scrollHeight);
-  if (want > below && above > below) {
-    box.classList.add("up");
-    box.style.bottom = innerHeight - r.top + 8 + "px";
-    box.style.maxHeight = Math.min(560, above) + "px";
-  } else {
-    box.style.top = r.bottom + 8 + "px";
-    box.style.maxHeight = Math.min(560, below) + "px";
-  }
+  // under the line, or over it where there's no room; the list scrolls.
+  // Again as a phone's keyboard comes and goes.
+  const stand = () => {
+    const r = me.anchor.getBoundingClientRect(), below = innerHeight - r.bottom - 8 - pad, above = r.top - 8 - popTop(pad), up = Math.min(560, box.scrollHeight) > below && above > below;
+    box.classList.toggle("up", up);
+    Object.assign(box.style, { top: up ? "" : r.bottom + 8 + "px", bottom: up ? innerHeight - r.top + 8 + "px" : "", maxHeight: Math.min(560, up ? above : below) + "px" });
+  };
+  stand();
   anchor.classList.add("open");
   me.outside = (e) => { if (!box.contains(e.target) && !me.anchor.contains(e.target)) closeAgentModels(); };
   me.keys = (e) => {
@@ -3925,12 +3927,15 @@ async function openAgentModels(a, anchor, ev) {
     closeAgentModels();
     me.anchor.focus(NO_SCROLL);
   };
-  me.scrolled = (e) => { if (scrollCloses(box, e)) closeAgentModels(); };
+  // on a touch screen a resize, or the window scrolled, is a keyboard
+  // coming or going (holdMenu): the list stays, placed again
+  me.scrolled = (e) => keyboardMoved(e) ? me.anchor.isConnected && stand() : scrollCloses(box, e) && closeAgentModels();
+  me.resized = () => touchScreen() && me.anchor.isConnected ? (place(), stand()) : closeAgentModels();
   document.addEventListener("mousedown", me.outside, true);
   document.addEventListener("keydown", me.keys, true);
   document.addEventListener("scroll", me.scrolled, true);
-  addEventListener("resize", closeAgentModels);
-  q.focus(NO_SCROLL);
+  addEventListener("resize", me.resized);
+  if (typeFirst()) q.focus(NO_SCROLL);
 }
 
 let agentMenu = null;
@@ -5408,6 +5413,9 @@ function renderPickerRail() {
 function namedFree(...names) {
   return names.some((n) => /(^|[^a-z])free($|[^a-z])/i.test(n || ""));
 }
+// listsFree: a provider's model the FREE badge marks, what Free only
+// serves (provider.Pricer.ListsFree)
+const listsFree = (m) => m.free || m.zero || namedFree(m.id, m.name);
 
 // freeWhy: why a model is free: its plan's word, its provider's $0 price
 // (provider.PricedFree, jiangguochao666 on X) or its name
@@ -9596,7 +9604,7 @@ function baseAPIOf(p) {
 
 // draftOf is a saved provider as its editor's form holds it.
 function draftOf(p) {
-  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), none: !!p.noModels, best: !!p.bestInFamily, extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", limitRestOff: !!p.limitRestOff, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
+  return { id: p.id, name: p.name, preset: p.preset, chat: p.chat, responses: p.responses, anthropic: p.anthropic, gemini: p.gemini || "", catalog: p.catalog, decide: p.decide || "", key: "", api: baseAPIOf(p), chosen: pickedOf(p), none: !!p.noModels, best: !!p.bestInFamily, free: !!p.freeOnly, extra: [], headers: headerRows(p.headers), extraBody: extraBodyText(p.extraBody), replyHeaders: (p.replyHeaders || []).join(", "), passHeaders: (p.passHeaders || []).join(", "), icon: p.icon || "", iconFrom: p.iconFrom || "", fallback: [...(p.fallback || [])], unlisted: !!p.unlisted, hiddenDrawers: [...(p.hiddenDrawers || [])], hiddenVideomakers: [...(p.hiddenVideomakers || [])], searches: !!p.searches, unredacted: !!p.unredacted, countFree: !!p.countFree, billing: p.billing || "", insecureTLS: !!p.insecureTLS, http1: !!p.http1, clientCert: p.clientCert || "", clientKey: p.clientKey || "", serverCA: p.serverCA || "", serverPin: p.serverPin || "", resolve: p.resolve, addresses: [...(p.addresses || [])], socket: p.socket || "", limitRestOff: !!p.limitRestOff, noBalanceProbe: !!p.noBalanceProbe, upstreamProviders: !!p.upstreamProviders, passErrors: !!p.passErrors, imageFilesOff: !!p.imageFilesOff, nativeCompaction: !!p.nativeCompaction, passUserAgent: p.passUserAgent !== false, pinUpstream: !!p.pinUpstream, authHeader: p.authHeader || "", balanceURL: p.balanceURL || "", balancePath: p.balancePath || "", balanceMethod: p.balanceMethod || "", modelsURL: p.modelsURL || "", listOff: !!p.listOff, contexts: contextsText(p.contexts), outputs: contextsText(p.outputs), compacts: contextsText(p.compacts), keysUrl: p.keysUrl || "", ...proxyDraft(p), ...concurrencyDraft(p), rateWindows: (p.rateWindows || []).map((w) => ({ ...w })) };
 }
 
 // duplicateProvider opens the Add form on a copy of p, its key p's unless another is pasted (#268).
@@ -9976,7 +9984,7 @@ function drawEditor(p, presetID) {
       if (priceTypedError(ed)) return;
       const picked = accountModelsDraft(p);
       if (picked === false) return pickError();
-      const body = { id: p.id, models: chosenIds(), noModels: noneChosen(), bestInFamily: bestChosen(), unlisted: draft.unlisted, hiddenDrawers: draft.hiddenDrawers, hiddenVideomakers: draft.hiddenVideomakers, fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction ? { nativeCompaction: !!draft.nativeCompaction } : {}), ...routingOfDraft(p) };
+      const body = { id: p.id, models: chosenIds(), noModels: noneChosen(), bestInFamily: bestChosen(), freeOnly: freeChosen(), unlisted: draft.unlisted, hiddenDrawers: draft.hiddenDrawers, hiddenVideomakers: draft.hiddenVideomakers, fallback: draft.fallback, contexts: cx.map, outputs: ox.map, compacts: cpx.map, maxImages, proxy, accountProxies: own.map, maxConcurrency, maxAccounts, ...queue, priceRate, rateWindows, modelPrefs: modelPrefsOfDraft(), pinUpstream: !!draft.pinUpstream, unredacted: !!draft.unredacted, countFree: !!draft.countFree, billing: draft.billing || "", ...(p.carriesCompaction ? { nativeCompaction: !!draft.nativeCompaction } : {}), ...routingOfDraft(p) };
       saving(saveBtn, t("Saving…"));
       saveAccountModelsDraft(picked).then(() => savePluginOptions(subOf(a.agent))).then(() => self.saveGatewayKeys?.(p)).then(() => self.saveAgentAccounts?.(p)).then(() => providerAction("save", body, t("{name} saved", { name: p.name })), (e) => { doneSaving(saveBtn); editorError(e.message || String(e)); }); };
     bar.append(cancel, saveBtn);
@@ -10558,9 +10566,11 @@ function drawEditor(p, presetID) {
     };
     fillEndpoints();
     inner.append(eps);
-    const mu = input(draft.modelsURL, "https://…/v1/models", "url");
-    mu.oninput = () => { draft.modelsURL = mu.value; };
-    inner.append(...field(t("Models URL"), mu, t("Where the vendor lists its models, when that isn't under the base URL; asked with the key")));
+    // Models URL, and Image and video URL with its format, from moreurls.js
+    const mu = el("i");
+    mu.hidden = 1;
+    inner.append(mu);
+    import("./moreurls.js").then(() => mu.replaceWith(...moreURLFields(p)), () => {});
     const cat = input(draft.catalog, t("models.dev ids, e.g. openai, deepseek"));
     cat.oninput = () => { draft.catalog = cat.value; };
     inner.append(...field(t("Catalog"), cat, t("Display names, reasoning levels and list prices for the models; for a gateway that serves several vendors, list them all, first match wins")));
@@ -10664,9 +10674,9 @@ function drawEditor(p, presetID) {
     }
     if (custom) { body.icon = draft.icon || "generic"; body.iconFrom = draft.iconFrom || ""; body.balanceURL = (draft.balanceURL || "").trim(); body.balancePath = (draft.balancePath || "").trim(); body.balanceMethod = draft.balanceMethod || ""; body.modelsURL = (draft.modelsURL || "").trim(); }
     if (p?.takesListOff) body.listOff = !!draft.listOff;
-    if (p) { body.fallback = draft.fallback; body.unlisted = draft.unlisted; body.hiddenDrawers = draft.hiddenDrawers; body.hiddenVideomakers = draft.hiddenVideomakers; body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
+    if (p) { body.fallback = draft.fallback; body.unlisted = draft.unlisted; body.hiddenDrawers = draft.hiddenDrawers; body.hiddenVideomakers = draft.hiddenVideomakers; body.noModels = noneChosen(); body.bestInFamily = bestChosen(); body.freeOnly = freeChosen(); body.modelPrefs = modelPrefsOfDraft(); Object.assign(body, routingOfDraft(p)); }
     body.searches = !!draft.searches && searchable();
-    for (const k of ["libraryMCP", "libraryShared", "connectAgents"]) if (draft[k] != null) body[k] = draft[k];
+    for (const k of ["libraryMCP", "libraryShared", "connectAgents", "mediaURL", "mediaAPI"]) if (draft[k] != null) body[k] = draft[k];
     body.pinUpstream = !!draft.pinUpstream;
     if (twoKeyHeaders()) body.authHeader = draft.authHeader || "";
     body.unredacted = !!draft.unredacted;
@@ -11644,9 +11654,14 @@ const noneChosen = () => !!draft.none && !chosenIds().length;
 const pickingNone = () => !!draft.picking && !chosenIds().length;
 // bestChosen: Best in family kept, with nothing picked
 const bestChosen = () => !!draft.best && !draft.none && !chosenIds().length;
+// freeChosen: Free only kept, with nothing picked (niuniu_8964 on X)
+const freeChosen = () => !!draft.free && !draft.none && !chosenIds().length;
+// BEST_TIP, FREE_TIP: what Best in family and Free only do, each one's
+// segment's title and the hint under it
+const BEST_TIP = "Best in family: agents see the newest model of each family it lists (dashed), up to {n}. A newer one it lists later takes the old one's place.", FREE_TIP = "Free only: agents see every model it lists as free (dashed). Its list is fetched again every 6 hours, so one made free later joins and one no longer free leaves.";
 
 // servedIds: the picks; none after Select none; else the vendor's list's
-const servedIds = (p) => draft.chosen[0] ? draft.chosen : draft.none || draft.picking ? [] : p.models.filter((m) => draft.best ? m.best : m.on).map((m) => m.id);
+const servedIds = (p) => draft.chosen[0] ? draft.chosen : draft.none || draft.picking ? [] : p.models.filter((m) => draft.best ? m.best : draft.free ? listsFree(m) && !m.noAPI : m.on).map((m) => m.id);
 
 // modelsOpen: models let out to full height (#833). MCHIPS_MAX: .mchips' max-height
 let modelsOpen = false;
@@ -11687,8 +11702,9 @@ function renderModels(p) {
   const apis = modelAPIs(p);
   const apiNow = (id) => draft.modelPrefs?.[id]?.api ?? p.models.find((m) => m.id === id)?.api ?? "";
   // a model on none of the provider's APIs isn't offered and is dimmed (#2094)
-  // dashed: what the vendor's list serves (Best in family: m.best)
-  const dashed = () => p.models.filter((m) => !noAPI(m) && (!draft.best || m.best)).slice(0, 24).map((m) => m.id);
+  // dashed: what the vendor's list serves (Best in family: m.best; Free
+  // only: every free one, uncut)
+  const dashed = () => p.models.filter((m) => !noAPI(m) && (draft.free ? listsFree(m) : !draft.best || m.best)).slice(0, draft.free ? 1e9 : 24).map((m) => m.id);
   const noAPI = (m) => {
     const set = draft.modelPrefs?.[m.id]?.api;
     if (set === "decide") return false;
@@ -11826,7 +11842,7 @@ function renderModels(p) {
       if (m.keys) import("./keyrates.js").then(() => c.append(keysTag(p, m)), () => {});
       // one the plan serves at no cost to it (WorkBuddy's x0.00 credits)
       // or one its vendor names free (#185), or lists at $0
-      const free = m.free || m.zero || namedFree(m.id, m.name);
+      const free = listsFree(m);
       if (free) c.append(el("span", "badge free", t("free")));
       const rate = rateTag(m.rate, m.rateWas);
       if (rate) c.append(rate);
@@ -11890,7 +11906,8 @@ function renderModels(p) {
     why.textContent = decideOnly(p) ? t("Agents never see them: a routing group picks one as its classifier.")
       : !draft.chosen[0] && draft.picking ? t("Pick a model first.")
       : !draft.chosen[0] && draft.none ? t("None selected: no agent or routing group uses its models. Its balance and usage still show. Click a model to pick it.")
-      : bestChosen() && !draft.unlisted ? t("Best in family: agents see the newest model of each family it lists (dashed), up to {n}. A newer one it lists later takes the old one's place.", { n: 24 })
+      : bestChosen() && !draft.unlisted ? t(BEST_TIP, { n: 24 })
+      : freeChosen() && !draft.unlisted ? t(FREE_TIP)
       : draft.unlisted ? t(draft.chosen[0] ? "Agents don't see them: only the routing groups they are in use them." : "Vendor's list: agents don't see it, the routing groups its models are in use up to {n} of it (dashed). Click a dashed one to pick just it.", { n: 24 })
       : t(draft.chosen[0] ? "Agents see the models picked." : "Vendor's list: agents see up to {n} of its models (dashed), and those it lists later. Click a dashed one to pick just it.", { n: 24 });
     drawLost();
@@ -12324,25 +12341,28 @@ function renderModels(p) {
   };
   // what it serves, in words (#1831, #2068)
   const serves = el("div", "segs mserves");
-  const servesOpts = [["list", "Vendor's list", "Serve the vendor's list, up to {n} of it (dashed), models it lists later too"], ["picked", "Picked only", "Serve only the models picked"], ["best", "Best in family", "Best in family: agents see the newest model of each family it lists (dashed), up to {n}. A newer one it lists later takes the old one's place."], ["none", "Usage only", "Route nothing to it: no agent or routing group uses its models, and those it lists later aren't added. Its balance and usage still show."]].map(([v, name, tip]) => {
+  // Free only: offered when its list has free and paid models, as the
+  // one-off "Free only" pick was (niuniu_8964 on X)
+  const offerFree = draft.free || p.models.some(listsFree) && !p.models.every(listsFree);
+  const servesOpts = [["list", "Vendor's list", "Serve the vendor's list, up to {n} of it (dashed), models it lists later too"], ["picked", "Picked only", "Serve only the models picked"], ["best", "Best in family", BEST_TIP], ["free", "Free only", FREE_TIP], ["none", "Usage only", "Route nothing to it: no agent or routing group uses its models, and those it lists later aren't added. Its balance and usage still show."]].map(([v, name, tip]) => {
     const b = el("button", "opt", t(name));
     b.dataset.serves = v;
     b.title = t(tip, { n: 24 });
     b.onclick = () => {
       if (v !== "picked" && draft.chosen[0]) picksLeft = { id: p.id, picks: [...draft.chosen] };
-      if (v !== "picked") { draft.chosen = []; draft.typed = ""; draft.none = v === "none"; draft.best = v === "best"; draft.picking = false; }
+      if (v !== "picked") { draft.chosen = []; draft.typed = ""; draft.none = v === "none"; draft.best = v === "best"; draft.free = v === "free"; draft.picking = false; }
       else {
         if (!draft.chosen[0] && picksLeft?.id === p.id) { draft.chosen = picksLeft.picks; draft.none = true; }
         // none picked: it picks none, not the first 24 (yuancjun)
         draft.picking = !draft.chosen[0];
-        unpickedShown = null; draft.best = false;
+        unpickedShown = null; draft.best = draft.free = false;
       }
       draw();
     };
-    serves.append(b);
+    if (v !== "free" || offerFree) serves.append(b);
     return b;
   });
-  const servesMode = () => draft.chosen[0] || draft.picking ? "picked" : draft.none ? "none" : draft.best ? "best" : "list";
+  const servesMode = () => draft.chosen[0] || draft.picking ? "picked" : draft.none ? "none" : draft.best ? "best" : draft.free ? "free" : "list";
   const drawServes = () => {
     const now = servesMode();
     for (const b of servesOpts) { b.classList.toggle("on", b.dataset.serves === now); b.setAttribute("aria-pressed", b.dataset.serves === now); }
@@ -12363,19 +12383,6 @@ function renderModels(p) {
   allOff.title = t("Unpick every model");
   allOff.onclick = () => { draft.chosen = []; draft.none = true; draft.picking = false; draw(); };
   bulk.append(allOn, allOff);
-  // just the free ones, offered when the list has free and paid
-  const isFree = (m) => m.free || m.zero || namedFree(m.id, m.name);
-  if (p.models.some(isFree) && !p.models.every(isFree)) {
-    const freeOn = el("button", "text action", t("Free only"));
-    freeOn.title = t("Pick only the free models (those the filter shows), unpicking the others");
-    freeOn.onclick = () => {
-      const f = (q?.value || "").trim().toLowerCase();
-      draft.chosen = p.models.filter((m) => isFree(m) && !noAPI(m) && (!f || m.id.toLowerCase().includes(f) || (m.name || "").toLowerCase().includes(f) || (m.default || "").toLowerCase().includes(f))).map((m) => m.id);
-      draft.none = true;
-      draw();
-    };
-    bulk.append(freeOn);
-  }
   // unpicks those whose last test failed (H20 on Discord)
   const workOn = el("button", "text action works-only", t("Working only"));
   const failedPicks = () => {
@@ -12441,7 +12448,7 @@ function renderModels(p) {
   const testAll = testButton(p, t("Test models"), t("Send a tiny request to each model agents see, to find the ones that don't answer") + byKey + "\n" + t("Right-click a model to test just it"), async () => {
     let ids = servedIds(p).filter((id) => p.decideTest || !decidesModel(p, id));
     // a provider of image models alone: the ones ticked are drawn with (AlphaChatFun)
-    if (!ids.length) { const off = draft.hiddenDrawers || p.hiddenDrawers || []; ids = (p.drawIds || []).filter((id) => !off.includes(id)); }
+    if (!ids.length) ids = mediaOn(p, "drawIds", "hiddenDrawers");
     if (!ids.length) { status(t("Pick a model first."), "err"); return; }
     const got = modelTests[p.id] = {};
     for (const id of ids) got[id] = null;
@@ -15264,6 +15271,9 @@ async function saveAccountModelsDraft(body) {
   acctModels = null;
 }
 // It gives the pill, and the open picker the row ends with, or null.
+// The image (drawIds) or video (filmIds) models ticked in p's editor, its
+// unsaved ticks while it is open.
+function mediaOn(p, l, k) { return (p[l] || []).filter((x) => !(draft?.id === p.id ? draft : p)[k]?.includes(x)); }
 function accountModels(p, ref, isKey, name) {
   const own = accountModelsOf(p, ref);
   const pill = el("button", "amodels" + (own.length ? " set" : ""), own.length ? t(own.length === 1 ? "1 model" : "{n} models", { n: own.length }) : t("All models"));
@@ -15275,8 +15285,9 @@ function accountModels(p, ref, isKey, name) {
   if (!open) return [pill, null];
   const box = el("div", "acct-models");
   const chips = el("div", "mchips");
-  // served models, and any the account keeps
-  const ids = p.models.filter((m) => m.on).map((m) => m.id);
+  // Served models, and media models enabled in the provider editor. Media
+  // models are kept apart from p.models because agents cannot chat with them.
+  const ids = [...new Set([...p.models.filter((m) => m.on).map((m) => m.id), ...mediaOn(p, "drawIds", "hiddenDrawers"), ...mediaOn(p, "filmIds", "hiddenVideomakers")])];
   const foot = el("div", "acm-foot");
   const save = el("button", "text primary", t("Save"));
   const post = async (allow, msg) => {
@@ -15289,7 +15300,7 @@ function accountModels(p, ref, isKey, name) {
     chips.replaceChildren();
     const tells = modelTells(ids.map((id) => p.models.find((x) => x.id === id) || { id }));
     for (const id of ids) {
-      const m = p.models.find((x) => x.id === id);
+      const m = p.models.find((x) => x.id === id) || { id, name: p.drawNames?.[id] };
       const on = acctModels.chosen.includes(id);
       const c = el("button", "mchip pick" + (on ? " on" : ""));
       c.append(el("span", "", m?.name && m.name !== id ? m.name : id));
@@ -15784,16 +15795,31 @@ function stepFocus(e, list, i) {
   const n = list.length, down = e.key === "ArrowDown";
   if (n) list[((i < 0 ? (down ? n - 1 : 0) : i) + (down ? 1 : n - 1)) % n].focus();
 }
+// touchScreen: the pointer is a finger. typeFirst: a menu's search takes
+// the focus as the menu opens, but not in a browser on a touch screen,
+// where the focus brings a keyboard up over the menu before anything is
+// picked (yanghonghang on X); there it waits for a tap, as the agent
+// picker's filter does
+const touchScreen = () => matchMedia("(pointer: coarse)").matches, typeFirst = () => !web || !touchScreen();
+// keyboardMoved: on a touch screen, the window's own scroll, which the
+// reader can't make (the page scrolls in its .views): a phone's keyboard
+// showing the field it is up for, or going down
+const keyboardMoved = (e) => e.target === document && touchScreen();
 // holdMenu makes box the app menu: Escape, a click outside it, a resize
-// or the scroll it is given closes it, and done runs once it is closed
+// or the scroll it is given closes it, and done runs once it is closed.
+// On a touch screen a resize, or the window scrolled, is a keyboard
+// coming or going, the menu's own field's often: the menu is placed again
+// (box.placed, from placeMenu).
 function holdMenu(box, anchor, own, scroll, done) {
   const keys = (e) => { if (e.key !== "Escape") return own(e); e.preventDefault(); e.stopPropagation(); closeProtoMenu(); anchor.focus(); };
   const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
+  const resize = () => touchScreen() && anchor.isConnected ? box.placed?.() : closeProtoMenu();
+  const scrolled = (e) => keyboardMoved(e) ? anchor.isConnected && box.placed?.() : scroll(e);
   document.addEventListener("mousedown", outside, true);
   document.addEventListener("keydown", keys, true);
-  document.addEventListener("scroll", scroll, true);
-  addEventListener("resize", closeProtoMenu);
-  protoMenu = { box, anchor, outside, keys, scroll, done };
+  document.addEventListener("scroll", scrolled, true);
+  addEventListener("resize", resize);
+  protoMenu = { box, anchor, outside, keys, scroll: scrolled, resize, done };
 }
 function closeProtoMenu() {
   if (!protoMenu) return;
@@ -15803,7 +15829,7 @@ function closeProtoMenu() {
   document.removeEventListener("mousedown", protoMenu.outside, true);
   document.removeEventListener("keydown", protoMenu.keys, true);
   document.removeEventListener("scroll", protoMenu.scroll, true);
-  removeEventListener("resize", closeProtoMenu);
+  removeEventListener("resize", protoMenu.resize);
   const done = protoMenu.done;
   protoMenu = null;
   done?.();
@@ -15836,6 +15862,8 @@ function placeMenu(box, anchor, align = "left", dx = 0, at) {
   const left = (align === "right" ? r.right - w : r.left) + dx;
   box.style.left = Math.max(pad, Math.min(left, innerWidth - w - pad)) + "px";
   box.style.top = Math.max(top, y) + "px";
+  // placed: again, as it was first, when the window changes under it
+  box.placed = () => (box.classList.remove("up"), box.style.maxHeight = "", placeMenu(box, anchor, align, dx, at));
 }
 // no tick column with nothing to tick (#4020)
 const bareTicks = (box, items) => box.classList.toggle("pm-bare", !items.some((b) => b.matches(".on, [role=menuitemcheckbox]")));
@@ -15935,7 +15963,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null);
-  (filter || items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
+  (typeFirst() && filter || items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
 }
 
 // keyPill is a key provider's row badge: the key in use, or how many are.
@@ -18352,12 +18380,16 @@ function resetsWords(r, q) {
     // whether the one that runs out first is kept from going to waste:
     // with Auto-use on it is used shortly before it does (#624, #719)
     // or, the week's alone, when the week runs out (tongzhenbao on X)
-    // and not when its days left are out of those set (ResetDays)
+    // and not when its days left are out of those set (ResetDays), nor
+    // while its used-up week renews within the hours set and it lasts
+    // past then (codexResetWait, waitsForWeek; Steve055s on X)
     if (q && autoResetKept(q)) {
-      const { expiring: o, week: k } = autoResetWhen(q), x = o && resetInDays(resetLeadMinutes() * 6e4), week = k && resetInDays(at - Date.now());
-      w.append(el("span", "resets-kept" + (x || week ? " on" : ""), " · " + t(x ? "auto-used before it expires" : week ? "auto-used when the week runs out" : "not auto-used")));
+      const { expiring: o, week: k } = autoResetWhen(q), x = o && resetInDays(resetLeadMinutes() * 6e4), d = k && resetInDays(at - Date.now()), e = new Date(r.weekEnds || 0) - Date.now();
+      const waits = d && e > 0 && e <= (state?.settings?.codexResetWait || 0) * 36e5 && at - Date.now() > e, week = d && !waits;
+      w.append(el("span", "resets-kept" + (x || d ? " on" : ""), " · " + t(x ? "auto-used before it expires" : week ? "auto-used when the week runs out" : waits ? "waits for the week to renew" : "not auto-used")));
       w.title += "\n" + t(x ? "Auto-use is on: the reset that runs out first is used {lead} before it does, if this account's windows have been used, so what they have left can be used until then and it isn't lost; at once if the account is held up until after then."
         : week ? "Auto-use is on for a used-up week: a reset is used by itself when this account's week is used up, before its credits are spent. One about to run out is otherwise lost unless it's used by hand or the week runs out before then."
+        : waits ? "Auto-use is on for a used-up week, but this account's week renews soon anyway, within the time set to wait for it, and the reset lasts past then: none is used by itself before the week renews."
         : o || k ? "Auto-use is on, but the reset that runs out first has more or fewer days left than those set for one used by itself: it's lost unless it's used by hand before then."
         : "Auto-use is off: the reset that runs out first is lost unless it's used by hand before then.", resetLeadVars());
     }
@@ -19763,7 +19795,7 @@ function openSessCombo(anchor, all, opts, value, choose, head) {
     }
   };
   holdMenu(box, anchor, keys, scroll);
-  q.focus(NO_SCROLL);
+  if (typeFirst()) q.focus(NO_SCROLL);
 }
 
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -19780,10 +19812,14 @@ const TEXT_SIZES = [100, 110, 115, 120, 125, 150];
 const textSizeKeys = () => /^Mac/.test(navigator.platform) ? "⌘+ ⌘− ⌘0" : "Ctrl+ Ctrl− Ctrl+0";
 // --zoom is the text size for what is placed against the window's own
 // drawing, which does not grow with the page: the Mac's traffic lights.
+// A browser tab has no such drawing; its size is this browser's own,
+// kept here and zoomed by webzoom.js (WeltAn_X on X).
 function applyZoom(n) {
   document.documentElement.style.setProperty("--zoom", web ? 1 : (n || 100) / 100);
+  if (web) window.webZoom?.(n);
 }
-let textSize = window.bootPrefs?.textSize || 100;
+let textSize = (web ? kept("textSize", 100) : window.bootPrefs?.textSize) || 100;
+if (web && !TEXT_SIZES.includes(textSize)) applyZoom(textSize = 100);
 // A new text size lays every page out anew: what was clicked (the size's
 // own button) isn't held where it was, nor any room kept for it, or the
 // page zoomed out at its foot was given a blank as tall as it shrank
@@ -19793,10 +19829,11 @@ function newTextSize() {
   for (const v of document.querySelectorAll(".view")) setRoom(v, 0);
 }
 async function setTextSize(n) {
-  if (web || n === textSize) return;
+  if (n === textSize) return;
   textSize = n;
   newTextSize();
   applyZoom(n);
+  if (web) return void (keep("textSize", n), view === "settings" && renderSettings());
   try {
     prefs = await writingPrefs(api("settings/text-size", { size: n }));
     state.settings = prefs;
@@ -20054,7 +20091,7 @@ function applyPrefs(s, rate) {
     if (mode === "panel" && panelTab === "stats" && panelUse) renderPanelUse();
   }
   applyPrefs.painted = true;
-  if (!prefsBusy && (s.textSize || 100) !== textSize) { textSize = s.textSize || 100; newTextSize(); applyZoom(textSize); }
+  if (!web && !prefsBusy && (s.textSize || 100) !== textSize) { textSize = s.textSize || 100; newTextSize(); applyZoom(textSize); }
   const was = locale;
   setLocale(s.lang);
   if (was !== locale && mode === "window") queueMicrotask(() => { if (!sideNav()) slide($("#nav"), "nav"); navSubs(); renderSideGw(); renderSideToggle(); });
@@ -20430,11 +20467,10 @@ function renderSettings() {
   // Network and sharing's Advanced: what this magpie is called
   window.instanceName ? instanceName(s, keep) : import("./instancename.js").then(() => instanceName(s, keep), () => {});
   window.renderNavPages ? renderNavPages() : import("./navpages.js").then(() => renderNavPages(), () => {});
-  // a browser tab has its own zoom, and magpie leaves it to it
-  $("#textSizeRow").hidden = web;
-  // the keys that do it too, in the choices' tooltip
-  $("#textSizeSegs").title = t("Everything in magpie's windows, larger; {keys} too", { keys: textSizeKeys() });
-  $("#textSizeSegs").replaceChildren(segs(TEXT_SIZES.map((n) => [n, n + "%"]), s.textSize || 100, (n) => setTextSize(n)));
+  // the keys that do it too, in the choices' tooltip; a browser tab's
+  // keys are its own zoom's, and its size is this browser's alone
+  $("#textSizeSegs").title = web ? t("Everything on this page, larger, in this browser only") : t("Everything in magpie's windows, larger; {keys} too", { keys: textSizeKeys() });
+  $("#textSizeSegs").replaceChildren(segs(TEXT_SIZES.map((n) => [n, n + "%"]), web ? textSize : s.textSize || 100, (n) => setTextSize(n)));
   $("#traySegs").replaceChildren(segs(TRAYS.map(([id, name]) => [id, t(name)]), s.tray || "panel", (tray) => savePrefs({ ...keep, tray })));
   renderPanelKey(s);
   // the Dock is the Mac's; the tray and the login item the app's
@@ -24435,10 +24471,12 @@ function navTopGo(row, glide) {
   }
   if (!navTop.raf) { navTop.at = performance.now(); navTop.raf = requestAnimationFrame(navTopStep); }
 }
-// where row comes to rest once a list above it has folded (小李 on Discord)
+// where row comes to rest once a list above it has folded (小李 on Discord):
+// one folding, or the open page's, which folds when row is picked; aimed
+// there from the press, the shape never sets off past it (moonnoon94237 on X)
 function navTopLands(row) {
   let y = row.offsetTop;
-  for (const b of row.parentElement.querySelectorAll(":scope > .nav-sub.leaving")) {
+  for (const b of row.parentElement.querySelectorAll(":scope > .nav-sub")) {
     if (!(b.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
     const cs = getComputedStyle(b);
     y -= b.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
@@ -24460,8 +24498,8 @@ function navTopStep(now) {
     navTop.h += navTop.vh * d;
   }
   const still = Math.abs(ty - navTop.y) < 0.25 && Math.abs(navTop.vy) < 4 && Math.abs(th - navTop.h) < 0.25 && Math.abs(navTop.vh) < 4;
-  // at rest once there, and nothing above it still folding
-  if (still && !nav.querySelector(".nav-sub.moving, .nav-sub.leaving")) {
+  // at rest once there, and nothing above it still folding or yet to fold
+  if (still && ty === row.offsetTop && !nav.querySelector(".nav-sub.moving, .nav-sub.leaving")) {
     navTopPut(hl, row);
     navTop.raf = 0;
     return;

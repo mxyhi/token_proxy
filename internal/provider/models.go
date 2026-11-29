@@ -1838,8 +1838,8 @@ const pickWait = time.Hour
 
 // Exposed lists the models magpie offers to agents for this provider: the
 // user's picks; else the preset's; else everything, when that is few, the
-// newest of each family only under Best in family; none after Select none
-// (ServesNone).
+// newest of each family only under Best in family, every free one only
+// under Free only; none after Select none (ServesNone).
 func (p Provider) Exposed() []catalog.Model {
 	if p.ServesNone() || p.waitsForPicks() {
 		return nil
@@ -1909,6 +1909,11 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 	if p.BestInFamily {
 		avail = catalog.BestInFamily(avail)
 	}
+	// Free only: every model the list marks free, none of them cut at
+	// manyModels, as the picks the editor's Free only button made weren't
+	if p.FreeOnly {
+		return p.FreeOf(settings.Shared(), avail)
+	}
 	// another magpie's list is already the models its user exposed
 	if len(avail) <= manyModels || p.IsRemoteMagpie() {
 		return avail
@@ -1931,6 +1936,33 @@ func (p Provider) servable(avail []catalog.Model) []catalog.Model {
 // whichever mode is on, so the editor can draw them before it is saved.
 func (p Provider) NewestInFamily(avail []catalog.Model) []catalog.Model {
 	return catalog.BestInFamily(p.servable(avail))
+}
+
+// FreeOf is the models of avail p marks free (ListsFree): what Free only
+// serves of the vendor's list, in its order.
+func (p Provider) FreeOf(s settings.Settings, avail []catalog.Model) []catalog.Model {
+	r := p.Pricer()
+	out := make([]catalog.Model, 0, len(avail))
+	for _, m := range avail {
+		if r.ListsFree(s, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ListsFree says m is free on the Pricer's provider as the editor's FREE
+// badge says it (namedFree in app.js): its vendor's word (catalog.Model's
+// Free), a name that says free (catalog.NamedFree: OpenRouter's :free), or
+// a $0 price there (Prices' PricedFree, the user's own price first). The
+// cheap reads come first: a price is looked up only for a model neither
+// says free.
+func (r Pricer) ListsFree(s settings.Settings, m catalog.Model) bool {
+	if m.Free || catalog.NamedFree(m.ID, m.Name) {
+		return true
+	}
+	_, _, free := r.Prices(s, m.ID)
+	return free
 }
 
 // Listing is a provider's models as the Providers page draws them: the
@@ -2932,11 +2964,25 @@ var kimiCodeAPI = map[string]string{
 
 // MakerPrice is a model's list price as the first vendor among the presets
 // that makes the models it serves lists it; for a call whose provider has
-// gone since.
+// gone since, or never was one of magpie's (Claude Code's own session).
+// A Claude model no catalog lists is at Anthropic's price as it told
+// Claude Code (claudeCodePrice), as ListPrice prices it for the anthropic
+// provider: Anthropic makes it, so that is its maker's price, and a call
+// made from Claude Code itself is not left unpriced (hagimix on X).
 func MakerPrice(model string) (catalog.Price, bool) {
-	for _, m := range pricedNames(model) {
+	names := pricedNames(model)
+	for _, m := range names {
 		if pr, ok := makerListPrice(m); ok {
 			return agyScoped(model, pr), true
+		}
+	}
+	for _, m := range names {
+		// as a vendor spells it too: anthropic/claude-mythos-5-3
+		if i := strings.LastIndexByte(m, '/'); i >= 0 {
+			m = m[i+1:]
+		}
+		if pr, ok := claudeCodePrice(m); ok {
+			return pr, true
 		}
 	}
 	if f, ok := mythosFable(model); ok {
@@ -3607,6 +3653,11 @@ func PricedName(model string) string {
 	n := pricedNames(model)
 	for _, name := range n {
 		if _, ok := makerListPrice(name); ok {
+			return name
+		}
+	}
+	for _, name := range n {
+		if _, ok := claudeCodePrice(name); ok {
 			return name
 		}
 	}

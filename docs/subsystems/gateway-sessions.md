@@ -401,12 +401,15 @@ Implementation: [`internal/sessions/gateway_delete.go`](../../internal/sessions/
 `Restore` in [`internal/sessions/manage.go`](../../internal/sessions/manage.go), and
 [`internal/gui/sessions_manage.go`](../../internal/gui/sessions_manage.go).
 An agent whose sessions magpie cannot delete (OpenCode, Cline, Kimi, Hermes:
-rows in the agent's own database or store) and whose command is no longer on
-PATH (`cliGone`) is forgettable (_SekiBetu_ on X): its rows get Delete, which
+rows in the agent's own database or store) and whose command is found nowhere
+(`cliGone`: not on PATH, in a user's tool folders or, on Windows, on the
+registry's PATH, as `proc.FindTool` and the Agents page look) is forgettable (_SekiBetu_ on X): its rows get Delete, which
 only hides them through the same hidden list (`sessions.Forget`, trash note
 marked `forgot`; the agent's own files are not touched), and no Resume
-(`resumeFor`). Restore unhides. With the command installed nothing changes.
-Tests: `TestUninstalledAgentSessionsAreForgotten`,
+(`resumeFor`), for any agent with a command (Pi too). Restore unhides. With
+the command installed nothing changes: a Pi in a Node manager's folder that
+magpie's PATH doesn't reach keeps its Resume (eachgo on Discord).
+Tests: `TestUninstalledAgentSessionsAreForgotten`, `TestCLIFoundOffPath`,
 `TestManageDeleteOfAnUninstalledAgentTakesItOffTheList`, `sessions-forget.test.cjs`.
 Grok Build's sessions are deletable too (#3003 asked; #4595 had them listed
 with no Delete): a session is its folder, so `sessions.Delete` moves the whole
@@ -1441,8 +1444,27 @@ arguments are never kept, not even masked.
   chunk only (`mcpTools`; the ledger path tallies its own rows), and for
   no other purpose, so the cells, their cache and `settledCountVersion`
   don't change. The page shows it as the Tool calls card under the chart
-  (`drawLedTools`, `#ledTools`), the most called first.
+  (`drawLedTools`, `#ledTools`), the most called first, and its
+  "MCP calls ›" opens the Library's view below on the page's period.
   `TestMCPToolCallsCounted` and `usage-mcp-tools.test.cjs` cover it.
+- **Over a period** (`GET /api/usage/mcp?period=24h|7d|30d`,
+  `usage.MCPActivityOf` in [`mcp_activity.go`](../../internal/usage/mcp_activity.go);
+  the owner, 11-27 and 11-29): every call in the probe lane over the
+  last 24 hours by the hour, or the last 7 or 30 days by the local day,
+  read from the probe chunks alone. Totals, failed, p50 and p95 of
+  `Millis`, a count a bucket with its failed part, and the period before's
+  calls for the comparison; then each server (`Host`) with its tools
+  (`Requested`, the router's `server__` taken off, `mcpToolName`), each
+  agent's calls, and the failures, one a server, tool and message, the
+  one failed last first, counting every call and keeping its last
+  `mcpFailedCallsKept` (8), at most `mcpFailuresKept` (20). The Library's
+  MCP page shows each server's week on its row and the router's week
+  under the router; either opens the MCP calls view (`openMCPCalls` in
+  plugins/library/client.js), which Usage reaches through the library's
+  `mcpCalls` action. A server each agent runs itself makes no call
+  magpie sees, so the page shows it no count and the view names it.
+  `TestMCPActivity`, `TestMCPFailuresByMessage` and
+  `library-mcp-calls.test.cjs` cover it.
 
 ### Claude Code's helper requests and the largest cache write
 

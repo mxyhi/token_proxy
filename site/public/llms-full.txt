@@ -9215,12 +9215,14 @@ A Codex account that holds rate-limit resets says how many.
 magpie quota reset                 # spends one held reset; asks first
 magpie quota auto-reset on
 magpie quota auto-reset days 0-7
+magpie quota auto-reset wait 24h
 magpie quota credits off
 ```
 
 - `magpie quota reset` spends one, starting the account's current windows again. It can't be undone, so it asks first; `--yes` doesn't.
 - `magpie quota auto-reset on` lets the account spend one by itself when its weekly window is used up and no other account can take a request, one a week at most (the five hours running out never does), and spend the one about to expire about half an hour before it does, if the account's windows have been used. Off until turned on.
 - `magpie quota auto-reset days 0-7` lets a reset be spent by itself only when it has 0 to 7 days left before it expires, counted from now (`3-` at least 3, `default` any); the soonest to expire in that range goes first, and one that never expires counts only with no most. Spending one by hand isn't held to it. Also in the Codex editor's Advanced, under Resets.
+- `magpie quota auto-reset wait 24h` keeps a used-up week's reset while the week renews within 24 hours anyway (1h to 168h; `off`, the default, never waits), unless the reset would expire by then; until it renews, requests go on the account's credits or are refused. The one about to expire, and one spent by hand, aren't held to it. In the Codex editor's Advanced, under Resets, as Wait for a week about to renew.
 - `magpie quota credits off` keeps a Codex account from spending its credits once a window is used up: routing holds it as used up and the request goes to the other accounts, groups and fallbacks. On, the default, lets the task go on.
 
 [Token usage and cost per agent](https://usemagpie.ai/docs/usage): what each agent, model, account and session spent, and a relay's real price.
@@ -10977,6 +10979,22 @@ Settings → Network and sharing → Share on local network isn’t needed in th
 > **Over the internet, prefer a VPN** such as Tailscale or WireGuard to opening 3425. A reverse proxy or tunnel in front of the container is the network too: its clients need a gateway key like any other machine’s.
 
 **Claude Code’s status line, with Claude Code outside the container.** The status line square can’t reach another machine’s `~/.claude/settings.json`, and the command it writes names a binary in the container. The gateway answers the same line itself: on the machine Claude Code runs on, set `statusLine` in `~/.claude/settings.json` to `{"type": "command", "command": "curl -fsS -m 1 -H 'Authorization: Bearer sk-magpie-key-…' --data-binary @- http://<host>:3425/v1/magpie/statusline || true"}`, with the host or address that reaches the container and a gateway key (a read-only key is enough). A key held to a budget, models or accounts gets the line once its owner turns on Quotas for it, with only the accounts it may use. Add `?format=json` for the same as JSON (the line, the model, and each account’s windows with `used` and `resetsAt`), for a status line that draws its own. Claude Code runs it on every message and passes its session on stdin, which adds the model the session went to. The same command is shown in the browser UI under Settings → About.
+
+## Agents’ config files
+
+The container has no agents to wire, so magpie makes their files for the machines they run on. `magpie agent config` prints the files magpie would write for `codex`, `claude-code`, `opencode` or `dsh`, each with its path under that machine’s HOME, pointed at the address you give and with the models you give (the whole catalog otherwise). Nothing is written in the container. Name the variable the gateway key is in there with `--key-env`: Codex, Claude Code, OpenCode and dsh then read the key from it, and it isn’t in the files. Any other agent is answered unsupported.
+
+```
+docker exec magpie magpie agent config codex --gateway http://192.168.1.20:3425 --key-env MAGPIE_KEY --json
+```
+
+A script on another machine asks the gateway itself, with a gateway key that has no budget, model or account limit: `POST /v1/magpie/agent-config` with the same values as JSON. It answers `{"files":[{"path","content","mode"}]}`, 422 for an agent it can’t make files for, and never a web page or a request without a key.
+
+```
+curl -s http://192.168.1.20:3425/v1/magpie/agent-config \
+  -H "Authorization: Bearer $MAGPIE_KEY" \
+  -d '{"agent":"opencode","gateway":"http://192.168.1.20:3425","key_env":"MAGPIE_KEY"}'
+```
 
 ## Docker Compose on a NAS
 

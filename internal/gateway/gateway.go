@@ -1223,6 +1223,7 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc("GET "+SkillsArchivePath, s.skillsArchive)
 	mux.HandleFunc("GET "+SkillsPullPath, s.skillsPull)
 	mux.HandleFunc("GET "+provider.RemoteAgentModelsPath, s.sharedAgentModels)
+	mux.HandleFunc("POST "+AgentConfigPath, s.agentConfig)
 	mux.HandleFunc("POST "+provider.RemoteRefreshPath, s.quotaCardsRefresh)
 	mux.HandleFunc("POST "+provider.RemoteCodexResetPath, s.codexReset)
 	mux.HandleFunc("GET /v1/magpie/route", s.sessionRoute)
@@ -4433,6 +4434,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// next member while one is left (emptyEnded, #6712); the last
 		// one's goes as it came
 		hw.emptyFails = isGroup && !last && !pass
+		// WorkBuddy's 400 11133 goes to the next one too (wbModelState)
+		hw.p = c.p
 		// Claude's and GPT's reasoning is held for a refusal after it only
 		// while another candidate could answer instead: the last one's
 		// refusal isn't asked again, so holding it only kept a lone relay's
@@ -6009,7 +6012,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if f := failure(hw.code(), hw.errBody()); other == nil && f != failQuota && f != failCredit {
 				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 			}
-			rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+			var rest Rest
+			if hw.modelState {
+				// WorkBuddy's 400 11133, its code gone from the body
+				// told in the agent's shape: nobody rests (wbModelState)
+				rest = modelMoment(failureOf(c, hw.code(), hw.errBody()), hw.code(), time.Now())
+			} else {
+				rest = s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
+			}
 			try.Fail, try.Rest = rest.Why, &rest
 			at := -1
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1], at = try, len(t.Tries)-1 })
@@ -6357,7 +6367,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// A refusal given again without asking (restrictedHeld)
 			// rests nobody anew: its rest stands as it was taken, and
 			// ends when it would
-			if ((try.Fail == failVerify || try.Fail == failRestricted) && !held || strictAlone) && !heldRestricted {
+			// WorkBuddy's 400 11133 is the model's moment, and rests
+			// nobody here either (wbModelState)
+			if ((try.Fail == failVerify || try.Fail == failRestricted) && !held || strictAlone) && !heldRestricted && !hw.modelState {
 				// the last one left rests too, for the app to show and the
 				// next requests to be held
 				rest := s.restAfter(c, call.Status, hw.header, []byte(call.Error))
@@ -6636,8 +6648,11 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	// Codex's custom tools, to a model that turned them away before
 	// (custom_tool.go, #2656): translated on the client's own API, which
 	// offers them as functions
+	// The body is read last: most tries go to a model that never turned
+	// custom tools away, and reading a long Codex turn for them was a
+	// decode of the whole conversation on every try (#8033).
 	customOff := func() bool {
-		if from != provider.Responses || !hasCustomTool(body) {
+		if from != provider.Responses {
 			return false
 		}
 		// Grok's, on Copilot's /responses in front of it: xAI takes no
@@ -6646,10 +6661,11 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		// (#2951, #4374: six requests of one turn, all refused) — so
 		// nothing tells magpie what to learn from. They go as functions
 		// from the first ask.
-		if p.Account != nil && p.Account.Agent == "copilot" && grokModel(model) {
-			return true
+		grok := p.Account != nil && p.Account.Agent == "copilot" && grokModel(model)
+		if !grok && s.fits(p.ID, customToolRefused(model), from) {
+			return false
 		}
-		return !s.fits(p.ID, customToolRefused(model), from)
+		return hasCustomTool(body)
 	}
 	if relay && !keep && customOff() {
 		relay, ownAPI = false, true
@@ -7058,6 +7074,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		m := gjson.GetBytes(body, "model").String()
 		base = provider.MantleBase(base, m, !s.fits(p.ID, mantleRouteKey(m), to))
 	}
+	// a Mistral Vibe key's completion said to be Vibe's, as Vibe sends it,
+	// so it is billed to the Vibe month (mistral_vibe.go); after the user's
+	// own fields, whose metadata it joins
+	body = p.VibeAttributed(ctx, base+path, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, nil)
 	if err != nil {
 		return nil, err

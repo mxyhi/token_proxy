@@ -1676,6 +1676,9 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-speed { margin-top: 10px; padding: 10px 14px 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .led-speed[hidden] { display: none; }
 .led-spd-t { font-size: 13px; font-weight: 600; }
+/* Tool calls' way into the Library's MCP calls view */
+.led-tools-more { display: inline-flex; align-items: center; gap: 3px; }
+.led-tools-chev { font-size: 14px; line-height: 1; transform: translateY(-.5px); }
 .led-spd-scroll { max-height: 280px; overflow: auto; }
 .led-spd { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 .led-spd th, .led-spd td { padding: 5px 0 5px 12px; text-align: right; white-space: nowrap; }
@@ -4039,9 +4042,9 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .editor .pair { display: flex; gap: 8px; align-items: center; }
 .editor .pair input:first-child { flex: 1; }
 /* the method then the URL; where the column is narrow the URL takes a line of its own */
-.editor .pair.bal-ask { flex-wrap: wrap; }
-.editor .pair.bal-ask input { flex: 1 1 160px; min-width: 0; }
-.editor .pair.bal-ask .segs { flex: none; align-self: center; }
+.editor .pair.bal-ask, .editor .pair.media-ask { flex-wrap: wrap; }
+.editor .pair.bal-ask input, .editor .pair.media-ask input { flex: 1 1 160px; min-width: 0; }
+.editor .pair.bal-ask .segs, .editor .pair.media-ask .segs { flex: none; align-self: center; }
 .editor .pair.bal-ask > .tick { flex-basis: 100%; }
 .editor .bal-found { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }
 .editor .bal-found span { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
@@ -5454,6 +5457,14 @@ body.window .row.agent .who.with-models { flex-wrap: wrap; row-gap: 0; }
 .am-all:focus-visible { opacity: 1; }
 .am-all:hover { background: var(--accent-soft); }
 @media (hover: none) { .am-all { opacity: 1; } }
+/* a provider left out, serving only through routing groups (agentleft.js) */
+.am-rr.am-lo .am-ri { margin-right: 24px; color: var(--muted); }
+.am-g.am-lo .am-gh { gap: 8px; height: 30px; padding: 0 10px 0 28px; color: var(--muted); font-size: 12px; }
+.am-g.am-lo .am-gh > .ic { width: 14px; height: 14px; flex: none; }
+.am-g.am-lo .gn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-weight: 600; }
+.am-g.am-lo .c { flex: none; font-variant-numeric: tabular-nums; }
+.am-lo-d { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 12px 8px 52px; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.am-lo-d .text.action { height: 24px; font-size: 11.5px; }
 .am-mr { display: flex; align-items: center; gap: 10px; width: calc(100% - 4px); height: 32px; margin: 0 2px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: background-color .12s; }
 .am-mr:hover { background: var(--pill); }
 /* under its group: the model's icon in the group icon's column, past the

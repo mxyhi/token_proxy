@@ -92,6 +92,41 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert(await page.locator(view).evaluate((v) => v.scrollTop > 0), "the view must have scrolled");
     }
 
+    await t.test("an SVG click keeps the visible control's height at the page top", async () => {
+      await reset();
+      await settle(page);
+      await page.locator(view).evaluate((v) => {
+        const fixture = document.createElement("div");
+        fixture.id = "svg-click-height";
+        fixture.innerHTML = '<div></div><button type="button" aria-label="Show a line" style="width:80px;height:80px;padding:0;display:grid;place-items:center"><svg width="24" height="24" style="pointer-events:auto"><path d="M8 8h8v8H8z" style="pointer-events:auto"/></svg></button>';
+        fixture.querySelector("button").onclick = (e) => {
+          fixture.dataset.clicked = e.target.tagName;
+          fixture.firstElementChild.style.height = "20px";
+        };
+        v.prepend(fixture);
+        const tail = document.createElement("div");
+        tail.style.cssText = "flex:none;height:1600px";
+        v.append(tail);
+      });
+      const before = await page.locator("#svg-click-height").evaluate((f) => {
+        const p = f.querySelector("path").getBoundingClientRect();
+        const b = f.querySelector("button").getBoundingClientRect();
+        return { x: p.x + p.width / 2, y: p.y + p.height / 2, pathHeight: p.height, height: b.height, top: b.top, scroll: f.closest(".view").scrollTop };
+      });
+      assert.equal(before.scroll, 0);
+      assert.equal(before.height, 80);
+      assert.equal(before.pathHeight, 8);
+      await page.mouse.click(before.x, before.y);
+      await settle(page);
+      const after = await page.locator("#svg-click-height").evaluate((f) => ({
+        clicked: f.dataset.clicked, scroll: f.closest(".view").scrollTop,
+        top: f.querySelector("button").getBoundingClientRect().top,
+      }));
+      assert.equal(after.clicked, "path", "the press must land on the SVG drawing inside the control");
+      assert.equal(after.scroll, 0, "a small line above the visible control must leave the view at its top");
+      assert.equal(after.top - before.top, 20, "the new line moves the control down");
+    });
+
     await t.test("date controls stay separate from request grouping controls", async () => {
       await reset();
       assert.equal(await page.locator(".rt-group-by .rt-day").count(), 3, "the grouping controls share the date-button class");

@@ -23502,7 +23502,9 @@ addEventListener("click", (e) => {
   for (let n = from; n && n !== v; n = n.parentElement) {
     for (const m of [n, n.previousElementSibling, n.nextElementSibling]) if (m instanceof HTMLElement && m.offsetParent) chain.push([m, onScreen(m, v), pathIn(v, m)]);
   }
-  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1, height: from.getBoundingClientRect().height } : null;
+  // An SVG path can be the click target; use the same visible HTML part
+  // hold chooses, rather than the path's smaller drawing.
+  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1, height: chain.find(([n]) => n.offsetHeight)?.[0].getBoundingClientRect().height || 0 } : null;
   heldSizes.disconnect();
   if (held) for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
   if (held && !holding) { holding = true; requestAnimationFrame(keepHeld); }

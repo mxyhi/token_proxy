@@ -53,6 +53,22 @@ macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyh
 
 ## Constraints and failure behavior
 
+### Loaded Settings controls redraw with the page
+
+`renderSettings` and `renderTrayUsage` in
+[`app.js`](../../internal/gui/assets/app.js) import `updatesource.js`,
+`currencyprefs.js` and `traywindows.js` on first use. Once loaded, their
+controls draw synchronously with the rest of Settings. About's Download
+source row therefore keeps its height at the first layout after a redraw,
+and currency and platform-specific tray controls are replaced before a
+pending press is released. Deferring these draws even for an already
+loaded module briefly shortened About or left the old controls under the
+pointer (#8061, #6990). `trayWindowsRow` is checked as a function because
+the page also has an element with that id before the module loads.
+`segs-press-redraw.test.cjs` covers a press at About's foot and the controls
+shown on Mac and Windows; `settings-update-source.test.cjs` waits for the
+initial asynchronous draw.
+
 ### Download source field keeps its row in place
 
 `renderUpdateMirror` in [`updatesource.js`](../../internal/gui/assets/updatesource.js)

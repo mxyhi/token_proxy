@@ -20563,7 +20563,11 @@ function renderSettings() {
   Object.assign(src, { type: "button", id: "updateSourcePick" });
   menuOpener(src);
   row(t("Update source"), "", "", src).id = "updateSourceRow";
-  import("./updatesource.js").then(() => src.isConnected && (renderUpdateMirror(mr, s), updateSourcePick(s, keep)), statusErr);
+  // once loaded, drawn with the page: drawn a moment later, its line was
+  // missing for a frame, the page shorter, and a reader at its foot was
+  // moved under the pointer (#8061)
+  const source = () => src.isConnected && (renderUpdateMirror(mr, s), updateSourcePick(s, keep));
+  window.renderUpdateMirror ? source() : import("./updatesource.js").then(source, statusErr);
   const open = el("button", "text", t("Open"));
   open.onclick = () => api("settings/reveal", {}).catch(statusErr);
   // portable (a data folder beside magpie, #508): everything is in there
@@ -20994,8 +20998,10 @@ function renderTrayUsage(s, keep) {
   $("#quotaReadsSegs").replaceChildren(segs([["", t("Automatic")], ["asked", t("When I ask")]], s.quotaReads || "", (v) =>
     writingPrefs(api("settings/quota-reads", { reads: v })).then((ns) => { prefs = state.settings = ns; renderSettings(); })
       .catch(settingsErr)));
-  // the currency rows, in currencyprefs.js
-  import("./currencyprefs.js").then(() => currencyPrefs(s, keep), () => {});
+  // the currency rows, in currencyprefs.js; once loaded, drawn with the
+  // page: drawn a moment later, a redraw left the old controls in place
+  // till then (#6990)
+  window.currencyPrefs ? currencyPrefs(s, keep) : import("./currencyprefs.js").then(() => currencyPrefs(s, keep), () => {});
   // 万 and 亿 are Chinese's alone: in English a count is always K, M and B
   $("#unitsRow").hidden = locale !== "zh" && locale !== "zh-TW";
   $("#unitsSegs").replaceChildren(segs([[false, t("K / M / B")], [true, t("万 / 亿")]], !!s.chineseUnits,
@@ -21086,7 +21092,10 @@ function renderTrayUsage(s, keep) {
   $("#trayPaceSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")]], s.trayPace ? "on" : "off",
     (v) => savePrefs({ ...keep, trayPace: v === "on" })));
   // a card's windows, Windows' figure and Claude's logo, each gone with no card (traywindows.js)
-  import("./traywindows.js").then(() => trayWindowsRow(s, keep, ids, mac), () => {});
+  // once loaded, drawn with the page: drawn a moment later, a redraw left
+  // the old controls in place till then. Until then window.trayWindowsRow
+  // is index.html's row of that id.
+  typeof window.trayWindowsRow === "function" ? trayWindowsRow(s, keep, ids, mac) : import("./traywindows.js").then(() => trayWindowsRow(s, keep, ids, mac), () => {});
   // and the cost beside magpie's own totals, in their cards and the
   // tooltip, which every OS shows with or without cards (BussanQ)
   $("#trayCostSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")]], s.trayNoCost ? "off" : "on",

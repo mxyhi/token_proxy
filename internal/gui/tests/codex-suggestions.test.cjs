@@ -14,7 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, agentRow, openAgentSettings } = require("./reader.cjs");
+const { watchSettingsReads, agentRow, openAgentSettings, wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -119,10 +119,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // scrolled by a wheel till the row is mid-view, so a click that
         // moved the page would show
-        const box = await page.locator("#view-agents").boundingBox();
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        const top = () => pick.evaluate((e) => e.getBoundingClientRect().top);
-        for (let i = 0; i < 80 && (await top()) > 200; i++) { await page.mouse.wheel(0, 100); await page.waitForTimeout(30); }
+        // WebKit continues a wheel after 30ms. Bring the whole row into
+        // sight so a shorter choice cannot move its button above the view.
+        await wheelTo(page, row, 200);
         const before = await view(page);
         assert(before > 0, "the agents list must scroll to the row");
         const pickItem = async (s) => {

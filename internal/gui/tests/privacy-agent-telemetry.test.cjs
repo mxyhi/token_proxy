@@ -11,7 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -86,17 +86,6 @@ async function open(engine, lang, width, refused, t) {
 const pressed = (page, sel) => page.evaluate((s) => document.querySelector(s)?.querySelector(".opt.on")?.textContent, sel);
 // scrolled to with the wheel as a reader does: a script doesn't scroll
 // Settings in WebKit
-async function reveal(page, sel) {
-  const x = (page.viewportSize().width / 2) | 0;
-  await page.mouse.move(x, 300);
-  for (let i = 0; i < 60; i++) {
-    const y = (await page.locator(sel).boundingBox())?.y ?? 9999;
-    if (y > 60 && y < 600) break;
-    await page.mouse.wheel(0, y > 600 ? 200 : -200);
-    await page.waitForTimeout(60);
-  }
-}
-
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of Object.keys(W)) {
     for (const width of [1100, 640]) {
@@ -105,7 +94,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const { page, fx, errors } = await open(engine, lang, width, "", t);
         assert.equal(await page.locator(`${ROW} .name`).textContent(), w.all);
         assert.equal(await pressed(page, ROW), w.off, "on before it was switched");
-        await reveal(page, ROW);
+        // The reader's last wheel must land before the click's baseline.
+        await reach(page, page.locator(`${ROW} .opt`, { hasText: w.on }));
         const box = await page.locator(ROW).boundingBox();
         assert.ok(box.x + box.width <= width && box.height > 0, JSON.stringify(box));
 
@@ -140,7 +130,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(`${engine}: an agent that couldn't follow is said, the switch on`, async (t) => {
     const refused = "Codex: /test/.codex/config.toml sets analytics.enabled to true; magpie leaves a value of yours as it is (change it there)";
     const { page, fx, errors } = await open(engine, "en", 1100, refused, t);
-    await reveal(page, ROW);
+    await reach(page, page.locator(`${ROW} .opt`, { hasText: "On" }));
     await page.locator(`${ROW} .opt`, { hasText: "On" }).click();
     await page.waitForFunction((s) => document.querySelector("#status")?.textContent === s, refused);
     await page.waitForFunction((s) => document.querySelector(s)?.querySelector(".opt.on")?.textContent === "On", ROW);

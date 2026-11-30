@@ -473,9 +473,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the wheel over it scrolls the ranking, not the page
       const view = () => p.locator("#view-usage").evaluate((v) => v.scrollTop);
       const before = await view();
+      const wheelEnd = Math.min(b.height - b.client, b.top + 120);
       await p.mouse.move(b.rank.x + b.rank.width / 2, b.rank.y + b.rank.height / 2);
       await p.mouse.wheel(0, 120);
-      for (let i = 0; i < 40 && (await box()).top === 0; i++) await p.waitForTimeout(25);
+      // WebKit delivers the wheel over several frames. Read the ranking
+      // and its thumb once the whole step has landed.
+      await p.waitForFunction((top) => Math.abs(document.getElementById("ledRank").scrollTop - top) <= 1, wheelEnd);
       b = await box();
       assert(b.top > 0, "the ranking scrolled");
       seen = await look();

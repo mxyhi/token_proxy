@@ -121,7 +121,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             document.querySelectorAll(".rt-group").forEach((g, i) => { if (g.getBoundingClientRect().bottom < innerHeight - 60) k = i; });
             return k;
           });
-          await page.locator(".rt-group").nth(n).click({ position: { x: 40, y: 12 } });
+          // The card's corner is the reorder handle's hit area; press its
+          // name to open it, as a reader does.
+          await page.locator(".rt-group").nth(n).locator(".nm b").click();
           await page.locator(".rt-gedit .fbrow").first().waitFor();
           await settle(page);
           const opened = await capsule(page, v);

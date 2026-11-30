@@ -92,11 +92,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const list = page.locator("#syncList");
         const row = list.locator(".row.pref.data-folder");
         await row.waitFor({ state: "visible" });
-        // the app opened again on the server's view now
+        // Reload restores Settings and Sync from the URL. Pressing Settings
+        // again would fold its desktop sub-navigation (#7419).
         const reopen = async () => {
           await page.reload();
-          await page.locator("#prefs").click();
-          await openPart(page, "sync");
           await row.waitFor({ state: "visible" });
         };
         assert.equal(await row.locator(".name").textContent(), w("Data folder"));

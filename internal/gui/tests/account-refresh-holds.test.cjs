@@ -140,8 +140,11 @@ for (const [engine, browserType] of [["chromium", chromium], ["webkit", webkit]]
       for (const dy of [120, 120, -80, -80, 2000, -2000]) {
         const rowAt = await row.evaluate((r) => r.getBoundingClientRect().top);
         const was = await body.evaluate((b) => b.scrollTop);
+        const to = await body.evaluate((b, dy) => Math.max(0, Math.min(b.scrollTop + dy, b.scrollHeight - b.clientHeight)), dy);
         await page.mouse.wheel(0, dy);
-        await page.waitForFunction((w) => document.querySelector(".editor .ebody").scrollTop !== w, was, { timeout: 2000 }).catch(() => {});
+        // A wheel is animated on Linux WebKit; measuring its first movement
+        // paired the row's later position with an earlier scrollTop.
+        await page.waitForFunction((to) => Math.abs(document.querySelector(".editor .ebody").scrollTop - to) <= 1, to, { timeout: 2000 });
         await page.waitForTimeout(150);
         const now = await d();
         assert.ok(Math.abs(now.top - low.top) <= 1 && Math.abs(now.bottom - low.bottom) <= 1, `${engine} ${at}: the sheet stayed as its accounts scrolled ${dy} (${low.top}–${low.bottom} → ${now.top}–${now.bottom})`);

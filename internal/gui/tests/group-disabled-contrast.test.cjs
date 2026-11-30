@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = [
@@ -91,6 +92,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await off.waitFor();
         await on.waitFor();
         await page.evaluate(() => document.fonts.ready);
+        // The view's entrance still has opacity 0 in Linux WebKit at this
+        // point; contrast is read once that finite animation has finished.
+        await settled(page);
         if (process.env.ARTIFACT_DIR) await page.locator(".rt-groups").screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${lang}-${theme}-group-disabled.png`) });
         const nameOff = await contrast(off.locator(".nm b")), nameOn = await contrast(on.locator(".nm b"));
         const memOff = await contrast(off.locator(".mem").first()), memOn = await contrast(on.locator(".mem").first());

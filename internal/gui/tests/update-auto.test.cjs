@@ -188,11 +188,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, []);
       });
 
-      // A view at its top stays at its top (#2134): at 420 wide Settings
-      // scrolls, and turning updates off gives the Version row above the
-      // switch its "are off" line once the save answers. That moves the
-      // switch down; it must not scroll the view, then or after the redraw.
-      await t.test(lang + ": 420 wide at the top, Off moves the switch down, not the page", async () => {
+      // At the top, a new line shorter than the control moves it down
+      // instead of scrolling (#2134). When that line is taller, as on
+      // Linux, the control must stay where it was pressed (#961).
+      await t.test(lang + ": 420 wide at the top, Off keeps the switch in reach after the redraw", async () => {
         const ctl = { off: false, every: 0, state: "", checks: 0, saves: [] };
         const errors = [];
         const page = await (await browser.newContext({ viewport: { width: 420, height: 640 } })).newPage();
@@ -211,10 +210,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const view = page.locator("#view-settings");
         assert.equal(await view.evaluate((v) => v.scrollTop), 0);
         assert.ok(await view.evaluate((v) => v.scrollHeight > v.clientHeight + 10), "Settings must be able to scroll at 420");
-        await auto.locator(".opt", { hasText: w.off }).click();
+        const off = auto.locator(".opt", { hasText: w.off });
+        const position = () => off.evaluateAll(([b]) => {
+          const r = b.getBoundingClientRect();
+          return { top: r.top, height: r.height, scroll: b.closest(".view").scrollTop };
+        });
+        const before = await position();
+        await off.click();
         await page.locator("#about .sub", { hasText: w.isOff }).waitFor();
         await page.waitForTimeout(600); // past the save's redraw and the switch's play
-        assert.equal(await view.evaluate((v) => v.scrollTop), 0, "a view at its top stays at its top");
+        const after = await position(), grew = after.top - before.top + after.scroll - before.scroll;
+        if (grew < before.height) assert.equal(after.scroll, 0, "a small line leaves the view at its top");
+        else assert.ok(Math.abs(after.top - before.top) <= 1, "a taller line leaves the switch where it was pressed");
         assert.deepEqual(errors, []);
       });
     }

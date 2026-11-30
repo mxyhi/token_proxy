@@ -89,9 +89,13 @@ async function bring(p, loc) {
     const b = await loc.boundingBox();
     if (b.y >= v.y && b.y + b.height <= v.y + v.height) { await p.waitForTimeout(150); return; }
     const d = b.y < v.y ? b.y - v.y - 40 : b.y + b.height - (v.y + v.height) + 40;
-    const was = await view.evaluate((e) => e.scrollTop);
-    await p.mouse.wheel(0, Math.max(-600, Math.min(600, d)));
-    await p.waitForFunction(([was]) => document.querySelector("#view-usage").scrollTop !== was, [was], { timeout: 2000 }).catch(() => {});
+    const dy = Math.max(-600, Math.min(600, d));
+    const to = await view.evaluate((e, dy) => Math.max(0, Math.min(e.scrollTop + dy, e.scrollHeight - e.clientHeight)), dy);
+    await p.mouse.wheel(0, dy);
+    // Linux WebKit delivers one wheel over several frames. Its first
+    // changed pixel is not the end of the step: another wheel there can
+    // carry the control out of sight after bring has returned.
+    await p.waitForFunction((to) => Math.abs(document.querySelector("#view-usage").scrollTop - to) <= 1, to, { timeout: 2000 });
   }
   throw new Error("not in sight: " + JSON.stringify({ view: v, target: await loc.boundingBox() }));
 }

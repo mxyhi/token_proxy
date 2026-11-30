@@ -70,8 +70,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await reach(page, page.locator("#lanList .lan-interface"));
         await pick("#lanList .lan-interface", "10.0.0.10");
         await page.reload();
-        await page.locator("#prefs").click();
-        await openPart(page, "network");
+        // The URL restores Network; pressing Settings again folds the sidebar.
         await page.locator("#lanList .lan-address-row").waitFor();
         assert.match(await shown("#lanList .lan-interface"), /10\.0\.0\.10:3999/);
 

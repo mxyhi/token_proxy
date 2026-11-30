@@ -31,6 +31,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
         const shown = (sel) => page.locator(sel).textContent();
         const open = async () => {
+          // This fixture has finite replies. Finish them before destroying
+          // the document: WebKit reports a cut-off read as a page error (#5972).
+          if (page.url() !== "about:blank") await page.waitForLoadState("networkidle");
           await page.goto("http://magpie.test/?view=gateway");
           await page.locator("#connect .val code").first().waitFor();
         };
@@ -69,6 +72,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // Playwright's own scroll to it is undone, its menu opened out of sight
         await reach(page, page.locator("#lanList .lan-interface"));
         await pick("#lanList .lan-interface", "10.0.0.10");
+        await page.waitForLoadState("networkidle");
         await page.reload();
         // The URL restores Network; pressing Settings again folds the sidebar.
         await page.locator("#lanList .lan-address-row").waitFor();
@@ -76,6 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // nothing on the page is wider than the window
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await page.waitForLoadState("networkidle");
         assert.deepEqual(errors, []);
       });
     }

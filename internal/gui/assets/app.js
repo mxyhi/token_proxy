@@ -23428,7 +23428,9 @@ function hold(h) {
     // a view at its top when clicked stays there: a line come in above what
     // was clicked (less than its height) moves it down, not the view (#2134,
     // #961, 10-22)
-    if (h.top && want > 0 && Math.abs(d) < a[0].getBoundingClientRect().height) want = 0;
+    // The control can disappear (Unhide, #2276, yetone). A taller list
+    // then held in its place must not enlarge what counts as a small move.
+    if (h.top && want > 0 && Math.abs(d) < h.height) want = 0;
     // a view at its top when clicked stays there rather than be given room
     // to scroll down: a chip saved in the panel's Profiles came in above the
     // button held, and room made for the button slid the chip up under the
@@ -23500,7 +23502,7 @@ addEventListener("click", (e) => {
   for (let n = from; n && n !== v; n = n.parentElement) {
     for (const m of [n, n.previousElementSibling, n.nextElementSibling]) if (m instanceof HTMLElement && m.offsetParent) chain.push([m, onScreen(m, v), pathIn(v, m)]);
   }
-  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 } : null;
+  held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1, height: from.getBoundingClientRect().height } : null;
   heldSizes.disconnect();
   if (held) for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
   if (held && !holding) { holding = true; requestAnimationFrame(keepHeld); }

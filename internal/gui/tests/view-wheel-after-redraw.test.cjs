@@ -18,6 +18,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openPart } = require("./reader.cjs");
 
 const assets = process.env.MAGPIE_AFTER_REDRAW_ASSETS || path.resolve(__dirname, "../assets");
 const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
@@ -123,13 +124,13 @@ const CASES = {
   async settings(p) {
     const view = p.locator("#view-settings");
     await p.goto("http://magpie.test/?view=settings");
-    await p.locator("#setTab-network").waitFor();
+    await p.locator("#view-settings .sub-menu").waitFor();
     await tall(view);
     await rested(p, view);
     await view.evaluate((v) => { v.scrollTop = 300; });
     await rested(p, view);
     await p.waitForTimeout(1100);
-    await p.locator("#setTab-general").click();
+    await openPart(p, "general");
     await follows(p, view, "a Settings tab");
   },
 };

@@ -15,6 +15,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openLibraryPart } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/aimer";
@@ -92,14 +93,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator('button[data-view="library"]').click();
         const v = page.locator("#view-library");
         // its tab, right after RTK's
-        // the page's tabs, or the side nav's at a wide window
-        const tabs = page.locator(":is(#view-library .lib-tabs .opt, .nav-s):visible");
-        await tabs.first().waitFor();
-        // the sidebar's list is drawn again in sections once its marks are loaded
-        await page.waitForFunction(() => !document.querySelector(".nav-sub .nav-s") || window.navSections);
+        // The phone menu uses this strip's order; the sidebar groups it.
+        const tabs = v.locator(".lib-tabs .opt");
+        await tabs.first().waitFor({ state: "attached" });
         const names = await tabs.allTextContents();
         assert.equal(names[names.indexOf("RTK") + 1], "billion-context");
-        await tabs.filter({ hasText: /^billion-context$/ }).click();
+        await openLibraryPart(page, "billion-context");
 
         // not installed: the npm command, and Install billion-context
         const cmd = v.locator(".lib-bili .lib-rtk-cmd");
@@ -166,11 +165,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/");
         await page.locator('button[data-view="library"]').click();
         const v = page.locator("#view-library");
-        const tabs = page.locator(":is(#view-library .lib-tabs .opt, .nav-s):visible");
-        await tabs.first().waitFor();
-        // the sidebar's list is drawn again in sections once its marks are loaded
-        await page.waitForFunction(() => !document.querySelector(".nav-sub .nav-s") || window.navSections);
-        await tabs.filter({ hasText: /^billion-context$/ }).click();
+        await openLibraryPart(page, "billion-context");
         const line = v.locator(".lib-bili .lib-bili-saved");
         await line.waitFor();
         const text = await line.textContent();

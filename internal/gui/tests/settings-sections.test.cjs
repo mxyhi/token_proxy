@@ -227,11 +227,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.locator("#prefs").click();
           await page.locator(MARK.general).first().waitFor();
           assert.deepEqual(await overflow(page), [], what + ": nothing runs off to the side");
-          assert.equal(await page.locator("#setTabs [role=tab]:visible").count(), TABS.length, what + ": every tab shown");
-          // the tabs take a few lines at most, and the part starts under them
-          const h = await page.locator("#setTabs").evaluate((e) => e.getBoundingClientRect().height);
+          // On a phone each part is in the menu; other windows keep the strip.
+          const phone = what === "web on a phone";
+          const nav = page.locator(phone ? "#view-settings .sub-menu" : "#setTabs");
+          await nav.waitFor();
+          if (phone) {
+            assert.equal(await page.locator("#setTabs").isVisible(), false, "the phone has one menu instead of the strip");
+            await nav.click();
+            const pop = page.locator(".sub-menu-pop");
+            await pop.waitFor();
+            assert.deepEqual(await pop.locator(".pm-name").allTextContents(), L[lang], what + ": every tab in order");
+            await page.keyboard.press("Escape");
+            await pop.waitFor({ state: "detached" });
+          } else assert.equal(await page.locator("#setTabs [role=tab]:visible").count(), TABS.length, what + ": every tab shown");
+          // the navigation takes a few lines at most, and the part starts under it
+          const h = await nav.evaluate((e) => e.getBoundingClientRect().height);
           assert(h <= 3 * 26, what + `: the tabs ${h}px tall`);
-          const under = await page.evaluate(() => document.querySelector("#setPage-general").getBoundingClientRect().top - document.querySelector("#setTabs").getBoundingClientRect().bottom);
+          const under = await nav.evaluate((e) => document.querySelector("#setPage-general").getBoundingClientRect().top - e.getBoundingClientRect().bottom);
           assert(under >= 0, what + ": the part under the tabs");
           // the last tab, on the last line, reached with one click, moving nothing
           await openPart(page, "about");

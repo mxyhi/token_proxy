@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openLibraryPart } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/me";
@@ -121,7 +122,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(posts, ["/api/library/skills/check"]);
 
         const mcp = (await tr(["MCP servers"]))[0];
-        await page.locator(":is(#view-library .lib-tabs .opt, .nav-s):visible", { hasText: mcp }).click(); // the tabs, or the side nav's at a wide window
+        await openLibraryPart(page, mcp);
         const servers = page.locator("#view-library .lib-serverhead");
         await servers.waitFor();
         await check(servers, SERVER_MENU, {});

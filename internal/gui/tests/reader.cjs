@@ -186,6 +186,20 @@ async function openPart(page, id) {
   }
 }
 
+// Library's tabs live in the strip, the wide sidebar, or the phone menu.
+// Match their words so a section or a count doesn't change which is picked.
+async function openLibraryPart(page, name) {
+  const tabs = page.locator(':is(#view-library .lib-tabs .opt, .nav-sub[data-view="library"] .nav-s):visible');
+  const menu = page.locator("#view-library .sub-menu");
+  await tabs.or(menu).first().waitFor();
+  if (await menu.isVisible()) {
+    await menu.click();
+    const pop = page.locator(".sub-menu-pop");
+    await pop.getByRole("menuitemradio", { name }).click();
+    await pop.waitFor({ state: "detached" });
+  } else await tabs.filter({ hasText: name }).click();
+}
+
 // agentRow is a connected agent as /api/state lists it, opened by its
 // Details; openAgentSettings opens it on the Agents page, where its own
 // settings are (Settings had them till the owner, 10-20), and waits till
@@ -346,4 +360,4 @@ async function openPage(page, view) {
   await page.locator(`#view-${view}`).waitFor();
 }
 
-module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem };
+module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, openLibraryPart, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem };

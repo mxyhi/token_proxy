@@ -3,8 +3,8 @@
 // the Usage overview's are blue, and in a Usage card with several accounts
 // one account ran into the next. Routing's bars are Usage's .quota-track,
 // the same track and fill in light and dark; and in Usage every account
-// after the first has a hairline over it, whatever the one before ends
-// with (here a check-in row, which no list of row kinds named). Every
+// has its own bordered card, whatever the one before ends with (here a
+// check-in row, which no list of row kinds named). Every
 // language, wide and narrow; no backend, the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -89,24 +89,27 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=usage");
         await page.locator(".subscription-card[data-provider='trae'] .subscription-account").nth(2).waitFor();
         const lines = await page.evaluate(() => [...document.querySelectorAll("#subscriptionUsage > .subscription-card")].map((c) => {
-          const line = getComputedStyle(c).getPropertyValue("--line").trim();
+          const line = getComputedStyle(c).getPropertyValue("--line-2").trim();
           const probe = document.createElement("i");
           probe.style.color = line;
           c.append(probe);
           const want = getComputedStyle(probe).color;
           probe.remove();
-          return { card: c.dataset.provider, want, rows: [...c.querySelectorAll(":scope > .subscription-account")].map((a) => {
+          return { card: c.dataset.provider, want, rows: [...c.querySelectorAll(":scope > .subscription-acct")].map((a, i, boxes) => {
             const s = getComputedStyle(a);
-            return { width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor };
+            return { width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor,
+              accounts: a.querySelectorAll(":scope > .subscription-account").length,
+              gap: i ? a.getBoundingClientRect().top - boxes[i - 1].getBoundingClientRect().bottom : null };
           }) };
         }));
         for (const c of lines) {
-          assert.ok(c.rows.length >= 2, `${at}: ${c.card} shows its accounts`);
-          assert.equal(c.rows[0].style, "none", `${at}: ${c.card}'s first account has no line over it`);
-          c.rows.slice(1).forEach((r, i) => {
-            assert.equal(r.style, "solid", `${at}: ${c.card}'s account ${i + 2} has a line over it`);
-            assert.equal(r.width, "1px", `${at}: ${c.card}'s account ${i + 2}'s line is a hairline`);
-            assert.equal(r.color, c.want, `${at}: ${c.card}'s account ${i + 2}'s line is the app's --line`);
+          assert.equal(c.rows.length, quotas.filter((q) => q.provider === c.card).length, `${at}: ${c.card} shows all its accounts`);
+          c.rows.forEach((r, i) => {
+            assert.equal(r.accounts, 1, `${at}: one account in each card`);
+            assert.equal(r.style, "solid", `${at}: ${c.card}'s account ${i + 1} has its own border`);
+            assert.equal(r.width, "1px", `${at}: ${c.card}'s account ${i + 1}'s border is a hairline`);
+            assert.equal(r.color, c.want, `${at}: ${c.card}'s account ${i + 1}'s border is the app's --line-2`);
+            if (i) assert(r.gap >= 5, `${at}: ${c.card}'s account ${i + 1} is apart from the one before it`);
           });
         }
         const u = await bars(page, "#subscriptionUsage .quota-track");

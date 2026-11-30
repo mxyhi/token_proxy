@@ -94,7 +94,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await stage("李雷").locator(".bar i").evaluate((i) => i.style.width), left ? "29%" : "71%");
         const act = page.locator(".rt-act", { hasText: "李雷" }).first();
         await act.waitFor();
-        assert.ok(squash(await act.locator(".st").textContent()).startsWith(w.stage), await act.locator(".st").textContent());
+        // A read allowance is now drawn a row per window; .st is for a
+        // single figure when the account has no window reading.
+        assert.equal(squash(await act.locator(".wq .v").textContent()), w.stage);
+        assert.equal(await act.locator(".wq .quota-track i").evaluate((i) => i.style.width), left ? "29%" : "71%");
         // an account counted in shares alone: the share only
         const plain = page.locator(".rt-act", { hasText: "韩梅梅" }).first();
         assert.ok(squash(await plain.locator(".st").textContent()).startsWith(w.plain), await plain.locator(".st").textContent());

@@ -8,7 +8,7 @@
 // curve on any card, the tray's thin line included; each account can pick
 // an earlier recorded cycle in Cycle mode. The global pick is remembered
 // across a reload, and no click moves the page. Several accounts on a card
-// are set apart by a rule, a curve's legend before the next one too. An
+// each have their own bordered box, a curve's legend inside its own. An
 // account with no readings has no curve. The tray's card has a low line of
 // its first window's cycle, with no now line (#1601), and a click into the
 // tray's list rings nothing.
@@ -315,9 +315,9 @@ function serve(lang, theme, panel, data) {
 
 const words = {
   en: { head: "Left over time", two: "2 days", cycle: "Cycle", off: "Off", trend: (r) => "Trends: " + r, five: "5 hours", week: "Weekly", dashes: /Dashed: an even pace/,
-    lasts: "Lasts past the reset at this pace", runsOut: /^Runs out .+ at this pace$/ },
+    lasts: "Lasts past the reset at this pace", runsOut: /^Runs out .+ at this pace$/, moreDays: ["7 days", "30 days", "Other number of days…"] },
   zh: { head: "剩余额度走势", two: "2 天", cycle: "本周期", off: "关闭", trend: (r) => "走势：" + r, five: "5 小时", week: "每周", dashes: /虚线：匀速用量/,
-    lasts: "按此速度，能撑到重置", runsOut: /^按此速度，预计 .+ 用完$/ },
+    lasts: "按此速度，能撑到重置", runsOut: /^按此速度，预计 .+ 用完$/, moreDays: ["7 天", "30 天", "其他天数…"] },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -384,17 +384,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(left, 0, "no left borders");
 
         if (theme === "light") {
-          // several accounts: the next one is set apart from a curve's legend
+          // Several accounts each have their own box: the first account's
+          // curve and controls stay inside it, apart from the next one.
           await card.locator(".quota-more").click();
           const second = card.locator(".subscription-account", { hasText: "b@x.com" });
           // (after the curve, a Codex account's Auto-use row, #719, then its
           // Use credits row, which closes its section)
-          assert.deepEqual(await second.evaluate((e) => [e.previousElementSibling.previousElementSibling.previousElementSibling.className, e.previousElementSibling.previousElementSibling.className, e.previousElementSibling.className]), ["quota-curve", "quota-autoreset ar-split", "quota-credits on"]);
-          assert.notEqual(await second.evaluate((e) => getComputedStyle(e).borderTopStyle), "none", "a rule between the accounts");
+          assert.deepEqual(await second.evaluate((e) => {
+            const box = e.closest(".subscription-acct"), previous = box.previousElementSibling;
+            if (!previous.matches(".subscription-acct")) throw new Error("the previous account has no box");
+            return [...previous.children].slice(-3).map((x) => x.className);
+          }), ["quota-curve", "quota-autoreset ar-split", "quota-credits on"]);
+          assert.notEqual(await second.evaluate((e) => getComputedStyle(e.closest(".subscription-acct")).borderTopStyle), "none", "a border between the accounts");
           const choose = async (name) => {
             await pick.click();
             const items = page.locator(".sess-menu .pm-item");
-            assert.deepEqual(await items.locator(".pm-name").allTextContents(), [w.off, w.two, w.cycle]);
+            assert.deepEqual(await items.locator(".pm-name").allTextContents(), [w.off, w.two, w.cycle, ...w.moreDays]);
             await items.filter({ hasText: name }).click();
           };
           // 2 days: the range turns, the page doesn't move, the pick is kept

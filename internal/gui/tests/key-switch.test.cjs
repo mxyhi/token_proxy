@@ -6,14 +6,16 @@
 // off, beside Remove: the first key too, while another key is on. Switch
 // off is always shown, as Remove is, and so is an off key's Switch
 // on. The last key on has none (the provider's own switch is for that). The click posts
-// keys/off or keys/on for that row's key, never keys/remove, and doesn't
-// scroll the page; the button fits a phone's width. In every language,
+// keys/off or keys/on for that row's key, never keys/remove, and keeps the
+// pressed control in place even when the first key moves after its
+// replacement. The button fits a phone's width. In every language,
 // Chromium and WebKit.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor, settled } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.ASSET_DIR || path.resolve(__dirname, "../assets"));
 const key = (id, name, on, active) => ({ id, name, masked: "sk-…" + id.slice(0, 3), on, ...(active ? { active: true } : {}) });
@@ -92,10 +94,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
         const row = (id) => page.locator(`.editor .accts.keys .acc[data-account-id="${id}"]`);
         const sw = (id) => row(id).locator("button.key-switch");
-        const scrolled = () => page.evaluate(() => [window.scrollY, ...[...document.querySelectorAll("*")].filter((e) => e.scrollTop > 0).map((e) => `${String(e.className).split(" ")[0]}:${e.scrollTop}`)].join(" "));
+        const scrolled = () => page.evaluate(() => [window.scrollX, window.scrollY, ...[...document.querySelectorAll(".view")].map((e) => [e.id, e.scrollLeft, e.scrollTop])]);
         const click = async (id, label) => {
           const b = sw(id);
-          await row(id).scrollIntoViewIfNeeded();
+          await inEditor(page, b);
           // shown off the pointer, Switch off as Switch on (#841)
           await page.mouse.move(0, 0);
           assert.equal(await b.evaluate((e) => getComputedStyle(e).opacity), "1", `${id}'s ${label} is hidden off the pointer`);
@@ -108,7 +110,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await b.click();
           // the post is counted, not waited for by time
           while (posted.length === n) await page.waitForTimeout(20);
-          assert.equal(await scrolled(), sc, "a click scrolled");
+          await sw(id).filter({ hasText: label === off ? on : off }).waitFor();
+          await settled(page);
+          assert.equal(await b.evaluate((e) => document.activeElement === e), true, "the switched key kept focus after its row was redrawn");
+          const after = await b.boundingBox();
+          assert(after && Math.abs(after.y - box.y) <= 1, `the switched key stayed under the pointer: ${box.y} → ${after?.y}`);
+          assert.deepEqual(await scrolled(), sc, "a click scrolled the page outside the editor");
         };
 
         await open("Relay");

@@ -9152,7 +9152,11 @@ let modalRefocus = false;
 // that scales by its own top (the owner, 10-23), one that turns by its holder.
 function modalDepth(a, d) {
   if (!a?.isConnected || !d.contains(a) || a === d || !a.offsetParent) return null;
-  if (getComputedStyle(d).transform === "none") {
+  const transform = getComputedStyle(d).transform;
+  const matrix = transform === "none" ? null : new DOMMatrixReadOnly(transform);
+  // A redraw only translates the dialog, so subtracting its box cancels
+  // that motion. Offsets round away the fractions a pressed control needs.
+  if (!matrix || matrix.is2D && matrix.m11 === 1 && matrix.m22 === 1 && !matrix.m12 && !matrix.m21) {
     const moves = [];
     for (let x = a; x && x !== d; x = x.parentElement) {
       const c = getComputedStyle(x), t = c.transform;
@@ -15344,8 +15348,11 @@ function renderKeyAccounts(p) {
     // provider's own switch is for. An off key's Switch on always shows
     if (!k.on || several) {
       const sw = el("button", "text key-switch" + (k.on ? " quiet" : ""), k.on ? t("Switch off") : t("Switch on"));
+      // Switching the first key reorders the rows; keep this control's
+      // identity and focus through the redraw, including WebKit's clicks.
+      sw.id = "key-switch-" + p.id + "-" + k.id;
       sw.title = k.on ? t("Stop using this key") : t("Use this key too");
-      sw.onclick = () => { sw.classList.add("busy"); accountAction("keys/" + (k.on ? "off" : "on"), { id: p.id, ref: k.id }); };
+      sw.onclick = () => { sw.focus(NO_SCROLL); sw.classList.add("busy"); accountAction("keys/" + (k.on ? "off" : "on"), { id: p.id, ref: k.id }); };
       acts.append(sw);
     }
     if (!k.active || several) {

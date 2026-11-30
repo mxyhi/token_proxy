@@ -141,7 +141,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await dialog(page).waitFor();
         await page.evaluate(() => { window.open = (u) => { window.__opened = u; return null; }; });
         await dialog(page).getByRole("link", { name: "#446" }).click();
-        assert.equal(await page.evaluate(() => window.__opened), "https://github.com/yetone/magpie/issues/446");
+        assert.equal(await page.evaluate(() => window.__opened), "https://github.com/mxyhi/token_proxy/issues/446");
         assert.equal(page.url(), "http://magpie.test/");
         assert.equal(ctl.seen, 1);
         assert.deepEqual(errors, []);
@@ -196,8 +196,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert((await notes.locator("li", { hasText: "tags stay text" }).textContent()).startsWith('<img src=x onerror="window.__pwned=1"> <b>raw</b> tags stay text.'));
       // links: issues, markdown http(s) links; javascript: is text
       const issue = notes.getByRole("link", { name: "#464" });
-      assert.equal(await issue.getAttribute("href"), "https://github.com/yetone/magpie/issues/464");
-      assert.equal(await dialog(page).getByRole("link", { name: "#446" }).getAttribute("href"), "https://github.com/yetone/magpie/issues/446");
+      assert.equal(await issue.getAttribute("href"), "https://github.com/mxyhi/token_proxy/issues/464");
+      assert.equal(await dialog(page).getByRole("link", { name: "#446" }).getAttribute("href"), "https://github.com/mxyhi/token_proxy/issues/446");
       assert.equal(await notes.getByRole("link", { name: "the guide" }).getAttribute("href"), "https://usemagpie.ai/docs");
       assert.equal(await notes.getByRole("link", { name: "not a link" }).count(), 0, "a javascript: link is not a link");
       assert.equal(await dialog(page).locator("a[href^='javascript']").count(), 0);
@@ -207,7 +207,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const before = await body.evaluate((e) => [e.scrollTop, document.scrollingElement.scrollTop]);
       await issue.click();
       for (let i = 0; i < 40 && !ctl.opened.length; i++) await page.waitForTimeout(25);
-      assert.deepEqual(ctl.opened, ["https://github.com/yetone/magpie/issues/464"]);
+      assert.deepEqual(ctl.opened, ["https://github.com/mxyhi/token_proxy/issues/464"]);
       assert.deepEqual(await body.evaluate((e) => [e.scrollTop, document.scrollingElement.scrollTop]), before, "the click moved the page");
       assert.equal(page.url(), "http://magpie.test/", "the page didn't navigate");
       assert.equal(await page.evaluate(() => window.__pwned), undefined, "nothing in the notes ran");

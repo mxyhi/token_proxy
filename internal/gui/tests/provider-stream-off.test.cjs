@@ -128,6 +128,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await adv(page).evaluate((d) => d.open), true, "Advanced opens with it set");
         await box(page).waitFor();
         assert.equal(await box(page).isChecked(), false);
+        // Drawing the lazy row keeps a saved true value clean.
+        await page.locator(".editor .ed-cancel").click();
+        await page.locator("#modal").waitFor({ state: "hidden" });
+        assert.equal(await page.locator("dialog.action-confirm").count(), 0, "an unchanged provider closes without discarding");
+        await page.locator(".row.provider", { hasText: "Whole Relay" }).click();
+        await box(page).waitFor();
         await box(page).check();
         const saved = await save(page, posts, w);
         assert.equal(saved.body.id, "kept");

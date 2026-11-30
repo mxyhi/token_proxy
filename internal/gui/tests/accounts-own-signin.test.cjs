@@ -18,9 +18,7 @@ const sub = (id, name, icon, agentName, routing) => ({
   id, name, icon, models: [], agents: [], fallback: [], headers: {}, keyList: [], ...(routing ? { routing } : {}),
   account: { agent: id, agentName, user: users[0], plan: "pro", logins: users.map((user, i) => ({ user, plan: "pro", active: i === 0, on: true })) },
 });
-let providers = [];
-
-function serve(lang) {
+function serve(lang, providers) {
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
@@ -53,14 +51,16 @@ for (const engine of engines) {
       test(`${engine} ${lang} ${width}px: Antigravity's Accounts say the app keeps its own sign-in`, async (t) => {
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
         t.after(() => browser.close());
-        const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
-        page.setDefaultTimeout(5000);
-        page.setDefaultNavigationTimeout(60000);
         const errors = [];
-        page.on("pageerror", (e) => errors.push(e.message));
-        await page.route("**/*", serve(lang));
         for (const routing of ["smart", ""]) {
-          providers = [sub("antigravity", "Antigravity", "antigravity-color", "Antigravity", routing), sub("codex", "Codex", "openai", "Codex", "smart")];
+          // Keep each routing fixture alive through the error check. A reload
+          // can cancel the previous document's lazy reads in WebKit.
+          const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+          page.setDefaultTimeout(5000);
+          page.setDefaultNavigationTimeout(60000);
+          page.on("pageerror", (e) => errors.push(e.message));
+          const providers = [sub("antigravity", "Antigravity", "antigravity-color", "Antigravity", routing), sub("codex", "Codex", "openai", "Codex", "smart")];
+          await page.route("**/*", serve(lang, providers));
           await page.goto("http://magpie.test/?view=providers");
           await page.locator(".row.provider", { hasText: "Antigravity" }).first().click();
           await page.locator(".editor .acc").first().waitFor();
@@ -69,10 +69,13 @@ for (const engine of engines) {
           else assert.ok(text.includes(says[lang][1]), `without Routing, Antigravity's editor doesn't name the gateway:\n${text}`);
           if (signsIn[lang]) assert.ok(!text.includes(signsIn[lang]), "Antigravity's editor says the app signs in to the first");
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "the editor is wider than the window");
-          await page.goto("http://magpie.test/?view=providers");
+          await page.locator(".editor .ed-cancel").click();
+          await page.locator("#modal").waitFor({ state: "hidden" });
           await page.locator(".row.provider", { hasText: "Codex" }).first().click();
           await page.locator(".editor .acc").first().waitFor();
           assert.ok(!(await page.locator(".editor").innerText()).includes(says[lang][0].replace("Antigravity", "Codex")), "Codex's editor says its own sign-in stays");
+          await page.locator(".editor .ed-cancel").click();
+          await page.locator("#modal").waitFor({ state: "hidden" });
         }
         assert.deepEqual(errors, []);
       });

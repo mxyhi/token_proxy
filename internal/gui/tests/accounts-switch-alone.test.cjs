@@ -57,13 +57,16 @@ for (const engine of engines) {
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang));
+        await page.goto("http://magpie.test/?view=providers");
         for (const [name, agent, shown] of [["Claude", "Claude Code", true], ["Codex", "Codex", true], ["Copilot", "Copilot", false]]) {
-          await page.goto("http://magpie.test/?view=providers");
           await page.locator(".row.provider", { hasText: name }).first().click();
           await page.locator(".editor .acc").first().waitFor();
           const text = await page.locator(".editor").innerText();
           assert.equal(text.includes(says[lang](agent)), shown, `${name}'s editor ${shown ? "doesn't say" : "says"} it needs no connecting`);
           if (shown) assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${name}'s editor is wider than the window`);
+          // Change editors in the same document so its lazy reads can finish.
+          await page.locator(".editor .ed-cancel").click();
+          await page.locator("#modal").waitFor({ state: "hidden" });
         }
         assert.deepEqual(errors, []);
       });

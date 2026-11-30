@@ -24,9 +24,21 @@ away and reduced motion. `MAGPIE_ASSETS` selects older assets for the failing
 regression comparison; `ARTIFACT_DIR` retains Chinese desktop screenshots.
 
 `modal-backdrop.test.cjs` checks the modal's computed backdrop filter using
-the real stylesheet and platform marker: Windows desktop windows and panels
-keep the dimming veil without filtering, while browser pages, macOS and Linux
-keep the existing effect. Both Chromium and WebKit; no network or live config.
+the real stylesheet and platform marker: Windows and Linux desktop windows
+and panels keep the dimming veil without filtering, while browser pages on
+all three platforms and the macOS app keep the existing effect. Both Chromium
+and WebKit; no network or live config.
+
+`usage-speed-all-models.test.cjs` chooses Today, 7 days and 30 days by their
+translated names, so the separate 24 hours option cannot shift the selection.
+Each click must request its own period; every timed model, chart colour and
+tooltip remains checked in both engines, all five languages and both widths.
+
+`provider-max-output.test.cjs` checks saved output limits and rejects invalid
+ones before posting. Its translated Anthropic `max_tokens` explanation stays
+accessible on the field and appears in the visible hover card, whose text
+and geometry are checked at 900px and 420px in all five languages and both
+engines.
 
 `plugin-gateway.test.cjs` checks gateway-only plugin identification, the existing
 JSON options editor and aggregate diagnostics in all five languages on Chromium

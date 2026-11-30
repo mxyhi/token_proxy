@@ -57,9 +57,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       t.after(() => browser.close());
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: "Claude" }).click();
-      const hint = page.locator(".editor .hint", { hasText: "98%" });
-      await hint.waitFor();
+      const adv = page.locator(".editor details.advanced");
+      if (!(await adv.evaluate((d) => d.open))) await adv.locator(":scope > summary").click();
+      const name = page.locator(".editor label", { hasText: new RegExp("^" + await page.evaluate(() => t("Routing")) + "$") });
+      const hint = name.locator("xpath=following-sibling::div[1]").locator(":scope > .hint.expl");
+      await hint.waitFor({ state: "attached" });
       assert.match(await hint.textContent(), want[lang]);
+      // Field explanations rest out of sight and are shown in the hover card.
+      await name.scrollIntoViewIfNeeded();
+      await page.mouse.move(1, 1);
+      await name.hover();
+      const card = page.locator(".set-hint.on");
+      await card.waitFor();
+      assert.match(await card.textContent(), want[lang]);
       assert.deepEqual(errors, []);
     });
   }

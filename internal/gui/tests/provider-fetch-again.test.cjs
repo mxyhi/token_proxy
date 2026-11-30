@@ -116,6 +116,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await add.fill("my-own-model");
         await add.press("Enter");
         await editor.locator(".mchips .mchip.on.own", { hasText: "my-own-model" }).waitFor();
+        // Picked only folds the unpicked models; keep the whole list open
+        // so the refresh below checks the new vendor list as well as its picks.
+        await editor.locator(".mchips-rest").click();
+        assert.deepEqual(await chips(), ["a-chat", "a-code", "my-own-model", "shared-1"]);
         const view = page.locator("#view-providers");
         const top = await view.evaluate((v) => v.scrollTop);
         const edTop = await editor.evaluate((e) => e.scrollTop);

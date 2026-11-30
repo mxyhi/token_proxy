@@ -62,13 +62,15 @@ already scrolled (#6739; `update-mirror.test.cjs`).
 
 In the main window, `expandLink` in
 [`app.js`](../../internal/gui/assets/app.js) reads an agent's own settings
-and loads its Long conversations controls before drawing and measuring its
-opened row. While these are loading, Details shows Loading and is disabled.
+and loads its controls, including Long conversations and Context window,
+before drawing and measuring its opened row. Agents without a Long conversations
+row still wait for their own context-window controls. While these are loading,
+Details shows Loading and is disabled.
 A failed read keeps the row closed, reports the error and allows retry.
 A later agent click or leaving Agents supersedes the pending opening.
 Once prepared, the row slides to its full height; reduced motion opens it
 at once. Later openings reuse the settings and controls already loaded.
-`agent-details-ready.test.cjs` holds both responses and checks the final
+`agent-details-ready.test.cjs` holds settings and both control modules and checks the final
 animation frame against the natural height in both engines and five languages.
 
 ### Allowance card refreshes
@@ -1060,6 +1062,15 @@ long failure of Test models can be scrolled and copied over the editor
 that background as soon as the close animation starts, so clicks reach the
 page while the editor fades away. Opening an editor during that animation
 protects the background again. `ux-safety.test.cjs` checks these transitions.
+
+A provider editor's lazy fields belong to the draft that requested them.
+Their modules still load after closing or switching editors, but callbacks
+that read the current draft draw only while it is that same draft and their
+place is still connected. Closing leaves the old nodes connected during its
+animation, so connection alone is insufficient. `add-sheet-custom.test.cjs`
+holds the field modules through Escape and switching to another provider,
+then checks that they draw only the current provider's saved values.
+
 Routing groups have a page of their own, `#view-groups`, beside Routing
 under Models (11-06; below every request on the Routing page they were a
 long scroll down). The routing plugin adds both pages, and `routingPage`

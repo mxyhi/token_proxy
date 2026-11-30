@@ -1,5 +1,5 @@
 // Full-window backdrop filtering made provider tests and sign-in dialogs
-// stutter in the Windows app. Check the computed effect, not a frame-rate
+// stutter in the Windows and Linux apps. Check the computed effect, not a frame-rate
 // threshold: browser scheduling and the host GPU vary between test runners.
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -36,8 +36,8 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
             const style = getComputedStyle(element, "::backdrop");
             return style.backdropFilter || style.webkitBackdropFilter;
           });
-          if (platform === "Win32" && !web) {
-            assert.equal(backdrop.filter, "none", "the Windows app must not filter the full-window backdrop");
+          if (!web && (platform === "Win32" || platform === "Linux x86_64")) {
+            assert.equal(backdrop.filter, "none", "the Windows and Linux apps must not filter the full-window backdrop");
             assert.equal(confirm, "none", "nor the confirmation's");
           } else {
             assert.match(backdrop.filter, /blur\(8px\)/, "other surfaces keep their existing blur");

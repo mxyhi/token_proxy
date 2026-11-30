@@ -1510,7 +1510,7 @@ function expandLink(a) {
     const request = ++agentExpandRequest;
     const want = open ? null : a.id;
     const own = want && agentPrefsOf(a);
-    const compact = own && own.includes("fullContextRow") && !window.agentCompactFill;
+    const compact = own && !window.agentCompactFill;
     // and Kimi Code's Subagents line (kimisub.js) is there to measure
     const kim = want && subLine(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField;
     // sheet measures once: its settings are read first (#5360, chiperman)
@@ -8005,10 +8005,10 @@ function proxyPicker() {
 // gatewayKeysRow: the gateway keys that may use a saved provider, ticked
 // here as in each key's models (justforlxz on X), by providerkeys.js
 // the account or key each agent uses (nb5p on Discord), in agentaccounts.js
-const agentAccountsRow = (p, at = el("span")) => p?.id && p.agentChoices?.length > 1 ? (import("./agentaccounts.js").then(() => at.isConnected && at.replaceWith(...agentAccountsField(p)), () => {}), [at]) : [];
+const agentAccountsRow = (p, at = el("span"), owner = draft) => p?.id && p.agentChoices?.length > 1 ? (import("./agentaccounts.js").then(() => draft === owner && at.isConnected && at.replaceWith(...agentAccountsField(p)), () => {}), [at]) : [];
 function gatewayKeysRow(p) {
-  const b = el("button", "rt-cond on gw-keys", "…"), row = p?.id ? field(t("Gateway keys"), b) : [];
-  if (p?.id) import("./providerkeys.js").then(() => gatewayKeysFill(p, b, row), () => {});
+  const b = el("button", "rt-cond on gw-keys", "…"), row = p?.id ? field(t("Gateway keys"), b) : [], owner = draft;
+  if (p?.id) import("./providerkeys.js").then(() => draft === owner && b.isConnected && gatewayKeysFill(p, b, row), () => {});
   return row;
 }
 
@@ -8479,7 +8479,9 @@ function accountProxiesOfDraft() {
 // part keyrates.js draws for a provider with two or more keys (f)
 // (on: two keys or more, unless said); a relay's top-up rate
 // (@YIXIE233 on X) is drawn there too
-const keyRateField = (p, f = "keyPriceRateField", on = p?.keyList?.length > 1, at = el("span")) => on ? (import("./keyrates.js").then(() => at.isConnected && at.replaceWith(...window[f](p)), () => {}), [at]) : [];
+// The closing editor stays connected until its animation ends; the keys
+// list's Copy all row is the one caller that draws without an editor draft.
+const keyRateField = (p, f = "keyPriceRateField", on = p?.keyList?.length > 1, at = el("span"), owner = draft) => on ? (import("./keyrates.js").then(() => (f === "copyAllKeysRow" || draft === owner) && at.isConnected && at.replaceWith(...window[f](p)), () => {}), [at]) : [];
 
 // headers as ordered [name, value, json?] rows that survive a redraw; headersOf folds them back
 function headerRows(obj) {
@@ -8518,7 +8520,7 @@ function looksJSON(s) {
 // hints are the optional headers a preset's vendor documents: each one not
 // in the list yet is offered as a button that adds its row, value left empty.
 function headerEditor(hints = []) {
-  const box = el("div", "headers");
+  const box = el("div", "headers"), owner = draft;
   const render = box.render = () => {
     box.replaceChildren();
     draft.headers.forEach((row, i) => {
@@ -8572,7 +8574,7 @@ function headerEditor(hints = []) {
     add.onclick = () => { draft.headers.push(["", "", false]); render(); };
     adds.append(add);
     const pre = el("button", "text hpresets", t("Presets"));
-    pre.onclick = () => { if (pre.classList.contains("open")) return closeProtoMenu(); import("./headerpresets.js").then(() => headerPresetsOpen(pre, draft.headers, render), statusErr); };
+    pre.onclick = () => { if (pre.classList.contains("open")) return closeProtoMenu(); import("./headerpresets.js").then(() => draft === owner && pre.isConnected && headerPresetsOpen(pre, draft.headers, render), statusErr); };
     adds.append(pre);
     for (const h of hints) {
       if (draft.headers.some((r) => (r[0] || "").trim().toLowerCase() === h.toLowerCase())) continue;
@@ -10255,12 +10257,12 @@ function drawEditor(p, presetID) {
   // an editor closed before the import is in (#6216) has no draft, or
   // another editor's: no rows for it
   const certDraft = draft;
-  import("./tlscerts.js").then(() => draft === certDraft && tlsCertRows({ p, pr, draft, at: certAt, certTakes, http1Takes, onHTTPS, addressOf, asTyped, show: (f) => { const was = showTLS; showTLS = () => { was(); f(); }; showTLS(); }, save: (f) => { pinBody = f; } }), statusErr);
+  import("./tlscerts.js").then(() => draft === certDraft && certAt.isConnected && tlsCertRows({ p, pr, draft, at: certAt, certTakes, http1Takes, onHTTPS, addressOf, asTyped, show: (f) => { const was = showTLS; showTLS = () => { was(); f(); }; showTLS(); }, save: (f) => { pinBody = f; } }), statusErr);
   // Responses over WebSocket (#5781), its row in socketrow.js
   const socketable = () => !p?.account && (p?.preset || pr?.id) !== "google-vertex" && /^\s*https?:\/\//i.test(addressOf("responses"));
   const sockAt = document.createComment("");
   advIn.append(sockAt);
-  import("./socketrow.js").then(() => draft === certDraft && socketRow({ p, draft, at: sockAt, socketable, addressOf, remote: () => remote, show: (f) => { showSocket = f; f(); } }), statusErr);
+  import("./socketrow.js").then(() => draft === certDraft && sockAt.isConnected && socketRow({ p, draft, at: sockAt, socketable, addressOf, remote: () => remote, show: (f) => { showSocket = f; f(); } }), statusErr);
   // off, a 429 or quota refusal rests none of its keys (LimitRestOff, zoecats)
   if (custom) {
     const [rtk, rcb] = tick(t("Set it aside when out of quota or rate limited"), !draft.limitRestOff);
@@ -10387,7 +10389,7 @@ function drawEditor(p, presetID) {
     // reads as enough (big_yooooo on X: Token Plan 个人版 asked for a
     // SecretId and SecretKey it has no use for)
     advIn.prepend(...rows);
-    if (aws) import("./awstoken.js").then(() => { dropToken = awsToken(rows.at(-1), access, draft); }, () => {});
+    if (aws) import("./awstoken.js").then(() => { if (draft === certDraft && rows.at(-1).isConnected) dropToken = awsToken(rows.at(-1), access, draft); }, () => {});
     // the plan at some regions only (Tencent's 企业版)
     const at = pr?.accessKeyRegions;
     if (at?.length) {
@@ -10553,7 +10555,7 @@ function drawEditor(p, presetID) {
     const mu = el("i");
     mu.hidden = 1;
     inner.append(mu);
-    import("./moreurls.js").then(() => mu.replaceWith(...moreURLFields(p)), () => {});
+    import("./moreurls.js").then(() => draft === certDraft && mu.isConnected && mu.replaceWith(...moreURLFields(p)), () => {});
     const cat = input(draft.catalog, t("models.dev ids, e.g. openai, deepseek"));
     cat.oninput = () => { draft.catalog = cat.value; };
     inner.append(...field(t("Catalog"), cat, t("Display names, reasoning levels and list prices for the models; for a gateway that serves several vendors, list them all, first match wins")));
@@ -10567,7 +10569,7 @@ function drawEditor(p, presetID) {
     method.title = t("How the Balance URL is asked: GET, or POST with no body for a vendor that answers only a POST");
     const balAsk = el("div", "pair bal-ask");
     balAsk.append(method, bal);
-    if (p && !draft.balanceURL) import("./balfound.js").then(() => balFound(balAsk, p, draft, bal, () => balPath), () => {});
+    if (p && !draft.balanceURL) import("./balfound.js").then(() => draft === certDraft && balAsk.isConnected && balFound(balAsk, p, draft, bal, () => balPath), () => {});
     balSlot.append(...field(t("Balance URL"), balAsk, t("Where the vendor tells what is left on the key, asked with it like a chat request; {key} in it or in a header is each key's own, for a vendor that takes the key in the URL (…?key={key}); shown on the Usage page")));
     const balPath = input(draft.balancePath, balanceFieldOf(draft.balanceURL));
     balPath.classList.add("bal-path");
@@ -10827,10 +10829,11 @@ function sizePicks(box, key, ns, p, after = () => {}) {
 // outputField: the editor's Max output, set as the window is (ARNO, #875),
 // and under it Images per request (#6849) from maximages.js
 function outputField(p, at = el("span")) {
+  const owner = draft;
   const ox = input(draft.outputs || "", t("e.g. 32k · or gpt-6=128k, comma separated"));
   ox.classList.add("outputs");
   at.hidden = 1;
-  import("./maximages.js").then(() => at.isConnected && at.replaceWith(...maxImagesField(p)), () => {});
+  import("./maximages.js").then(() => draft === owner && at.isConnected && at.replaceWith(...maxImagesField(p)), () => {});
   return [...field(t("Max output"), sizePicks(ox, "outputs", [8e3, 16e3, 32e3, 64e3, 128e3], null, limitsSaid), t("The most a reply may hold, told to the agents as their max tokens and sent as max_tokens on Anthropic's API when the agent names none; empty leaves it to the vendor and models.dev")), at];
 }
 
@@ -11668,6 +11671,7 @@ function emptyModelsHint(p) {
 // can end in the queue's 503 (@sufeng1894 on X)
 const queuedSaid = (x) => t("Queued at its vendor, not answered: {queue}", { queue: x.queued });
 function renderModels(p) {
+  const owner = draft;
   // a chip's dot: how its model answered, when it has been asked
   const tested = (c, id) => {
     const got = modelTests[p.id];
@@ -11740,7 +11744,7 @@ function renderModels(p) {
       acts.push({ name: "Copy model ID", icon: COPY_ICON, tip: id, run: () => copy(id, id, null, t("Model ID {model} copied", { model: id })) });
       if (apis.length && (!decidesModel(p, id) || apiNow(id) === "decide")) {
         const now = apiNow(id);
-        acts.push({ name: now ? t("Asked on {api}…", { api: apiLabel(now) }) : t("Asked on: Auto…"), icon: "M2.5 5h11M2.5 11h11M10.5 2.5 13.5 5l-3 2.5M5.5 8.5 2.5 11l3 2.5", tip: t("Pick the API this model is asked on"), run: () => import("./modelorder.js").then(() => modelAPIPick(c, p, id, apis, apiNow, draw), statusErr) });
+        acts.push({ name: now ? t("Asked on {api}…", { api: apiLabel(now) }) : t("Asked on: Auto…"), icon: "M2.5 5h11M2.5 11h11M10.5 2.5 13.5 5l-3 2.5M5.5 8.5 2.5 11l3 2.5", tip: t("Pick the API this model is asked on"), run: () => import("./modelorder.js").then(() => draft === owner && c.isConnected && modelAPIPick(c, p, id, apis, apiNow, draw), statusErr) });
       }
       if (!decidesModel(p, id)) {
         const m = p.models.find((x) => x.id === id) || {}, x = draft.modelPrefs?.[id];
@@ -11807,7 +11811,7 @@ function renderModels(p) {
     // models that would read alike say what tells them apart (modelTells)
     const tells = modelTells(p.models);
     // by maker, the newest first (modelorder.js; WJaunita45604 on X)
-    const mo = window.modelOrder ? modelOrder(p.models, chips) : void import("./modelorder.js").then(() => chips.isConnected && draw(), () => {});
+    const mo = window.modelOrder ? modelOrder(p.models, chips) : void import("./modelorder.js").then(() => draft === owner && chips.isConnected && draw(), () => {});
     const put = mo ? mo.put : (c) => chips.append(c);
     // a filter is a search: what it doesn't match is left out
     for (const m of mo ? mo.list : p.models) {
@@ -12049,7 +12053,7 @@ function renderModels(p) {
         const at = el("span", "mlimits");
         row.append(at);
         const fill = () => limits.push(...modelLimitsFill(at, m, p, () => drawReset()));
-        window.modelLimitsFill ? fill() : import("./modellimits.js").then(() => { fill(); limitsAgain(); }, () => {});
+        window.modelLimitsFill ? fill() : import("./modellimits.js").then(() => { if (draft === owner && at.isConnected) { fill(); limitsAgain(); } }, () => {});
         (draft.onLimits = draft.onLimits || {})[id] = limitsAgain;
       }
       // its cost, $ / 1M tokens (#819); empty: the list's

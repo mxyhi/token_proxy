@@ -88,11 +88,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.match(hint, /max_tokens/, hint);
         assert.match(hint, /Anthropic/, hint);
         if (lang !== "en") assert.doesNotMatch(hint, /sent as max_tokens/, "translated: " + hint);
-        const over = await box.evaluate((b) => {
-          const h = document.getElementById(b.getAttribute("aria-describedby").split(" ").pop());
+        // With a mouse the field's explanation is read in its hover card.
+        const name = page.locator(".editor").getByText(await page.evaluate(() => t("Max output")), { exact: true });
+        await name.scrollIntoViewIfNeeded();
+        await page.mouse.move(1, 1);
+        await name.hover();
+        const card = page.locator(".set-hint.on");
+        await card.waitFor();
+        assert.equal((await card.textContent()).trim(), hint.trim(), "the visible card explains this field");
+        const over = await card.evaluate((h) => {
           return h.scrollWidth - h.clientWidth + Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
         });
         assert.equal(over, 0, "the hint wraps inside the window");
+        const rect = await card.boundingBox();
+        assert(rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= 720,
+          `the visible hint fits inside the window: ${JSON.stringify(rect)}`);
         assert.deepEqual(errors, []);
       });
     }

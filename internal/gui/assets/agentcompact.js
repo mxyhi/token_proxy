@@ -4,8 +4,11 @@
 // the same setting twice). It shows what this agent does, its own value
 // else every agent's, and a change is its own (settings.AgentCompacts);
 // every agent's row stays in Settings for when no agent holds it. app.js
-// imports this when an agent's sheet holds Long conversations, so it weighs
+// imports this when an agent's sheet holds its own settings, so it weighs
 // nothing on the core.
+// Details measures once, so its context-window row must be ready too.
+import "./agentwindow.js";
+
 const compactFill = function (list, a) {
   const kind = kindOf(a);
   const row = el("div", "row pref agent-compact");
@@ -301,5 +304,5 @@ function ownFieldsFold(list, a) {
 window.agentCompactFill = function (list, a, ids) {
   if (ids.includes("fullContextRow")) compactFill(list, a);
   ownFieldsFold(list, a);
-  if (a.fields.length) import("./agentwindow.js").then(() => agentWindowFill(list, a), () => {});
+  if (a.fields.length) agentWindowFill(list, a);
 };

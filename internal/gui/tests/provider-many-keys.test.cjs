@@ -50,6 +50,12 @@ function serve(lang, posts) {
     if (url.pathname === "/api/providers") return json(providers);
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
+    // The window's update heartbeat is not a key change.
+    if (url.pathname === "/api/update/using") {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(typeof route.request().postDataJSON().open, "boolean");
+      return json({});
+    }
     if (url.pathname.startsWith("/api/") && route.request().method() === "POST") {
       const body = route.request().postDataJSON();
       posts.push({ path: url.pathname, body });

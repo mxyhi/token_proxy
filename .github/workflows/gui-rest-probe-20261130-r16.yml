@@ -1,0 +1,51 @@
+name: 临时 Linux Routing 帧取样诊断
+"on":
+  push:
+    branches: [verify/gui-rest-probe-20261130-r16]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: bb6d2f6373675940e0ffe3d8902fe62ad8f0150f
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+      - name: 安装固定浏览器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" install --with-deps webkit
+      - name: 生成只含观测的定向探针
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == 'bb6d2f6373675940e0ffe3d8902fe62ad8f0150f'
+          s = Path("internal/gui/tests/rest-try-now.test.cjs").read_text()
+          s = s.replace('require("./reader.cjs")', 'require(process.cwd()+"/internal/gui/tests/reader.cjs")').replace('{ reach, inEditor }', '{ reach, inEditor, settled }').replace('path.resolve(__dirname, "../assets")', 'path.resolve(process.cwd(), "internal/gui/assets")')
+          s = s.replace('for (const engine of', 'for (let attempt = 0; attempt < 24; attempt++)\nfor (const engine of', 1)
+          s = s.replace('const after = await rowTop(row);', 'const after = await rowTop(row);' + '\n        const state = await page.evaluate(() => ({\n          scroll: document.querySelector("#view-routing").scrollTop,\n          held: held && { top:held.top, height:held.height, chain:held.chain.slice(0,8).map(([n,y])=>({cls:n.className,oldY:y,nowY:n.getBoundingClientRect().top,connected:n.isConnected})) },\n        }));\n        await settled(page);\n        const final = await rowTop(row);\n        console.log("REST_SETTLE " + JSON.stringify({attempt,engine,lang,width,top,after,final,state}));\n        ')
+          Path(".diagnostic").mkdir()
+          Path(".diagnostic/rest-settle-probe.test.cjs").write_text(s)
+          print("diagnostic_source_sha=" + 'bb6d2f6373675940e0ffe3d8902fe62ad8f0150f')
+          print("diagnostic_scope=webkit ja 420px Routing; 24 repetitions; original assertion retained")
+          PY
+      - name: 诊断原断言的时序
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          gui_probe_home="$RUNNER_TEMP/gui-probe-home"
+          mkdir -p "$gui_probe_home"
+          export HOME="$gui_probe_home" USERPROFILE="$gui_probe_home" ZDOTDIR="$gui_probe_home"
+          export XDG_CONFIG_HOME="$gui_probe_home/.config" XDG_CACHE_HOME="$gui_probe_home/.cache"
+          export XDG_DATA_HOME="$gui_probe_home/.local/share" XDG_STATE_HOME="$gui_probe_home/.local/state"
+          node -e 'if (process.versions.node !== "24.22.3" || require("playwright/package.json").version !== "1.62.1") throw Error("tool versions differ")'
+          env -u ARTIFACT_DIR BROWSER=webkit node --test --test-reporter=tap --test-name-pattern='webkit ja 420px.*Routing' .diagnostic/rest-settle-probe.test.cjs

@@ -81,13 +81,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await opened(1);
         await page.evaluate(() => { document.querySelector("#view-library .lib-server").dataset.kept = "1"; });
 
-        // its nav clicked while on it: read again, the same rows
+        // Reopening the library reads it again and keeps unchanged rows.
+        await page.locator('#nav button[data-view="agents"]').click();
         await nav.click();
         await opened(2);
         assert.equal(await srow("exa").getAttribute("data-kept"), "1", "the row was drawn over again, nothing changed");
 
         // a server added meanwhile: it shows on the next opening
         state.servers = [...state.servers, sv("context7", "https://mcp.context7.com/mcp", [])];
+        await page.locator('#nav button[data-view="agents"]').click();
         await nav.click();
         await srow("context7").waitFor();
         assert.equal(await srow("exa").count(), 1);

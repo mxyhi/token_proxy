@@ -106,13 +106,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // a click holds what it clicked: a scroll by code after it is no
         // reader's, and is put back. (A run of scrolls with nothing redrawn
         // is the reader's, a click before it or not: view-wheel-after-click.)
-        const [x, y] = await p.evaluate(([x, y]) => {
-          const row = window.__clicked = document.elementFromPoint(x, y)?.closest(".row.agent");
+        const [x, y, id] = await p.evaluate(([x, y]) => {
+          const row = document.elementFromPoint(x, y)?.closest(".row.agent");
           const b = row?.getBoundingClientRect();
-          return b ? [b.left + 3, b.top + b.height / 2] : [0, 0];
+          return b ? [b.left + 3, b.top + b.height / 2, row.dataset.id] : [0, 0];
         }, [r.x + r.width / 2, r.y + r.height / 2]);
         assert(x > 0, "an agent's row is in the middle of the window");
-        const rowTop = () => p.evaluate(() => window.__clicked.getBoundingClientRect().top);
+        // Find and measure together: a redraw between locator.evaluate's
+        // two calls leaves it measuring a detached row as a box of zeros.
+        const clicked = p.locator(`.row.agent[data-id="${id}"]`);
+        const rowTop = () => clicked.evaluateAll((rows) => {
+          if (rows.length !== 1) throw new Error("the clicked agent must have one current row");
+          return rows[0].getBoundingClientRect().top;
+        });
         await p.mouse.click(x, y);
         const at = await rowTop();
         await view.evaluate((v) => { v.scrollTop += 120; });

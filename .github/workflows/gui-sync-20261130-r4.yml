@@ -1,0 +1,174 @@
+name: 临时 GUI 新候选全量验收
+
+# 仅放入临时验证分支；不得合入 main。
+"on":
+  push:
+    branches:
+      - verify/gui-sync-20261130-r4
+
+permissions:
+  contents: read
+
+env:
+  GUI_SOURCE_SHA: caea33633e06216e580b39f03e0ab6a43e2e30d0
+  BASE_REF: 2445fb2461fc3f0ba5c4d77b02bd58e30b431a85
+  GUI_EXPECTED_FILE_COUNT: "1835"
+  # 仓库相对路径按 ASCII 排序，每行一个路径，最后一行也有 LF。
+  GUI_EXPECTED_MANIFEST_SHA256: 083d4fc436f755c857a253646eebdcbad99234f390af2fc1e666433e5ada012e
+
+jobs:
+  gui:
+    name: GUI 分片 ${{ matrix.shard }}/32
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+    env:
+      GUI_SHARD: ${{ matrix.shard }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出固定待交付提交
+        uses: actions/checkout@v5
+        with:
+          ref: caea33633e06216e580b39f03e0ab6a43e2e30d0
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 安装固定 Node 版本
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+
+      - name: 断言源提交和完整测试清单
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import os
+          import re
+          import subprocess
+
+          expected_source = os.environ["GUI_SOURCE_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", expected_source), "待测 SHA 必须是完整的 40 位十六进制提交号"
+          source = subprocess.check_output(
+              ["git", "rev-parse", "HEAD"], text=True
+          ).strip()
+          print(f"source_sha={source}", flush=True)
+          print(f"expected_source_sha={expected_source}", flush=True)
+          assert source == expected_source, "实际检出提交与待验收提交不符"
+
+          baseline = subprocess.check_output(
+              ["git", "rev-parse", f'{os.environ["BASE_REF"]}^{{commit}}'],
+              text=True,
+          ).strip()
+          print(f"base_ref={baseline}", flush=True)
+          assert baseline == os.environ["BASE_REF"], "固定比较基线对象缺失或错误"
+
+          files = sorted(
+              path.as_posix()
+              for path in Path("internal/gui/tests").glob("*.test.cjs")
+              if path.is_file()
+          )
+          tracked = sorted(subprocess.check_output(
+              ["git", "ls-files", "--", ":(glob)internal/gui/tests/*.test.cjs"],
+              text=True,
+          ).splitlines())
+          assert files == tracked, "磁盘测试集合与提交跟踪集合不符"
+          manifest = "".join(f"{path}\n" for path in files).encode("utf-8")
+          digest = hashlib.sha256(manifest).hexdigest()
+          print(f"gui_file_count={len(files)}", flush=True)
+          print(f"gui_manifest_sha256={digest}", flush=True)
+          assert len(files) == int(os.environ["GUI_EXPECTED_FILE_COUNT"]), "测试文件数变化"
+          assert digest == os.environ["GUI_EXPECTED_MANIFEST_SHA256"], "完整测试文件清单变化"
+
+          asset_override_keys = {
+              "ASSET_DIR", "ASSETS", "MAGPIE_APP_JS", "MAGPIE_TEST_APP_JS",
+              "MAGPIE_BRIDGE", "MAGPIE_LIBRARY_ICON_CLIENT",
+              "AGENT_VISIBILITY_APP", "TITLE_ASSOCIATION_FIXTURE",
+          }
+          asset_overrides = sorted(
+              key for key in os.environ
+              if key.endswith("_ASSETS") or key in asset_override_keys
+          )
+          assert not asset_overrides, f"禁止覆盖待测资产路径: {asset_overrides}"
+          manifest_path = Path(os.environ["RUNNER_TEMP"]) / "gui-test-files.txt"
+          manifest_path.write_bytes(manifest)
+          print("::group::完整 GUI 测试文件清单", flush=True)
+          print(manifest.decode("utf-8"), end="", flush=True)
+          print("::endgroup::", flush=True)
+          PY
+          node -e 'if (process.versions.node !== "24.22.3") throw new Error(`Node 版本不符: ${process.versions.node}`); console.log(`node_version=${process.versions.node}`)'
+
+      - name: 安装浏览器与 shell 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh curl fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" \
+            --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" \
+            install --with-deps chromium webkit
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          node -e 'const version = require("playwright/package.json").version; if (version !== "1.62.1") throw new Error(`Playwright 版本不符: ${version}`); console.log(`playwright_version=${version}`)'
+          command -v bash
+          command -v zsh
+          command -v curl
+
+      - name: 准备逐条测试结果报告
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          Path(os.environ["RUNNER_TEMP"], "gui-result-reporter.mjs").write_text('// Node 24\'s public TestsStream events retain each test\'s file and parent.\nimport path from "node:path";\n\nconst relative = (file) => file ? path.relative(process.cwd(), file).split(path.sep).join("/") : null;\nconst errorOf = (error, depth = 0) => error && depth < 4 ? {\n  name: error.name, message: error.message, code: error.code,\n  failureType: error.failureType, stack: error.stack,\n  cause: errorOf(error.cause, depth + 1),\n} : undefined;\n\nexport default async function* results(source) {\n  const nodes = new Map();\n  for await (const { type, data: d } of source) {\n    const file = relative(d.entryFile || d.file);\n    const key = (id) => `${file}:${id}`;\n    if (type === "test:enqueue" || type === "test:start") {\n      if (d.testId !== undefined) nodes.set(key(d.testId), { name: d.name, parent: d.parentId });\n      continue;\n    }\n    if (type === "test:summary") {\n      yield JSON.stringify({ event: type, file, counts: d.counts, duration_ms: d.duration_ms, success: d.success }) + "\\n";\n      continue;\n    }\n    if (type !== "test:pass" && type !== "test:fail") continue;\n    const ancestors = [], visited = new Set();\n    let parent = d.parentId;\n    while (parent !== undefined && !visited.has(parent)) {\n      visited.add(parent);\n      const node = nodes.get(key(parent));\n      if (!node) break;\n      ancestors.unshift(node.name);\n      parent = node.parent;\n    }\n    yield JSON.stringify({\n      event: type, file, entryFile: relative(d.entryFile),\n      declarationFile: relative(d.file),\n      scope: d.entryFile === undefined ? "file" : "test",\n      name: d.name, ancestors, nesting: d.nesting,\n      testId: d.testId, parentId: d.parentId,\n      line: d.line, column: d.column,\n      skip: d.skip !== undefined && d.skip !== false,\n      skipReason: typeof d.skip === "string" ? d.skip : null,\n      todo: d.todo !== undefined && d.todo !== false,\n      todoReason: typeof d.todo === "string" ? d.todo : null,\n      duration_ms: d.details?.duration_ms, type: d.details?.type,\n      error: errorOf(d.details?.error),\n    }) + "\\n";\n  }\n}\n')
+          PY
+
+      - name: 执行完整覆盖的文件分片
+        run: |
+          # 每个 job 使用同一全集，Node 只按文件分片。
+          # 不设置浏览器、语言或宽度过滤，保留每个文件原有的默认覆盖。
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          gui_test_home="$RUNNER_TEMP/gui-home-$GUI_SHARD"
+          mkdir -p "$gui_test_home"
+          export HOME="$gui_test_home" USERPROFILE="$gui_test_home" ZDOTDIR="$gui_test_home"
+          export XDG_CONFIG_HOME="$gui_test_home/.config" XDG_CACHE_HOME="$gui_test_home/.cache"
+          export XDG_DATA_HOME="$gui_test_home/.local/share" XDG_STATE_HOME="$gui_test_home/.local/state"
+          mapfile -t gui_test_files < "$RUNNER_TEMP/gui-test-files.txt"
+          test "${#gui_test_files[@]}" -eq "$GUI_EXPECTED_FILE_COUNT"
+          printf 'gui_shard=%s/32\n' "$GUI_SHARD"
+          env -u BROWSER -u ARTIFACT_DIR -u LANGS -u WIDTHS \
+            -u GUI_LANG -u MAGPIE_LANGS -u FRONTMATTER_LANG \
+            -u PAGES -u QUIET_PART -u THEME \
+            -u MAGPIE_OPEN_WHEEL_HEARD \
+            -u PLAYWRIGHT_CHANNEL -u CHROMIUM_CHANNEL \
+            node --test --test-concurrency=2 --test-reporter=tap \
+              --test-reporter="$RUNNER_TEMP/gui-result-reporter.mjs" \
+              --test-reporter-destination=stdout \
+              --test-reporter-destination="$RUNNER_TEMP/gui-results.jsonl" \
+              --test-shard="$GUI_SHARD/32" \
+              "${gui_test_files[@]}"
+
+      - name: 留存完整逐条结果
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          p = Path(os.environ["RUNNER_TEMP"], "gui-results.jsonl")
+          assert p.is_file(), "测试结果文件缺失，不能作为完整运行"
+          complete = False
+          for line in p.read_text().splitlines():
+              record = json.loads(line)
+              if record["event"] == "test:summary" and record["file"] is None:
+                  complete = True
+              print("GUI_EVENT " + json.dumps(record, ensure_ascii=False), flush=True)
+          assert complete, "缺少 Node 全局结束统计，运行不完整"
+          print("gui_events_complete=true", flush=True)
+          PY

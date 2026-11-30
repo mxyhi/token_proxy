@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = [
@@ -74,9 +75,9 @@ async function open(engine, lang, width, t, start, name) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   // Token Proxy: the groups' settings carry two more defaults (foundRouting,
   // foundAffinity), up to ~400px more at 390px wide (de). 1300 keeps the page
-  // on one screen as upstream's 900 did, so "the clicks moved nothing" still
-  // starts with the view at its top; at 900 the fold sat below the screen and
-  // Playwright's own scroll to reach it was counted as the clicks' move.
+  // on one screen in most languages as upstream's 900 did. The reader
+  // wheels to any controls still below it; code scrolls are put back and
+  // cannot establish the position a click must preserve.
   const page = await (await browser.newContext({ viewport: { width, height: 1300 }, reducedMotion: "reduce" })).newPage();
   t.after(async () => {
     if (process.env.ARTIFACT_DIR) {
@@ -106,8 +107,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await more.evaluate((d) => d.open), false, "Advanced starts folded");
         const sum = more.locator("summary");
         assert.equal((await sum.textContent()).trim(), w.adv);
-        await sum.evaluate((x) => x.scrollIntoView({ block: "center" })); // as the reader would
-        await page.waitForTimeout(200);
+        await reach(page, sum);
         const at = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => [e.id || e.className, e.scrollTop]).join(";"));
         const before = await at();
         await sum.click();
@@ -117,8 +117,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the switch in sight first, as the reader would: at 390px the
         // found row's provider field takes a second line, and Playwright's
         // own scroll to the switch is not the page moving
-        await sw.evaluate((x) => x.scrollIntoView({ block: "center" }));
-        await page.waitForTimeout(200);
+        await reach(page, sw);
         const seen = await at();
         assert.equal((await more.locator(".rt-gone b").textContent()).trim(), w.label);
         assert.equal(await sw.getAttribute("aria-checked"), "false");
@@ -143,7 +142,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // provider field takes a second line, so the page may not fit)
         const sw2 = page.locator(".rt-gmore .rt-gone .lib-switch");
         const place = () => page.evaluate(() => { const v = document.querySelector("#view-groups"), s = document.querySelector(".rt-gmore .rt-gone .lib-switch"); return { st: v.scrollTop, max: v.scrollHeight - v.clientHeight, y: s.getBoundingClientRect().top }; });
-        await sw2.scrollIntoViewIfNeeded();
+        await reach(page, sw2);
         const p0 = await place();
         await sw2.click();
         await page.locator(".rt-group", { hasText: "Solo Model" }).waitFor({ state: "detached" });

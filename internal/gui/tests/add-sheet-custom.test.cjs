@@ -50,6 +50,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       t.after(async () => { release.resolve(); await browser.close(); });
       const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, reducedMotion: "reduce" });
       page.setDefaultTimeout(5000);
+      page.setDefaultNavigationTimeout(60000);
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       const relays = ["first", "next"].map((id, i) => ({

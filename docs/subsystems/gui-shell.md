@@ -1083,6 +1083,13 @@ that background as soon as the close animation starts, so clicks reach the
 page while the editor fades away. Opening an editor during that animation
 protects the background again. `ux-safety.test.cjs` checks these transitions.
 
+When an editor redraws, a surviving control or a focused replacement of
+the same kind keeps the pressed control's position. If the pressed
+control disappeared, the next focusable control at its index may receive
+focus, but it is not held as a replacement of a different kind. Lifting a
+key's rest removes Try now; Add another key must not take its position
+and scroll the fields (`rest-try-now.test.cjs`, #4127).
+
 A provider editor's lazy fields belong to the draft that requested them.
 Their modules still load after closing or switching editors, but callbacks
 that read the current draft draw only while it is that same draft and their

@@ -9327,7 +9327,11 @@ function openModal(content, quiet) {
     || focusIndex >= 0 && content.querySelectorAll("input, textarea, select, button")[focusIndex];
   // the focus given back is not a press: what was pressed stays held, by
   // the element a redraw put back or by the focused copy of it
-  const copy = held && (content.contains(held) ? held : held === active && focus) || null;
+  // An index fallback can be a different control: Try now disappears and
+  // Add another key takes its index. Focus may go there, but holding it as
+  // the old button scrolls the fields even though their rows did not move.
+  const copy = held && (content.contains(held) ? held
+    : held === active && focus?.tagName === held.tagName && focus.classList[0] === held.classList[0] && focus) || null;
   modalRefocus = !!copy;
   try { (focus || content.querySelector("input:not([disabled]), textarea, select, button:not([disabled])") || d).focus(NO_SCROLL); }
   finally { modalRefocus = false; }

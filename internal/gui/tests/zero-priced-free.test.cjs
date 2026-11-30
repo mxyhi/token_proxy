@@ -72,7 +72,11 @@ function serve(lang) {
 }
 
 // a picker row's free tag: its text, its hover, and whether it sits in the row
-const tagOf = (row) => row.evaluate((li) => {
+// Pickers redraw as their model order loads. Find and measure the current
+// row in one call, before a detached handle could report all-zero bounds.
+const tagOf = (row) => row.evaluateAll((rows) => {
+  if (rows.length !== 1) throw new Error(`expected one picker row, got ${rows.length}`);
+  const li = rows[0];
   const f = li.querySelector(".badge.free");
   if (!f) return null;
   const r = li.getBoundingClientRect(), b = f.getBoundingClientRect();
@@ -97,6 +101,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the agent's model picker
         await page.goto("http://magpie.test/");
         await page.locator('#nav [data-view="agents"]').click();
+        // With no agent connected, onboarding folds the list under Show all.
+        await page.locator("#agents .agent-more").click();
         await page.locator('#agents [data-key="model"]').first().click();
         const row = (label) => page.locator("#list li:not(.group):not(.custom)", { hasText: label }).first();
         await row("Nemotron Lite").waitFor();

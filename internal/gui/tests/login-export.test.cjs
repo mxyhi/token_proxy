@@ -118,12 +118,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const rows = page.locator(".editor .accts .acc.add");
       await rows.filter({ hasText: await T("Export accounts to a file…") }).waitFor();
       const said = (await rows.allInnerTexts()).map((s) => s.trim());
-      assert.equal(said.length, 4, JSON.stringify(said));
-      assert.equal(said[2], await T("Add an account by setup-token…"));
-      assert.equal(said[3], await T("Export accounts to a file…"));
+      assert.equal(said.length, 5, JSON.stringify(said));
+      assert.equal(said[3], await T("Add an account by setup-token…"));
+      assert.equal(said[4], await T("Export accounts to a file…"));
       const glyphs = await rows.evaluateAll((rs) => rs.map((r) => r.querySelector(".dot svg path")?.getAttribute("d")));
-      assert.equal(new Set(glyphs.slice(0, 3)).size, 1, "the adding rows share the plus");
-      assert.notEqual(glyphs[3], glyphs[0], "Export has the plus");
+      assert.equal(new Set(glyphs.slice(0, 4)).size, 1, "the adding rows share the plus");
+      assert.notEqual(glyphs[4], glyphs[0], "Export has the plus");
       assert.deepEqual(errors, []);
     });
   }

@@ -77,9 +77,7 @@ async function open(browser, lang, width, sent, storage) {
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
   await p.route("**/*", server(lang, sent));
-  await p.goto("http://magpie.test/");
-  await p.locator('[data-view="usage"]').first().click();
-  await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
+  await p.goto("http://magpie.test/?view=usage&tab=requests");
   await p.locator("#ledWrap .led tbody tr.led-row").first().waitFor();
   await p.locator("#ledKpi .blk").first().waitFor();
   return { ctx, p, errors };

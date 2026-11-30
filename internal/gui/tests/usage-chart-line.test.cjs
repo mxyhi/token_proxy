@@ -120,8 +120,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       p.setDefaultNavigationTimeout(60000);
       p.on("pageerror", (e) => errors.push(e.message));
       await p.route("**/*", serve(lang, theme, empty));
-      await p.goto("http://magpie.test/");
-      await p.locator('[data-view="usage"]').first().click();
+      await p.goto("http://magpie.test/?view=usage");
       await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
       await p.locator("#ledStyle .opt").first().waitFor();
       await p.locator(empty ? "#ledChart .none" : "#ledChart svg").waitFor();
@@ -164,8 +163,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
               // reloaded, lines are still picked and drawn
               await p.reload();
-              await p.locator('[data-view="usage"]').first().click();
-              await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
               await p.locator("#ledChart svg").waitFor();
               d = await drawn(p);
               assert.equal(d.on, "line", "lines kept across a reload");

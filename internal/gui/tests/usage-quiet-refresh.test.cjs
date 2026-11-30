@@ -1,6 +1,6 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // The Usage page's Overview read again stays as it is (jiabubu on Discord):
-// - its tab pressed again while it is open (at the top, halfway down, at the
+// - Refresh pressed while it is open (at the top, halfway down, at the
 //   foot) neither puts the skeleton up nor moves the page: the figures, the
 //   rows and the cards' logos are the same nodes, no card leaves, scrollTop the same, and the
 //   refresh beside the period turns while the read is on its way;
@@ -129,7 +129,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const nav = p.locator('#nav button[data-view="usage"]');
         assert.equal(await nav.isVisible(), true, "the Usage tab is in the sidebar");
 
-        // its tab pressed again, at the top, halfway down and at the foot
+        // Activate Refresh without Playwright scrolling the button into view:
+        // the test measures the page at the top, halfway down and at the foot.
         for (const where of process.env.QUIET_PART === "cards" ? [] : [0, 0.5, 1]) {
           const at = await wheelTo(p, where);
           if (where) assert(at > 50, `the page scrolled (${at})`);
@@ -137,7 +138,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           let open;
           st.usageGate = new Promise((r) => { open = r; });
           const before = st.usage;
-          await nav.click();
+          await p.locator("#usageReload").evaluate((b) => b.click());
           await waitFor(p, async () => st.usage > before, "the read again");
           // on its way: the refresh beside the period turns, nothing moved
           const turned = await comes(p, () => p.locator("#usageReload.reading").count());

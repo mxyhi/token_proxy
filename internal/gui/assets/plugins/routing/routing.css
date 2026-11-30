@@ -71,6 +71,13 @@
 .rt-node .rt-ic .ic img, .rt-node .rt-ic .ic svg { width: 26px; height: 26px; }
 .rt-node b { font-size: 13px; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-node small { font-size: 11px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* an agent's model, and the effort it went at after it: the model gives
+   way to the effort */
+.rt-src small { display: flex; justify-content: center; gap: 4px; }
+.rt-src small .m { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt-src small .ef { flex: none; }
+.rt-src small .ef:empty { display: none; }
+.rt-src small .ef::before { content: "·"; margin-right: 4px; }
 .rt-hub { border-color: var(--fg); box-shadow: 0 0 0 4px var(--card-2); }
 .rt-hub i { font-style: normal; font-size: 10.5px; font-weight: 560; margin-top: 5px; padding: 1px 8px; border-radius: 999px; background: var(--fg); color: var(--card); }
 .rt-hub.tick, .rt-src.tick { animation: rttick .4s ease-out; }
@@ -884,6 +891,10 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbrow .n small { color: var(--muted); font-size: 11.5px; }
 .rt-gedit .fbrow.off .n { color: var(--muted); text-decoration: line-through; }
 .rt-gedit .fbrow .rt-mon { transform: scale(.85); }
+/* stacked subgroup logos share a slot with every member's logo, so the
+   names line up; lists with only lone logos keep their compact spacing */
+.rt-gedit .rt-mrow > .lg { display: inline-flex; align-items: center; flex: none; }
+.rt-gedit .rt-mstacks > .rt-mrow > .lg { width: 68px; }
 /* a named member's number is its handle: the grip beside it shows on
    hover, dragged or from the keyboard only, as on the groups' cards */
 .rt-gedit .fbrow .rt-mhandle.ag-handle { position: relative; width: 18px; height: 22px; margin: 0 -2px; font: inherit; color: var(--muted); font-variant-numeric: tabular-nums; }

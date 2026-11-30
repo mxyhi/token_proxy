@@ -249,6 +249,47 @@ func fakeChrome(r *bufio.Reader, how string) {
 	}
 }
 
+// fakeResume shows one of Claude Code's resume confirmation dialogs:
+// "quota" is the cold-resume warning (tengu_amber_tally: "Resume this
+// conversation?"), "older" is the older-session summary offer
+// (tengu_gleaming_fair: "We recommend resuming from a summary."), and
+// "deaf" draws the cold-resume warning and never accepts a key. Like
+// Claude Code 2.1.319's dialogs, it ignores keys arriving within refuse
+// of opening without redrawing; Esc dismisses both dialogs while keeping
+// the full session as-is, whereas Enter on "older" would compact it.
+func fakeResume(r *bufio.Reader, how string) {
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	const refuse = 700 * time.Millisecond
+	switch how {
+	case "older":
+		fmt.Print("\x1b[2J\x1b[H\r\n ───── This session is 2h old and 150k tokens.\r\n\r\n Resuming the full session will consume a substantial portion of your usage limits.\r\n We recommend resuming from a summary.\r\n\r\n \x1b[38;2;177;185;249m❯\x1b[39m 1. Resume from summary (recommended)\r\n   2. Resume full session as-is\r\n   3. Don't ask me again\r\n\r\n Enter to confirm · Esc to cancel\r\n")
+	default:
+		fmt.Print("\x1b[2J\x1b[H\r\n ───── Resume\x1b[1Cthis\x1b[1Cconversation?\r\n\r\n This conversation has been inactive for 12m and is 314.7k tokens long.\r\n Resuming it will use about 6% of your 5-hour usage limit.\r\n\r\n \x1b[38;2;177;185;249m❯\x1b[39m 1. Resume\r\n   2. Start a new conversation\r\n      Claude can look this one up if you refer to it later\r\n\r\n Enter to confirm · Esc to resume\r\n")
+	}
+	opened := time.Now()
+	for {
+		c, err := r.ReadByte()
+		if err != nil {
+			os.Exit(0)
+		}
+		if how == "deaf" || time.Since(opened) < refuse {
+			continue
+		}
+		if c == '\r' && how == "older" {
+			_ = os.MkdirAll(cfg, 0o700)
+			_ = os.WriteFile(filepath.Join(cfg, "resume-compacted"), nil, 0o600)
+			fmt.Print("\x1b[2J\x1b[H")
+			return
+		}
+		if c == 0x1b {
+			_ = os.MkdirAll(cfg, 0o700)
+			_ = os.WriteFile(filepath.Join(cfg, "resume-dismissed"), nil, 0o600)
+			fmt.Print("\x1b[2J\x1b[H")
+			return
+		}
+	}
+}
+
 // namesImage is pasted words with a line Claude Code 2.1.318 tries as an
 // image file before it takes them in: one that ends naming one.
 var namesImage = regexp.MustCompile(`(?im)\.(png|jpe?g|gif|webp)[ \t]*$`)
@@ -341,6 +382,9 @@ func fakeClaude(args []string) {
 	if v := os.Getenv("FAKE_CHROME"); v != "" {
 		fakeChrome(r, v)
 	}
+	if v := os.Getenv("FAKE_RESUME"); v != "" {
+		fakeResume(r, v)
+	}
 	// what it was started with, for the test to read
 	_ = os.WriteFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "args"), []byte(strings.Join(args, "\n")), 0o600)
 	// FAKE_TAP: Bun loads the tap BUN_OPTIONS names, which says so, and
@@ -371,7 +415,9 @@ func fakeClaude(args []string) {
 		fmt.Print("\r\n> Why does it say asked to accept running in Bypass\x1b[1CPermissions\x1b[1Cmode?\r\n" +
 			"  ❯ No, exit\r\n  ❯ Yes, I accept\r\n  Do you trust this folder? Yes, I trust this folder\r\n" +
 			"  Choose the text style that looks best; Select login method; Press Enter to continue;\r\n" +
-			"  Enter to confirm · Esc to skip, keep browser tools off\r\n")
+			"  Enter to confirm · Esc to skip, keep browser tools off\r\n" +
+			"  Resume this conversation? ❯ 1. Resume 2. Start a new conversation\r\n" +
+			"  We recommend resuming from a summary. ❯ 1. Resume from summary (recommended) 2. Resume full session as-is\r\n")
 		time.Sleep(200 * time.Millisecond)
 		fmt.Print(strings.Repeat("  and more history of that conversation, long past the dialogs' words\r\n", 40))
 	}
@@ -727,6 +773,79 @@ func TestShimTurnsInteractive(t *testing.T) {
 	}
 }
 
+// Bidi marks in the reported Hebrew and Arabic message are removed before
+// the interactive paste reaches Claude Code. ZWJ emoji and zero-width
+// spaces remain part of the user's text.
+func TestShimPastesBidiMarks(t *testing.T) {
+	marks := "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+	fixture := "\u05e9\u05dc\u05d5\u05dd" + marks + " \u0645\u0631\u062d\u0628\u0627 👩\u200d💻 a\u200bb"
+	want := "echo: \u05e9\u05dc\u05d5\u05dd \u0645\u0631\u062d\u0628\u0627 👩\u200d💻 a\u200bb"
+	out := runShim(t, nil, append([]string{fakePath(t)}, pArgs...), []string{fixture}, 3)
+	if out[1]["type"] != "assistant" {
+		t.Fatalf("the turn ended %v, want an assistant reply", out)
+	}
+	message, ok := out[1]["message"].(map[string]any)
+	if !ok {
+		t.Fatalf("assistant message has type %T, want an object", out[1]["message"])
+	}
+	content, ok := message["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("assistant content is %v, want one text block", message["content"])
+	}
+	block, ok := content[0].(map[string]any)
+	if !ok || block["text"] != want {
+		t.Fatalf("Claude Code received %v, want %q", content[0], want)
+	}
+}
+
+// Claude Code 2.1.332 holds a message that opens with / or !, or is a
+// word that leaves, once it took any invisible character out of it on
+// Enter: such a message is pasted without format characters, every
+// piece of it. Other messages keep them (Claude Code sends those).
+func TestHeldBareMessages(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		held bool
+	}{
+		{"/help", true},
+		{"\u200b/help", true},
+		{"  !ls", true},
+		{"\ufeffexit", true},
+		{":wq!\u2060", true},
+		{"\u200f\u2066/compact\u2069", true},
+		{"a /help", false},
+		{"# note", false},
+		{"exit now", false},
+		{"a\u200bb", false},
+		{"", false},
+	} {
+		if got := heldBare(c.in); got != c.held {
+			t.Errorf("heldBare(%q) = %v, want %v", c.in, got, c.held)
+		}
+	}
+	if got := strings.Map(noFormat, "\u200b/he\u2060lp \U000E0041x\ufeff 👩\u200d💻"); got != "/help x 👩💻" {
+		t.Errorf("noFormat left %q", got)
+	}
+}
+
+// A command-like message's zero-width and joiner characters are taken out
+// before the paste, so Claude Code removes nothing and sends it.
+func TestShimPastesHeldMessageBare(t *testing.T) {
+	out := runShim(t, nil, append([]string{fakePath(t)}, pArgs...), []string{"\u200b/he\u2060lp\ufeff me"}, 3)
+	if out[1]["type"] != "assistant" {
+		t.Fatalf("the turn ended %v, want an assistant reply", out)
+	}
+	message, _ := out[1]["message"].(map[string]any)
+	content, _ := message["content"].([]any)
+	if len(content) != 1 {
+		t.Fatalf("assistant content is %v, want one text block", message["content"])
+	}
+	block, _ := content[0].(map[string]any)
+	if text, _ := block["text"].(string); strings.ContainsAny(text, "\u200b\u2060\ufeff") || !strings.Contains(text, "/help me") {
+		t.Fatalf("Claude Code received %q, want /help me without format characters", text)
+	}
+}
+
 // A message's images are pasted as their files' paths, each alone and
 // after the prompt shows the one before: the words and images reach
 // Claude Code in their order. One it can't take as a file is an error.
@@ -1034,6 +1153,7 @@ func TestShimNeverPrints(t *testing.T) {
 		// at once, not after readyWait: runEnds waits 30s (#4504)
 		{"asks to sign in", "sign", []string{"FAKE_LOGIN=1"}},
 		{"first-run screens it stays on", "first-run screens", []string{"FAKE_ONBOARD=stuck"}},
+		{"resume dialog it stays on", "resume the conversation", []string{"FAKE_RESUME=deaf"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1123,6 +1243,7 @@ func TestShimEndsAtItsCallersDeadline(t *testing.T) {
 		// screen shows. Its Esc cleared the screen, and the error ended
 		// on nothing (sowhynot)
 		{"chrome offer unanswered", `{"type":"user","message":{"role":"user","content":"hello"}}`, "asked whether to use Claude in Chrome, not answered in the", "No, keep browser tools off", []string{"FAKE_CHROME=deaf"}},
+		{"resume dialog unanswered", `{"type":"user","message":{"role":"user","content":"hello"}}`, "asked whether to resume the conversation, not answered in the", "Resume this conversation?", []string{"FAKE_RESUME=deaf"}},
 		// FAKE_USAGE names no panel: nothing is drawn for /usage
 		{"no /usage panel", `{"type":"command","command":"/usage"}`, "hadn't drawn /usage's panel in the", "", []string{"FAKE_USAGE=" + filepath.Join(t.TempDir(), "none")}},
 		// the banner drawn again and no panel after it: never told as one
@@ -1186,6 +1307,56 @@ func TestShimDeclinesChromeOffer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "claude", "chrome-declined")); err != nil {
 		t.Fatal("the offer wasn't declined")
+	}
+}
+
+// TestResumeDialogRecognition checks that Claude Code's cold-resume quota
+// warning and older-session summary offer are recognised as live dialogs
+// while conversation history quoting them above a prompt is ignored.
+func TestResumeDialogRecognition(t *testing.T) {
+	quota := "───── Resume this conversation? This conversation has been inactive for 12m and is 314.7k tokens long. " +
+		"Resuming it will use about 6% of your 5-hour usage limit. ❯ 1. Resume 2. Start a new conversation " +
+		"Claude can look this one up if you refer to it later Enter to confirm · Esc to resume"
+	older := "───── This session is 2h old and 150k tokens. Resuming the full session will consume a substantial portion of your usage limits. " +
+		"We recommend resuming from a summary. ❯ 1. Resume from summary (instant, recommended) 2. Resume full session as-is 3. Don't ask me again Enter to confirm · Esc to cancel"
+	// Claude Code 2.1.332's wording of the summary offer
+	summary := "───── This session is 2h old and 150k tokens. Resuming the full session uses a lot of your usage limits. " +
+		"Resuming from a summary uses less. ❯ 1. Resume from summary (instant, recommended) 2. Resume full session as-is 3. Don't ask again Enter to confirm · Esc to cancel"
+	for name, words := range map[string]string{
+		"cold-resume quota":             quota,
+		"older-session summary":         older,
+		"older-session summary 2.1.332": summary,
+	} {
+		if !resumeDialog(words) {
+			t.Errorf("%s: not recognised as a resume dialog: %q", name, words)
+		}
+		if resumeDialog(words + " " + strings.Repeat("later conversation history ", 20) + "❯ ") {
+			t.Errorf("%s: history quoting the dialog above a prompt matched as a live dialog", name)
+		}
+	}
+}
+
+// Claude Code's interactive mode can show a confirmation dialog when
+// resuming a long/inactive session (cold-resume quota warning or
+// older-session summary offer). The helper dismisses both with Esc once
+// settled (retrying past an initial deaf window) so the full session
+// resumes as-is without starting a new conversation or compacting.
+func TestShimResumesPastResumeDialogs(t *testing.T) {
+	for _, how := range []string{"quota", "older"} {
+		t.Run(how, func(t *testing.T) {
+			home := t.TempDir()
+			out, stderr, err := runEnds(t, home, []string{"FAKE_RESUME=" + how})
+			if err != nil || !strings.Contains(out, "echo: hello") || strings.Contains(out, "print mode") {
+				t.Fatalf("ended %v, wrote %q, stderr %q", err, out, stderr)
+			}
+			cfg := filepath.Join(home, "claude")
+			if _, err := os.Stat(filepath.Join(cfg, "resume-dismissed")); err != nil {
+				t.Fatal("the resume dialog wasn't dismissed with Esc")
+			}
+			if _, err := os.Stat(filepath.Join(cfg, "resume-compacted")); err == nil {
+				t.Fatal("the older-session dialog compacted the session instead of resuming as-is")
+			}
+		})
 	}
 }
 
@@ -1256,6 +1427,13 @@ func TestPasteable(t *testing.T) {
 		{"# note", true, userMark + "# note"},
 		{"a\r\nb\x1b[201~c", false, "a\nb[201~c"},
 		{"x / y", true, "x / y"},
+		{"\u200f/help", false, "\n/help"},
+		{"\u061c!run", false, "\n!run"},
+		{"\u202a# note\u202c", false, "\n# note"},
+		{"\u2067&task\u2069", false, "\n&task"},
+		{"a\u200bb 👩\u200d💻", false, "a\u200bb 👩\u200d💻"},
+		{"a\u0085b\u009bc", false, "abc"},
+		{"a\u2028b\u2029c", false, "a\nb\nc"},
 	} {
 		if got := pasteable(c.in, c.busy); got != c.want {
 			t.Errorf("pasteable(%q, %v) = %q, want %q", c.in, c.busy, got, c.want)

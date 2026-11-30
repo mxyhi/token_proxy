@@ -1277,6 +1277,7 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .quota-all-bar { flex-basis: 100%; height: 3px; margin-top: 2px; border-radius: 2px; background: var(--pill); overflow: hidden; }
 .quota-all-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .quota-all-bar.full i { background: var(--amber); }
+.quota-all-out { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 .quota-all-unknown { flex-basis: 100%; color: var(--muted); cursor: help; }
 .quota-all .quota-all-fold { margin: -2px -5px -2px 0; }
 .quota-all:last-child { margin-bottom: 0; }
@@ -1297,7 +1298,9 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .credit-days .cd-note { margin-top: 4px; font-size: 10px; color: var(--muted); }
 /* what was left over time (#651): a line a window, an even burn dashed, now
    upright; the range (or Off) is picked once, in the allowances' head */
-#view-usage .row-head.quota-head { gap: 8px; }
+/* the balances' controls wrap inside a narrow Usage window rather than
+   carrying the Cards/Table switch past its right edge (#8175) */
+#view-usage .row-head.quota-head { gap: 8px; flex-wrap: wrap; height: auto; min-height: 26px; row-gap: 4px; }
 .quota-curve { margin-top: 10px; }
 .quota-curve .qc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 10.5px; color: var(--muted); }
 .quota-curve .qc-range { font-size: 10px; color: var(--muted); }
@@ -1926,7 +1929,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led .where-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .led .where-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .led .where-line > .ic { width: 14px; height: 14px; flex: none; }
-.led .source-badges { display: flex; flex-wrap: nowrap; gap: 4px; margin-top: 4px; }
+.led .source-badges { display: flex; flex-wrap: nowrap; gap: 4px; margin-top: 4px; min-width: 0; }
 .led .price-reference, .led .row-credits { font-size: 10px; color: var(--muted); }
 .led .cost { color: var(--green); }
 .led .cost.faint { color: var(--faint); }
@@ -1943,7 +1946,18 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led tr.gone .st .dot { background: var(--muted); }
 /* Source chips use identity/channel colors; latency alone uses traffic lights.
    Existing theme tokens keep these legible in both native color schemes. */
+/* the cell is capped: a long badge wider than the room left ends in an
+   ellipsis inside it and keeps its height, whole in its tooltip
+   (@moonnoon94237 on X: cut off mid-letter at the cell's edge). A short one
+   stays whole; a long one gives way down to a letter and its ellipsis, the
+   ones after the first before the first. Its share while they do is under a
+   hundredth of a pixel, so it isn't cut: at the same weight as theirs it
+   took a fraction, and Firefox drew its ellipsis over words that fit */
 .led .source-badges .src { flex: none; }
+.led .source-badges .src.src-long { flex: 0 100000 auto; min-width: 4em; }
+.led .source-badges .src.src-long:first-child { flex-shrink: 1; }
+.led .src-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.led .src.official::before { flex: none; }
 .led .src { --badge-ink: var(--tk-v); --badge-bg: color-mix(in srgb, var(--badge-ink) 10%, var(--card)); display: inline-flex; align-items: center; gap: 4px; font-size: 9.5px; font-weight: 550; line-height: 16px; padding: 0 6px; border: 1px solid color-mix(in srgb, var(--badge-ink) 19%, transparent); border-radius: 5px; color: var(--badge-ink); background: var(--badge-bg); vertical-align: 1px; }
 .led .src.official { --badge-ink: var(--tk-s); --badge-bg: color-mix(in srgb, var(--badge-ink) 7%, var(--card)); font-size: 9px; font-weight: 650; letter-spacing: .035em; }
 .led .src.official::before { content: ""; width: 6px; height: 3.5px; border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-1px) rotate(-45deg); }
@@ -2407,6 +2421,9 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
 .pq-who { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .pq-user { flex: 0 1 auto; min-width: 0; font-size: 12.5px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pq-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* an account's own counted allowance under its rings: the whole line, wrapped
+   in a narrow panel (#7946) */
+.pq-card > .pq-own { grid-column: 1 / -1; color: var(--fg-2); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .pq-sub.err { color: var(--muted); white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 /* a line with the card's refresh: the words shorten, the refresh keeps
    its slot at their end (#3569: Chinese pushed it out of the ellipsis) */
@@ -2416,6 +2433,12 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
 .pq-sub.err.pq-line > .pq-say { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .pq-rings { grid-row: 1 / 3; grid-column: 2; display: flex; gap: 12px; }
 .pq-rings.many { gap: 7px; }
+/* past five rings (a model's own pools beside Gemini's and Claude's), a
+   row beside the name leaves it almost nothing or runs past the card:
+   the rings go under the lines and wrap inside the card (#6674). An
+   engine without :has() keeps them beside the name */
+.pq-card:has(> .pq-rings > .pq-ring:nth-child(6)) { grid-template-columns: minmax(0, 1fr); }
+.pq-card:has(> .pq-rings > .pq-ring:nth-child(6)) > .pq-rings { grid-row: auto; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px 7px; margin-top: 2px; }
 .pq-ring { display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; }
 .pq-dial { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--fg-2) calc(var(--p) * 1%), color-mix(in srgb, var(--fg) 9%, transparent) 0); }
 .pq-dial b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--card); font-size: 9.5px; font-weight: 600; color: var(--fg-2); font-variant-numeric: tabular-nums; }
@@ -2481,10 +2504,10 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
 /* the account's resets, and Use, under its name (as on its Usage card) */
 .ar-own-resets { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-variant-numeric: tabular-nums; }
 .ar-own-resets .text { font-size: 11px; padding: 2px 7px; }
-.lib-switch.auto-reset, .lib-switch.use-credits { width: 28px; height: 16px; padding: 0; border: 0; cursor: pointer; }
-.lib-switch.auto-reset i, .lib-switch.use-credits i { width: 12px; height: 12px; }
-.lib-switch.auto-reset.on i, .lib-switch.use-credits.on i { transform: translateX(12px); }
-.lib-switch.auto-reset:disabled, .lib-switch.use-credits:disabled { opacity: .6; cursor: default; }
+.lib-switch:is(.auto-reset, .use-credits, .credits-first, .credits-last) { width: 28px; height: 16px; padding: 0; border: 0; cursor: pointer; }
+.lib-switch:is(.auto-reset, .use-credits, .credits-first, .credits-last) i { width: 12px; height: 12px; }
+.lib-switch:is(.auto-reset, .use-credits, .credits-first, .credits-last).on i { transform: translateX(12px); }
+.lib-switch:is(.auto-reset, .use-credits, .credits-first, .credits-last):disabled { opacity: .6; cursor: default; }
 .resets-kept { color: var(--faint); }
 .resets-kept.on { color: var(--accent); }
 /* in brief: the resets held and the say, beside the account's name */
@@ -2714,6 +2737,7 @@ body .foot .status.lift { white-space: normal; overflow-wrap: anywhere; text-ove
 .pop li .option-words { display: flex; align-items: center; min-width: 0; flex: 1 1 auto; gap: 9px; }
 .pop li .v { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .pop li .badge.free, .pop li .badge.ctx, .pop li .badge.rate, .pop li .badge.path { flex: none; margin-left: -4px; padding: 0 4px; font-size: 9px; line-height: 14px; align-self: center; }
+.pop li .badge.mtag { flex: 0 100 auto; min-width: 2em; }
 .pop li .mtell { flex: none; margin-left: -4px; font-size: 11px; color: var(--muted); }
 .pop li .n { flex: 1 1 0; min-width: 0; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .pop li .favorite { display: none; align-items: center; justify-content: center; color: var(--faint); width: 24px; height: 24px; border-radius: 6px; flex: none; }
@@ -2735,6 +2759,9 @@ body .foot .status.lift { white-space: normal; overflow-wrap: anywhere; text-ove
 /* a model's load by it, as its picker row says it (axelburks on Discord) */
 .field .badge.load { flex: none; padding: 0 4px; font-size: 9px; line-height: 14px; }
 .ag-open .field .badge.load { order: 1; }
+/* the model's name keeps its room: the tag is what gives way first */
+.field .badge.mtag { flex: 0 100 auto; min-width: 2em; max-width: 10em; padding: 0 4px; font-size: 9px; line-height: 14px; }
+.ag-open .field .badge.mtag { order: 1; }
 /* Ultrafast (#1954): two bolts, overlapped to fit the bolt's place */
 .bolts { display: inline-flex; align-items: center; }
 .bolts svg + svg { margin-left: -8px; }
@@ -3138,6 +3165,9 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .badge.path.via { background: var(--accent-soft); color: var(--accent); }
 .badge.path.direct { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .badge.ctx { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; }
+/* the few words a plugin gives a model (m.tag, axelburks): written as the
+   plugin wrote them, cut short rather than pushing the row wider */
+.badge.mtag { text-transform: none; letter-spacing: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge.mkey { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); font-weight: 500; letter-spacing: 0; text-transform: none; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge.wsl { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; text-transform: none; }
 /* how a provider bills, plan or pay as you go (EV_John_Liu on X): grey, a fact */
@@ -3623,7 +3653,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc .aq { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding-left: 25px; font-size: 10.5px; color: var(--muted); min-height: 14px; }
 /* its refresh always shown, after its plan on the line that never wraps: on the readings' line it added a line where the meters filled it (the owner asked for a button here) */
 .acc-line > .quota-refresh { width: 14px; margin: 0 0 0 -5px; opacity: 1; }
-.acc .aq-w { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.acc .aq-w { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; max-width: 100%; white-space: nowrap; }
 .acc .aq-until { white-space: nowrap; }
 /* an account's own Check in now, at its usage line's end (xwoffice_91592) */
 .acc .aq > .ci-acct { flex: none; margin: -2px 0 -2px auto; padding: 1px 7px; font-size: 10.5px; }
@@ -4150,7 +4180,8 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 /* its labels are longer (Anthropic 地址, Responses-URL): their column takes
    the longest, on one line, rather than wrap a last 址 under it (#875) */
 .editor .more .inner { display: grid; grid-template-columns: minmax(var(--ed-lab, 72px), max-content) minmax(0, 1fr); gap: 10px 14px; align-items: first baseline; padding-top: 8px; }
-.editor .more .inner label { white-space: nowrap; }
+/* Field names keep their column; a tick's words wrap inside its control */
+.editor .more .inner label:not(.tick) { white-space: nowrap; }
 .editor .more .inner > .adv-head { grid-column: 1 / -1; font-size: 11px; font-weight: 600; color: var(--muted); margin-top: 8px; }
 .editor .more .inner > .adv-head:first-child { margin-top: 0; }
 .editor .warnbox { grid-column: 1 / -1; font-size: 12px; line-height: 1.5; color: var(--fg); background: color-mix(in srgb, var(--amber) 12%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); border-radius: 8px; padding: 8px 10px; }
@@ -4371,6 +4402,10 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
    the row's height is whole when its editor holds the scroll */
 .mname > .munsaved, .mname > .action { order: 2; }
 .mname .mspeed { display: flex; align-items: center; flex: none; }
+.mname .mmore { order: 1; flex: 1 1 100%; min-width: 0; font-size: 11.5px; }
+.mname .mmore summary { width: max-content; color: var(--muted); cursor: default; }
+.mname .mmore[open] summary { margin-bottom: 4px; }
+.mname .mmore .mfast { margin-top: 4px; }
 .mname .msys { order: 1; display: flex; align-items: flex-start; gap: 6px; flex: 1 1 100%; min-width: 0; font-size: 11.5px; color: var(--muted); }
 .mname .msys span { flex: none; padding-top: 5px; }
 .editor .mname .msys textarea { flex: 1; min-width: 0; min-height: 25px; box-sizing: border-box; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 11.5px; line-height: 1.45; resize: vertical; outline: none; transition: border-color .12s ease, box-shadow .12s ease; }
@@ -4552,6 +4587,11 @@ body.panel #find { display: none; }
 .editor .plugin-slot[data-slot="provider"] .row-head .label { font: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
 .editor .plugin-slot[data-slot="provider"] .row-head .note { display: none; }
 .editor .plugin-slot[data-slot="provider"] .plugin-panel-body { align-self: start; min-width: 0; }
+/* a provider's panel keeps its row as tall as it draws: clipped by
+   hidden, the box could shrink to nothing in the editor's grid, so once
+   Advanced opening made the body scroll the rows after it were drawn over
+   it (#7570). Not :has() on the body, which Safari 15.0 can't parse. */
+.editor .plugin-slot[data-slot="provider"] .plugin-panel-body { overflow: clip; }
 /* a built-in page a plugin's page replaces steps aside in the sidebar */
 #nav button[data-replaced] { display: none !important; }
 img.nav-ic { border-radius: 3px; object-fit: contain; }
@@ -5881,7 +5921,7 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 /* its width is the grid track's: .prefs .val's 60% of an auto track read as the
    least, and a switch's buttons stacked (Xia5ai on X) */
 .editor .prov-prefs .row.pref > .val { max-width: 100%; }
-.editor .prov-prefs .row.pref .name { font-size: 12.5px; font-weight: 400; line-height: 24px; white-space: normal; }
+.editor .prov-prefs .row.pref .name { font-size: 12.5px; font-weight: 400; line-height: 24px; white-space: normal; overflow-wrap: anywhere; }
 .editor .prov-prefs .row.pref .sub { font-size: 11px; line-height: 16px; color: var(--fg-2); margin-top: 0; white-space: normal; }
 /* a time and its picks fit the editor's narrower column: they wrap, at its end */
 .editor .prov-prefs .warm-at { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
@@ -5941,6 +5981,9 @@ body.linux .action-confirm::backdrop { -webkit-backdrop-filter: none; backdrop-f
 .sync-preview .sync-items { display: grid; gap: 2px; margin: -2px 0 8px; padding: 6px 10px; border-radius: 8px; background: var(--pill); font-size: 12.5px; max-height: 180px; overflow-y: auto; }
 .sync-preview .sync-item { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
 .sync-preview .sync-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-preview .sync-item .sub { flex: none; white-space: nowrap; }
+/* one column: the lists of items are the body's width, not its label column's (ggbr, 11-29) */
+.modal .editor.sync-preview > .ebody { grid-template-columns: minmax(0, 1fr); }
 .sync-preview .sync-item .sub, .sync-preview .sync-items > .sub, .sync-preview .lib-confirm.sub { color: var(--muted); }
 
 /* Speed beside Model and Effort (Tengs999 on X): the bolt and what decides it */

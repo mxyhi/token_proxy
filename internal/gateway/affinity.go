@@ -425,8 +425,20 @@ func turnOf(from provider.Protocol, body []byte) (turn int, within bool) {
 // owner ("tool results account changed"), a new Claude Code told the
 // whole conversation, the prompt cache rewritten each time.
 func turnIn(req *Request) (turn int, within bool) {
+	turn, within, _ = turnBegun(req)
+	return turn, within
+}
+
+// turnAt is where in a request's messages its user's turn began: the
+// message, and the part of it (a message mergeTurns joined after tool
+// results begins at its opens part).
+type turnAt struct{ msg, part int }
+
+// turnBegun is turnIn, and where the turn the request is in began: the
+// zero turnAt when the user said nothing yet.
+func turnBegun(req *Request) (turn int, within bool, at turnAt) {
 	answered, results := false, false
-	read := func(m Message) {
+	read := func(m Message, here turnAt) {
 		said, result := saysAnything(m), false
 		for _, p := range m.Parts {
 			switch p.Kind {
@@ -448,12 +460,13 @@ func turnIn(req *Request) (turn int, within bool) {
 		case said:
 			turn++
 			within = false
+			at = here
 		case answered:
 			within = turn > 0
 		}
 		answered = false
 	}
-	for _, m := range req.Messages {
+	for n, m := range req.Messages {
 		if m.Role == "assistant" {
 			answered = true
 			results = false
@@ -470,13 +483,13 @@ func turnIn(req *Request) (turn int, within bool) {
 		from := 0
 		for i, p := range m.Parts {
 			if p.opens && i > from {
-				read(Message{Role: m.Role, Parts: m.Parts[from:i]})
+				read(Message{Role: m.Role, Parts: m.Parts[from:i]}, turnAt{n, from})
 				from = i
 			}
 		}
-		read(Message{Role: m.Role, Parts: m.Parts[from:]})
+		read(Message{Role: m.Role, Parts: m.Parts[from:]}, turnAt{n, from})
 	}
-	return turn, within
+	return turn, within, at
 }
 
 // strictKeep is, for a conversation that stays strictly where it is
@@ -1283,7 +1296,7 @@ func withSession(scope, key string, named bool, a *Affinity, own stick, had bool
 // be the hash of how the conversation opens.
 func sessionNamed(in http.Header) bool {
 	for _, h := range sessionHeaders {
-		if strings.TrimSpace(in.Get(h)) != "" {
+		if sessionIn(in, h) != "" {
 			return true
 		}
 	}
@@ -1298,8 +1311,9 @@ func sessionNamed(in http.Header) bool {
 // allowance runs out, as a user picking the mode with several accounts
 // expects (connor_yang on Discord: three sessions on two of three
 // accounts). In order, By weight, Free first, Speed first, Cheapest,
-// Small context first, Manual and a plugin's routing pick for their own
-// reasons, and keep their order; In turn spreads on its own.
+// Free, then cheapest, Small context first, Manual and a plugin's routing
+// pick for their own reasons, and keep their order; In turn spreads on
+// its own.
 func spreadsSessions(mode, routing string) bool {
 	if mode != provider.AffinitySession && mode != provider.AffinityStrict {
 		return false
@@ -1416,8 +1430,9 @@ func unanswered(key string, c candidate) {
 // encrypted_content (zminds #4412) — "Could not decode the compaction
 // blob", which names no item and says nothing of encrypted content,
 // where the #3392 shaping (xaiBody's) never runs because the relay's
-// host isn't api.x.ai.
-var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|invalid[ _]encrypted[ _](summary|content)|encrypted[ _]content.{0,80}could not be (verified|decrypted)|could not (decrypt|verify).{0,40}encrypted[ _]content|could not (decode|decrypt).{0,20}compaction[ _]blob`)
+// host isn't api.x.ai. Azure's next resource also says an item was created
+// under a different Azure OpenAI resource; masking may replace Azure with ***.
+var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|invalid[ _]encrypted[ _](summary|content)|encrypted[ _]content.{0,80}could not be (verified|decrypted)|could not (decrypt|verify).{0,40}encrypted[ _]content|could not (decode|decrypt).{0,20}compaction[ _]blob|requested[ _]item.{0,80}created[ _]under[ _]a[ _]different[ _](azure|\*\*\*)[ _]openai[ _]resource`)
 
 // refusedSeals remembers, per conversation and the key or account that
 // refused it, what another one sealed: its reasoning, and the sealed copy

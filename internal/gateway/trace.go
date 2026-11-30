@@ -98,8 +98,9 @@ type Route struct {
 	// the request carries, the only one it went to (#1099): Routing says
 	// so, not that it is the only one on for the model (#2639)
 	Compaction string `json:"compaction,omitempty"`
-	// Subagent is a Codex or Claude Desktop subagent's request put on
-	// the model set for its subagents, or kept on the one asked for and why
+	// Subagent is a Codex, Claude Desktop or Antigravity CLI subagent's
+	// request put on the model set for its subagents, or kept on the one
+	// asked for and why
 	Subagent *SubagentPick `json:"subagent,omitempty"`
 	// Moved: the request was served on another model than Model names,
 	// by one of magpie's stand-ins, and why (ModelMove); nil when it went
@@ -222,13 +223,14 @@ type Route struct {
 // RouteUsage is one billable attempt's pricing inputs, kept in routing history.
 // Its JSON keys also read the earlier history that stored full usage records.
 type RouteUsage struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	Input      int    `json:"in"`
-	Output     int    `json:"out"`
-	CacheRead  int    `json:"cache_read,omitempty"`
-	CacheWrite int    `json:"cache_write,omitempty"`
-	Reasoning  int    `json:"reasoning,omitempty"`
+	ProviderKeyID string `json:"providerKeyId,omitempty"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Input         int    `json:"in"`
+	Output        int    `json:"out"`
+	CacheRead     int    `json:"cache_read,omitempty"`
+	CacheWrite    int    `json:"cache_write,omitempty"`
+	Reasoning     int    `json:"reasoning,omitempty"`
 	// CacheUnknown: the vendor counted no cache tokens, so the Routing
 	// page shows no hit rate rather than 0% (Kiro, zeewell on X)
 	CacheUnknown bool `json:"cache_unknown,omitempty"`
@@ -240,7 +242,7 @@ type RouteUsage struct {
 
 // PricingRecord lets the routing view reuse the ledger's effective prices.
 func (u RouteUsage) PricingRecord() usage.Record {
-	return usage.Record{Provider: u.Provider, Model: u.Model, Input: u.Input,
+	return usage.Record{Provider: u.Provider, ProviderKeyID: u.ProviderKeyID, Model: u.Model, Input: u.Input,
 		Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning}
 }
 
@@ -288,13 +290,19 @@ type NestedRule struct {
 // groupRef is the trace's g, with its models ms.
 func groupRef(g provider.Group, ms []provider.Member) *GroupRef {
 	ref := &GroupRef{ID: g.ID, Ref: g.Ref(), Name: g.Name, Routing: g.Routing, Affinity: g.Affinity, Auto: g.Auto, Sink: sinks(g.Sinks(), g.Routing)}
-	seen := map[string]bool{}
+	// Shared places keep groups with no model unique to them in the trace
+	places := slices.Clone(ms)
 	for _, m := range ms {
 		ref.Members = append(ref.Members, m.Spelled())
 		if m.Fast {
 			ref.Fast = append(ref.Fast, ref.Members[len(ref.Members)-1])
 		}
 		ref.Via = append(ref.Via, strings.Join(m.Groups(), ">"))
+		places = append(places, m.Also...)
+	}
+	slices.SortStableFunc(places, func(a, b provider.Member) int { return a.At - b.At })
+	seen := map[string]bool{}
+	for _, m := range places {
 		in := g.ID
 		for _, v := range m.Via {
 			if !seen[v.ID] {
@@ -366,7 +374,7 @@ type Weighed struct {
 	Due      *time.Time        `json:"due,omitempty"`      // when the allowance window used for pace resets
 	Tokens   float64           `json:"tokens,omitempty"`   // least used: tokens it served lately
 	Free     bool              `json:"free,omitempty"`     // its model costs nothing there (free first)
-	Expires  *time.Time        `json:"expires,omitempty"`  // free quota by expiry: when a free one's quota is first lost
+	Expires  *time.Time        `json:"expires,omitempty"`  // free quota by expiry: when a free one's quota is first lost (free, then cheapest: a paid one's too)
 	LateTTFT float64           `json:"lateTtft,omitempty"` // speed first: its ms to the first token lately, 0 if not measured (speed.go)
 	LateTPS  float64           `json:"lateTps,omitempty"`  // speed first: its tokens a second lately, 0 if not told
 	Price    *SeatPrice        `json:"price,omitempty"`    // cheapest first: what its model costs on it now, nil if not known
@@ -580,8 +588,11 @@ type Try struct {
 	Gone bool `json:"gone,omitempty"`
 	// Earlier: the last try, its allowance run out, whose error the agent
 	// wasn't told: it got the first failure before it that wasn't an
-	// allowance's (Discord, waroy). Whether a try went on is the next
-	// try in Tries, which is appended only as it is asked (#2281)
+	// allowance's (Discord, waroy). Or a member left out as too small,
+	// asked as the last resort, that failed otherwise than as too small:
+	// the agent got the failure that had it asked (#7367). Whether a try
+	// went on is the next try in Tries, which is appended only as it is
+	// asked (#2281)
 	Earlier bool `json:"earlier,omitempty"`
 	// errType: the kind of error the failure's body named (Usage.ErrType),
 	// kept for the one told in place of a later try's (Earlier), so the
@@ -1207,16 +1218,18 @@ func swapped(sent, served string) bool { return usage.Swapped(sent, served) }
 // from the last (promptCounted), and is the request's own. So are the
 // calls its advisor made at the vendor, under the advisor's model
 // (advisorRouteUsage, #6977).
-func routeUsage(id, model string, u Usage) []RouteUsage {
-	out := advisorRouteUsage(id, u)
+func routeUsage(id, model, keyID string, u Usage) []RouteUsage {
+	// a plugin's estimate is told, never priced (Usage.real)
+	u = u.real()
+	out := advisorRouteUsage(id, keyID, u)
 	if d := u.Deferred; d != nil && d.Input+d.Output+d.CacheRead+d.CacheWrite > 0 {
-		out = append(out, RouteUsage{Provider: id, Model: model, Input: d.Input, Output: d.Output,
+		out = append(out, RouteUsage{Provider: id, ProviderKeyID: keyID, Model: model, Input: d.Input, Output: d.Output,
 			CacheRead: d.CacheRead, CacheWrite: d.CacheWrite, Reasoning: d.Reasoning})
 	}
 	if u.Input+u.Output == 0 {
 		return out
 	}
-	return append(out, RouteUsage{Provider: id, Model: model, Input: u.Input, Output: u.Output,
+	return append(out, RouteUsage{Provider: id, ProviderKeyID: keyID, Model: model, Input: u.Input, Output: u.Output,
 		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning,
 		CacheUnknown: u.cacheNotCounted(), Credits: u.Credits})
 }

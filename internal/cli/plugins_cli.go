@@ -340,6 +340,7 @@ func listPlugins(ctx context.Context, asJSON bool) error {
 // @magpie-community/middleware-think-tags), stands for; a name a plugin
 // has itself, or one no plugin has, is kept as it is.
 func installedName(name string) string {
+	name = plugin.WithoutUser(name) // as plugins.json keeps it (#8194)
 	ps := plugin.Load().Plugins
 	for _, x := range ps {
 		if plugin.Name(x.Spec) == name || x.Spec == name {
@@ -355,6 +356,7 @@ func installedName(name string) string {
 }
 
 func pluginOptions(ctx context.Context, name string, set []string) error {
+	name = plugin.WithoutUser(name)
 	var e *plugin.Entry
 	ps := plugin.Load().Plugins
 	// the one added as name exactly, else the one of that package
@@ -462,7 +464,10 @@ func pluginOptions(ctx context.Context, name string, set []string) error {
 		if err != nil {
 			return err
 		}
-		// best effort: a host that misses it reads them when it next starts
+		// a host this command started (to list the switches) is handed them
+		// here; a running magpie's host is handed them by that magpie once
+		// it sees settings.json written (plugin.KeepNoticing,
+		// plugins#1402), and a host started later reads them at its init
 		if plugin.Running() {
 			c, cancel := context.WithTimeout(ctx, 5*time.Second)
 			_ = plugin.SetProviderOptions(c)
@@ -842,13 +847,28 @@ func toolsLine(names map[string]string) string {
 }
 
 // pageLine is a plugin's page: its title, the built-in page it takes the
-// place of, and what it may read of magpie's.
+// place of, what it may read of magpie's, and the hooks or local service
+// its package runs, which can read local files whatever the page's reads.
 func pageLine(w *plugin.WindowSpec, pg *plugin.PageSpec) string {
 	s := pg.Title
 	if pg.Replaces != "" {
 		s += " " + muted.Render("in place of "+pg.Replaces)
 	}
-	return s + " " + muted.Render("("+readsText(w.Reads)+")")
+	local := ""
+	switch {
+	case w.Hooks && pg.Service != nil:
+		local = "runs hooks and a local service that can read local files, including your agents' sessions"
+	case w.Hooks:
+		local = "runs hooks that can read local files, including your agents' sessions"
+	case pg.Service != nil:
+		local = "runs a local service that can read local files, including your agents' sessions"
+	}
+	if local == "" {
+		local = readsText(w.Reads)
+	} else if len(w.Reads) > 0 {
+		local = readsText(w.Reads) + "; " + local
+	}
+	return s + " " + muted.Render("("+local+")")
 }
 
 // panelsLine is the panels a plugin adds to magpie's own pages: the page

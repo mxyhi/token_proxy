@@ -16,6 +16,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/mcpauth"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -120,9 +121,21 @@ func libraryRead(res *library.Result, glance bool) (libraryJSON, error) {
 		read = library.Glance
 	}
 	v, err := read(p)
+	if v != nil {
+		libraryPluginIcons(v.Servers)
+	}
 	home, _ := os.UserHomeDir()
 	return libraryJSON{View: v, Result: res, Home: home, Problems: p,
 		SubagentModels: subagentModels(), CodexSubagentModel: provider.CodexSubagentModel()}, err
+}
+
+func libraryPluginIcons(servers []library.ServerView) {
+	for i := range servers {
+		s := &servers[i]
+		if s.Plugin != "" && s.Icon == "" {
+			s.Icon = provider.PluginOwnIcon(plugin.InstalledIcon(s.Plugin))
+		}
+	}
 }
 
 // instructionsJSON answers a change to the instructions: what the page's
@@ -154,6 +167,9 @@ func mcpView(res *library.Result) (mcpJSON, error) {
 	p := lastProblems.p
 	lastProblems.Unlock()
 	v, err := library.ReadMCP(p)
+	if v != nil {
+		libraryPluginIcons(v.Servers)
+	}
 	return mcpJSON{Part: "mcp", MCP: v, Result: res, Problems: p}, err
 }
 
@@ -849,6 +865,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// NoBackup deletes a skill's folder on skills/remove… rather
 			// than moving it to the backups, as the reader picked
 			NoBackup bool `json:"noBackup"`
+			// Delete takes one brought in from the agents out for good on
+			// skills/remove, rather than giving it back to them
+			Delete bool `json:"delete"`
 			// a skill's file saved: its place in the skill, its new text,
 			// and what it held when the page opened it
 			File, Text, Was string
@@ -1016,7 +1035,11 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/agents-some":
 			res, err = library.SomeSkillsAgents(in.Names, in.Agents, in.On)
 		case "skills/remove":
-			res, err = library.RemoveSkillsHow([]string{in.Name}, !in.NoBackup)
+			if in.Delete {
+				res, err = library.DeleteSkill(in.Name, !in.NoBackup)
+			} else {
+				res, err = library.RemoveSkillsHow([]string{in.Name}, !in.NoBackup)
+			}
 		case "skills/remove-all":
 			res, err = library.RemoveSkillsHow(in.Names, !in.NoBackup)
 		case "skills/group":

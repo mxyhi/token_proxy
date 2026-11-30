@@ -154,6 +154,14 @@ type groupJSON struct {
 	// group asked it, and why (gateway.GroupClassifierFailure), which its
 	// card says (#1929): otherwise only each request's details did
 	ClassifierFailed *classifierFailedJSON `json:"classifierFailed,omitempty"`
+	// Deciding: how long its classifier kept its turns waiting over the
+	// last 7 days (gateway.GroupDeciding), which its card says beside
+	// what routing saved
+	Deciding *gateway.Deciding `json:"deciding,omitempty"`
+	// Corrections: each member's turns over the last 7 days and how many
+	// the user's next message said went wrong (gateway.GroupCorrections),
+	// which its card says beside what routing saved
+	Corrections []gateway.Corrected `json:"corrections,omitempty"`
 }
 
 type classifierFailedJSON struct {
@@ -164,6 +172,12 @@ type classifierFailedJSON struct {
 // classifierFailure is gateway.GroupClassifierFailure, which a test stands
 // in for
 var classifierFailure = gateway.GroupClassifierFailure
+
+// groupDeciding is gateway.GroupDeciding, which a test stands in for
+var groupDeciding = gateway.GroupDeciding
+
+// groupCorrections is gateway.GroupCorrections, which a test stands in for
+var groupCorrections = gateway.GroupCorrections
 
 type memberJSON struct {
 	ID       string `json:"id"`
@@ -495,6 +509,12 @@ func groupsState() groupsJSON {
 			if why, at, ok := classifierFailure(g.ID, gateway.ClassifiersKey(g.Classifiers())); ok {
 				gj.ClassifierFailed = &classifierFailedJSON{Error: why, At: at}
 			}
+			if d, ok := groupDeciding(g.ID, time.Now()); ok {
+				gj.Deciding = &d
+			}
+		}
+		if g.Ruled() {
+			gj.Corrections = groupCorrections(g.ID, time.Now())
 		}
 		for _, e := range served {
 			if e.Group == g.ID {
@@ -626,6 +646,7 @@ func groupsState() groupsJSON {
 }
 
 func groupRoutes(mux *http.ServeMux) {
+	groupSavingsRoutes(mux)
 	mux.HandleFunc("GET /api/groups", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, groupsState())
 	})

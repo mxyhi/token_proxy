@@ -159,6 +159,22 @@ from the client, which is told `KAdvice`'s `server_tool_use` and
 advisor model magpie doesn't serve, go as before.
 `TestBridgeRequestKeepsTheAdvisor`, `TestClaudeTUIAdvisorAnsweredHere`.
 
+The advisor model is resolved with the original caller in `bridgeRequest`
+and `advisedInBridge`, including Desktop aliases and a Desktop Code tab's
+tier pick before restart (`advisorNamed`), as on gateway translations.
+Effort and `[1m]`/`[2m]` marks are removed before resolving either an alias
+or its tier pick, so an allowed model is still recognised with either
+context mark and an effort suffix.
+Parsing keeps the advisor's model id (`readAdvised`) until the original
+HTTP request is available: a vanished auto-group then prefers the calling
+agent's own subscription (`AutoStandInFor`), before the first provider.
+An explicit agent token or path keeps its own identity ahead of the
+Desktop Code tab's User-Agent, and key model restrictions still apply.
+`TestBridgeRequestResolvesDesktopAdvisorAliases`,
+`TestAdvisorDesktopTierPickSuffixes`,
+`TestAdvisorAutoStandInKeepsTheOriginalCaller`,
+`TestAdvisorDesktopTierAndStandInRespectKeyModels`.
+
 A turn with `tool_choice` none is offered every tool the client sent, as
 any other turn is (bbfatx on X). Anthropic caches a prompt as tools, then
 system, then messages, so a turn offered fewer tools (a title or summary
@@ -249,9 +265,36 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   (`wslread`, `wsl-home`).
   Killing the gateway ended the distro's Claude Code with wsl.exe (tried
   on Windows 11 26200, magpie-desktop, Claude Code 2.1.289);
+- waits for Claude Code's input, and for magpie's tool server to be
+  listed, before it answers `initialize` (`ready`). The screens it
+  answers or ends on (the trust question, the Bypass Permissions
+  disclaimer, the sign-in, the first-run screens, the Claude in Chrome
+  offer) are known by their words in what Claude Code drew, and a
+  resumed conversation's replies are drawn too. Once the screen shows an
+  input between its last two rules (`prompt`), such words are the
+  conversation's: no key is sent for them and the run doesn't end on
+  them. A resumed screen can be read in parts, a reply before the input
+  under it, so a question only its user answers (the trust question
+  without `MAGPIE_CLAUDE_TUI_TRUST`, the disclaimer without
+  `MAGPIE_CLAUDE_TUI_BYPASS`, the sign-in) ends the run once it has
+  stayed one second with no input drawn (`endSettle`), not as it is first
+  read. Before, a resumed conversation with a reply that quoted the
+  trust question never came up: told to trust, the helper waited out
+  `ReadyWait` on every turn for a choice nobody drew, and not told, it
+  ended as untrusted. `TestReadyTreatsResumedTrustTextAsHistory`,
+  `TestReadyTakesQuotedScreensAsHistory`,
+  `TestReadyWaitsForTheInputUnderAQuotedQuestion`,
+  `TestReadyQuestionReadAgainWaitsAgain` and
+  `TestReadyLeavesAQuestionThatStaysToItsUser` hold it;
 - pastes each user message into the prompt (bracketed paste) and presses
   Enter. A message opening with `/`, `!`, `#` or `&` is pasted after a
-  line break, so it is words, not a command (`pasteable`);
+  line break, so it is words, not a command (`pasteable`). Bidi marks are
+  taken out first (`bidiMark`): Claude Code 2.1.332 holds a message it
+  took them out of for review, and the run ended in a 502. It holds a
+  message that opens with `/` or `!`, or is `exit` or `quit`, after
+  taking out any invisible character, so such a message goes without its
+  format characters (`heldBare`, `noFormat`). C1 controls go too, and
+  U+2028 and U+2029 become line breaks;
 - pastes a message's images as files (`userPieces`, `writeImage`): each
   base64 image is written to `image-N.<ext>` (0600) in a
   `magpie-claude-images-*` temp folder, and its path is pasted alone,
@@ -985,6 +1028,22 @@ run, so with the interactive mode On every request and the `/usage` read
 failed until the user ran Claude Code once by hand. A screen still shown
 after three answers (`onboardTries`) ends the run, saying to run Claude
 Code once in a terminal. `TestShimGoesThroughOnboarding` holds it.
+
+When resuming a long or inactive session, Claude Code's interactive mode
+can also show a confirmation dialog before its prompt: the cold-resume
+quota warning (`Resume this conversation?`, `tengu_amber_tally`) or the
+older-session summary offer (`We recommend resuming from a summary.`, or
+`Resuming from a summary uses less.` from 2.1.332 on,
+`tengu_gleaming_fair`). `ready` recognises both by their option rows at
+the foot of the screen (`resumeDialog`) and sends Esc once settled
+(`onboard("resume", "\x1b")`) so the full session resumes as-is without
+starting a new conversation or compacting
+(`TestShimResumesPastResumeDialogs`, `TestResumeDialogRecognition`). If a
+`claudeTUIErr` still reaches the gateway with a TUI screen excerpt
+mentioning a usage limit, `quotaSaid`, `bridgeFailed`, `streamStatus`,
+`failure` and `retryable` recognise `claudeTUIErrLead` so the error is
+never misclassified as a `429`/`failQuota` account limit or retried on a
+`400` `tuiRefusal` (`TestClaudeTUIErrNotMisclassifiedAsQuota`).
 
 If the interactive Claude Code doesn't start or show its prompt within 45
 seconds (`claudetui.ReadyWait`), asks how to sign in (`signIn`: a

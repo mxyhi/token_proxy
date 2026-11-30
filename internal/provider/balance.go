@@ -43,6 +43,10 @@ type balanceSource struct {
 	// split, when set, reads what the balance is made of (granted and
 	// topped up), told under it on the card
 	split func(body []byte) []BalancePart
+	// keyed, when set, reads the body in place of read, with the key the
+	// balance was asked with, for a reply that needs another of the key's
+	// reads to be understood
+	keyed func(ctx context.Context, key string, body []byte) (string, error)
 }
 
 // balanceSourceOf is the provider's own endpoint when it named one, else
@@ -54,7 +58,7 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		// a token saved beside it (a new-api relay's access token, its
 		// /api/user/self telling the account's quota) is asked with
 		// instead of the key
-		return balanceSource{p.BalanceURL, func(b []byte) (string, error) { return readBalancePath(b, path) }, p.BalanceToken, nil, nil}, true
+		return balanceSource{p.BalanceURL, func(b []byte) (string, error) { return readBalancePath(b, path) }, p.BalanceToken, nil, nil, nil}, true
 	}
 	if src, ok := zhipuBalanceSource(p); ok {
 		return src, true
@@ -63,33 +67,33 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 	for _, h := range hosts {
 		switch h {
 		case "api.deepseek.com":
-			return balanceSource{"https://api.deepseek.com/user/balance", readDeepSeek, "", nil, readDeepSeekSplit}, true
+			return balanceSource{"https://api.deepseek.com/user/balance", readDeepSeek, "", nil, readDeepSeekSplit, nil}, true
 		case "api.moonshot.cn":
-			return balanceSource{"https://api.moonshot.cn/v1/users/me/balance", readMoonshot("¥"), "", nil, nil}, true
+			return balanceSource{"https://api.moonshot.cn/v1/users/me/balance", readMoonshot("¥"), "", nil, nil, nil}, true
 		case "api.moonshot.ai":
-			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil}, true
+			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil, nil}, true
 		case "openrouter.ai":
-			return balanceSource{"https://openrouter.ai/api/v1/credits", readOpenRouter, "", nil, nil}, true
+			return balanceSource{"https://openrouter.ai/api/v1/credits", readOpenRouter, "", nil, nil, nil}, true
 		case "api.siliconflow.cn":
-			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil}, true
+			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil, nil}, true
 		case "api.siliconflow.com":
-			return balanceSource{"https://api.siliconflow.com/v1/user/info", readSiliconFlow("$"), "", siliconFlowGone("https://cloud.siliconflow.com", ""), nil}, true
+			return balanceSource{"https://api.siliconflow.com/v1/user/info", readSiliconFlow("$"), "", siliconFlowGone("https://cloud.siliconflow.com", ""), nil, nil}, true
 		case "api.stepfun.com":
-			return balanceSource{"https://api.stepfun.com/v1/accounts", readStepFun("¥"), "", nil, nil}, true
+			return balanceSource{"https://api.stepfun.com/v1/accounts", readStepFun("¥"), "", nil, nil, nil}, true
 		case "api.stepfun.ai":
-			return balanceSource{"https://api.stepfun.ai/v1/accounts", readStepFun("$"), "", nil, nil}, true
+			return balanceSource{"https://api.stepfun.ai/v1/accounts", readStepFun("$"), "", nil, nil, nil}, true
 		case "api.commandcode.ai":
-			return balanceSource{"https://api.commandcode.ai/alpha/billing/credits", readCommandCode, "", nil, nil}, true
+			return balanceSource{"https://api.commandcode.ai/alpha/billing/credits", readCommandCode, "", nil, nil, cmdKeyBalance}, true
 		case "api-inference.modelscope.cn":
-			return balanceSource{modelScopeBalanceURL, readModelScope, "", nil, nil}, true
+			return balanceSource{modelScopeBalanceURL, readModelScope, "", nil, nil, nil}, true
 		case "ollama.com":
 			// the credits bought past the plan's allowance (#1888)
-			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil}, true
+			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil, nil}, true
 		case "aihubmix.com":
 			if p.BalanceToken != "" {
-				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil}, true
+				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil, nil}, true
 			}
-			return balanceSource{aiHubMixKeyRemain, readAiHubMix, "", nil, nil}, true
+			return balanceSource{aiHubMixKeyRemain, readAiHubMix, "", nil, nil, nil}, true
 		}
 	}
 	return balanceSource{}, false
@@ -584,7 +588,7 @@ func zhipuBalanceSource(p Provider) (balanceSource, bool) {
 		sign = "$"
 	}
 	u := "https://" + host + zhipuAccountReport
-	return balanceSource{u, readZhipuBalance(u, sign, payg), "", nil, nil}, true
+	return balanceSource{u, readZhipuBalance(u, sign, payg), "", nil, nil, nil}, true
 }
 
 // zhipuAccountReport is the account report's path on both hosts.
@@ -706,9 +710,10 @@ func readModelScope(b []byte) (string, error) {
 }
 
 // readAiHubMix: {"object":"list","total_usage":12.5}, what is left on the
-// key in dollars, despite the name. A key without a limit answers -1 of
-// AiHubMix's units ($1 is 500000 of them): it has no balance of its own, and
-// the account's is told only to the account's access token, not to a key.
+// key in dollars, despite the name. A key without a limit has no balance
+// of its own: AiHubMix answered it -1 of its units ($1 is 500000 of them),
+// and now 100000000 dollars (#7434). The account's balance is told only to
+// the account's management key (readAiHubMixAccount), not to a key.
 func readAiHubMix(b []byte) (string, error) {
 	var r struct {
 		Remain any `json:"total_usage"`
@@ -720,27 +725,59 @@ func readAiHubMix(b []byte) (string, error) {
 	if !ok {
 		return "", errors.New("no balance in the reply")
 	}
-	if v < 0 {
-		return "", errors.New("this key has no limit, and AiHubMix tells a key only what is left on it: give magpie the account's access token (AiHubMix → Settings → Generate System Access Token) in this provider's settings to see the account's balance, or give the key a limit in AiHubMix's console")
+	if v < 0 || v == 100_000_000 {
+		return "", errors.New("this key has no limit: add the account's management key (AiHubMix → Developer → Management Key) in this provider's settings to see the account's balance, or give the API key a limit in AiHubMix's console")
 	}
 	return money("$", v), nil
 }
 
-// readCommandCode: the dollars left on a Command Code key's account, the
-// month's credits and the bought and free ones (see cmdCredits), as the
-// CLI's totalRemaining. The plan's 5-hour and weekly windows are a card
-// of their own with meters and resets (readCommandCodePlan), not words
-// squeezed into this amount.
+// readCommandCode reads the dollars left on a Command Code key's account
+// (see cmdCredits): bought and free credits, and the month's only on a
+// known dollar plan. Go, GOAT and Pro spend usage-value credits instead
+// of dollars, and a plan cmdPlans doesn't list has no known dollar value
+// for its month either.
 func readCommandCode(b []byte) (string, error) {
 	var c cmdCredits
 	if err := json.Unmarshal(b, &c); err != nil {
 		return "", err
+	}
+	return cmdBalanceOf(c)
+}
+
+func cmdBalanceOf(c cmdCredits) (string, error) {
+	_, monthly, units := cmdPlanOf(c.Credits.PlanID)
+	if left, _ := number(c.Credits.Monthly); left != 0 && (monthly == 0 || units) {
+		c.Credits.Monthly = nil
 	}
 	_, left, ok := cmdLeft(c)
 	if !ok {
 		return "", errors.New("no balance in the reply")
 	}
 	return money("$", left), nil
+}
+
+// errCmdPlanUnread: a month of credits whose plan, and so whose unit, can't
+// be told. The month is neither added nor dropped: Balance answers with
+// this, and the card keeps its last good amount.
+var errCmdPlanUnread = errors.New("the plan couldn't be read, so the month's credits have no known unit")
+
+// cmdKeyBalance is the keyed preset's balance (balanceSource.keyed). The
+// credits reply usually leaves the plan out, so a month left is told by the
+// key's plan, the one its windows read (cmdKeyPlan); a month of zero needs
+// no plan.
+func cmdKeyBalance(ctx context.Context, key string, b []byte) (string, error) {
+	var c cmdCredits
+	if err := json.Unmarshal(b, &c); err != nil {
+		return "", err
+	}
+	if monthly, ok := number(c.Credits.Monthly); ok && monthly > 0 && c.Credits.PlanID == "" {
+		id, _, known := cmdKeyPlan(ctx, key)
+		if !known {
+			return "", errCmdPlanUnread
+		}
+		c.Credits.PlanID = id
+	}
+	return cmdBalanceOf(c)
 }
 
 // readAiHubMixAccount: {"success":true,"data":{"quota":2500000,…}}, the
@@ -782,7 +819,9 @@ func readAiHubMixAccount(b []byte) (string, error) {
 // wanted, go apart by ";" and are shown together: "5h: windowLimits.
 // fiveHour.used / windowLimits.fiveHour.cap %; week: …; $credits.
 // monthlyCredits" is "5h 0% · week 3.4% · $70.00"; one of them the reply
-// hasn't is "—" while the others show.
+// hasn't is "—" while the others show. A part ending in "@" is a time
+// (readBalanceTime): a Unix time in seconds or milliseconds, or a date in
+// RFC 3339, shown as its date: "重置: quota.ResetsAt@".
 func readBalancePath(b []byte, path string) (string, error) {
 	parts, err := readBalanceParts(b, path)
 	if err != nil {
@@ -869,9 +908,14 @@ func readBalanceParts(b []byte, path string) ([]BalancePart, error) {
 }
 
 // readBalanceOne is one amount of a balance path, and its share in percent
-// when it was asked as one.
+// when it was asked as one; a path ending in "@" is a time, not an amount.
 func readBalanceOne(b []byte, path string) (string, *float64, error) {
 	path = strings.TrimSpace(path)
+	if rest, ok := strings.CutSuffix(path, "@"); ok {
+		// a time rather than a number: the same dotted path, read as one
+		v, err := readBalanceTime(b, strings.TrimSpace(rest))
+		return v, nil, err
+	}
 	sign := ""
 	for _, s := range []string{"$", "¥", "€", "£"} {
 		if rest, ok := strings.CutPrefix(path, s); ok {
@@ -913,6 +957,75 @@ func readBalanceOne(b []byte, path string) (string, *float64, error) {
 		return "", nil, fmt.Errorf("the balance path divides by nothing")
 	}
 	return balanceAmount(sign, n, percent), balanceShare(n, percent), nil
+}
+
+// readBalanceTime is what a balance field's part ending in "@" shows of the
+// reply, at the dotted path it names: a time. It is a Unix time in seconds
+// (or in milliseconds, when it is past 1e11), a number or a string of one,
+// or a date in RFC 3339 or in a date alone; it shows as its date in
+// figures (2026-12-10), or as its time of day (09:30) on the day it falls
+// on, on this computer's clock.
+// A field time still ahead is worth naming as a reset; anything the reply
+// hasn't, or can't be read as a time, fails as an amount does.
+func readBalanceTime(b []byte, path string) (string, error) {
+	if path == "" {
+		return "", errors.New(`a time needs a path before its "@", e.g. quota.resetsAt@`)
+	}
+	var reply any
+	if err := json.Unmarshal(b, &reply); err != nil {
+		return "", errors.New("the reply is not JSON")
+	}
+	e := &balanceExpr{src: path, reply: reply}
+	v, err := e.at(path)
+	if err != nil {
+		return "", err
+	}
+	t, err := balanceClock(v)
+	if err != nil {
+		return "", fmt.Errorf("%q in the reply is not a time: %w", path, err)
+	}
+	// figures only, so a card in any language reads it: no month names
+	if y, m, d := time.Now().Date(); t.Year() == y && t.Month() == m && t.Day() == d {
+		return t.Format("15:04"), nil
+	}
+	return t.Format("2006-01-02"), nil
+}
+
+// balanceClock reads v as a time: a Unix time in seconds, or milliseconds
+// past 1e11, a number or a string of one; or RFC 3339 text, or a date alone
+// (2026-12-10), which is midnight local.
+func balanceClock(v any) (time.Time, error) {
+	if s, ok := v.(string); ok {
+		s = strings.TrimSpace(s)
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return unixClock(f)
+		}
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
+			if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+				return t.In(time.Local), nil
+			}
+		}
+		return time.Time{}, fmt.Errorf("%q is not a date", s)
+	}
+	if n, ok := number(v); ok {
+		return unixClock(n)
+	}
+	return time.Time{}, errors.New("not a date or a number")
+}
+
+// unixClock is a Unix time in seconds, or in milliseconds when it is past
+// 1e11 (year 5138 in seconds), as this computer's clock. A number too small
+// to be a time (a count of 5, the epoch itself) is refused rather than
+// shown as 1970: a field naming a time names one ahead.
+func unixClock(f float64) (time.Time, error) {
+	if f != f || math.IsInf(f, 0) || f < 1e9 || f >= 1<<63 {
+		return time.Time{}, errors.New("not a time")
+	}
+	// 1e11 seconds is year 5138; past it the figure is milliseconds
+	if f >= 1e11 {
+		return time.UnixMilli(int64(f)).In(time.Local), nil
+	}
+	return time.Unix(int64(f), 0).In(time.Local), nil
 }
 
 // balanceShare is an amount asked as a percent, 0.25 as 25; nil for one
@@ -1427,7 +1540,10 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 	if !ok && probesBalance(p) {
 		// a relay added by hand: its balance where relays tell it, or
 		// no card (balance_probe.go)
-		u, found := probeBalance(ctx, p)
+		u, found, probeErr := probeBalance(ctx, p)
+		if probeErr != nil {
+			return "", nil, nil, nil, false, true, probeErr
+		}
 		if !found {
 			return "", nil, nil, nil, false, false, errNoBalance
 		}
@@ -1479,6 +1595,9 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 		}
 	}
 	req.Header.Set("Accept", "application/json")
+	if err := balanceReadLimits.take(ctx, req.URL.String()); err != nil {
+		return "", nil, nil, nil, false, true, err
+	}
 	res, err := Keyed(http.DefaultClient).Do(req)
 	if err != nil {
 		if k := url.QueryEscape(p.Key); k != "" && strings.Contains(err.Error(), k) {
@@ -1489,6 +1608,13 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode == http.StatusTooManyRequests {
+		if err := balanceReadLimits.rateLimited(req.URL.String(), res.Header.Get("Retry-After"), b); err != nil {
+			return "", nil, nil, nil, false, true, err
+		}
+	} else {
+		balanceReadLimits.clear(req.URL.String())
+	}
 	if msg, refused := balanceRefusal(b); refused {
 		// said as the relay says it, whatever the status: not a field
 		// missing from a reply that was never the balance
@@ -1537,7 +1663,11 @@ func balanceRead(ctx context.Context, p Provider) (amount string, parts, split [
 		}
 		return joinBalanceParts(parts), parts, nil, ws, ownWide || balanceAccountWide(p, src, b), true, nil
 	}
-	amount, err = src.read(b)
+	if src.keyed != nil {
+		amount, err = src.keyed(ctx, p.Key, b)
+	} else {
+		amount, err = src.read(b)
+	}
 	if err == nil && src.split != nil {
 		split = src.split(b)
 	}
@@ -1838,8 +1968,13 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 				q.wideBalance = wide
 				now := time.Now()
 				q.ReadAt = &now
-				// what routing goes by, read just now rather than in a minute
-				noteKeyAllowance(j.p, ws, now)
+				// what routing goes by, read just now rather than in a minute,
+				// for a key routing weighs by its balance: one weighed by its
+				// plan (a Step Plan key) keeps the plan's windows
+				// its own card just read, never this card's none
+				if !keyWindowsOfPlan(j.p) {
+					noteKeyAllowance(j.p, ws, now)
+				}
 			}
 			// the vendor failing a while shows the balance last read
 			out[i] = keepReading(ctx, q, keyTag("balance", j.p.Key))

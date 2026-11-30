@@ -85,10 +85,19 @@ func TestGroupDefaultsSaved(t *testing.T) {
 	if s := settings.Load(); s.FoundRouting != "order" || s.FoundAffinity != "off" {
 		t.Fatalf("after a refusal: %q %q", s.FoundRouting, s.FoundAffinity)
 	}
-	// The new built-in strategy offered by the picker saves as a default too.
-	code, got = post(`{"routing":"pace-drain","affinity":"off"}`)
-	if code != 200 || got.Defaults != (groupDefaultsJSON{Routing: "pace-drain", Affinity: "off"}) {
-		t.Fatalf("pace-drain: %d %+v", code, got.Defaults)
+	// New built-in strategies offered by the picker save as defaults too.
+	for _, routing := range []string{"pace-drain", "free-cheap"} {
+		code, got = post(`{"routing":"` + routing + `","affinity":"off"}`)
+		want := groupDefaultsJSON{Routing: routing, Affinity: "off"}
+		if code != 200 || got.Defaults != want {
+			t.Fatalf("%s: %d %+v", routing, code, got.Defaults)
+		}
+		if s := settings.Load(); s.FoundRouting != routing || s.FoundAffinity != "off" || s.ClassifyTimeout != 9 {
+			t.Fatalf("%s settings: %q %q %d", routing, s.FoundRouting, s.FoundAffinity, s.ClassifyTimeout)
+		}
+		if st := groupsState(); st.Defaults != want {
+			t.Fatalf("%s state: %+v", routing, st.Defaults)
+		}
 	}
 	// back to magpie's own
 	if code, got := post(`{}`); code != 200 || got.Defaults != (groupDefaultsJSON{}) {

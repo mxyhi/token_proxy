@@ -208,7 +208,7 @@ the core. The seven other routings are the built-in plugin `rotation`'s.
 | `routes.Strategy` | `Order(pool, seats) []int`: a permutation of the seats' indexes. `pool` is a provider's id or `group/<id>`, for a strategy that keeps a round per pool. `Exact` keeps the order as given; otherwise a provider's API keys that fit the request better go first, each in its order. `ByUse` puts each seat's recent tokens in the trace; `ByFree` has the gateway fill `Seat.Free`, and `BySpeed` `Seat.TTFT` and `TPS` (its speed lately, gateway `speed.go`), each only for a strategy that asks. | [`routes.go`](../../internal/routes/routes.go) |
 | `routes.Seat` | What a strategy weighs, read by `weighRouted` under the routing state's lock: its rest key, whether it is an account, whether its allowance is known or it learns it as it answers, the share used, when its windows renew, its weekly pace, its key's weight, whether it rests now, its tokens of the last hours, a prepaid wallet's balance and the provider and unit it is in (`Left`, `LeftIn`, #3950), and, when the strategy asks, whether its model is free, whether its account's plan is free (`FreePlan`, `ByPlan`) and its ms to the first token and tokens a second lately. | [`routes.go`](../../internal/routes/routes.go), [`routing.go`](../../internal/gateway/routing.go) |
 | `Register`, `Find`, `Apply` | `Register(routing, s)` serves a routing until its remove; registering again stacks, and the last one serves. `Find("")` is `Smart` always. `Apply` fails open: a strategy that panics, or answers what isn't a permutation, leaves the pool in its listed order, logged. Every route is still tried. | [`routes.go`](../../internal/routes/routes.go) |
-| Strategies | `Smart` (core), and `Ordered`, `Rotate`, `LeastUsed`, `Pace`, `Weighted`, `FreeFirst`, `Fastest`, `Cheapest` (a group's only: `provider.normalize` drops `cheap` from a provider), `Drain`, `FreeExpiring` (a group's only too: free quota first, the soonest lost first, then the paid as `Smart` orders them) and `SmallFirst` (a group's only too, `fit`: Smart's order sorted by each seat's context window, `Seat.Window`, the smallest first, filled only for a strategy with `ByWindow`) in `routes.Builtin`. `Drain` remembers the seat each pool is on (`drains`). `Rotate` keeps a turn per pool and `Weighted` a smooth weighted round (`Round`, `MoveRound`), both moved out of the gateway, and `Fastest` a probe count per pool, so a seat not measured lately gets one request in `ProbeEvery`; `Forget` clears them, `Drain`'s too. | [`strategies.go`](../../internal/routes/strategies.go), [`round.go`](../../internal/routes/round.go) |
+| Strategies | `Smart` (core), and `Ordered`, `Rotate`, `LeastUsed`, `Pace`, `Weighted`, `FreeFirst`, `Fastest`, `Cheapest` (a group's only: `provider.normalize` drops `cheap` from a provider), `Drain`, `FreeExpiring` (a group's only too: free quota first, the soonest lost first, then the paid as `Smart` orders them), `FreeCheapest` (a group's only too, `free-cheap`: `FreeExpiring`'s free tier through the shared `freeAhead`, then the paid by `Cheapest`'s comparator `cheaper`, a tie by `soonerLost`) and `SmallFirst` (a group's only too, `fit`: Smart's order sorted by each seat's context window, `Seat.Window`, the smallest first, filled only for a strategy with `ByWindow`) in `routes.Builtin`. `Drain` remembers the seat each pool is on (`drains`). `Rotate` keeps a turn per pool and `Weighted` a smooth weighted round (`Round`, `MoveRound`), both moved out of the gateway, and `Fastest` a probe count per pool, so a seat not measured lately gets one request in `ProbeEvery`; `Forget` clears them, `Drain`'s too. | [`strategies.go`](../../internal/routes/strategies.go), [`round.go`](../../internal/routes/round.go) |
 | Off | A routing no strategy serves is its listed order. `routingOf` in the gateway reads it as `order` wherever the core asks about a routing (a turn's mark, `sinks`, a rotate group's sessions, a group's heads), so nothing of the routing is left half on. | [`routing.go`](../../internal/gateway/routing.go) |
 | `plugins/rotation` | Requires `providers` and `gateway`, `Essential`. Apply registers every `routes.Builtin` and removes them when turned off. `InUse` counts the providers and groups providers.json routes by one of them (`provider.Routings`, the file alone, not the catalog); an unreadable providers.json is an error, so it stays on. The gateway's `KeepFresh` watches providers.json too, so a routing set from the CLI or the TUI turns it on within 2s. Off, the window's routing pickers (the provider editor, the Routing groups page's pools and groups) offer Smart alone: their options are marked `data-feature="rotation"` (`routingSegs`). | [`rotation.go`](../../plugins/rotation/rotation.go), [`provider.go`](../../internal/provider/provider.go), [`app.js`](../../internal/gui/assets/app.js) |
 
@@ -312,11 +312,16 @@ starts a Bun host.
   `/api/plugin-pages/read` and `/options`. The bridge
   ([`pagebridge.js`](../../internal/gui/pagebridge.js)) gives it
   `magpie.context` and posts its height (`size`), which the window holds
-  to 0..2400px. A panel that throws, or doesn't say hello in 10s, is
-  replaced by its own card ("{name} stopped working", Try again); the page
-  around it and the panels beside it go on. The size watch's own
-  "ResizeObserver loop" notice, which WebKit gives a sandboxed page as a
-  bare "Script error.", is not a throw.
+  to 0..2400px. A provider editor's panel box clips with `overflow: clip`,
+  not `hidden` (app.css): a box that clips by `hidden` may shrink to
+  nothing in the editor's grid, so when Advanced opened and the body
+  started to scroll, the panel's row was squeezed under the rows after it
+  (#7570, `plugin-provider-panel.test.cjs`). Safari before 16 has no
+  `clip` and keeps `hidden`, so there the row can still be squeezed. A
+  panel that throws, or doesn't say hello in 10s, is replaced by its own
+  card ("{name} stopped working", Try again); the page around it and the panels beside it go on. The size
+  watch's own "ResizeObserver loop" notice, which WebKit gives a sandboxed
+  page as a bare "Script error.", is not a throw.
 - **Titles and look.** `magpie.page.titles` and a panel's `titles`, an
   object of language code to title (`plugin.titles`: trimmed, empty ones
   and a non-object dropped), name the tab and the panel's heading in the
@@ -393,7 +398,13 @@ starts a Bun host.
 - **The Plugins page** says, on the row, where a plugin's panels go and
   what they read, and which page it takes the place of (`panelsLine`,
   `pageLine` in [`plugins.js`](../../internal/gui/assets/plugins.js)),
-  with a Panels chip.
+  with a Panels chip. A page's reads don't bound what its package can
+  read: request hooks (`WindowSpec.Hooks`, from `Gateway`) and a page's
+  local service run outside its sandbox, so the row and `magpie plugin
+  list`'s page line say they can read local files, agents' sessions
+  included, before the plugin is turned on too (#4187). A page with
+  neither says it reads nothing of magpie's when it asks for no reads.
+  Saying so reads package.json only: it starts no host and no service.
 
 Tests: `TestWindowPanels`, `TestPluginPanelsServedShutIn`,
 `TestPluginPanelsReadWhatTheyDeclared`, `TestPluginPageReplacesFirstWins`,

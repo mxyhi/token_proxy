@@ -1559,7 +1559,7 @@ async function loadPlugins(list) {
     // magpie's own (OpenCode has none): the plugin's options as the user
     // set them in magpie, read when wanted, so a change reaches the
     // plugin without a restart (#2038)
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, usage: reportUsage, account: keyFor },
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -2275,6 +2275,10 @@ async function info(id, key, strict, limit, quiet, signal) {
     // tool offered on its Anthropic or Responses API by itself, so a
     // client's web_search goes to it as sent (#2027)
     searches: cfg?.searches === true,
+    // magpie's own field: the provider's upstream takes Claude Code's
+    // deferred tools (defer_loading, tool_reference) on its Anthropic API
+    // as Anthropic's does; without it they are sent declared (#7350)
+    deferredTools: cfg?.deferredTools === true,
     models: {},
   }
   if (md) for (const m of Object.values(md.models ?? {})) out.models[m.id] = fromModelsDev(md, m)
@@ -2307,6 +2311,8 @@ async function info(id, key, strict, limit, quiet, signal) {
       ...(typeof m.decides === "boolean" ? { decides: m.decides } : was?.decides !== undefined ? { decides: was.decides } : {}),
       // and one that searches the web by itself, asked in plain words
       ...(typeof m.searches === "boolean" ? { searches: m.searches } : was?.searches !== undefined ? { searches: was.searches } : {}),
+      // and its own few words (tagOf), as the models hook's are
+      ...(typeof m.tag === "string" ? { tag: m.tag } : was?.tag !== undefined ? { tag: was.tag } : {}),
       // and the other APIs its vendor serves it on, by their AI SDK packages
       ...(Array.isArray(m.also) ? { also: m.also } : was?.also !== undefined ? { also: was.also } : {}),
     }
@@ -2489,12 +2495,22 @@ function optionValues(provider) {
 // to say it isn't known any more. Called whenever the plugin
 // likes, from its own timer: a model's load counts for five minutes from
 // the call that reported it, so a plugin that stops calling leaves its
-// models unknown, never idle. It returns the count of models taken.
+// models unknown, never idle. opts.account is the account the loads are
+// for, as magpie.account(provider) named it (Axel Burks on Discord: each
+// account's plan, permissions and pool make its load its own); without it
+// they are the provider's as a whole, the figure every account without
+// its own goes by. It is never taken from the request in hand: a timer
+// begun in one account's request keeps that request's scope, and would
+// file the provider's loads under that account alone. It returns the
+// count of models taken.
 const LOAD_MODELS = 1000
 const LOAD_MOST = 10000 // a sanity cap: 100 times full, so the UI stays sane
-function reportLoad(provider, loads) {
+function reportLoad(provider, loads, opts) {
   if (typeof provider !== "string" || !provider || provider.length > 200) throw new TypeError("magpie.load: provider must be a provider id")
   if (!loads || typeof loads !== "object" || Array.isArray(loads)) throw new TypeError("magpie.load: loads must map model ids to a number from 0 up, or null")
+  if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) throw new TypeError("magpie.load: options must be an object")
+  const account = opts?.account ?? ""
+  if (account !== "" && (typeof account !== "string" || account.length > 260 || providerOf(account) !== provider)) throw new TypeError("magpie.load: account must be one of the provider's accounts, as magpie.account names it")
   const out = {}
   let n = 0
   for (const [id, v] of Object.entries(loads)) {
@@ -2505,7 +2521,35 @@ function reportLoad(provider, loads) {
     else continue
     n++
   }
-  if (n) send({ event: "load", provider, loads: out })
+  if (n) send({ event: "load", provider, ...(account ? { account } : {}), loads: out })
+  return n
+}
+
+// reportTag is magpie.tag(provider, tags): a model's tag changed while
+// the plugin runs (Axel Burks on Discord: what the vendor does now, as
+// the plugin learns it), by the model's id as the plugin lists it. tags
+// maps a model id to its whole tag, cleaned as m.tag is (tagOf; "" shows
+// none), or to null to give the model the tag it was listed with back.
+// The plugin sends the whole tag each time; nothing is added to the last.
+// A tag may come before its model is listed: it shows once the model is.
+// It stands until the plugin sends another or its host starts again, and
+// the pages show it within their next read of loads. It returns the
+// count of models taken, at most TAG_MODELS a call.
+const TAG_MODELS = 1000
+function reportTag(provider, tags) {
+  if (typeof provider !== "string" || !provider || provider.length > 200) throw new TypeError("magpie.tag: provider must be a provider id")
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new TypeError("magpie.tag: tags must map model ids to a tag, or null")
+  const out = {}
+  let n = 0
+  for (const [id, v] of Object.entries(tags)) {
+    if (n >= TAG_MODELS) break
+    if (!id || id.length > 200) continue
+    if (v === null) out[id] = null
+    else if (typeof v === "string") out[id] = tagOf(v)
+    else continue
+    n++
+  }
+  if (n) send({ event: "tag", provider, tags: out })
   return n
 }
 
@@ -2579,12 +2623,12 @@ function methods(auth) {
 }
 
 // keyAsked is whether an "api" method's own questions ask its key: it has
-// prompts and an authorize that turns their answers into the key, as
+// a secret prompt and an authorize that turns its answer into the key, as
 // inkstone's and Devin's session-token method do. magpie asks no key of
 // its own beside them; one typed there went nowhere (authorize gets the
 // answers only), so the user gave the same token twice.
 function keyAsked(m) {
-  return m.type === "api" && Array.isArray(m.prompts) && m.prompts.length > 0 && typeof m.authorize === "function"
+  return m.type === "api" && Array.isArray(m.prompts) && m.prompts.some((p) => p?.type === "password") && typeof m.authorize === "function"
 }
 
 // iconOf is the picture a plugin gives its provider, magpie's own field
@@ -2635,6 +2679,19 @@ function declared(a, key) {
 function rateOf(v) {
   const n = typeof v === "string" ? Number(v.trim().replace(/^[x×]\s*|\s*[x×]$/gi, "")) : v
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0
+}
+
+// tagOf reads a model's tag (m.tag): a few words of its own the plugin
+// writes to tell it apart and help pick it ("1M context", "fast, cheap"),
+// drawn beside its load badge (Axel Burks on Discord). It is plain text on
+// one line: spaces and line breaks run together, control and format
+// characters (bidi overrides, zero-width) dropped, at most TAG_CHARS
+// characters. Anything else, or nothing left, is no tag.
+const TAG_CHARS = 16
+function tagOf(v) {
+  if (typeof v !== "string") return ""
+  const s = v.replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").trim()
+  return [...s].slice(0, TAG_CHARS).join("").trim()
 }
 
 // tiersOf reads the service tiers a plugin says a model serves
@@ -2731,6 +2788,7 @@ function rowOf(id, a, keys, stored, p, own) {
     options: optionsOf(a.auth),
     decide: p.decide === true,
     searches: p.searches === true,
+    deferredTools: p.deferredTools === true,
     maxConcurrency: concurrencyOf(a),
     maxAccounts: atOnceOf(a),
     signedIn: keys.length > 0,
@@ -2789,6 +2847,8 @@ function rowOf(id, a, keys, stored, p, own) {
         // a model that searches the web by itself, asked in plain
         // words, which magpie may search with for other models
         searches: m.searches === true,
+        // its own few words, drawn by its load badge ("" for none)
+        tag: tagOf(m.tag),
         // the other APIs its vendor serves it on besides npm's, by their AI
         // SDK packages (Open Design's amr-link serves every model on all
         // three), where a client's request is relayed as it was sent
@@ -3426,7 +3486,11 @@ async function load({ provider, account, proxy }) {
 //       Antigravity), aside? (using it up doesn't
 //       stop the account), runsOutAt? (ISO or ms: when the soonest
 //       credits left in it are lost, apart from its reset, as WorkBuddy's
-//       packages end) / runsOut? (how many are lost then), credits?
+//       packages end) / runsOut? (how many are lost then), outlasts?
+//       (how much of what is left, in unit, outlasts its reset: credits
+//       it counts that don't renew with it, as the extra credits in a
+//       total that renews with the plan's; routing takes only the rest as
+//       lost at the reset), credits?
 //       (used up, the account goes on past it on credits it holds, which
 //       its vendor spends after it, as a Kiro trial's: routing asks the
 //       provider's other accounts first; sent with aside, which a magpie
@@ -3499,6 +3563,7 @@ async function usageOf(provider, account, signal) {
       aside: !!w?.aside,
       runsOutAt: when(w?.runsOutAt),
       runsOut: Math.max(0, num(w?.runsOut)),
+      outlasts: Math.max(0, num(w?.outlasts)),
       credits: !!w?.credits,
       balance: typeof w?.balance === "number" && isFinite(w.balance) ? Math.max(0, w.balance) : null, // null: not said
     })),

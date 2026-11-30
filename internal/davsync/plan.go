@@ -1,6 +1,7 @@
 package davsync
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/backup"
@@ -128,10 +130,12 @@ func PreviewWith(ctx context.Context, c Config) (Plan, error) {
 	return p, err
 }
 
-// preview runs syncOnce as a preview over a copy of st: the server's file
-// is read whole, whatever was seen of it before.
+// preview runs syncOnce as a preview over a copy of st. The server's file
+// is asked for as a sync asks for it: only if it changed since it was last
+// seen, the copy kept of it standing in when it didn't. A preview read it
+// whole every time, and Sync now from one read it whole again: on a slow
+// server, most of the wait (ggbr, 11-29).
 func preview(ctx context.Context, c Config, st state) (Plan, error) {
-	st.Server = version{}
 	st.Local, st.Remote = maps.Clone(st.Local), maps.Clone(st.Remote)
 	st.Own, st.Brought, st.Replaced = maps.Clone(st.Own), maps.Clone(st.Brought), maps.Clone(st.Replaced)
 	p := Plan{Parts: []PartPlan{}}
@@ -152,7 +156,7 @@ func previewed(pv *Plan, c Config, local, remote, merged backup.Bundle, bringIn,
 	local, remote, merged = withoutOwn(local, kept), withoutOwn(remote, kept), withoutOwn(merged, kept)
 	M := hashes(merged)
 	Rh := hashes(remote)
-	for _, p := range Parts {
+	for _, p := range c.parts() {
 		pp := PartPlan{Part: p, Do: "same"}
 		switch {
 		case !c.syncs(p):
@@ -161,6 +165,9 @@ func previewed(pv *Plan, c Config, local, remote, merged backup.Bundle, bringIn,
 			pp.Do = "in"
 			pp.Replaces = slices.Contains(here, p)
 			pp.Items = diffItems(itemsOf(local, p), itemsOf(remote, p))
+			if p == agentFilesPart { // put in key by key: none is taken out here
+				pp.Items = slices.DeleteFunc(pp.Items, func(it Item) bool { return it.Change == "removed" })
+			}
 		case M[p] != Rh[p] && !c.FollowServer:
 			pp.Do = "up"
 			pp.Replaces = slices.Contains(there, p)
@@ -256,6 +263,17 @@ func itemsOf(b backup.Bundle, p string) map[string]item {
 		if b.AccountGroups != nil {
 			flatten(out, "accountGroup", *b.AccountGroups)
 		}
+	case agentFilesPart:
+		// each agent's setting by its name, as Claude Code: permissions.allow
+		if b.AgentFiles == nil {
+			break
+		}
+		for _, f := range *b.AgentFiles {
+			for _, k := range f.Keys {
+				name := cmp.Or(agentNames[f.Agent], f.Agent) + ": " + strings.Join(k.Path, ".")
+				out["agentSetting\x00"+f.Agent+"\x00"+strings.Join(k.Path, "\x00")] = item{Kind: "agentSetting", Name: name, Raw: string(k.Value)}
+			}
+		}
 	case "profiles":
 		flatten(out, "profile", b.Profiles)
 	case "agents":
@@ -319,6 +337,9 @@ func itemsOf(b backup.Bundle, p string) map[string]item {
 	}
 	return out
 }
+
+// agentNames are the agents whose own settings go, as their makers name them.
+var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "pi": "Pi"}
 
 // filesDigest is a digest of a plugin's carried files, "" for none: a
 // change to one of them is a change to the plugin.
@@ -438,7 +459,7 @@ func UndoSync(force bool) ([]string, error) {
 			return fmt.Errorf("keeping a copy before undoing: %w", err)
 		}
 		for _, p := range a.Parts {
-			if !c.syncs(p) || p == "library" && kept.Library == nil {
+			if !c.syncs(p) || p == "library" && kept.Library == nil || p == agentFilesPart && kept.AgentFiles == nil {
 				continue
 			}
 			if p == "agents" {

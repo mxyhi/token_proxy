@@ -82,7 +82,7 @@ export const FakePlugin = async ({ client }) => ({
       models: {
         "fake-1": { name: "Fake One", limit: { context: 1000, output: 100 } },
         "fake-claude": { name: "Fake Claude", provider: { npm: "@ai-sdk/anthropic" }, modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 2000, output: 200 } },
-        "fake-gemini": { name: "Fake Gemini", provider: { npm: "@ai-sdk/google" }, reasoning: true, modalities: { input: ["text"], output: ["text"] }, limit: { context: 3000, output: 300 } },
+        "fake-gemini": { name: "Fake Gemini", tag: "  <b>Thinks</b>  ", provider: { npm: "@ai-sdk/google" }, reasoning: true, modalities: { input: ["text"], output: ["text"] }, limit: { context: 3000, output: 300 } },
       },
     }
     // $FAKE_SPLIT: a provider declared as WorkBuddy's plugin declares it,
@@ -203,6 +203,9 @@ export const FakePlugin = async ({ client }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_DEFERRED: the provider's upstream takes Claude Code's deferred
+    // tools in place, as Anthropic's API does (#7350)
+    if (process.env.FAKE_DEFERRED) cfg.provider[ID].deferredTools = true
     // $FAKE_DECIDE: the provider serves a decision API too (#1514), asked
     // at its base /systemone through the loader's fetch: fake-clef is a
     // decision model it marks, jev-9 one magpie knows by its name.
@@ -378,8 +381,9 @@ export const FakePlugin = async ({ client }) => ({
           // 80 of its credits are lost in two days, after it resets (#2265)
           { name: "Week", used: 10, resetsAt: Math.floor(born / 1000) + 86400, span: 7 * 86400, amount: 120, limit: 1200, unit: "credits",
             runsOutAt: Math.floor(born / 1000) + 2 * 86400, runsOut: 80 },
-          // a run-out the host can't read is not told
-          { name: "Extra", used: 250, display: "$2.50", aside: true, runsOutAt: "not a date", runsOut: "12" },
+          // a run-out the host can't read is not told; what outlasts the
+          // reset is passed on (plugins#1731)
+          { name: "Extra", used: 250, display: "$2.50", aside: true, runsOutAt: "not a date", runsOut: "12", outlasts: 7 },
         ],
       }
     },
@@ -478,6 +482,11 @@ export const FakePlugin = async ({ client }) => ({
       // WorkBuddy's picker writes them
       if (p.models["fake-claude"]) Object.assign(p.models["fake-claude"], { rate: 0.5, rateWas: 1 })
       if (p.models["fake-gemini"]) p.models["fake-gemini"].rate = "x0.03"
+      // a model's tag (m.tag): fake-claude's runs over lines, with a bidi
+      // override and a zero-width space, past 16 characters; fake-1's
+      // isn't a string; fake-gemini's is its config's
+      if (p.models["fake-claude"]) p.models["fake-claude"].tag = " Long\n\tcontext \u202ewin\u200bdow, and more "
+      if (p.models["fake-1"]) p.models["fake-1"].tag = { text: "not a string" }
       if (auth?.key === "few") return { "fake-1": p.models["fake-1"] }
       // $FAKE_ZEN: a model as opencode-zen-free 0.1.3's models hook lists
       // it, its capabilities as it gives them (#1595): audio and video in,
@@ -504,6 +513,19 @@ export const FakePlugin = async ({ client }) => ({
         p.models["gemini-2.5-flash-preview-tts"] = as("gemini-2.5-flash-preview-tts", { text: false, image: false, audio: true, video: false, pdf: false })
         p.models["gemini-2.5-flash-native-audio"] = as("gemini-2.5-flash-native-audio", { text: true, image: false, audio: true, video: false, pdf: false })
         p.models["gemini-2.5-flash-image"] = as("gemini-2.5-flash-image", { text: true, image: true, audio: false, video: false, pdf: false })
+      }
+      // $FAKE_PIPELINES: WorkBuddy's independently named speech and
+      // transcription models beside ordinary audio-capable chat models.
+      if (process.env.FAKE_PIPELINES) {
+        const audio = (id, input, output) => ({ ...p.models["fake-1"], id, name: id, api: { ...p.models["fake-1"].api, id },
+          capabilities: { ...p.models["fake-1"].capabilities, input, output } })
+        if (auth?.key === "audio-key-2") return { "workbuddy-tts-second": audio("workbuddy-tts-second", { text: true }, { audio: true }) }
+        p.models["workbuddy-tts"] = audio("workbuddy-tts", { text: true }, { audio: true })
+        p.models["workbuddy-tts-alt"] = audio("workbuddy-tts-alt", { text: true }, { text: true, audio: true })
+        p.models["workbuddy-transcribe"] = audio("workbuddy-transcribe", { audio: true }, {})
+        p.models["voice-out-chat"] = audio("voice-out-chat", { text: true, audio: true }, { text: true, audio: true })
+        p.models["voice-in-chat"] = audio("voice-in-chat", { text: true, audio: true }, { text: true })
+        if (process.env.FAKE_AUDIO_CHAT_ONLY) return { "voice-out-chat": p.models["voice-out-chat"], "voice-in-chat": p.models["voice-in-chat"] }
       }
       // $FAKE_SEARCHER: one more model, that searches the web by itself
       // when asked in plain words, marked on the list the hook gives, as

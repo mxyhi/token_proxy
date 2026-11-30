@@ -43,6 +43,9 @@ type Option struct {
 	// WorkBuddy's x0.03), when its vendor lists them
 	Rate    float64 `json:"rate,omitempty"`
 	RateWas float64 `json:"rateWas,omitempty"`
+	// Tag is the model's own few words from its plugin (provider.Entry's),
+	// drawn beside its load badge
+	Tag string `json:"tag,omitempty"`
 	// Context is the tokens the model takes, when known; the picker marks
 	// the large ones
 	Context int `json:"context,omitempty"`
@@ -122,6 +125,11 @@ type Field struct {
 	// leave it as it is, and a profile neither keeps nor writes it. A
 	// value the user then sets in the agent itself stays theirs.
 	Own bool
+	// Rewire, when set, is how a pick of the user's (the Agents page, the
+	// CLI, the TUI) changes the field, in place of Set: Codex's "applies
+	// to" moves a connected Codex from one wiring to the other, where Set
+	// alone only says which one the next connect takes.
+	Rewire func(string) error
 }
 
 // Agent is one supported coding agent.
@@ -413,6 +421,9 @@ type Agent struct {
 	// #7872). A folder holding only these (and skills) is no sign the
 	// agent is here.
 	readHere []string
+	// readDirs are directories another app creates inside Dir, no sign of
+	// this agent on their own: OpenCode's browser integration (#8068).
+	readDirs []string
 	// synced are the names in Dir magpie's Library writes for the agent
 	// (a folder's with a trailing "/"), and syncedKeys the files it
 	// writes some of the keys of, with those top-level keys: Codex's
@@ -532,7 +543,7 @@ func (a *Agent) Detected() bool {
 // configHere reports whether the agent's config file, or a folder it made
 // itself, is here.
 func (a *Agent) configHere() bool {
-	if _, ok := statKind(a.Path); ok && (a.pathOwn == nil || a.pathOwn()) && !a.syncedOnly(a.Path) {
+	if _, ok := statKind(a.Path); ok && (a.pathOwn == nil || a.pathOwn()) && !a.syncedOnly(a.Path) && !a.integrationOnly(a.Path) {
 		return true
 	}
 	return a.Dir != "" && !a.dirShared && agentDirBut(a.Dir, a.notSign)
@@ -540,13 +551,16 @@ func (a *Agent) configHere() bool {
 
 // notSign reports whether e, an entry in Dir, says nothing of the agent:
 // the sign-in magpie wrote (signIn), a file another app reads there
-// (readHere), or what magpie's Library wrote there (synced, syncedKeys).
+// (readHere), a directory another app creates (readDirs), what magpie's
+// Library wrote there (synced, syncedKeys), or a known third-party
+// integration's hooks with no agent settings (integrationOnly).
 func (a *Agent) notSign(e os.DirEntry) bool {
 	n := e.Name()
 	if e.IsDir() {
-		return slices.Contains(a.synced, n+"/")
+		return slices.Contains(a.readDirs, n) || slices.Contains(a.synced, n+"/")
 	}
-	return n == a.signIn || slices.Contains(a.readHere, n) || slices.Contains(a.synced, n) || a.syncedOnly(filepath.Join(a.Dir, n))
+	p := filepath.Join(a.Dir, n)
+	return n == a.signIn || slices.Contains(a.readHere, n) || slices.Contains(a.synced, n) || a.syncedOnly(p) || a.integrationOnly(p)
 }
 
 // binAt is where the agent's command name is, as magpie runs it: on

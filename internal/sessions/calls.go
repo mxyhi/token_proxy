@@ -111,6 +111,8 @@ type callFile struct {
 	Dsh *dshCarry
 	// Grok Build
 	Grok *grokCallCarry
+	// WorkBuddy, WorkBuddy AI and CodeBuddy Code
+	Buddy *buddyCallCarry
 }
 
 // cxRun is where a rollout's read stands: what its lines have said so far.
@@ -484,6 +486,10 @@ func (st *callFile) cloneState() *callFile {
 	if st.Grok != nil {
 		g := *st.Grok
 		c.Grok = &g
+	}
+	if st.Buddy != nil {
+		b := *st.Buddy
+		c.Buddy = &b
 	}
 	return &c
 }
@@ -1387,6 +1393,8 @@ type CallSource struct {
 	Path, Key, Agent string
 	Size             int64
 	Modified         time.Time
+	// WSL is the distro the file is in, "" for this computer's
+	WSL string
 }
 
 func CallSources() []CallSource { return callSourcesOf(callSources()) }
@@ -1426,7 +1434,7 @@ func callSourcesOf(fs []file) []CallSource {
 	pruneCalls(fs)
 	out := make([]CallSource, 0, len(fs))
 	for _, f := range fs {
-		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time()})
+		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
 	}
 	return out
 }

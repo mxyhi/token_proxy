@@ -84,6 +84,12 @@ func TestFakePlugin(t *testing.T) {
 		if want := map[string][2]float64{"fake-claude": {0.5, 1}, "fake-gemini": {0.03, 0}}[m.ID]; m.Rate != want[0] || m.RateWas != want[1] {
 			t.Errorf("%s: rate %v, was %v; want %v", m.ID, m.Rate, m.RateWas, want)
 		}
+		// a model's tag is one line of plain text, at most 16 characters,
+		// none for one that isn't a string; HTML is kept as text, for the
+		// GUI to draw as text (Axel Burks on Discord)
+		if want := map[string]string{"fake-1": "", "fake-claude": "Long context win", "fake-gemini": "<b>Thinks</b>"}[m.ID]; m.Tag != want {
+			t.Errorf("%s: tag %q; want %q", m.ID, m.Tag, want)
+		}
 	}
 
 	// the browser method asks where, then a team only for work
@@ -460,7 +466,9 @@ func TestPluginSignInProxy(t *testing.T) {
 // Plugins changed by another magpie (magpie plugin add or move in a
 // terminal while the app runs) reach the one running: its host starts
 // again with them, and meanwhile it knows the providers the other magpie
-// was told, where it went on without them until restarted.
+// was told, where it went on without them until restarted. The change is
+// one the host is handed (the plugin's options): a rewrite that changes
+// nothing the host loads leaves it as it is (TestMiddlewareOptionsLeaveTheHost).
 func TestPluginsChangedElsewhere(t *testing.T) {
 	sandbox(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -483,9 +491,11 @@ func TestPluginsChangedElsewhere(t *testing.T) {
 	if err := os.WriteFile(providersPath(), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	l, _ := os.ReadFile(listPath())
+	l := Load()
+	l.Plugins[0].Options = map[string]any{"elsewhere": true}
+	b, _ = json.Marshal(l)
 	time.Sleep(10 * time.Millisecond)
-	if err := os.WriteFile(listPath(), append(l, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(listPath(), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

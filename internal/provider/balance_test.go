@@ -28,8 +28,8 @@ func TestBalanceReaders(t *testing.T) {
 		{"deepseek, the CNY spent", readDeepSeek, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"-0.05","granted_balance":"0.00","topped_up_balance":"-0.05"},{"currency":"USD","total_balance":"11.12","granted_balance":"0.00","topped_up_balance":"11.12"}]}`, "$11.12 · ¥-0.05"},
 		{"kimi", readMoonshot("¥"), `{"code":0,"data":{"available_balance":49.58894,"voucher_balance":46.5,"cash_balance":3.0},"status":true}`, "¥49.59"},
 		{"openrouter", readOpenRouter, `{"data":{"total_credits":20,"total_usage":3.5}}`, "$16.50"},
-		{"commandcode", readCommandCode, `{"credits":{"monthlyCredits":12.3,"purchasedCredits":2,"freeCredits":0},"windowLimits":{"limited":true,"fiveHour":{"used":4.2,"cap":10},"weekly":{"used":9,"cap":50}}}`, "$14.30"},
-		{"commandcode credits only", readCommandCode, `{"credits":{"monthlyCredits":"70"},"windowLimits":null}`, "$70.00"},
+		{"commandcode", readCommandCode, `{"credits":{"planId":"individual-max-monthly","monthlyCredits":12.3,"purchasedCredits":2,"freeCredits":0},"windowLimits":{"limited":true,"fiveHour":{"used":4.2,"cap":10},"weekly":{"used":9,"cap":50}}}`, "$14.30"},
+		{"commandcode credits only", readCommandCode, `{"credits":{"planId":"individual-max-monthly","monthlyCredits":"70"},"windowLimits":null}`, "$70.00"},
 		{"siliconflow", readSiliconFlow("¥"), `{"code":20000,"data":{"balance":"0.88","totalBalance":"88.88"}}`, "¥88.88"},
 		{"stepfun", readStepFun("¥"), `{"object":"account","type":"prepaid","balance":26.00,"total_cash_balance":0.00,"total_voucher_balance":26.00}`, "¥26.00"},
 		{"stepfun intl", readStepFun("$"), `{"object":"account","type":"prepaid","balance":0.00,"total_cash_balance":0.00,"total_voucher_balance":0.00}`, "$0.00"},
@@ -257,12 +257,38 @@ func TestKeyBalances(t *testing.T) {
 }
 
 func TestReadAiHubMix(t *testing.T) {
-	if got, err := readAiHubMix([]byte(`{"object":"list","total_usage":12.5}`)); err != nil || got != "$12.50" {
-		t.Fatalf("got %q, %v", got, err)
+	for _, c := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"limited", `{"object":"list","total_usage":12.5}`, "$12.50"},
+		{"limited string", `{"object":"list","total_usage":"12.5"}`, "$12.50"},
+		{"zero balance", `{"object":"list","total_usage":0}`, "$0.00"},
+		{"zero string", `{"object":"list","total_usage":"0"}`, "$0.00"},
+		{"below unlimited sentinel", `{"object":"list","total_usage":99999999}`, "$99999999.00"},
+		{"below sentinel string", `{"object":"list","total_usage":"99999999"}`, "$99999999.00"},
+		{"above unlimited sentinel", `{"object":"list","total_usage":100000001}`, "$100000001.00"},
+		{"above sentinel string", `{"object":"list","total_usage":"100000001"}`, "$100000001.00"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, err := readAiHubMix([]byte(c.body)); err != nil || got != c.want {
+				t.Fatalf("got %q, %v; want %q", got, err, c.want)
+			}
+		})
 	}
-	// a key without a limit: -1 of AiHubMix's units
-	if _, err := readAiHubMix([]byte(`{"object":"list","total_usage":-0.000002}`)); err == nil {
-		t.Fatal("an unlimited key read as a balance")
+	for _, body := range []string{
+		`{"object":"list","total_usage":-0.000002}`,
+		`{"object":"list","total_usage":"-0.000002"}`,
+		`{"object":"list","total_usage":100000000}`,
+		`{"object":"list","total_usage":"100000000"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			got, err := readAiHubMix([]byte(body))
+			if got != "" || err == nil || !strings.Contains(err.Error(), "this key has no limit: add the account's management key") || !strings.Contains(err.Error(), "AiHubMix → Developer → Management Key") {
+				t.Fatalf("unlimited key: got %q, %v", got, err)
+			}
+		})
 	}
 }
 

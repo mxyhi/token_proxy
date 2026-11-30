@@ -56,6 +56,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/edit"
@@ -544,20 +545,32 @@ func routerCommand(n, at string) []byte {
 // prompt, so it names neither magpie nor any vendor.
 func routerDesc(names []string, desc func(int) string) (string, int) {
 	const head = "The user's skills. Read this before any task one of them may fit, to find the skill and read its SKILL.md: "
-	short := func(d string, n int) string {
-		if i := strings.IndexAny(d, ".。;；\n"); i > 0 {
-			d = d[:i]
+	// each skill's first sentence, read once
+	first := make([][]rune, len(names))
+	for k := range names {
+		r := []rune(desc(k))
+		for i, c := range r {
+			end := strings.ContainsRune("。;；\n", c) || strings.ContainsRune(".!?", c) && (i+1 == len(r) || unicode.IsSpace(r[i+1]))
+			if i > 0 && end {
+				r = r[:i]
+				break
+			}
 		}
-		if r := []rune(d); len(r) > n {
-			d = strings.TrimSpace(string(r[:n])) + "…"
-		}
-		return d
+		first[k] = r
 	}
-	for _, n := range []int{80, 40, 20, 0} {
+	short := func(r []rune, n int) string {
+		if len(r) > n {
+			return strings.TrimSpace(string(r[:n])) + "…"
+		}
+		return string(r)
+	}
+	// the longest cut, at most 80 runes, that lets every skill keep one:
+	// a short summary stays whole, and a long one takes the room left
+	for n := 80; n >= 0; n-- {
 		parts := make([]string, len(names))
 		for i, name := range names {
 			parts[i] = name
-			if d := short(desc(i), n); n > 0 && d != "" {
+			if d := short(first[i], n); n > 0 && d != "" {
 				parts[i] += " (" + d + ")"
 			}
 		}

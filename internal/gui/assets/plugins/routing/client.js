@@ -740,6 +740,8 @@ function routingPage(part) {
   const exactN = (n) => fmtN(n) == String(n) ? "" : ledNum(n);
   const count = (n) => Object.assign(el("small", "", fmtN(n)), { title: exactN(n) });
   const tokens = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
+  // usd is an estimate in US dollars: cents for a dollar or more, else to the tenth of a cent
+  const usd = (v) => "$" + (v >= 1 ? v.toFixed(2) : v.toFixed(3));
   const pct = (n) => Math.round(n) + "%";
   // an account's window as Settings' allowance display has it, how much is
   // used or how much is left, the bar filling with the same (#602)
@@ -822,6 +824,9 @@ function routingPage(part) {
     free: ["Free first", "Requests go to what costs nothing first: the models their vendor serves at no cost to this subscription's allowance or credits, in their listed order, and only when those can't answer to one that spends them. Nothing that cost nothing is left unused."],
     cheap: ["Cheapest first", "Requests go to the member whose model costs least now, by its price a million tokens in and out at this hour — a vendor's peak hours count double where it bills them so, as DeepSeek and Ollama Cloud do — and the cheaper cache read when two cost the same; those that cost the same keep their listed order, and one with no known price goes last."],
     expiring: ["Free quota by expiry", "Free quota by expiry: the accounts on a free plan, or whose model costs nothing there, go first, the one whose free quota is lost soonest first — at its next reset, or when its credits expire if sooner; once it is used up, the next. A paid one takes requests only when no free one has quota left, the paid as Quota first orders them."],
+    // free quota by expiry, then the paid by price (routes.FreeCheapest,
+    // aaron0x10 on X)
+    "free-cheap": ["Free, then cheapest", "Free, then cheapest: the accounts on a free plan, or whose model costs nothing there, go first, the one whose free quota is lost soonest first. Once no free one has quota left, the member whose model costs least now, by its price a million tokens in and out at this hour; of those that cost the same, the one whose quota renews or expires soonest. One with no known price goes after those that have one."],
     fit: ["Small context first", "Small context first: each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests; one whose window it is longer than is left out."],
     fast: ["Speed first", "Requests go to the one that has answered this model fastest lately, by its time to the first token and how fast it writes; those within a tenth of each other keep their listed order. One not measured lately gets one request in five, so it is measured again, and one that fails is passed over while it rests."],
   };
@@ -888,11 +893,14 @@ function routingPage(part) {
   // whoShown is the account or key a weighed one is: an account by its
   // name of the user's own; a key's name is already the user's
   const whoShown = (w) => w.kind === "account" ? userShown(w.provider, w.who) : w.who;
-  // who names an account or key in a sentence
-  const who = (w) => w.kind === "provider" ? w.name : whoShown(w);
+  // whoOnly names a seat under a heading that already names its provider
+  const whoOnly = (w) => w.kind === "provider" ? w.name : whoShown(w);
   // where names one as a place a request went: the provider, and the
-  // account or key when it has one
-  const where = (w) => w.kind === "provider" || !w.who ? w.name || w.provider : `${w.name || w.provider} · ${whoShown(w)}`;
+  // account or key when it has one and it isn't named as the provider
+  const where = (w) => { const n = w.name || w.provider, s = w.kind !== "provider" && w.who && whoShown(w); return s && s !== n ? `${n} · ${s}` : n; };
+  // who names one in a sentence: a key by its provider too, as its name
+  // or mask alone can't say which provider it is (#6982)
+  const who = (w) => w.kind === "key" ? where(w) : whoOnly(w);
   // why one is left out: an account's plan lacks the model; a key's list
   // from its vendor does — relays list each key its own group's models
   // or the user set the account or key to serve other models only (#474)
@@ -1103,6 +1111,23 @@ function routingPage(part) {
         if (f.free) return restedTo(t("it has free quota left, so it's spent before any paid one."))
           || t("Free quota by expiry: {who} has free quota left, so it's spent before any paid one.", { who: w });
         return t("Free quota by expiry: no free one has quota left, so {who}, which is paid for, is next.", { who: w });
+      }
+      case "free-cheap": {
+        // Free, then cheapest (routes.FreeCheapest): the free as Free
+        // quota by expiry says them, then the paid by price (Weighed.price),
+        // of those alike by when their quota is lost (Weighed.expires)
+        const left = f.expires && at(f.expires) - at(r.time), p = f.price;
+        if (f.free && left > 0) return restedTo(t("its free quota is lost soonest, in {d}.", { d: dur(left) }))
+          || t("Free, then cheapest: {who}'s free quota is lost soonest, in {d}, so it's spent first.", { who: w, d: dur(left) });
+        if (f.free) return restedTo(t("it has free quota left, so it's spent before any paid one."))
+          || t("Free, then cheapest: {who} has free quota left, so it's spent before any paid one.", { who: w });
+        if (!p) return t("Free, then cheapest: no free one has quota left, and no price is known for {model} on {who}, so it goes after every one that has a price.", { model: f.model, who: w });
+        const price = t("{in} in, {out} out a million tokens", { in: fmtCost({ cost: p.input }, f.provider), out: fmtCost({ cost: p.output }, f.provider) });
+        if (left > 0 && peers.some((x) => !x.free && x.price?.input === p.input && x.price?.output === p.output))
+          return restedTo(t("it costs least now — {price} — and of those that cost as much its quota is lost soonest, in {d}.", { price, d: dur(left) }))
+            || t("Free, then cheapest: no free one has quota left; {model} costs least on {who} now — {price} — and of those that cost as much its quota is lost soonest, in {d}.", { model: f.model, who: w, price, d: dur(left) });
+        return restedTo(t("it costs least now — {price}.", { price }))
+          || t("Free, then cheapest: no free one has quota left, so {model} on {who}, which costs least now, is next — {price}.", { model: f.model, who: w, price });
       }
       case "fit":
         // Small context first (routes.SmallFirst): its model's window, as
@@ -1380,6 +1405,9 @@ function routingPage(part) {
       case "rule": {
         // the group's rule, or that of a group in it, that moved it
         const x = r.nested?.findLast((n) => n.rule?.use && !n.rule.unready && !n.rule.held)?.rule || r.rule;
+        if (x?.step) return t("{who} answered this conversation last, but its tool rounds in turn {n} {why}, so the group's rule {m} moves the rest of the turn to {use}.", { who: last, n: x.turn, why: stuckText(x.step), m: x.n, use: useName(r, x.use) });
+        if (x?.down) return t("{who} answered this conversation last, but its tool rounds in turn {n} changed files with nothing failing, so the group's rule {m} moves the rest of the turn to {use}, which costs less.", { who: last, n: x.turn, m: x.n, use: useName(r, x.use) });
+        if (x?.grown) return t("{who} answered this conversation last, but within turn {n} the conversation grew past what it takes, so the group's rule {m} moves it to {use}.", { who: last, n: x.turn, m: x.n, use: useName(r, x.use) });
         return t("{who} answered this conversation last, but a new turn begins and the group's rule {n} puts {use} first.", { who: last, n: x?.n, use: useName(r, x?.instead && !x.unready ? x.instead : x?.use) });
       }
     }
@@ -1400,16 +1428,30 @@ function routingPage(part) {
       if (x.instead) x.use = useName(r, x.instead);
       const held = t("Rule {n} ({when}) sent turn {turn} to {use} as it began; the turn stays with whoever took it then.", { n: x.n, when, turn: x.turn, use: x.use });
       if (x.compact) return lead ? t("The agent is compacting the conversation, so rule {n} sends the summary to {use}; the conversation stays on the model it was on.", { n: x.n, use: x.use }) + (x.small?.length ? " " + t("Passed over, as the conversation is longer than they take: {models}.", { models: x.small.map((id) => useName(r, id)).join(", ") }) : "") : null;
+      // stepped up within the turn: its tool rounds were stuck (stepsOf)
+      const step = x.step && t("Within turn {turn} the tool rounds on {from} {why}, so rule {n} ({when}) moves the rest of the turn to {use}.", { turn: x.turn, from: useName(r, x.step.from), why: stuckText(x.step), n: x.n, when, use: x.use });
+      // stepped down within the turn: its tool rounds changed files with
+      // nothing failing, and the rest of it costs less there (stepDown);
+      // a step up after it says the step up
+      const down = !x.step && x.down && t("Within turn {turn} the tool rounds on {from} changed files with nothing failing, so rule {n} ({when}) moves the rest of the turn to {use}, which costs less.", { turn: x.turn, from: useName(r, x.down.from), n: x.n, when, use: x.use }) + costText(x.down.cost);
+      if (x.held && x.step) return lead || affWhy(r, true) ? step : null;
+      if (x.held && down) return lead || affWhy(r, true) ? down : null;
       if (x.held) return lead || affWhy(r, true) ? held : null;
+      if (x.step) return lead ? step : null;
+      if (down) return lead ? down : null;
       if (x.grown) return lead ? t("Within turn {turn} the conversation grew to about {tokens} tokens, more than the model it was on takes, so rule {n} ({when}) moves it to {use}.", { turn: x.turn, tokens: tokens(x.tokens), n: x.n, when, use: x.use }) : null;
       if (!lead) return null;
       if (x.instead) return t("Rule {n} matches, but {use} has no account or key that can take this request, so {instead}, which the rule names after it, goes first.", { n: x.n, use: first, instead: x.use }) + dir;
       // the turn's own rule names a model no step up from the one the
       // conversation's cache is warm on: it stays there
-      if (x.stay) return t("Turn {turn} matches rule {m}, which sends it to {other}, but the conversation is cached on {use} (about {tokens} tokens) and {other} is no step up from it, so it stays on {use} instead of reading it all again uncached.", { turn: x.turn, m: x.stay.n, other: useName(r, x.stay.use), use: x.use, tokens: tokens(x.stay.tokens) }) + dir;
-      if (x.more?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first, then {more}, which the rule names after it; the later rules' and the group's others stay behind them.", { turn: x.turn, n: x.n, when, use: x.use, more: x.more.map((id) => useName(r, id)).join(", ") }) + dir;
-      if (x.then?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; if it fails, {then}, which the rules after it that match too name, then the group's others.", { turn: x.turn, n: x.n, when, use: x.use, then: x.then.map((id) => useName(r, id)).join(", ") }) + dir;
-      return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; the group's others stay behind it if it fails.", { turn: x.turn, n: x.n, when, use: x.use }) + dir;
+      if (x.stay) return t("Turn {turn} matches rule {m}, which sends it to {other}, but the conversation is cached on {use} (about {tokens} tokens) and {other} is no step up from it, so it stays on {use} instead of reading it all again uncached.", { turn: x.turn, m: x.stay.n, other: useName(r, x.stay.use), use: x.use, tokens: tokens(x.stay.tokens) }) + costText(x.stay.cost) + dir;
+      // the conversation was cached on another model, but moving costs less
+      if (x.left) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first. The conversation is cached on another model, but over the about {steps} requests a turn takes here, moving costs about {move} against {stay} for staying.", { turn: x.turn, n: x.n, when, use: x.use, steps: Math.round(x.left.steps), move: usd(x.left.move), stay: usd(x.left.stay) }) + dir;
+      // it left a warm cache for what the turn asks: what that cost
+      const sw = x.switch ? " " + t("The conversation was cached on {from}: moving is reckoned at about {move} for the turn, against {stay} for staying.", { from: useName(r, x.switch.from), move: usd(x.switch.move), stay: usd(x.switch.stay) }) : "";
+      if (x.more?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first, then {more}, which the rule names after it; the later rules' and the group's others stay behind them.", { turn: x.turn, n: x.n, when, use: x.use, more: x.more.map((id) => useName(r, id)).join(", ") }) + sw + dir;
+      if (x.then?.length) return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; if it fails, {then}, which the rules after it that match too name, then the group's others.", { turn: x.turn, n: x.n, when, use: x.use, then: x.then.map((id) => useName(r, id)).join(", ") }) + sw + dir;
+      return t("Turn {turn} begins and rule {n} matches — {when} — so {use} goes first; the group's others stay behind it if it fails.", { turn: x.turn, n: x.n, when, use: x.use }) + sw + dir;
     }
     if (x.use && x.instead) return lead ? t("Rule {n} matches, but {use} has no account or key that can take this request, so a later matching rule puts {instead} first.", { n: x.n, use: x.use, instead: useName(r, x.instead) }) : null;
     if (lead) return null;
@@ -1418,6 +1460,16 @@ function routingPage(part) {
     if (x.held) return null;
     return t("No rule matches turn {turn} (about {n} tokens{img}).", { turn: x.turn, n: tokens(x.tokens), img: x.images ? t(", with an image") : "" }) + dir;
   }
+  // stuckText is why a turn's tool rounds were taken to be stuck
+  function stuckText(st) {
+    switch (st.why) {
+      case "repeated": return t("failed the same way twice");
+      case "critical": return t("hit a failure a retry won't get past");
+      default: return t("were still failing {depth} messages in, with no file changed", { depth: st.depth });
+    }
+  }
+  // costText is what staying and moving were reckoned to cost the turn
+  const costText = (c) => c ? " " + t("Staying is reckoned at about {stay} for the turn, moving at {move}.", { stay: usd(c.stay), move: usd(c.move) }) : "";
   // treeText is a group's models, those of a group in it in brackets after
   // its name: a/m, Fast [b/m, c/m]
   function treeText(g) {
@@ -1464,6 +1516,8 @@ function routingPage(part) {
       if (x.use && x.instead && !x.unready && !x.held) out.push(t("In {group}, rule {n} matches, but {use} has no account or key that can take this request, so {instead}, which the rule names after it, goes first there.", { group: g, n: x.n, use: x.use, instead: x.instead }));
       else if (x.use && x.instead && x.unready) out.push(t("In {group}, rule {n} matches, but {use} has no account or key that can take this request, so a later matching rule puts {instead} first.", { group: g, n: x.n, use: x.use, instead: x.instead }));
       else if (x.use && x.unready) out.push(t("In {group}, rule {n} matches, but {use} has no account or key that can take this request, so {group}'s order stands.", { group: g, n: x.n, use: x.use }));
+      else if (x.use && x.step) out.push(t("In {group}, within turn {turn} the tool rounds on {from} {why}, so rule {n} moves the rest of the turn to {use}.", { group: g, turn: x.turn, from: x.step.from, why: stuckText(x.step), n: x.n, use: x.instead || x.use }));
+      else if (x.use && x.down) out.push(t("In {group}, within turn {turn} the tool rounds on {from} changed files with nothing failing, so rule {n} moves the rest of the turn to {use}, which costs less.", { group: g, turn: x.turn, from: x.down.from, n: x.n, use: x.instead || x.use }));
       else if (x.use && x.held) out.push(t("In {group}, rule {n} ({when}) sent turn {turn} to {use} as it began; the turn stays with whoever took it then.", { group: g, n: x.n, when, turn: x.turn, use: x.instead || x.use }));
       else if (x.use && x.stay) out.push(t("In {group}, turn {turn} matches rule {m}, which sends it to {other}, but the conversation is cached on {use} and {other} is no step up from it, so it stays on {use}.", { group: g, turn: x.turn, m: x.stay.n, other: x.stay.use, use: x.use }));
       else if (x.use) out.push(t("In {group}, rule {n} matches — {when} — so {use} goes first there.", { group: g, n: x.n, when, use: x.use }));
@@ -1498,6 +1552,11 @@ function routingPage(part) {
     if (above && !c.intents?.length) return above;
     const when = c.cached ? t("said before, for the same message") : t("in {ms}", { ms: took(c.ms) });
     const told = c.after ? " " + t("It was told turn {prev} was “{after}”, which a message that only carries on from it is too.", { prev: r.rule.turn - 1, after: c.after }) : "";
+    // the agent's latest tool calls and what they gave back, which it
+    // was shown beside the turn before: "fix it" after a failed build
+    const shown = c.tools > 0 ? " " + (c.tools === 1
+      ? t("It was shown the agent's latest tool call and what it gave back.")
+      : t("It was shown the agent's latest {n} tool calls and what each gave back.", { n: c.tools })) : "";
     const toldEffort = c.afterEffort ? " " + t("It was told turn {prev} reasoned at {level}, which a message that only carries on from it needs too.", { prev: r.rule.turn - 1, level: c.afterEffort }) : "";
     const effort = c.effort ? t("{by} rated turn {turn} {score} of 3, so it picks {level} reasoning for the turn — each model gets the level it has nearest.", { by, turn: r.rule.turn, score: (c.score || 0).toFixed(1), level: c.effort }) + toldEffort : "";
     // the effort a decision model rated though it declined the intent
@@ -1519,7 +1578,7 @@ function routingPage(part) {
       ? answered
         ? t("{by} was asked which of {kinds} turn {turn} is, and answered “{said}”, which is no rule's intent ({took}).", { by, kinds, turn: r.rule.turn, said: answered, took: when + sure })
         : t("{by} was asked which of {kinds} turn {turn} is, and said none ({took}).", { by, kinds, turn: r.rule.turn, took: when + sure })
-      : t("{by} was asked which of {kinds} turn {turn} is, and said “{intent}” ({took}).", { by, kinds, turn: r.rule.turn, intent: c.intent, took: when + sure })) + told;
+      : t("{by} was asked which of {kinds} turn {turn} is, and said “{intent}” ({took}).", { by, kinds, turn: r.rule.turn, intent: c.intent, took: when + sure })) + told + shown;
     // the intent was told, the effort, asked apart, wasn't: the turn
     // reasons as the agent asked (@zyh6036 on X)
     const effortFailed = c.effortError ? t("{by} was to rate how hard turn {turn} is, but couldn't — {err} — so it reasons as the agent asked.", { by, turn: r.rule.turn, err: c.effortError }) : "";
@@ -1667,7 +1726,7 @@ function routingPage(part) {
     const card = () => {
       const box = el("div", "rt-done");
       const model = w ? (tr.auto?.length ? `${w.model} → ${tr.auto[tr.auto.length - 1].model}` : w.model) : tr.model || "";
-      box.append(el("b", "who", w ? (w.kind === "key" ? where(w) : who(w)) : tr.id), el("span", "mdl", model || ""), el("span", "effort-of", tr.effort || ""));
+      box.append(el("b", "who", w ? who(w) : tr.id), el("span", "mdl", model || ""), el("span", "effort-of", tr.effort || ""));
       const v = speedOf(r, tr.ms, tr.ttft, tr.firstText, tr.flow, tr.firstReasoning || 0, tr.reasoningHidden || false);
       const { prompt, read } = promptOf(r);
       for (const [value, label] of [
@@ -1716,6 +1775,8 @@ function routingPage(part) {
     const n = tr.net, out = [], add = (who, label, v) => { if (v >= 0.1) out.push({ who, label, v }); };
     // the request's masking, before its first try (Route.masking)
     add("magpie", "Masking", tr.masking || 0);
+    // and the turn's classifiers, asked before it too (deciding)
+    add("magpie", "Classifier", tr.deciding || 0);
     if (!n) return out;
     add("magpie", "Waiting for a slot", tr.queued || 0);
     add("magpie", "In magpie", n.own || 0);
@@ -1733,6 +1794,17 @@ function routingPage(part) {
       add("vendor", "Streaming", (tr.ms || 0) - tr.ttft);
     } else add("vendor", "Reading the reply", (tr.ms || 0) - head);
     return out;
+  }
+  // deciding: the ms a request waited on its group's classifier, and on
+  // those of the groups in it, before its first try; an answer given
+  // before for the same message took no asking (Classified.cached)
+  function deciding(r) {
+    let ms = 0;
+    for (const x of [r.rule, ...(r.nested || []).map((n) => n.rule)]) {
+      const c = x?.classified;
+      if (c && !c.cached && c.ms > 0) ms += c.ms;
+    }
+    return ms;
   }
   // why a run was claude -p, by gateway.claudePrint's code
   const ENTRY_WHY = {
@@ -2792,9 +2864,12 @@ function routingPage(part) {
   function agentNode(id) {
     let a = agents.get(id);
     if (a) return a;
-    const node = el("div", "rt-node rt-src"), ic = el("span", "rt-ic"), name = el("b"), sub = el("small");
+    // its small line: the model, and the effort it went at, which the
+    // model's ellipsis never cuts (aodlaodl261224 on X)
+    const node = el("div", "rt-node rt-src"), ic = el("span", "rt-ic"), name = el("b"), sub = el("small"), mdl = el("span", "m"), ef = el("span", "ef");
+    sub.append(mdl, ef);
     node.append(ic, name, sub);
-    a = { node, ic, name, sub, wire: path() };
+    a = { node, ic, name, sub, mdl, ef, wire: path() };
     node.style.setProperty("--agent", hueOf(id));
     a.wire.style.setProperty("--agent", hueOf(id));
     agents.set(id, a);
@@ -2916,7 +2991,7 @@ function routingPage(part) {
     const li = el("li"), b = el("b");
     b.append(icon(w.icon || (w.preset ? w.preset : "generic")));
     // a key's row is headed by its provider's name (prov), set in rebuild
-    const prov = el("span", "prov", ""), name = el("span", "who", who(w));
+    const prov = el("span", "prov", ""), name = el("span", "who", whoOnly(w));
     // the provider's name heads the card; a row names what differs
     const sub = el("span", "", rowSub(w, false, false));
     b.append(prov, name, " ", sub, el("code", "mdl", w.fixed ? `${w.model}:${w.fixed}` : w.model));
@@ -3019,8 +3094,13 @@ function routingPage(part) {
       const n = now(), going = pinned ? [] : [...src().values()].filter((x) => srcOf(x) === id && (!x.done || at(x.time) + (x.ms || 0) > n - LINGER));
       const fs = foldersOf([...new Set([...going, ...rs.filter((x) => srcOf(x) === id)])].sort((x, y) => x.id - y.id));
       // told again every second (countdown): only what changed is written
-      setText(a.sub, computerOf(r) || (fs.length > 1 ? fs.map(lastLevel).join(", ") : r.model));
-      const tip = [...callerLines(r), r.model, ...fs.map((f) => t("Folder") + ": " + f)].join("\n");
+      const pc = computerOf(r), many = fs.length > 1;
+      setText(a.mdl, pc || (many ? fs.map(lastLevel).join(", ") : r.model));
+      // the effort the last try was sent at, else the one asked; how it
+      // came to be on hover
+      const tr = r.tries?.at(-1)?.effort ? r.tries.at(-1) : r.effort ? { effort: r.effort } : null;
+      setText(a.ef, pc || many || !tr ? "" : tr.effort);
+      const tip = [...callerLines(r), r.model, ...(tr ? [effortNote(r, tr)] : []), ...fs.map((f) => t("Folder") + ": " + f)].join("\n");
       if (a.node.title !== tip) a.node.title = tip;
     }
     // the account sets, the latest of each
@@ -3059,6 +3139,19 @@ function routingPage(part) {
       // its way down: its route's heading, then the groups in the group
       row.path = ways ? [wayAt.get(id), ...(row.w.via || [])] : row.w.via || [];
     }
+    // A rule can choose a shared member's later place while the stage's
+    // original member order still puts that model after another sibling.
+    // Keep each path together so every model stands under its own heading.
+    const together = (xs, depth = 0) => {
+      const at = new Map();
+      for (const id of xs) {
+        const key = rows.get(id).path[depth] ?? Symbol();
+        if (!at.has(key)) at.set(key, []);
+        at.get(key).push(id);
+      }
+      return [...at.values()].flatMap((run) => run.length > 1 ? together(run, depth + 1) : run);
+    };
+    together(ids).forEach((id, i) => { ids[i] = id; });
     // a group in the group heads its models, which it routes by its own
     // routing, set in under it
     // keys or accounts side by side that fold together, FOLD_AT or more
@@ -3086,12 +3179,12 @@ function routingPage(part) {
     const provsOf = new Map();
     for (const id of ids) {
       const w = rows.get(id).w;
-      if (w.kind !== "provider" && !keyLed(w, foldOf.has(id))) { const n = who(w); provsOf.set(n, (provsOf.get(n) || new Set()).add(w.provider)); }
+      if (w.kind !== "provider" && !keyLed(w, foldOf.has(id))) { const n = whoOnly(w); provsOf.set(n, (provsOf.get(n) || new Set()).add(w.provider)); }
     }
     for (const id of ids) {
       const row = rows.get(id), folded = foldOf.has(id), led = keyLed(row.w, folded);
       setText(row.provEl, led ? row.w.name || row.w.provider : "");
-      setText(row.subEl, rowSub(row.w, !led && provsOf.get(who(row.w))?.size > 1, folded));
+      setText(row.subEl, rowSub(row.w, !led && provsOf.get(whoOnly(row.w))?.size > 1, folded));
       row.li.classList.toggle("keyled", led);
     }
     // how many each group in the group routes to, which folds it when LONG
@@ -3474,7 +3567,7 @@ function routingPage(part) {
       const held = ms.filter((m) => !has(m, "rest") && has(m, "left")).length; // at a cap, or used up (#2129)
       const parts = [];
       if (sum) parts.push(sum.text);
-      if (on) parts.push(`${who(on.w)}: ${on.st.textContent}`);
+      if (on) parts.push(`${f.w ? whoOnly(on.w) : who(on.w)}: ${on.st.textContent}`);
       if (resting + held < ms.length) parts.push(t("{n} available", { n: ms.length - resting - held }));
       if (resting) parts.push(t("{n} resting", { n: resting }));
       if (held) parts.push(t("{n} held", { n: held }));
@@ -3914,8 +4007,9 @@ function routingPage(part) {
       // name set for the model upstream
       if (tr.wire) items.push([t("Sent to the vendor as {model}", { model: tr.wire }), "aside wire-said"]);
       // where its time went, once it is done: the first try's has the
-      // request's masking before it
-      const timed = i === 0 && r.masking > 0 ? { ...tr, masking: r.masking } : tr;
+      // request's masking and its classifiers' wait before it
+      const dec = i === 0 ? deciding(r) : 0;
+      const timed = i === 0 && (r.masking > 0 || dec > 0) ? { ...tr, masking: r.masking, deciding: dec } : tr;
       const when = tr.done && timeSaid(timed);
       if (when) items.push([when, "aside time", timed]);
       // a plugin or Claude Code sent it, out of magpie's sight: said, so
@@ -4064,6 +4158,19 @@ function routingPage(part) {
 
   // o.context: opened to see its context window (the Usage page's
   // Context tab), which shows unfolded for it
+  // routeDeciding: how long a request waited on its groups' classifiers,
+  // for the Usage page's details, which split it out of "In magpie": its
+  // route read once, from this window's routes or the routing history
+  const decided = new Map();
+  window.routeDeciding = (id, time) => {
+    const r = routes.get(id);
+    if (r) return Promise.resolve(deciding(r));
+    if (!decided.has(id)) {
+      decided.set(id, fetch("/api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(String(time).slice(0, 10)))
+        .then((res) => res.ok ? res.json() : null).then((x) => x ? deciding(x) : 0).catch(() => 0));
+    }
+    return decided.get(id);
+  };
   window.openRoute = async (id, time, o = {}) => {
     let r = routes.get(id);
     if (!r) {
@@ -5180,6 +5287,29 @@ function routingPage(part) {
     const q = cardFor(w);
     return q && !cardOf(w) && q.error ? String(q.error) : "";
   }
+  function keyBalanceCard(entry, byProvider) {
+    if (entry.kind !== "key" && entry.kind !== "provider") return null;
+    const cards = byProvider.get(entry.provider);
+    if (!cards) return null;
+    // Both names come from the provider's key label or masked key as saved
+    // Case and punctuation distinguish keys, unlike subscription emails
+    const same = cards.filter((card) => (card.user || "") === (entry.who || ""));
+    if (same.length === 1) return same[0];
+    return cards.length === 1 && !cards[0].user ? cards[0] : null;
+  }
+  function keyBalanceLine(card) {
+    if (!card.balance && !card.balanceParts?.length && card.error) {
+      const line = el("div", "st left", t("Allowance unavailable — hover for why"));
+      line.title = card.error;
+      return line;
+    }
+    const parts = balanceShown(card) || [{ text: card.balance }];
+    const amounts = parts.map((part) => [part.label || t("Balance"), balanceText(part)].filter(Boolean).join(" "));
+    const line = el("div", "st left", [amounts[0], card.asOf && asOfText(card, true)].filter(Boolean).join(" · "));
+    line.title = tipLines(...parts.map((part, index) => tipLines(amounts[index], part.error)), card.error,
+      card.asOf ? asOfText(card) : card.readAt && t("as of {time}", { time: clock(at(card.readAt)) }));
+    return line;
+  }
   // plansHidden: the groups page's Hide plans was clicked (kept in
   // localStorage, so the groups page opens as it was left)
   function plansHidden() {
@@ -5211,8 +5341,11 @@ function routingPage(part) {
     // when the figure's window starts again, the soonest of the accounts',
     // as an account's own row says it
     const back = top.firstReset ? Date.parse(top.firstReset) - now() : 0;
+    // the figure used up, a window with some left is said beside it: Kiro's
+    // trial credits after its month, which the accounts go on on
+    const more = to100(top.used) >= 100 ? shares.filter((w) => w !== top && to100(w.used) < 100) : [];
     return {
-      text: line(top) + (back > 0 ? " · " + t("renews in {d}", { d: dur(back) }) : ""), bar,
+      text: [line(top) + (back > 0 ? " · " + t("renews in {d}", { d: dur(back) }) : ""), ...more.map(line)].join(" · "), bar,
       tip: tipLines(...ws.map(line),
         t(top.how === "p" ? "The mean of {n} accounts on one plan" : top.how === "u" ? "Unlimited on each of {n} accounts" : "Added up over {n} accounts", { n: top.accounts }),
         soon && t("The first of them starts again {when}", { when: resetClock(new Date(soon)) })),
@@ -5351,9 +5484,16 @@ function routingPage(part) {
     }).sort((x, y) => (x.w.name || "").localeCompare(y.w.name || "") || x.w.provider.localeCompare(y.w.provider) || rankOf(x.w) - rankOf(y.w) || x.pos - y.pos);
     setText(actLabel, t("Accounts and keys"));
     setText(actNote, t(!day && tallies && Object.keys(tallies).length ? "over today's requests" : "over those requests"));
-    // live, with a subscription account listed: a kept day's were weighed
-    // by readings long gone, and a key has no allowance to read
-    actRead.hidden = !!day || !list.some((a) => a.w.kind === "account");
+    const balanceCards = new Map();
+    if (!day && Array.isArray(quotas)) {
+      for (const card of quotas) {
+        if (card.from || (card.kind && card.kind !== "balance")) continue;
+        if (!(card.balance || card.balanceParts?.length || (card.error && !card.plan && !card.windows?.length))) continue;
+        if (!balanceCards.has(card.provider)) balanceCards.set(card.provider, []);
+        balanceCards.get(card.provider).push(card);
+      }
+    }
+    actRead.hidden = !!day || !list.some(({ w: entry }) => entry.kind === "account" || keyBalanceCard(entry, balanceCards));
     if (actRead.title !== t("Read the accounts' allowances again")) {
       actRead.title = t("Read the accounts' allowances again");
       actRead.setAttribute("aria-label", t("Refresh now"));
@@ -5459,7 +5599,7 @@ function routingPage(part) {
       const name = el("div", "nm");
       // a provider's own row: its model, the provider's name is the heading
       if (w.kind === "provider") name.append(el("b", "", w.model || w.name));
-      else name.append(el("b", "", who(w)), el("span", "", planName(w.plan) || (w.kind === "key" ? t("API key") : "")));
+      else name.append(el("b", "", whoOnly(w)), el("span", "", planName(w.plan) || (w.kind === "key" ? t("API key") : "")));
       let st, cls = "", asOf = "", carded = false, readError = "";
       const resting = a.rest && at(a.rest.until) > n, grid = winsBy.get(a);
       // its models resting alone, while the account answers its others:
@@ -5510,6 +5650,8 @@ function routingPage(part) {
       else if (figure && (ws.length || asOf)) stEl.title = [...ws.map((x) => x.text), asOf].filter(Boolean).join("\n");
       else if (readError) stEl.title = readError;
       row.append(name, stEl);
+      const balance = keyBalanceCard(w, balanceCards);
+      if (balance) row.append(keyBalanceLine(balance));
       if (grid) {
         // one line a window: its short name, a bar, what is used or left,
         // when it resets; each as wide as the widest down the list, so
@@ -6544,7 +6686,9 @@ function routingPage(part) {
   // a group may also be routed by hand: every request to the member the
   // user picks on its card (provider.Manual, #317) — a provider's keys can't
   // and by its members' weights, as a provider's keys are (#1910)
-  const GROUP_ROUTE_OPTS = [...ROUTE_OPTS, ["cheap", "Cheapest first"], ["expiring", "Free quota by expiry"], ["fit", "Small context first"], ["weight", "By weight"], ["manual", "Manual"]];
+  const GROUP_ROUTE_OPTS = [...ROUTE_OPTS, ["cheap", "Cheapest first"], ["expiring", "Free quota by expiry"], ["free-cheap", "Free, then cheapest"], ["fit", "Small context first"], ["weight", "By weight"], ["manual", "Manual"]];
+  // the group's own built-in plugin rotation routings (app.js ROTATION)
+  for (const id of ["cheap", "expiring", "free-cheap", "fit"]) ROTATION.add(id);
   // what the groups magpie finds may route by (settings.FoundRoutings):
   // none that needs something set on a group's members
   const FOUND_ROUTE_OPTS = GROUP_ROUTE_OPTS.filter(([v]) => v !== "weight" && v !== "manual");
@@ -6615,6 +6759,7 @@ function routingPage(part) {
     fast: "Speed first: the member that answered fastest lately goes first, by its time to the first token and how fast it writes, each of its accounts or keys weighed on its own; those within a tenth keep their listed order, and one not measured lately gets one request in five, so it is measured again.",
     cheap: "Cheapest first: the member whose model costs least now goes first, by its price a million tokens in and out at this hour — so a model billed double in its vendor's peak hours, as DeepSeek's own API and Ollama Cloud's DeepSeek models are, goes behind a provider charging less then, and ahead of it off-peak. Those that cost the same keep their listed order; one with no known price goes last.",
     expiring: "Free quota by expiry: the accounts on a free plan, or whose model costs nothing there, go first, the one whose free quota is lost soonest first — at its next reset, or when its credits expire if sooner; once it is used up, the next. A paid one takes requests only when no free one has quota left, the paid as Quota first orders them.",
+    "free-cheap": MODES["free-cheap"][1],
     fit: "Small context first: each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests; a member whose window the request is longer than is left out. Members of one size go as Quota first orders them, and one whose window isn't known goes last.",
     manual: "Manual: every request goes to the model you pick on the group's card, over its own accounts or keys; the others, and the rules, wait until you pick another — none takes over when it fails.",
   };
@@ -7115,6 +7260,61 @@ function routingPage(part) {
     }
     return lines;
   }
+  // savingLine: what the group's calls of the last 7 days cost, and how
+  // much less than the same calls on its priciest member alone
+  // (/api/groups/savings: list prices, a plan's calls too), so routing's
+  // worth is seen where it is set (Ramp's router.com shows the same sum);
+  // none when it saved nothing
+  function savingLine(g) {
+    const s = gSavings?.[g.id];
+    if (!s || !(s.calls > 0) || !(s.alone - s.cost >= 0.01)) return null;
+    const model = s.member ? memberLabel(g, s.member) : "";
+    const line = el("div", "mem rt-gsave", t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
+    line.title = t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model })
+      + (s.unpriced > 0 ? " " + t(s.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: s.unpriced }) + "." : "");
+    return line;
+  }
+  // decidingLine: how long the group's classifier kept its turns waiting
+  // in the last 7 days (groupJSON.deciding), so what routing costs in
+  // time is seen beside what it saves
+  function decidingLine(g) {
+    const d = g.deciding;
+    if (!(d?.turns > 0)) return null;
+    const line = el("div", "mem rt-gwait", t("Classifier wait {median}, p95 {p95}", { median: took(d.median), p95: took(d.p95) }));
+    line.title = d.turns === 1 ? t("How long the classifier kept the one turn it was asked for in the last 7 days waiting before its first request went out")
+      : t("How long the classifier kept a turn waiting before its first request went out: the median and the slowest 5% of {n} turns in the last 7 days", { n: d.turns });
+    return line;
+  }
+  // correctionLine: how often each member's answers were corrected in the
+  // week (groupJSON.corrections), beside what routing saved: a cheaper
+  // member that saves by being corrected more often is seen to. Said by
+  // model name, its whole label in the hover
+  function correctionLine(g) {
+    const cs = (g.corrections || []).filter((c) => c?.member && c.turns > 0);
+    if (!cs.length) return null;
+    const list = cs.map((c) => t("{model} {n} of {turns}", { model: memberParts(g, c.member).mn, n: c.corrected || 0, turns: c.turns })).join(t(", "));
+    const line = el("div", "mem rt-gcorr", t("Corrected: {list}", { list }));
+    line.title = t("Of the turns each member answered in the last 7 days, how many your next message said went wrong or asked again, read from its words: {list}", {
+      list: cs.map((c) => t("{model} {n} of {turns}", { model: memberLabel(g, c.member), n: c.corrected || 0, turns: c.turns })).join(t(", ")),
+    });
+    return line;
+  }
+  // askSavings: the groups' week, asked again at most once a minute as
+  // the groups are drawn; drawn again only when it changed, and, as new
+  // quotas are, not under an open editor or a field in use: kept for the
+  // next draw. The tray panel draws no cards, so never asks
+  let gSavings = null, gSavingsAt = 0, gSavingsSaid = "";
+  async function askSavings() {
+    if (!groups || document.body.classList.contains("panel") || Date.now() - gSavingsAt < 60000) return;
+    gSavingsAt = Date.now();
+    let got;
+    try { got = await api("groups/savings"); } catch { return; }
+    const said = JSON.stringify(got || {});
+    if (said === gSavingsSaid) return;
+    gSavingsSaid = said;
+    gSavings = got && typeof got === "object" ? got : null;
+    if (!gEdit && !gsec.contains(document.activeElement)) renderGroups();
+  }
   // the quota lines folded away from every group, as kept in this window
   // (Sdsi134a on X: with many plans the list grew long); shown, as before,
   // until the toolbar's Hide plans is clicked
@@ -7141,7 +7341,7 @@ function routingPage(part) {
       groupRowsLocale = locale;
       groupImportRow = null;
     }
-    if (!filterOnly) { groupsQuotas = typeof quotas === "undefined" ? undefined : quotas; queueMicrotask(askUpdates); }
+    if (!filterOnly) { groupsQuotas = typeof quotas === "undefined" ? undefined : quotas; queueMicrotask(askUpdates); queueMicrotask(askSavings); }
     // the ones switched off are listed after the ones on, each part in the
     // order the user set (justacati on X); moving one still moves it in
     // that order, which is the one agents' pickers show
@@ -8015,30 +8215,33 @@ function routingPage(part) {
   // groupPatience)
   function drawDefaults() {
     const def = groupDefaults();
-    const row = (box, label, hint, opts, cur, key, make = segs) => {
+    // say(v): what option v does, the picked one's in the line; the
+    // card on the row says the one pointed at (coldin04 on X)
+    const row = (box, label, say, opts, cur, key, make = segs) => {
       const txt = el("div", "txt");
-      txt.append(el("b", "", t(label)), el("small", "expl", hint));
+      txt.append(el("b", "", t(label)), el("small", "expl", say(cur)));
       // a value set elsewhere (magpie settings set) that no option names
       if (!opts.some(([v]) => v === cur)) opts = [...opts, [cur, key === "firstToken" ? firstWord(cur) : patienceWord(cur)]];
       const pick = make(opts.map(([v, n]) => [v, t(n)]), cur, (v) => setDefaults({ ...def, [key]: v }));
       pick.setAttribute("aria-label", t(label));
+      segsSay(pick, opts.map(([v]) => say(v)));
       box.replaceChildren(txt, pick);
     };
-    row(gDefs[0], "Rate limited", t(SINK_HINT[def.sink ? "sink" : ""]), SINK_OPTS, def.sink ? "sink" : "", "sink");
-    row(gDefs[1], "Slow to start", def.firstToken > 0
-      ? t("A member that hasn't begun answering after {n} — no text, reasoning or tool call yet — is let go and the next one asked, before any of it reaches the agent. Let go once, it doesn't rest; let go twice in a row, its model rests on that account, a minute and longer each time, until it answers again. The last one left is always waited for. Only for streamed requests.", { n: took(def.firstToken * 1000) })
+    row(gDefs[0], "Rate limited", (v) => t(SINK_HINT[v ? "sink" : ""]), SINK_OPTS, def.sink ? "sink" : "", "sink");
+    row(gDefs[1], "Slow to start", (v) => v > 0
+      ? t("A member that hasn't begun answering after {n} — no text, reasoning or tool call yet — is let go and the next one asked, before any of it reaches the agent. Let go once, it doesn't rest; let go twice in a row, its model rests on that account, a minute and longer each time, until it answers again. The last one left is always waited for. Only for streamed requests.", { n: took(v * 1000) })
       : t("Every member is waited for, however long it takes to begin answering."), FIRST_OPTS, def.firstToken, "firstToken");
-    row(gDefs[2], "Every member busy", def.patience < 0
+    row(gDefs[2], "Every member busy", (v) => v < 0
       ? t("When every member has failed, the agent gets the last one's error at once.")
-      : t("When every member has failed with an error that may pass — overloaded, unavailable, rate limited for a moment — and nothing of the reply has reached the agent, each is asked again after a pause, longer each time and never shorter than the vendor asks, for up to {n} more. A streaming agent is kept waiting meanwhile.", { n: patienceWord(def.patience) }),
+      : t("When every member has failed with an error that may pass — overloaded, unavailable, rate limited for a moment — and nothing of the reply has reached the agent, each is asked again after a pause, longer each time and never shorter than the vendor asks, for up to {n} more. A streaming agent is kept waiting meanwhile.", { n: patienceWord(v) }),
       PATIENCE_OPTS, def.patience === 60 ? 0 : def.patience, "patience");
     // the found groups' own routing and Stays: with them off, nothing to set
     const found = groups?.found !== false;
     gDefs[3].hidden = gDefs[4].hidden = !found;
     if (!found) return;
-    row(gDefs[3], "Found groups route", t("How every group magpie finds routes. A group you change keeps what it had then.") + " " + t(GROUP_HINT[def.routing] || GROUP_HINT[""]),
+    row(gDefs[3], "Found groups route", (v) => t("How every group magpie finds routes. A group you change keeps what it had then.") + " " + t(GROUP_HINT[v] || GROUP_HINT[""]),
       FOUND_ROUTE_OPTS, def.routing, "routing", routingSegs);
-    row(gDefs[4], "Found groups stay", t(AFF_HINT[def.affinity] || AFF_HINT[""]), AFF_OPTS, def.affinity, "affinity");
+    row(gDefs[4], "Found groups stay", (v) => t(AFF_HINT[v] || AFF_HINT[""]), AFF_OPTS, def.affinity, "affinity");
   }
   async function setDefaults(d) {
     try {
@@ -8120,6 +8323,12 @@ function routingPage(part) {
     const mem = manual ? pickRow(g) : memberLine(g, shownMembers(g), true);
     main.append(mem);
     if (!g.decides) main.append(...groupQuota(g));
+    const saved = !g.decides && savingLine(g);
+    if (saved) main.append(saved);
+    const corrected = !g.decides && correctionLine(g);
+    if (corrected) main.append(corrected);
+    const waited = decidingLine(g);
+    if (waited) main.append(waited);
     for (const p of g.patterns || []) {
       const line = el("div", "mem pat" + (p.models ? "" : " none"));
       line.append(el("code", "", p.pattern), document.createTextNode(" · " + patternWords(p.models)));
@@ -8643,6 +8852,10 @@ function routingPage(part) {
     const draw = () => {
       drawAccounts();
       list.replaceChildren();
+      // a member that is a group of several providers draws a stack of
+      // logos: then every member's logo gets the widest stack's room, so
+      // the names line up, as on the groups' cards (#4549)
+      list.classList.toggle("rt-mstacks", d.members.some((id) => { const s = subOf(id); return s && groupIcons(s).length > 1; }));
       d.members.forEach((id, i) => {
         const m = modelOf(id), s = subOf(id);
         // a member that is itself a group is in none of groups.models
@@ -8680,7 +8893,9 @@ function routingPage(part) {
         sw.append(el("i"));
         sw.onclick = () => { d.off = off ? d.off.filter((x) => x !== id) : [...d.off, id]; draw(); };
         if (off) row.classList.add("muted");
-        row.append(sw, memberHandle(id, i, row), memberIcon(id), n, el("span", "grow"));
+        const lg = el("span", "lg");
+        lg.append(memberIcon(id));
+        row.append(sw, memberHandle(id, i, row), lg, n, el("span", "grow"));
         // the row drags too, from its logo and the room around its words
         // (NovaStudiosss on X: the number alone went unfound, so Up and
         // Down were all there was). Its words still select, as the

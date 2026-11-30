@@ -69,10 +69,15 @@ type Target struct {
 	// version here; the others that always do are in readsShared
 	SharedToo bool
 	// Profile says the instructions file is the user's profile to the
-	// agent, not instructions alone (Alma's USER.md): magpie adds its part
-	// after the user's, but never moves the user's own lines out of it
+	// agent, not instructions alone (Alma's USER.md, Hermes's SOUL.md):
+	// magpie adds its part after the user's, but never moves their lines out
 	// (ImportInstructions), as the agent reads who its owner is there.
 	Profile bool
+	// Identity says the agent reads the file in place of an identity of
+	// its own whenever it holds any text, and writes that identity into it
+	// only while it is missing (Hermes's SOUL.md): magpie's part goes only
+	// after text that is there already, never into a file of its own
+	Identity bool
 	// Unreached, for an agent in a WSL distro, is why its folder there
 	// can't be opened (agent.WSLOpen): a link the distro couldn't
 	// resolve. Nothing is written to it; each sync says so.
@@ -148,10 +153,16 @@ func targetOf(a *agent.Agent) *Target {
 	}
 	h := home()
 	t := &Target{Agent: a}
+	if strings.HasPrefix(a.ID, "omp#") {
+		setOmpTarget(t, a)
+		return t
+	}
 	if strings.HasPrefix(a.ID, "hermes#") {
 		// another Hermes profile (agent.hermesProfileAgents) is a Hermes
 		// home of its own: its config.yaml holds its mcp_servers, and its
-		// skills folder is beside it
+		// skills folder and identity file are beside it
+		t.Instructions = filepath.Join(a.Dir, "SOUL.md")
+		t.Profile, t.Identity = true, true
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtHermes}
 		t.Skills = filepath.Join(a.Dir, "skills")
 		return t
@@ -278,13 +289,7 @@ func targetOf(a *agent.Agent) *Target {
 		t.Skills = filepath.Join(d, "skills")
 	case "omp":
 		// ~/.omp/agent, or where omp's variables move it (agent.ompDir)
-		d := a.Dir
-		t.Instructions = filepath.Join(d, "AGENTS.md")
-		// omp reads mcpServers from its agent folder's mcp.json
-		// (discovery/builtin.ts), type choosing the transport
-		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtOmp}
-		t.Skills = filepath.Join(d, "skills")
-		t.SharedToo = since(ompVersion(a), ompSharedSince)
+		setOmpTarget(t, a)
 	case "omo":
 		// OmO's engine (senpi, a fork of Pi) reads its agent folder's
 		// AGENTS.md, skills and mcp.json — mcpServers in the shape Pi 0.99's
@@ -473,7 +478,12 @@ func targetOf(a *agent.Agent) *Target {
 	case "hermes":
 		// Hermes Agent reads mcp_servers from $HERMES_HOME/config.yaml, the
 		// file magpie sets its model in too (tools/mcp_tool.py), and skills
-		// from $HERMES_HOME/skills
+		// from $HERMES_HOME/skills. Its identity slot reads SOUL.md there,
+		// in place of its built-in identity (agent/prompt_builder.py,
+		// load_soul_md), which it seeds into a missing SOUL.md on its first
+		// run (hermes_cli/config.py, _ensure_default_soul_md; #7551)
+		t.Instructions = filepath.Join(a.Dir, "SOUL.md")
+		t.Profile, t.Identity = true, true
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtHermes}
 		t.Skills = filepath.Join(a.Dir, "skills")
 	case "minimax-code":
@@ -783,6 +793,16 @@ func targetOf(a *agent.Agent) *Target {
 	return t
 }
 
+func setOmpTarget(t *Target, a *agent.Agent) {
+	d := a.Dir
+	t.Instructions = filepath.Join(d, "AGENTS.md")
+	// omp reads mcpServers from its agent folder's mcp.json
+	// (discovery/builtin.ts), type choosing the transport
+	t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtOmp}
+	t.Skills = filepath.Join(d, "skills")
+	t.SharedToo = since(ompVersionFor(a), ompSharedSince)
+}
+
 // firstThere is the first of names in dir that is there, as an agent that
 // reads only the first of them finds it; the first name when none is.
 func firstThere(dir string, names ...string) string {
@@ -1037,12 +1057,22 @@ var ownFolder = map[string]bool{
 // keeps everything in its own folder; nil for any other.
 func wslOwnFolder(a *agent.Agent) *Target {
 	id, at, _ := strings.Cut(a.ID, "@")
-	if !ownFolder[id] {
+	base, _, _ := strings.Cut(id, "#")
+	if !ownFolder[base] {
 		return nil
 	}
 	local := *a
 	local.ID, local.WSL = id, ""
-	t := targetOf(&local)
+	var t *Target
+	if strings.HasPrefix(id, "omp#") {
+		// The profile's version is the distro's probed omp, not this
+		// computer's PATH. Keep the WSL agent while making its own-folder
+		// target so ompVersionFor reads that version.
+		t = &Target{Agent: a}
+		setOmpTarget(t, a)
+	} else {
+		t = targetOf(&local)
+	}
 	if t == nil {
 		return nil
 	}
@@ -1305,6 +1335,15 @@ const (
 // ompVersion is the version of the omp on PATH, "" when not known.
 var ompVersion = func(a *agent.Agent) string { return a.InstalledVersion() }
 
+func ompVersionFor(a *agent.Agent) string {
+	if a.WSL == "" && a.Bin == "" && strings.HasPrefix(a.ID, "omp#") {
+		base := *a
+		base.ID, base.Bin = "omp", "omp"
+		return ompVersion(&base)
+	}
+	return ompVersion(a)
+}
+
 // since is whether version v, when known, is at or after first.
 func since(v, first string) bool { return v != "" && !agent.Newer(first, v) }
 
@@ -1345,7 +1384,7 @@ func readsWith(ts []*Target) {
 // whether any place is left.
 func (t *Target) open() bool {
 	if t.Instructions != "" && agent.Taken(filepath.Dir(t.Instructions)) {
-		t.Instructions, t.Override, t.Note, t.Profile = "", "", "", false
+		t.Instructions, t.Override, t.Note, t.Profile, t.Identity = "", "", "", false, false
 	}
 	if t.MCP != nil && slices.ContainsFunc(t.MCP.files(), func(p string) bool { return agent.Taken(filepath.Dir(p)) }) {
 		t.MCP, t.MCPVia = nil, ""

@@ -1401,17 +1401,20 @@ func restLast(out []candidate, pl planned) ([]candidate, planned) {
 	return append(append(append(ready, busy...), resting...), last...), pl
 }
 
-// busyOf is the load c's plugin last reported for its model, and whether
-// that is over the percent over (settings.BusyLoad; 0 is off). A model
-// with no load reported, or none within plugin.LoadFresh, isn't busy:
-// unknown is never taken for idle nor for busy. The plugin reports it by
-// its own id of the model, so a model the user lists by another is looked
-// up by that (axelburks on Discord).
+// busyOf is the load c's plugin last reported for its model on c's own
+// account, else for the provider as a whole, and whether that is over the
+// percent over (settings.BusyLoad; 0 is off). A model with no load
+// reported, or none within plugin.LoadFresh, isn't busy: unknown is never
+// taken for idle nor for busy. The plugin reports it by its own id of the
+// model, so a model the user lists by another is looked up by that
+// (axelburks on Discord); and by the account, so one account busy on a
+// model leaves another of the same provider ready on it (Axel Burks on
+// Discord: each account's plan, permissions and pool are its own).
 func busyOf(c candidate, over int, now time.Time) (float64, bool) {
 	if over <= 0 {
 		return 0, false
 	}
-	load, _, ok := plugin.ModelLoad(c.p.PluginProvider(), c.p.OwnModelID(c.model), now)
+	load, _, ok := plugin.AccountLoad(c.p.PluginProvider(), c.p.PluginAccountKey(), c.p.OwnModelID(c.model), now)
 	return load, ok && load > float64(over)
 }
 
@@ -1817,7 +1820,7 @@ var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|out o
 // is too long for the model, whose "context_length_exceeded" or "exceeds
 // the maximum" holds quotaWords' "exceeded" (#1944).
 func quotaSaid(msg string) bool {
-	return quotaWords.MatchString(msg) && !tooLong(http.StatusBadRequest, msg)
+	return quotaWords.MatchString(msg) && !tooLong(http.StatusBadRequest, msg) && !strings.Contains(msg, claudeTUIErrLead)
 }
 
 // unservedWords are how a vendor says the model isn't one it serves this
@@ -1937,6 +1940,19 @@ var zenModelGone = lazyre.New(`(^|[\s:"])Model [^"\s]+ is not supported("|\s*$)`
 // take the same prompt, were never asked (plugins#1094: ZCode's subagent
 // line).
 var refusedWords = lazyre.New(`(?i)unapproved channel|illegal api invocation|system prompt carries another agent's identity line`)
+
+// imageSizeLimitWords are a member's per-image or image-payload size cap,
+// not a request-shape, image-format or model-context refusal.
+var imageSizeLimitWords = lazyre.New(`(?i)\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,40}\b(?:larger than|too large|exceed(?:s|ed)?|over)\b[^.!?\r\n]{0,30}\b\d+(?:\.\d+)?\s*(?:bytes?|b|[kmgt]i?b|kilobytes?|megabytes?|gigabytes?)\b|\b(?:maximum|max)\b[^.!?\r\n]{0,30}\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,25}\b(?:size|payload)\b|\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,25}\b(?:size|payload|file size)\b[^.!?\r\n]{0,35}\b(?:limit|max(?:imum)?)\b|\b(?:images?|pictures?|photos?)\b[^.!?\r\n]{0,25}\b(?:size|payload)\b[^.!?\r\n]{0,25}\b(?:exceed(?:s|ed)?|over)\b[^.!?\r\n]{0,25}\b\d+(?:\.\d+)?\s*(?:bytes?|b|[kmgt]i?b|kilobytes?|megabytes?|gigabytes?)\b`)
+
+// imageSizeLimitRefused identifies only an upstream image-size limit that a
+// sibling provider may accept. Context overflows keep their existing path.
+func imageSizeLimitRefused(status int, body []byte) bool {
+	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge || tooLong(status, string(wordsOf(body))) {
+		return false
+	}
+	return imageSizeLimitWords.MatchString(provider.VendorWords(body))
+}
 
 // promptRefused says a vendor answered with that refusal: the agent's
 // prompt, not the account, is at fault.
@@ -2067,7 +2083,7 @@ func regionNote(model string, status int, body []byte) string {
 // explained is p's words for a failed reply b, as the agent is told them
 // (Provider.Explain), with regionNote for a refusal of where it came from.
 func explained(p provider.Provider, model string, res *http.Response, b []byte) string {
-	msg := p.Explain(p.Name+": "+provider.APIError(b, res.Status), res.StatusCode, b)
+	msg := p.Explain(providerError(p, res.Status, b), res.StatusCode, b)
 	if note := regionNote(model, res.StatusCode, b); note != "" {
 		msg += " — " + note
 	}
@@ -2203,6 +2219,11 @@ func retryable(status int, body []byte) bool {
 		// a conversation too long for the model is as long on every
 		// account of it: the agent is told, and compacts
 		return false
+	case status == http.StatusBadRequest && bodyHas(body, claudeTUIErrLead):
+		// a tuiRefusal (400) is the same on every account: words quoted
+		// from Claude Code's TUI screen (such as "5-hour usage limit")
+		// must not make the fallback ask the next account
+		return false
 	case status == 401, status == 402, status == 403, status == 404, status == 408, status == 429, status >= 500:
 		return true
 	case status == http.StatusUnavailableForLegalReasons:
@@ -2224,6 +2245,10 @@ func retryable(status int, body []byte) bool {
 		// another provider in the group can still serve the request
 		// (#7774); riskRefused keeps sibling accounts of the same
 		// provider out
+		return true
+	case imageSizeLimitRefused(status, body):
+		// An upstream image-size cap is specific to this member: a sibling
+		// may accept the same image without resting this one.
 		return true
 	case status >= 400 && status < 500 && failure(status, raw) == failCredit:
 		// out of credit, as failure reads it, whatever the status: another
@@ -2945,6 +2970,8 @@ type holdWriter struct {
 	// ended there
 	loop   *loopGuard
 	looped string
+	// the user's conversation language, kept across a reasoning re-ask
+	loopLang string
 	// reask, when the try's reply can be asked again in place
 	// (streamTranslated), is told of a loop first, and says whether the
 	// reply is asked again instead of ended: the guard then reads the
@@ -3161,7 +3188,7 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 // answer: its loop was said as it came, unless the model's reasoning is
 // held for a refusal, and then it goes now.
 func (h *holdWriter) cutLoop(b []byte, t loopTrip) (int, error) {
-	msg := t.message()
+	msg := t.message(h.loopLang)
 	if h.passing {
 		h.sent(b)
 		h.w.Write(b)
@@ -4312,6 +4339,10 @@ var filterReasons = map[string]string{
 	// agent took it for a failed sign-in (sweanng on Discord, ZCode:
 	// "Provider authentication failed", reason=auth_failed status=403)
 	"content_policy_rejected": "content_policy_rejected",
+	// InternLM's content safety filter code and error type:
+	// {"type":"content_check_error","code":"content_check_rejected"}
+	"content_check_rejected": "content_filter",
+	"content_check_error":    "content_filter",
 	// StepFun's error type, its filter refusing with an HTTP 451 (#5089):
 	// read from the error object, the refusal is the request's, and the
 	// group's next member is asked rather than the 451 handed on
@@ -4951,6 +4982,7 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 				ToolCalls        []any  `json:"tool_calls"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        string `json:"reasoning"`
+				ReasoningText    string `json:"reasoning_text"`
 			} `json:"message"`
 		} `json:"choices"`
 		// Responses'
@@ -5004,7 +5036,7 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 		empty = true
 		for _, c := range v.Choices {
 			m := c.Message
-			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.ReasoningContent != "" || m.Reasoning != "" {
+			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.ReasoningContent != "" || m.Reasoning != "" || m.ReasoningText != "" {
 				empty = false
 			}
 		}
@@ -5190,7 +5222,7 @@ func textStatus(msg string) int {
 // again. Said by a magpie this one relays to (a LAN peer) too, they are
 // no failure of the account that answered (#4855).
 func magpieSaid(msg string) bool {
-	return strings.Contains(msg, loopGuardSaid) || strings.Contains(msg, emptyReply) || strings.Contains(msg, reloopedError)
+	return loopGuardMessage(msg) || strings.Contains(msg, emptyReply) || strings.Contains(msg, reloopedError)
 }
 
 // streamStatus is the status an error in a stream stands for, as a vendor
@@ -5198,6 +5230,11 @@ func magpieSaid(msg string) bool {
 func streamStatus(msg string) int {
 	l := strings.ToLower(msg)
 	switch {
+	case strings.Contains(msg, claudeTUIErrLead):
+		// magpie's own TUI refusal/startup error relayed in a stream is
+		// never an upstream quota, credit, or rate-limit refusal even
+		// when the quoted screen mentions a usage limit
+		return http.StatusBadGateway
 	case tooLong(http.StatusBadRequest, msg):
 		// before the quota words: the ChatGPT backend's response.failed
 		// for a Codex conversation past the model's window says

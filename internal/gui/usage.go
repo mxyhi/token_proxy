@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,25 +69,62 @@ func csvStamp(p usage.Period, day string, now time.Time) string {
 // contentJSON is what was said in a request, or why it can't be told.
 type contentJSON struct {
 	Found bool `json:"found"`
-	// Why not: "session" (the request named none), "agent" (magpie reads the session
-	// files of Claude Code, Claude Desktop and Codex only), "missing" (the files have no
-	// such call: deleted, moved, or not written yet) or "read" (the file wouldn't read)
-	Why   string `json:"why,omitempty"`
-	Model string `json:"model,omitempty"`
+	// Why not: "session" (the request named none, and none of agy's steps
+	// is its alone), "agent" (its agent's files don't say what was said in
+	// one call: Readers names the agents whose do, and Sessions says its
+	// whole conversations are on the Sessions page), "off" (reading its
+	// agent's session files is turned off), "missing" (the files have no
+	// such call: deleted, moved, or not written yet) or "read" (the file
+	// wouldn't read)
+	Why      string   `json:"why,omitempty"`
+	Readers  []string `json:"readers,omitempty"`
+	Sessions bool     `json:"sessions,omitempty"`
+	// Session: the conversation an agy request the gateway logged, which
+	// names none, was found in
+	Session string `json:"session,omitempty"`
+	Model   string `json:"model,omitempty"`
 	sessions.Content
 }
 
+// contentReaders are the names of the agents whose session files say
+// what was said in each request (sessions.ContentAgents), as the pages
+// name them.
+func contentReaders() []string {
+	names := map[string]string{}
+	for _, a := range agent.Looks() {
+		names[a.ID] = a.Name
+	}
+	var out []string
+	for _, id := range sessions.ContentAgents() {
+		out = append(out, cmp.Or(names[id], id))
+	}
+	return out
+}
+
 // requestContent finds the call a request is in its agent's session files and reads it.
-func requestContent(agent, session string, from, to, at time.Time) contentJSON {
+// tokens are a gateway request's counts: agy sends no session header, so
+// its request is found by them (sessions.FindAgyStep), as usage pairs it.
+func requestContent(agent, session string, from, to, at time.Time, tokens sessions.Tokens) contentJSON {
 	out := contentJSON{Content: sessions.Content{Input: []sessions.Part{}, Output: []sessions.Part{}}}
+	// an agy request the gateway logged; the Antigravity app's gateway
+	// serves an agy with no row of its own (usage's agyGateway)
+	agyStep := session == "" && (agent == "agy" || agent == "antigravity")
 	switch {
-	case session == "":
+	case session == "" && !agyStep:
 		out.Why = "session"
-	case agent != "claude" && agent != "claude-desktop" && agent != "codex":
-		out.Why = "agent"
+	case !agyStep && !sessions.HasContent(agent):
+		out.Why, out.Readers, out.Sessions = "agent", contentReaders(), sessions.HasTranscript(agent)
+	case !agyStep && !sessions.Reads(agent):
+		out.Why = "off"
 	default:
-		c, ok := sessions.FindCall(session, from, to, at)
-		if !ok {
+		var c sessions.Call
+		var ok bool
+		if agyStep {
+			if c, ok = sessions.FindAgyStep(at, tokens); !ok {
+				out.Why = "session"
+				break
+			}
+		} else if c, ok = sessions.FindCall(session, from, to, at); !ok {
 			out.Why = "missing"
 			break
 		}
@@ -96,8 +134,25 @@ func requestContent(agent, session string, from, to, at time.Time) contentJSON {
 			break
 		}
 		out.Found, out.Model, out.Content = true, c.Model, content
+		if agyStep {
+			out.Session = c.Session
+		}
 	}
 	return out
+}
+
+// usageUnread answers a page of usage that wasn't worked out, and says
+// whether it was one: a reader gone is answered nothing, and one past
+// those waiting their turn (usage.ErrQueryBusy) is told to ask again.
+func usageUnread(rw http.ResponseWriter, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, usage.ErrQueryBusy) {
+		rw.Header().Set("Retry-After", "1")
+		http.Error(rw, err.Error(), http.StatusServiceUnavailable)
+	}
+	return true
 }
 
 func usageRoutes(mux *http.ServeMux, w Windows) {
@@ -183,7 +238,11 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		q := r.URL.Query()
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		writeJSON(rw, ledgerPage(periodOf(q.Get("period")), ledgerFilter(r), offset, limit))
+		l, err := usageapi.LedgerPageContext(r.Context(), periodOf(q.Get("period")), ledgerFilter(r), offset, limit)
+		if usageUnread(rw, err) {
+			return
+		}
+		writeJSON(rw, l)
 	}))
 	// the MCP tool calls magpie saw over a period (24h, 7d, 30d), by server
 	// and tool: the Library's MCP page counts each server's from it, and
@@ -200,7 +259,11 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// the heatmap (#1369): the last 53 weeks a day each, of the requests the
 	// page's filters keep, read from the same index as the page
 	mux.HandleFunc("GET /api/usage/heatmap", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, usage.HeatmapOf(ledgerFilter(r)))
+		h, err := usage.HeatmapOfContext(r.Context(), ledgerFilter(r))
+		if usageUnread(rw, err) {
+			return
+		}
+		writeJSON(rw, h)
 	}))
 	// what was said in one request, read from the agent's session file when the
 	// row is opened, between two times (the call's own, or a gateway request's
@@ -219,7 +282,10 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		if err != nil {
 			at = to
 		}
-		writeJSON(rw, requestContent(q.Get("agent"), q.Get("session"), from, to, at))
+		// a gateway request's counts, for one that names no session
+		n := func(k string) int { v, _ := strconv.Atoi(q.Get(k)); return v }
+		tokens := sessions.Tokens{Input: n("in"), Output: n("out"), CacheRead: n("cache_read"), CacheWrite: n("cache_write")}
+		writeJSON(rw, requestContent(q.Get("agent"), q.Get("session"), from, to, at, tokens))
 	})
 	// the same CSV to a browser (magpie web), which saves it itself
 	mux.HandleFunc("GET /api/usage/requests.csv", func(rw http.ResponseWriter, r *http.Request) {

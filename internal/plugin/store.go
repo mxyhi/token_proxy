@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"os"
@@ -120,6 +121,13 @@ func runBun(ctx context.Context, bun string, args ...string) ([]byte, error) {
 // package.json.broken. A file whose start isn't an object is left alone.
 // installMu held.
 func mendPackageJSON() {
+	cutPackageJSON()
+	// and a spec's token out of what bun keeps of it (#8194)
+	leaveUsersOutOfBun()
+}
+
+// cutPackageJSON is mendPackageJSON's cut. installMu held.
+func cutPackageJSON() {
 	pj := filepath.Join(Dir(), "package.json")
 	b, err := os.ReadFile(pj)
 	if err != nil || json.Valid(b) {
@@ -187,34 +195,73 @@ var pluginsList struct {
 	list List
 }
 
-// list is plugins.json, read now. What it gives is shared and must not be
-// changed; Load gives the mutable copy.
+// list is plugins.json, read now, with no plugins when it can't be read:
+// what it gives is for a reader, and shared, never to be changed. Load
+// gives the mutable copy, and LoadNow the one a change is made from.
 func list() List {
+	l, _ := readList()
+	return l
+}
+
+// readListFile is lastgood.Read; a test makes one read of the list fail,
+// as a read can that the write after it doesn't (too many files open).
+var readListFile = lastgood.Read
+
+// readList is plugins.json, read now: no plugins when it isn't there, an
+// error when it is and can't be read (neither it nor its .bak, #1505).
+func readList() (List, error) {
 	path := listPath()
 	// one a crash left all zero (#1505) is its last good generation: the
 	// plugins installed are unknown, never none
-	b, err := lastgood.Read(path, lastgood.JSON)
+	b, err := readListFile(path, lastgood.JSON)
+	if errors.Is(err, fs.ErrNotExist) {
+		return List{}, nil
+	}
 	if err != nil {
 		// Do not cache read failures; a later call will read the file again.
-		return List{}
+		return List{}, err
 	}
 	pluginsList.Lock()
 	defer pluginsList.Unlock()
 	if pluginsList.path == path && bytes.Equal(pluginsList.raw, b) {
-		return pluginsList.list
+		return pluginsList.list, nil
 	}
 	var l List
 	// Preserve partially decoded values on type errors, as Load has always done.
 	_ = json.Unmarshal(b, &l)
+	// a spec an older version kept with its token is read without it
+	// (#8194); LeaveUsersOut has the file follow
+	leaveUsersOut(&l)
 	pluginsList.path, pluginsList.raw, pluginsList.list = path, b, l
-	return l
+	return l, nil
 }
 
 // Load reads plugins.json. What it gives is the caller's to change at every
-// level: the mutators (Add, Remove, SetOff, SetConfig) each get their own
-// copy, so nothing they change reaches what list keeps.
+// level, but a list that can't be read is given as no plugins: a change is
+// made from LoadNow's.
 func Load() List {
-	l := list()
+	return cloneList(list())
+}
+
+// ErrListUnreadable is plugins.json there and not read: what is installed
+// is unknown, never nothing.
+var ErrListUnreadable = errors.New("plugins.json can't be read")
+
+// LoadNow is Load for a change to the list, or for a decision that
+// something isn't on it: one that can't be read now is an error, never no
+// plugins. An add made from that saved a list of its one plugin, every
+// other the user had installed gone with nothing to say so (#8183). Each
+// mutator (Add, Remove, SetOff, SetOptions) gets its own copy, so nothing
+// it changes reaches what list keeps.
+func LoadNow() (List, error) {
+	l, err := readList()
+	if err != nil {
+		return List{}, fmt.Errorf("%w (%w); nothing on it was changed", ErrListUnreadable, err)
+	}
+	return cloneList(l), nil
+}
+
+func cloneList(l List) List {
 	return List{Plugins: clonePlugins(l.Plugins), Config: cloneMap(l.Config), Prefer: maps.Clone(l.Prefer)}
 }
 
@@ -270,6 +317,17 @@ func writeWhole(p string, b []byte) error {
 }
 
 func save(l List) error {
+	if err := saveUnseen(l); err != nil {
+		return err
+	}
+	seeList(true)
+	return nil
+}
+
+// saveUnseen writes the list without acknowledging its host inputs
+// A middleware-only write must compare them against the host's old view
+func saveUnseen(l List) error {
+	leaveUsersOut(&l) // never written with a token (#8194)
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
@@ -280,21 +338,59 @@ func save(l List) error {
 	if err := lastgood.KeepEdited(listPath(), lastgood.JSON, 0o600); err != nil { // an edit by hand is theirs
 		return err
 	}
+	// the list an older version kept with a token is the .bak now
+	defer leaveUsersOutOfBak()
 	defer filememo.Forget() // what follows plugins.json looks again (Written)
 	if err := writeWhole(listPath(), append(b, '\n')); err != nil {
 		return err
 	}
-	listSeen.Lock()
-	listSeen.stamp, listSeen.set = seenStamp(), true
-	listSeen.Unlock()
 	return nil
 }
 
-// listSeen is plugins.json as this magpie last wrote or read it.
+// listSeen is plugins.json as this magpie last wrote or read it, and
+// what of it the host is handed (hostPart)
 var listSeen struct {
 	sync.Mutex
 	stamp string
+	host  string
 	set   bool
+}
+
+// seeList notes the current list and what the host loads from it
+// A write between the reads must not be recorded as the host's state
+// under an older stamp: the next checkList must replace that host
+func seeList(set bool) {
+	st := seenStamp()
+	hp := hostPartOf()
+	if seenStamp() != st {
+		hp = ""
+	}
+	listSeen.Lock()
+	listSeen.stamp, listSeen.host, listSeen.set = st, hp, set
+	listSeen.Unlock()
+}
+
+// hostPartOf is hostPart; tests land a write between the snapshot reads
+var hostPartOf = hostPart
+
+// hostPart is what of plugins.json the host loads, as text to compare:
+// the whole list, but the options of an InMagpieOnly plugin. startOn
+// hands the host no such plugin, and its middleware reads its options
+// again from plugins.json itself, so a change to them never replaces a
+// host still answering a provider's requests (#7681). Every other field,
+// one added to List later too, is compared.
+func hostPart() string {
+	l := Load()
+	for i, e := range l.Plugins {
+		if InMagpieOnly(Target(e.Spec)) {
+			l.Plugins[i].Options = nil
+		}
+	}
+	b, err := json.Marshal(l)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // listStamp is plugins.json as it is now, and what is installed: bun's
@@ -312,6 +408,13 @@ func listStamp() string {
 	return b.String()
 }
 
+// installedPart is all of a seenStamp except plugins.json's own stamp:
+// bun's installed files and the files of plugins added by their paths
+func installedPart(stamp string) string {
+	_, rest, _ := strings.Cut(stamp, ";")
+	return rest
+}
+
 // hostStale is set when another magpie changed the plugins (magpie plugin
 // add, remove, update or move in a terminal while the app runs): the host
 // running has the old ones loaded.
@@ -324,10 +427,27 @@ var hostStale atomic.Bool
 func checkList() bool {
 	st := seenStamp()
 	listSeen.Lock()
+	first := !listSeen.set
 	moved := listSeen.set && listSeen.stamp != st
+	prev, was := listSeen.stamp, listSeen.host
 	listSeen.stamp, listSeen.set = st, true
 	listSeen.Unlock()
-	if !moved {
+	if !first && !moved {
+		return false
+	}
+	hp := hostPartOf()
+	if seenStamp() != st {
+		hp = ""
+	}
+	listSeen.Lock()
+	if listSeen.stamp == st {
+		listSeen.host = hp
+	}
+	listSeen.Unlock()
+	if first {
+		return false
+	}
+	if installedPart(st) == installedPart(prev) && was != "" && hp == was {
 		return false
 	}
 	provMu.Lock()
@@ -342,7 +462,9 @@ func checkList() bool {
 // plugin on, off, add, remove, update, options or use in a terminal) seen
 // here once it is written, as the window's own change is: the host
 // started again, the providers listed anew, and the model lists agents
-// keep in their own files following (OnChange). Until something asked the
+// keep in their own files following (OnChange). A plugin's switches
+// (settings' PluginOptions) are handed to the running host instead
+// (noticeOptions), as the window's switch hands them. Until something asked the
 // host, nothing here looked: the first request after a terminal turned a
 // plugin off and on again was answered with the models the plugin listed
 // before, and the agents' files kept them (Zerlight0653 on X). The
@@ -350,10 +472,12 @@ func checkList() bool {
 // it looks for a change the watch of plugins.json missed (bun's files
 // under Dir(), a path plugin's own).
 func KeepNoticing(ctx context.Context, every func() time.Duration) {
+	// what an older version kept with a token, kept without it (#8194)
+	LeaveUsersOut()
 	for {
 		// taken before the look, so a write made during it isn't missed
 		written := filememo.Written()
-		if checkList() {
+		if checkList() || noticeOptions(ctx) {
 			// listed again now, as the Plugins page asks its host at once
 			Cached()
 		}
@@ -402,7 +526,7 @@ func gitName(spec string) string {
 		return ""
 	}
 	for name, s := range pj.Dependencies {
-		if s == spec {
+		if sameSpec(s, spec) {
 			return name
 		}
 	}
@@ -417,6 +541,7 @@ func Name(spec string) string {
 		return spec
 	}
 	if IsGit(spec) {
+		spec = WithoutUser(spec)
 		if n := gitName(spec); n != "" {
 			return n
 		}
@@ -446,33 +571,49 @@ func Target(spec string) string {
 // same package. A package is installed with its scripts left unrun. A
 // community plugin's short or shown name (workbuddy, WorkBuddy) is its
 // package (resolve); the entry gives the package installed.
+// A git address's user part (a token typed as git+https://ghp_…@host/…)
+// is left out of what is installed and kept, and one with a password is
+// refused (keptSpec, #8194).
 func Add(ctx context.Context, spec string) (Entry, error) {
-	spec, err := resolve(ctx, strings.TrimSpace(spec))
+	typed := spec
+	spec, err := keptSpec(spec)
 	if err != nil {
 		return Entry{}, err
+	}
+	if spec, err = resolve(ctx, spec); err != nil {
+		return Entry{}, userLeftOut(typed, err)
 	}
 	if err := RefuseWithdrawn(ctx, spec); err != nil {
 		return Entry{}, err
 	}
-	return add(ctx, spec, "")
+	e, err := add(ctx, spec, "")
+	return e, userLeftOut(typed, err)
 }
 
 // AddExact is Add of a spec that is a package's own (another computer's
-// plugins.json), installed as written, never taken for a name.
-func AddExact(ctx context.Context, spec string) (Entry, error) { return add(ctx, spec, "") }
+// plugins.json), installed as written, never taken for a name. A user
+// part a magpie before #8194 kept is left out, a password with it.
+func AddExact(ctx context.Context, spec string) (Entry, error) {
+	e, err := add(ctx, WithoutUser(strings.TrimSpace(spec)), "")
+	return e, userLeftOut(spec, err)
+}
 
 // add is Add, an npm package installed at the version given when there is
 // one (installAt), its spec kept as given.
 func add(ctx context.Context, spec, version string) (Entry, error) {
-	spec = strings.TrimSpace(spec)
+	spec = WithoutUser(strings.TrimSpace(spec))
 	if spec == "" {
 		return Entry{}, errors.New("no plugin given")
 	}
 	defer beingAdded(spec)()
 	// the package each plugin is before the install, which may take a git
 	// one's name over (one repository in place of another, or of npm's)
+	before, err := LoadNow()
+	if err != nil {
+		return Entry{}, err
+	}
 	was := map[string]string{}
-	for _, x := range Load().Plugins {
+	for _, x := range before.Plugins {
 		was[x.Spec] = Name(x.Spec)
 	}
 	if IsPath(spec) {
@@ -525,7 +666,12 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()
-	l := Load()
+	// read again under the lock, and never as empty: a list saved from
+	// one not read would hold this plugin alone (#8183)
+	l, err := LoadNow()
+	if err != nil {
+		return Entry{}, err
+	}
 	e := Entry{Spec: spec}
 	name := Name(spec)
 	if i := slices.IndexFunc(l.Plugins, func(x Entry) bool {
@@ -663,6 +809,7 @@ func Update(ctx context.Context) error {
 // beside a third party's is each told apart by its own spec, so taking
 // one away or switching it off never reaches the other.
 func indexOf(l List, name string) int {
+	name = WithoutUser(name)
 	if i := slices.IndexFunc(l.Plugins, func(x Entry) bool { return x.Spec == name }); i >= 0 {
 		return i
 	}
@@ -673,7 +820,12 @@ func indexOf(l List, name string) int {
 func Remove(ctx context.Context, name string) error {
 	listFileMu.Lock()
 	listMu.Lock()
-	l := Load()
+	l, err := LoadNow()
+	if err != nil {
+		listMu.Unlock()
+		listFileMu.Unlock()
+		return err
+	}
 	i := indexOf(l, name)
 	if i < 0 {
 		listMu.Unlock()
@@ -683,7 +835,7 @@ func Remove(ctx context.Context, name string) error {
 	e := l.Plugins[i]
 	l.Plugins = slices.Delete(l.Plugins, i, i+1)
 	maps.DeleteFunc(l.Prefer, func(_, s string) bool { return s == e.Spec })
-	err := save(l)
+	err = save(l)
 	listMu.Unlock()
 	listFileMu.Unlock()
 	if err != nil {
@@ -706,7 +858,10 @@ func SetOff(name string, off bool) error {
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()
-	l := Load()
+	l, err := LoadNow()
+	if err != nil {
+		return err
+	}
 	i := indexOf(l, name)
 	if i < 0 {
 		return fmt.Errorf("no plugin %q", name)
@@ -729,7 +884,10 @@ func Prefer(name, id string) error {
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()
-	l := Load()
+	l, err := LoadNow()
+	if err != nil {
+		return err
+	}
 	i := indexOf(l, name)
 	if i < 0 {
 		return fmt.Errorf("no plugin %q", name)
@@ -762,7 +920,10 @@ func SetOptions(name string, opts map[string]any) error {
 	listMu.Lock()
 	defer listMu.Unlock()
 	defer listFileMu.Unlock()
-	l := Load()
+	l, err := LoadNow()
+	if err != nil {
+		return err
+	}
 	i := indexOf(l, name)
 	if i < 0 {
 		// a short name, as the community's READMEs write it: param-override
@@ -782,6 +943,17 @@ func SetOptions(name string, opts map[string]any) error {
 		opts = nil
 	}
 	l.Plugins[i].Options = opts
+	if InMagpieOnly(target) {
+		// No part of this plugin runs in the host; its options are read
+		// again inside magpie, without cutting calls on a replaced host
+		// Other host inputs may have changed before or during this save,
+		// so keep the old view until checkList has compared them
+		if err := saveUnseen(l); err != nil {
+			return err
+		}
+		checkList()
+		return nil
+	}
 	if err := save(l); err != nil {
 		return err
 	}

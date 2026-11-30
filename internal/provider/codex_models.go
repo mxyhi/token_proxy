@@ -1148,6 +1148,9 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	// a provider the user added by its address is sent the tier Codex
 	// asks for as it is (hsiangron on X)
 	m.OwnTier = e.Group == "" && e.Provider.Preset == "" && e.Provider.Account == nil && e.Provider.ID != ""
+	// and one the user said serves Fast (#8107) is offered it, on the
+	// entry its vendor lists it under too
+	m.FastOffered = e.Group == "" && e.Provider != nil && FastOffered(*e.Provider, e.Model)
 	// another magpie offers the tiers its own Codex is offered on the
 	// model, and is sent the one Codex asks for as it is (#1234); a
 	// provider plugin, those it says its vendor serves the model at, and
@@ -1204,22 +1207,23 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 // none.
 func CodexSeals(m *catalog.Model, e Entry, members func(id string) []Member) {
 	if e.Group == "" {
-		m.Seals = maySeal(*e.Provider)
+		m.Seals = CodexMaySeal(*e.Provider)
 		return
 	}
 	for _, mb := range members(e.ID) {
-		if maySeal(mb.Provider) {
+		if CodexMaySeal(mb.Provider) {
 			m.Seals = true
 			return
 		}
 	}
 }
 
-// maySeal says p is of no sign-in and speaks the Responses API, as the
-// gateway's canSeal does (its Base, not Speaks: a list asks it of every
-// model).
-func maySeal(p Provider) bool {
-	return p.Account == nil && p.ID != "" && p.Base(Responses) != ""
+// CodexMaySeal says p is a no-sign-in Responses relay that can seal a
+// Codex lead's subagent task. OpenCode Go speaks Responses too, but its
+// gateway serves other vendors' models and does not use ChatGPT's task
+// encryption.
+func CodexMaySeal(p Provider) bool {
+	return p.Account == nil && p.ID != "" && p.Base(Responses) != "" && p.Preset != "opencode-go" && !p.atOpenCodeGo()
 }
 
 // codexFastTier is Fast's service tier as Codex sends it.

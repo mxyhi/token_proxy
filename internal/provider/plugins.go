@@ -167,6 +167,14 @@ func PluginForTest(id, pluginID string) Provider {
 	return Provider{ID: id, Account: &Account{Agent: "plugin", User: id, plugin: &pp}}
 }
 
+// PluginAccountForTest is PluginForTest for the plugin's account key
+// (provider or provider#slot), as a candidate of one account is.
+func PluginAccountForTest(id, pluginID, key string) Provider {
+	p := PluginForTest(id, pluginID)
+	p.Account.pluginKey = key
+	return p
+}
+
 // PluginAtForTest is PluginForTest for a plugin whose provider says its
 // requests go to api and whose models speak Code Assist.
 func PluginAtForTest(id, pluginID, api string) Provider {
@@ -176,6 +184,14 @@ func PluginAtForTest(id, pluginID, api string) Provider {
 	return p
 }
 
+// PluginTakesDeferred is whether p is a plugin's provider whose config
+// hook says its upstream takes Claude Code's deferred tools on its
+// Anthropic API as Anthropic's does (plugin.Provider.DeferredTools).
+// Another plugin's provider is sent them declared (#7350).
+func (p Provider) PluginTakesDeferred() bool {
+	return p.IsPlugin() && p.Account.plugin.DeferredTools
+}
+
 // PluginProvider is the id OpenCode knows the plugin's provider p is by
 // (grok, kiro), whatever magpie names it; "" for one no plugin gives.
 func (p Provider) PluginProvider() string {
@@ -183,30 +199,6 @@ func (p Provider) PluginProvider() string {
 		return ""
 	}
 	return p.Account.plugin.ID
-}
-
-// ModelLoads is how busy each model is that a plugin reported a load for
-// in the last plugin.LoadFresh, by the ref an agent's model picker gives
-// it ("provider/model", lowercased), the figure the provider editor shows
-// by the model (plugin.ModelLoad): a model the user lists by another id
-// (SetModelID) under that id, one listed as its own under its own. A
-// model@size the plugin reported only by its model is left for the
-// reader to look up by the model (axelburks on Discord: the Agents page
-// shows it too). Nothing reported, nothing more is read.
-func ModelLoads(now time.Time) map[string]float64 {
-	out := map[string]float64{}
-	for pp, ms := range plugin.FreshLoads(now) {
-		id := PluginID(pp)
-		for own, pct := range ms {
-			out[strings.ToLower(id+"/"+own)] = pct
-		}
-		for own, listed := range modelIDsOf(id).local {
-			if pct, _, ok := plugin.ModelLoad(pp, own, now); ok {
-				out[strings.ToLower(id+"/"+listed)] = pct
-			}
-		}
-	}
-	return out
 }
 
 // OpenAIBase is where p takes the OpenAI-shaped requests that are no chat
@@ -392,7 +384,7 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 			ID: m.ID, Name: m.Name, Provider: pp.ID, Released: m.Released,
 			APIs: protocolNames(pluginProtocols(pp.ID, m)), Images: m.Image,
 			Context: catalog.Window(m.Input), Output: m.Output, Free: m.Free,
-			Rate: m.Rate, RateWas: m.RateWas,
+			Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag,
 			// the model's own sampling, as its plugin said it (#2492)
 			Temperature: m.Temperature,
 			// a decision model the plugin marked counts only where it

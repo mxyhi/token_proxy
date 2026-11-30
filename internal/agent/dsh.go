@@ -73,6 +73,10 @@ const (
 // provider agent-default-model names for a model through magpie.
 const dshRoute = magpieID
 
+// dshStartPlugin is the start plugin's name, which its config editor
+// matches an entry's name against.
+const dshStartPlugin = "@deepseek-ai/dsh-agent-default-model"
+
 // dshPiRow is the row custom providers are configured on, and its plugin.
 const (
 	dshPiRow    = "llm-pi-ai"
@@ -204,28 +208,29 @@ func dshOn(at place, dir, list string, fresh, lead func() string) *Agent {
 	modern := func() bool { return dshModern(dir, fresh) }
 	path := filepath.Join(dir, "config.yaml")
 	// a stopped distro's folder is never listed: that starts it (#3896)
-	var files []string
 	if !at.cold {
-		files = dshProfiles(dir)
+		if profile := dshLead(dir, lead()); profile != "" {
+			path = profile
+		}
 	}
-	if len(files) > 0 {
-		path = files[0]
-	} else if f := fresh(); f != "" {
-		path = f
+	if path == filepath.Join(dir, "config.yaml") {
+		if f := fresh(); f != "" {
+			path = f
+		}
 	}
 	joined := func() bool {
-		files := dshProfilesHeld(dir)
-		if len(files) == 0 {
+		profile := dshLead(dir, lead())
+		if profile == "" {
 			return false
 		}
-		_, items, err := dshLook(files[0]) // dshOver changes a copy
+		_, items, err := dshLook(profile) // dshOver changes a copy
 		return err == nil && dshWired(dshOver(dir, items))
 	}
 	a := &Agent{
 		Spelled: prefixed,
 		Dir:     dir, Path: path,
 		Sync:  func() error { return dshSyncFresh(at, dir, gw(), fresh) },
-		Check: func() string { return dshCheck(dir, gw()) },
+		Check: func() string { return dshCheck(dir, gw(), lead()) },
 		// a model of DeepSeek's own picked in dsh (saved in its settings)
 		// leaves magpie's route in its list: dsh is still connected, its
 		// /model has magpie's models beside DeepSeek's (Fate on Discord:
@@ -615,8 +620,8 @@ func dshMirrorHome(dir string, models []catalog.Model, gw string, start bool) er
 	if len(models) > 0 {
 		items = dshStartOnItsRoute(items, models)
 	}
-	if i := dshConfigIndex(items, "agent-default-model"); start && i >= 0 {
-		j := dshFindLast(web, "agent-default-model")
+	if i := dshFindStartConfig(items); start && i >= 0 {
+		j := dshFindStartConfig(web)
 		switch {
 		case j >= 0 && dshOurs(web[j]):
 			if !dshOurs(items[i]) {
@@ -783,6 +788,33 @@ func dshFindLast(items []dshItem, id string) int {
 		if items[i].id == id {
 			return i
 		}
+	}
+	return -1
+}
+
+// dshFindStartConfig is the start dsh goes by: the last agent-default-model
+// entry its config editor would edit (no insert list, no name or the
+// plugin's own) that has a config. An entry with no config (a metadata-only
+// patch) is not one: the loader applies patches in order, so the config
+// before it stays in effect, and writing there would add a second source.
+func dshFindStartConfig(items []dshItem) int {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.id != "agent-default-model" {
+			continue
+		}
+		n, err := dshNodeShared(it)
+		if err != nil || yamlKey(n, "insert") != nil {
+			continue
+		}
+		if yamlKey(n, "config") == nil {
+			continue
+		}
+		name := yamlKey(n, "name")
+		if name != nil && (name.Kind != yaml.ScalarNode || name.Value != "" && name.Value != dshStartPlugin) {
+			continue
+		}
+		return i
 	}
 	return -1
 }
@@ -1038,12 +1070,16 @@ var dshModelLine = lazyre.New(`^\s+model:\s*(.+?)\s*$`)
 
 // dshLead is the profile whose start magpie shows: the one named lead
 // when there is one (the desktop app's when DeepSeek Harness Desktop is
-// installed, DS Bot's in its home), else the first, web's; "" before
-// profiles. dsh saves a model picked in it into the profile in
-// use alone (ConfigEditor.edit in dsh-config-editor), so the profiles can
-// start on different models, each the user's own. Read from web's alone,
-// the Agents page showed a model the desktop app's sessions don't start
-// on, and picking what it showed changed nothing there (#5222).
+// installed, DS Bot's in its home), else web's. With no lead named, a web
+// profile read whole and still dsh's empty template gives way to the first
+// other profile with a start model (#4312): the user set up the desktop
+// app's, never web's. A start in settings.yaml or the home layer goes over
+// every profile, so then web's stays, and so does a web profile that
+// can't be read. dsh saves a model picked in it into the profile in use
+// alone (ConfigEditor.edit in dsh-config-editor), so the profiles can start
+// on different models, each the user's own. Read from web's alone, the
+// Agents page showed a model the desktop app's sessions don't start on,
+// and picking what it showed changed nothing there (#5222).
 func dshLead(dir, lead string) string {
 	files := dshProfilesHeld(dir)
 	if len(files) == 0 {
@@ -1055,8 +1091,20 @@ func dshLead(dir, lead string) string {
 				return f
 			}
 		}
+		return files[0]
 	}
-	return files[0]
+	first := files[0]
+	_, items, err := dshLook(first)
+	if err != nil || len(items) > 0 || dshStart(dir, items) != "" {
+		return first
+	}
+	for _, f := range files[1:] {
+		_, items, err := dshLook(f)
+		if err == nil && dshStart(dir, items) != "" {
+			return f
+		}
+	}
+	return first
 }
 
 // dshGet reads the model new sessions start on: the one last picked in dsh,
@@ -1099,7 +1147,7 @@ func dshStart(dir string, items []dshItem) string {
 func dshStartSel(dir string, items []dshItem) map[string]string {
 	sel := edit.GetYAMLMap(filepath.Join(dir, "settings.yaml"), "agent-default-model")
 	if sel["model"] == "" {
-		if i := dshFindLast(items, "agent-default-model"); i >= 0 {
+		if i := dshFindStartConfig(items); i >= 0 {
 			sel = dshConfig(items[i])
 		}
 	}
@@ -1217,8 +1265,8 @@ func dshOverAll(dir string) []dshItem {
 // elsewhere, the model it starts on one the route doesn't list, or — since
 // 0.1.5 — the key it names gone from .env, or another key under that name in
 // dsh's own store, which it reads first.
-func dshCheck(dir, gw string) string {
-	if !usesMagpie(dshGet(dir, "")) {
+func dshCheck(dir, gw, lead string) string {
+	if !usesMagpie(dshGet(dir, lead)) {
 		return ""
 	}
 	files := dshProfiles(dir)
@@ -1236,8 +1284,9 @@ func dshCheck(dir, gw string) string {
 		get := func(string) (string, bool) { return base, base != "" }
 		return wiringOff("DeepSeek Harness", path, get, "baseURL", gw+"/v1")
 	}
-	_, items, _ := dshLook(files[0])
-	routeFile := files[0]
+	profile := dshLead(dir, lead)
+	_, items, _ := dshLook(profile)
+	routeFile := profile
 	if dshHomeHas(dir, dshPiRow) {
 		routeFile = dshHomePatch(dir)
 		// the home layer's llm-pi-ai goes over every profile's: without
@@ -1254,7 +1303,10 @@ func dshCheck(dir, gw string) string {
 	// its start with it, is said as before, and so is one still on the old
 	// wiring, which dshSync moves rather than this round writing beside.
 	canWriteBack := len(sharedModels(dshListFor(dir))) > 0
-	for _, f := range files[1:] {
+	for _, f := range files {
+		if f == profile {
+			continue
+		}
 		_, items, err := dshLook(f)
 		if err != nil || dshWired(dshOver(dir, items)) {
 			continue
@@ -1457,7 +1509,7 @@ func dshKeepPick(f string) error {
 	if err != nil || dshOldWiring(items) {
 		return nil
 	}
-	i := dshFind(items, "agent-default-model")
+	i := dshFindStartConfig(items)
 	if i < 0 || !items[i].magpie {
 		return nil
 	}
@@ -1807,6 +1859,9 @@ func dshSetFile(path, v string, modern bool, models []catalog.Model, gw string) 
 	}
 	put := func(id string, lines []string) {
 		i := dshFind(items, id)
+		if id == "agent-default-model" {
+			i = dshFindStartConfig(items)
+		}
 		if i >= 0 && !dshOurs(items[i]) {
 			stash(map[string]string{dshStashKey(path, id): strings.Join(items[i].lines, "\n")})
 		}
@@ -1819,6 +1874,9 @@ func dshSetFile(path, v string, modern bool, models []catalog.Model, gw string) 
 	}
 	drop := func(id string) {
 		i := dshFind(items, id)
+		if id == "agent-default-model" {
+			i = dshFindStartConfig(items)
+		}
 		if i < 0 || !dshOurs(items[i]) {
 			return
 		}
@@ -2636,46 +2694,46 @@ func dshKindConfig(k dshKind, models []catalog.Model, api, gw string) dshPiRoute
 // everything else in the entry stay, and so does a start on a model magpie
 // no longer gives dsh (dshCheck says so).
 func dshStartOnItsRoute(items []dshItem, models []catalog.Model) []dshItem {
-	for i, it := range items {
-		if it.id != "agent-default-model" {
-			continue
-		}
-		c := dshConfig(it)
-		if !isDshRoute(c["provider"]) || c["model"] == "" {
-			continue
-		}
-		want, id := "", c["model"]
-		// each ref is worked out only when the one before it isn't listed:
-		// PublicRef and RenamedRef of an auto ref look at the whole catalog
-		refs := []func(string) string{
-			func(id string) string { return id },
-			provider.PublicRef,
-			provider.RenamedRef,
-			func(id string) string { return provider.PublicRef(provider.RenamedRef(id)) },
-		}
-		for _, of := range refs {
-			ref := of(c["model"])
-			for _, m := range models {
-				if m.ID == ref {
-					want, id = dshRouteOf(m), ref
-				}
-			}
-			if want != "" {
-				break
+	i := dshFindStartConfig(items)
+	if i < 0 {
+		return items
+	}
+	it := items[i]
+	c := dshConfig(it)
+	if !isDshRoute(c["provider"]) || c["model"] == "" {
+		return items
+	}
+	want, id := "", c["model"]
+	// each ref is worked out only when the one before it isn't listed:
+	// PublicRef and RenamedRef of an auto ref look at the whole catalog
+	refs := []func(string) string{
+		func(id string) string { return id },
+		provider.PublicRef,
+		provider.RenamedRef,
+		func(id string) string { return provider.PublicRef(provider.RenamedRef(id)) },
+	}
+	for _, of := range refs {
+		ref := of(c["model"])
+		for _, m := range models {
+			if m.ID == ref {
+				want, id = dshRouteOf(m), ref
 			}
 		}
-		if want == "" || want == c["provider"] && id == c["model"] {
-			continue
+		if want != "" {
+			break
 		}
-		n, err := dshNode(it)
-		if err != nil {
-			continue
-		}
-		yamlSetKey(yamlMapping(n, "config"), "provider", &yaml.Node{Kind: yaml.ScalarNode, Value: want})
-		yamlSetKey(yamlMapping(n, "config"), "model", &yaml.Node{Kind: yaml.ScalarNode, Value: id, Style: yaml.DoubleQuotedStyle})
-		if lines, err := dshNodeLines(n); err == nil {
-			items[i].lines = lines
-		}
+	}
+	if want == "" || want == c["provider"] && id == c["model"] {
+		return items
+	}
+	n, err := dshNode(it)
+	if err != nil {
+		return items
+	}
+	yamlSetKey(yamlMapping(n, "config"), "provider", &yaml.Node{Kind: yaml.ScalarNode, Value: want})
+	yamlSetKey(yamlMapping(n, "config"), "model", &yaml.Node{Kind: yaml.ScalarNode, Value: id, Style: yaml.DoubleQuotedStyle})
+	if lines, err := dshNodeLines(n); err == nil {
+		items[i].lines = lines
 	}
 	return items
 }
@@ -2845,7 +2903,7 @@ func dshCarried(v string, files []string) bool {
 			return false
 		}
 		// a start of the user's own, picked in dsh since
-		if i := dshFindLast(items, "agent-default-model"); i >= 0 && !dshOurs(items[i]) {
+		if i := dshFindStartConfig(items); i >= 0 && !dshOurs(items[i]) {
 			return false
 		}
 	}
@@ -3306,7 +3364,7 @@ func dshHome() string {
 // onto magpie's route, the model and effort kept.
 func dshMove(f string, items []dshItem, models []catalog.Model, gw string) error {
 	model := ""
-	if i := dshFindLast(items, "agent-default-model"); i >= 0 {
+	if i := dshFindStartConfig(items); i >= 0 {
 		if c := dshConfig(items[i]); c["provider"] == "deepseek-official" {
 			model = c["model"]
 		}
@@ -3371,7 +3429,7 @@ func dshFillNewProfiles(files []string, models []catalog.Model, gw string) error
 			continue
 		}
 		wired = true
-		if i := dshFindLast(items, "agent-default-model"); i >= 0 && model == "" {
+		if i := dshFindStartConfig(items); i >= 0 && model == "" {
 			if c := dshConfig(items[i]); isDshRoute(c["provider"]) {
 				model = c["model"]
 			}
@@ -3385,7 +3443,7 @@ func dshFillNewProfiles(files []string, models []catalog.Model, gw string) error
 		if err != nil {
 			continue
 		}
-		if i := dshFind(items, "agent-default-model"); model != "" && (i < 0 || dshOurs(items[i])) {
+		if i := dshFindStartConfig(items); model != "" && (i < 0 || dshOurs(items[i])) {
 			if err := dshSetFile(f, magpieID+"/"+model, true, models, gw); err != nil {
 				return err
 			}
@@ -3425,7 +3483,7 @@ func dshEffortIn(items []dshItem) string {
 // dshEffortOf is the effort sessions start with in a profile (0.1.5 on):
 // agent-default-model's, else, not yet moved, magpie's llm-deepseek's.
 func dshEffortOf(items []dshItem) string {
-	if i := dshFindLast(items, "agent-default-model"); i >= 0 {
+	if i := dshFindStartConfig(items); i >= 0 {
 		if e := dshConfig(items[i])["reasoningEffort"]; e != "" {
 			return e
 		}
@@ -3508,7 +3566,7 @@ func dshEffortWrote(f, effort string) {
 // effort is the one magpie wrote. A start magpie wrote before it kept
 // that record is taken for one with magpie's effort.
 func dshStartYields(f string, items []dshItem) []dshItem {
-	i := dshConfigIndex(items, "agent-default-model")
+	i := dshFindStartConfig(items)
 	if i < 0 || !items[i].magpie {
 		return items
 	}
@@ -3673,14 +3731,11 @@ func dshSetEffort(dir, v, gw, lead string) error {
 			if viaGateway {
 				p = route
 			}
-			if i := dshConfigIndex(items, "agent-default-model"); i >= 0 {
+			i := dshFindStartConfig(items)
+			if i >= 0 {
 				if c := dshConfig(items[i]); c["model"] != "" && c["provider"] != "" {
 					p, m = c["provider"], c["model"]
 				}
-			}
-			i := dshConfigIndex(items, "agent-default-model")
-			if i < 0 {
-				i = dshFindLast(items, "agent-default-model")
 			}
 			if i >= 0 && !dshOurs(items[i]) {
 				stash(map[string]string{dshStashKey(f, "agent-default-model"): strings.Join(items[i].lines, "\n")})

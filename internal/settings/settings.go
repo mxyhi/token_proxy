@@ -151,6 +151,15 @@ type Settings struct {
 	// server and one on the desk, read on one scale). Empty follows the
 	// system. See Location.
 	TimeZone string `json:"timeZone,omitempty"`
+	// ClockZones are the IANA zones the times of day were typed in, by
+	// the setting they are kept for (ClockCheckin, ClockBarkDaily,
+	// ClockCodexWarm, ClockClaudeWarm, ClockCodexWarmOf): the browser's,
+	// sent with the Settings page's save. magpie in a UTC container keeps
+	// a check-in its user set to 09:00 in UTC+8 at 09:00 there
+	// (plugins#1346). One with none, every one set before zones were
+	// kept, set from the CLI, or set where the browser's clock is this
+	// computer's, is on this computer's clock (ClockIn).
+	ClockZones map[string]string `json:"clockZones,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -207,9 +216,10 @@ type Settings struct {
 	// (RootSir and Sakugar_ on X: usemagpie.ai's download is slow, or
 	// github.com is the one that works). "" is automatic: usemagpie.ai,
 	// then GitHub when it can't be reached; UpdateSourceSite never goes to
-	// GitHub; UpdateSourceGitHub never to usemagpie.ai (Stable's release
-	// list excepted, which only the site has). The release is held to its
-	// signature whichever source gave it. This computer's own (KeepOwn).
+	// GitHub; UpdateSourceGitHub never to usemagpie.ai, on every channel
+	// (Stable's and Daily's pick read from the copy GitHub keeps, coldin04
+	// on X). The release is held to its signature whichever source gave
+	// it. This computer's own (KeepOwn).
 	UpdateSource string `json:"updateSource,omitempty"`
 	// Proxies are the proxies kept by name (NamedProxy); a proxy choice
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
@@ -418,7 +428,8 @@ type Settings struct {
 	// "agyWarmup" is left unread and dropped at the next save.
 
 	// CodexWarmAt starts each ChatGPT account's 5-hour window at a time of
-	// day of the user's choosing, local "15:04", with the same tiny
+	// day of the user's choosing, "15:04" in the zone it was set in
+	// (ClockIn of ClockCodexWarm), with the same tiny
 	// request: an account whose 5-hour window isn't running then gets one,
 	// so the windows line up with the day (06:00 gives three by 21:00, where
 	// the first use at 9 gives two by the end of it); "" off. It works
@@ -534,7 +545,8 @@ type Settings struct {
 	// "<provider>|<display name>", which provider.adoptLegacyPluginCheckins
 	// carries over).
 	CheckinOff []string `json:"checkinOff,omitempty"`
-	// CheckinAt is the local time of day ("15:04") every daily check-in,
+	// CheckinAt is the time of day ("15:04"), in the zone it was set in
+	// (ClockIn of ClockCheckin), every daily check-in,
 	// built-in and plugin, waits for before it asks for the vendor's day
 	// (times_ang on X: 可以调整自动签到的时间吗); "" asks as the day turns,
 	// as before. It holds the day's first ask only: the vendor's own turn
@@ -919,8 +931,9 @@ type Settings struct {
 	// https://api.day.app, or a self-hosted Bark server's address) and the
 	// device key the app shows. The key is a secret: the Settings page is
 	// told only that one is set, and a backup or sync without keys leaves
-	// it out, as it does GitHubToken. BarkDaily is the time of day, "HH:MM",
-	// a summary is pushed once a day: what today cost and the allowances
+	// it out, as it does GitHubToken. BarkDaily is the time of day, "HH:MM"
+	// in the zone it was set in (ClockIn of ClockBarkDaily), a summary is
+	// pushed once a day: what today cost and the allowances
 	// near their end; "" is off.
 	BarkServer string `json:"barkServer,omitempty"`
 	BarkKey    string `json:"barkKey,omitempty"`
@@ -935,6 +948,11 @@ type Settings struct {
 	TelegramToken  string `json:"telegramToken,omitempty"`
 	TelegramChat   string `json:"telegramChat,omitempty"`
 	DiscordWebhook string `json:"discordWebhook,omitempty"`
+	// PushoverToken and PushoverUser are a Pushover application's API token
+	// and the user (or group) key it sends to (VersunPan on X): secrets
+	// both, kept as the Telegram token is.
+	PushoverToken string `json:"pushoverToken,omitempty"`
+	PushoverUser  string `json:"pushoverUser,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -1034,6 +1052,11 @@ type Settings struct {
 	// subagent tool turns on. "" leaves them on the model their lead asks
 	// for; tool-less helpers and the lead's own turns are never moved.
 	DesktopSubagentModel string `json:"desktopSubagentModel,omitempty"`
+	// AgySubagentModel is the model the gateway puts Antigravity CLI's
+	// requests for its own Gemini models on: its subagents' tiers (flash,
+	// pro, flash_lite), workflow agents and swarm workers, which name only
+	// agy's built-in models. "" leaves them on the model they ask for.
+	AgySubagentModel string `json:"agySubagentModel,omitempty"`
 	// DesktopGateway is the https:// address of this computer that Claude
 	// Desktop's profile is pointed at instead of loopback, so its built-in
 	// SSH remote sessions can reach the gateway ("" for this computer's
@@ -1306,6 +1329,13 @@ type Settings struct {
 	// gateway fits a request to them (see provider.SetModelEfforts,
 	// magpie model spec).
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	// ModelEffortOverrides are the reasoning levels the user said a model
+	// takes, by "<provider id>/<model id>", in place of the ones its
+	// vendor's list gives (#6845, #8107: a relay listing gpt-6.2-astra with
+	// none alone): the gateway fits a request to them and agents are
+	// offered them, ModelEfforts still narrowing those (see
+	// provider.SetModelSpec's ReasoningOverride).
+	ModelEffortOverrides map[string][]string `json:"modelEffortOverrides,omitempty"`
 	// ModelReasonless are the models the user said take no reasoning ask,
 	// by "<provider id>/<model id>": magpie offers them no levels and
 	// sends them no reasoning field, on any API, though their list says
@@ -1399,6 +1429,12 @@ type Settings struct {
 	// for it (kdajenks on X). Absent is the usual speed
 	// (provider.ModelTier).
 	ModelTiers map[string]string `json:"modelTiers,omitempty"`
+	// ModelFastOffered are the models the user said serve Fast (service
+	// tier "priority"), by "<provider id>/<model id>", though their
+	// vendor's list offers no tier (#8107): Codex is offered Fast on them
+	// and the tier an agent asks for is sent. It is no speed of the
+	// model's own: that is ModelTiers (provider.FastOffered).
+	ModelFastOffered map[string]bool `json:"modelFastOffered,omitempty"`
 	// ModelKinds is what the user said a model makes, by "<provider
 	// id>/<model id>": "image" or "video", for a provider set up with a
 	// base URL whose own model list doesn't say so (shen-joe, #1399).
@@ -2731,7 +2767,7 @@ type GroupDefaults struct {
 // built-in ones a routing group takes (provider.GroupRouting, which
 // settings can't import) that need nothing set on a group's members, so
 // not By weight or Manual.
-var FoundRoutings = []string{"", "order", "drain", "pace-drain", "rotate", "usage", "pace", "free", "fast", "cheap", "expiring", "fit"}
+var FoundRoutings = []string{"", "order", "drain", "pace-drain", "rotate", "usage", "pace", "free", "fast", "cheap", "expiring", "free-cheap", "fit"}
 
 // Affinities are the Stays FoundAffinity may be, "" for Auto: those
 // provider.Affinities names.
@@ -2857,6 +2893,21 @@ func UseRedactModel(name string) error {
 	defer lockFile()()
 	s := load()
 	s.RedactModel, s.RedactModelName, s.RedactModelOff = true, name, false
+	return save(s, false)
+}
+
+// Edit saves the settings as edit leaves them, read and written under one
+// lock, so a save between the two isn't lost. A file that can't be read
+// is unknown, never empty: Edit then writes nothing, nor when edit fails.
+func Edit(edit func(*Settings) error) error {
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	if err := edit(&s); err != nil {
+		return err
+	}
 	return save(s, false)
 }
 
@@ -2991,6 +3042,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if err := CheckDiscord(s.DiscordWebhook); err != nil {
 		return err
 	}
+	if err := CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
+		return err
+	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
 		return fmt.Errorf("a balance alert is at an amount of 0 or more (0 for off), not %v", s.BalanceAlert)
 	}
@@ -3083,6 +3137,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.DesktopSubagentModel = strings.TrimSpace(s.DesktopSubagentModel)
 	if s.DesktopSubagentModel != "" && !strings.Contains(s.DesktopSubagentModel, "/") {
 		return fmt.Errorf("the model for Claude Desktop's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.DesktopSubagentModel)
+	}
+	s.AgySubagentModel = strings.TrimSpace(s.AgySubagentModel)
+	if s.AgySubagentModel != "" && !strings.Contains(s.AgySubagentModel, "/") {
+		return fmt.Errorf("the model for Antigravity CLI's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.AgySubagentModel)
 	}
 	s.DshCompactModel = strings.TrimSpace(s.DshCompactModel)
 	if s.DshCompactModel != "" && !strings.Contains(s.DshCompactModel, "/") {
@@ -3313,6 +3371,7 @@ func (s Settings) normal() Settings {
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
 	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
 	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
+	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie
@@ -3343,6 +3402,8 @@ func (s Settings) normal() Settings {
 			s.CodexWarmAtOf = nil
 		}
 	}
+	// the zones the times were typed in, of the times still set
+	s.ClockZones = normalClockZones(s)
 	return s
 }
 

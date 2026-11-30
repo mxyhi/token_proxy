@@ -22,6 +22,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/daemon"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/gui"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
@@ -86,6 +87,9 @@ const providerUsage = `usage:
                                           errors=pass sends the agent its errors as the vendor sent them:
                                           asked once, nothing read into them, no other provider tried;
                                           errors=magpie, the default, has magpie handle them
+                                          stream=off asks the vendor for every reply whole, for a relay
+                                          whose streams hang; magpie streams it to an agent that asked
+                                          for a stream; stream=on, the default, asks replies streamed
   magpie provider key <id> <key>          change the API key
   magpie provider keys <id> [add [key…|-]]   print every key, one a line, or add keys (as words,
                                           or one a line on stdin), to carry them to another magpie
@@ -239,6 +243,8 @@ const providerUsage = `usage:
                                     of its models; 0 or empty clears it)
        magpie provider add "My Relay" url=https://relay.example.com/v1 key=sk-… balance=https://relay.example.com/api/usage/token balance.path='$data.total_available / 500000'
        magpie provider set my-relay balance.path='(1 - credits.monthlyCredits / 70) %'
+       magpie provider set my-relay balance.path='剩余: $left; 重置: quota.resetsAt@'
+                                   (a part ending in "@" is a time, not an amount: Unix seconds or milliseconds, or a date, shown as its date)
        magpie provider set my-relay balance.method=POST
                                    (a balance endpoint that answers only a POST: asked with no body)
        magpie provider set my-relay balance=https://relay.example.com/api/user/self balance.path='$data.quota / 500000' balance.token=<access token> header.New-Api-User=<user id>
@@ -1489,6 +1495,22 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 				return fmt.Errorf("%s isn't a provider with an API key; errors= is for one", p.Name)
 			}
 			p.PassErrors = on
+		case "stream":
+			// off: every reply asked whole, streamed to the agent by
+			// magpie, for a relay whose streams hang (Jacknam23118929 on
+			// X); on: asked streamed, the default
+			var off bool
+			switch strings.ToLower(v) {
+			case "off", "whole", "no":
+				off = true
+			case "on", "default", "yes":
+			default:
+				return fmt.Errorf("stream=on|off, not %q", v)
+			}
+			if off && !p.TakesStreamOff() {
+				return fmt.Errorf("%s isn't a provider with an API key; stream= is for one", p.Name)
+			}
+			p.StreamOff = off
 		case "user-agent", "ua":
 			// agent, the default: a request goes with the User-Agent the
 			// agent that sent it gave (#1851); magpie: magpie's own. A
@@ -1605,10 +1627,11 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			if err != nil {
 				return err
 			}
-			if r == provider.Manual || r == provider.Cheapest || r == provider.FreeExpiring || r == provider.SmallFirst {
+			if r == provider.Manual || r == provider.Cheapest || r == provider.FreeExpiring || r == provider.FreeCheapest || r == provider.SmallFirst {
 				// cheap: its keys and accounts all bill the provider's one
 				// price, so there is nothing to weigh; expiring weighs
-				// several subscriptions' free quota, a group's members; fit
+				// several subscriptions' free quota, a group's members
+				// (free-cheap too, and then their prices); fit
 				// weighs models' windows, and a provider's serve one
 				return fmt.Errorf("routing=%s is a group's: a provider's keys or accounts are routed smart, order, rotate, usage, pace, weight, free, fast, drain or pace-drain", r)
 			}
@@ -1908,6 +1931,10 @@ func serve() error {
 	// and the skills and prompts of a Remote magpie whose Library is
 	// used here, as the app's KeepLinked reads them (frankittee)
 	go library.KeepBorrowing(ctx, 30*time.Second)
+	// memory kept as the app's backend keeps it: conversations read and
+	// the nightly tidy through this gateway, retention, and memories read
+	// for search by meaning; Docker's default runs this (#7399)
+	serveMemory = gui.KeepMemory(ctx, s)
 	drained := make(chan struct{})
 	// a SIGTERM (Kubernetes', Docker's, a service manager's) finishes the
 	// requests in flight first (serve_drain.go)
@@ -1928,6 +1955,10 @@ func serve() error {
 	}
 	return err
 }
+
+// serveMemory is closed once the memory workers serve started have
+// returned, after it stops; a variable for tests.
+var serveMemory <-chan struct{}
 
 // importCmd adds the provider a magpie://import link describes, after
 // showing it: magpie import [-y] <link>.

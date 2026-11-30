@@ -122,6 +122,12 @@ type Bundle struct {
 	// windows (WithUsage): merged where it is put back, never put over
 	// what is there. Nil when left out, and from a magpie before it.
 	Usage *Usage `json:"usage,omitempty"`
+	// AgentFiles are the agents' own settings (Claude Code's
+	// settings.json, Codex's config.toml, Pi's settings.json), key by key,
+	// with magpie's own keys, the Library's and every secret left out
+	// (library.CollectAgentFiles): only when the user asked for them
+	// (WithAgentFiles). Nil otherwise, and from a magpie before them.
+	AgentFiles *[]library.AgentFile `json:"agentFiles,omitempty"`
 }
 
 // Usage is the usage history a backup carries, so a restore on a new
@@ -187,6 +193,15 @@ func WithSignIns(b *Bundle) error {
 	}
 	b.SignIns = s
 	return nil
+}
+
+// WithAgentFiles puts the agents' own settings here in b.
+func WithAgentFiles(b *Bundle) {
+	fs := library.CollectAgentFiles()
+	if fs == nil {
+		fs = []library.AgentFile{}
+	}
+	b.AgentFiles = &fs
 }
 
 type envelope struct {
@@ -302,7 +317,11 @@ func Collect(keys bool, app string) (Bundle, error) {
 			}
 		}
 	}
-	plugins := provider.Carried(keys)
+	// one that can't be read stops it too, as providers.json does
+	plugins, err := provider.Carried(keys)
+	if err != nil {
+		return b, err
+	}
 	if plugins == nil {
 		plugins = []plugin.Entry{} // none, as against a file that carries no list
 	}
@@ -341,6 +360,7 @@ func Collect(keys bool, app string) (Bundle, error) {
 			// a bot's token and its chat go together: a chat with another
 			// machine's token would be half a channel
 			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = "", "", ""
+			s.PushoverToken, s.PushoverUser = "", ""
 		}
 		b.Settings = &s
 	}
@@ -447,6 +467,12 @@ func Open(data []byte, pass string) (Bundle, error) {
 	if err := json.Unmarshal(plain, &b); err != nil {
 		return Bundle{}, err
 	}
+	if b.Plugins != nil {
+		// a magpie before #8194 carried a git spec's token: never
+		// installed, kept or sent on with it
+		ps := plugin.EntriesWithoutUsers(*b.Plugins)
+		b.Plugins = &ps
+	}
 	return b, nil
 }
 
@@ -488,10 +514,14 @@ type Parts struct {
 	// Usage merges the backup's usage history into this computer's
 	// (usage.MergeLog): a call here already is never added again.
 	Usage bool
+	// AgentFiles puts the backup's agents' own settings in, when it has
+	// them (library.PutAgentFiles: a key here is never taken out, and each
+	// file is copied aside before it is written).
+	AgentFiles bool
 }
 
 // All is every part.
-var All = Parts{Providers: true, Settings: true, Profiles: true, Agents: true, Library: true, SignIns: true, Memory: true, Usage: true}
+var All = Parts{Providers: true, Settings: true, Profiles: true, Agents: true, Library: true, SignIns: true, Memory: true, Usage: true, AgentFiles: true}
 
 // Result says what a restore did.
 type Result struct {
@@ -520,6 +550,9 @@ type Result struct {
 	// SignInsLocked: the backup has sign-ins sealed with a passphrase
 	// other than the one set now, so they were left out.
 	SignInsLocked bool `json:",omitempty"`
+	// AgentFiles is what putting the agents' own settings in did; nil
+	// when the backup had none, or they weren't asked for.
+	AgentFiles *library.AgentFilesResult `json:",omitempty"`
 }
 
 // Restore puts the chosen parts of the bundle in. Providers come first, so
@@ -604,6 +637,7 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			s.GitHubToken = cur.GitHubToken
 			s.BarkKey = cur.BarkKey
 			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.DiscordWebhook
+			s.PushoverToken, s.PushoverUser = cur.PushoverToken, cur.PushoverUser
 			s.OTel.Headers = nil
 			if strings.TrimRight(strings.TrimSpace(s.OTel.Endpoint), "/") == cur.OTel.Endpoint {
 				s.OTel.Headers = cur.OTel.Headers
@@ -704,6 +738,13 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			return r, fmt.Errorf("the library: %w", err)
 		}
 		r.Library, r.LibraryProblems = true, res.Problems
+	}
+	if parts.AgentFiles && b.AgentFiles != nil {
+		res, err := library.PutAgentFiles(*b.AgentFiles)
+		if err != nil {
+			return r, fmt.Errorf("the agents' settings: %w", err)
+		}
+		r.AgentFiles = res
 	}
 	if parts.Memory && b.Memory != nil {
 		changed, err := memory.Put(b.Memory)

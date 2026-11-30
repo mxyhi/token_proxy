@@ -276,6 +276,12 @@ type Request struct {
 	// video (videoInput): a video of an earlier turn is told of in words
 	// (attachmentText) where it would go as a video block (video_input.go)
 	videoOff bool
+	// audioOn is set on a request built for a plugin's model known to
+	// take audio (takesAudio): a sound given inline goes to it as an audio
+	// block on Messages. Anthropic's own API has none, and a vendor or
+	// relay speaking Messages may turn one away, so to any other it is
+	// told of in words.
+	audioOn bool
 	// signer, on a request built for chat completions, is the provider
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
@@ -283,6 +289,11 @@ type Request struct {
 	// draws asks the model for images beside text: a drawing asked on
 	// Gemini's API of a model not named for images (drawCodeAssist).
 	draws bool
+	// hideThoughts marks a Gemini client that didn't ask includeThoughts:
+	// its whole reply goes without thought parts, as Google's does
+	// (render). A stream still carries them: the loop guard reads a
+	// stream as the client is sent it, and would miss a loop it isn't sent.
+	hideThoughts bool
 
 	// strictSaid has a Chat request's tools say strict as each is set,
 	// false included, as OpenCode's own do: Zen's free tier
@@ -512,6 +523,10 @@ type Event struct {
 	MsgID  string
 	Model  string
 	Stop   string // stop | length | tool | filter
+	// AnthropicStop is the Messages stop_reason before normalization, for
+	// reasons with no distinct Stop value; StopSequence is its stop word.
+	AnthropicStop string
+	StopSequence  *string
 	// Code: for KError, the source error or safety-filter code (rate_limit,
 	// server_error, bio_policy, content_filter…); RequestID: the vendor's id for the
 	// request the event is of, when it is known by then
@@ -595,6 +610,10 @@ type Usage struct {
 	// conversation, which their own replies couldn't (cUsage's
 	// MagpieDeferred): billed with this one, never told as its prompt
 	Deferred *Usage `json:"deferred,omitempty"`
+	// Estimated is how much of Input and Output above is a plugin's
+	// estimate rather than its vendor's count (cUsage's MagpieEstimated,
+	// plugins#1615): told to the client, never booked (real, billed)
+	Estimated *Usage `json:"estimated,omitempty"`
 	// Credits is what the reply said the request cost in its plan's own
 	// credits, nil when it said none: WorkBuddy's usage.credit, the
 	// figure its app shows on each reply as "Credits Consumed" (#2512)
@@ -644,6 +663,7 @@ func (u Usage) cacheNotCounted() bool {
 }
 
 func (u Usage) billed() Usage {
+	u = u.real()
 	if d := u.Deferred; d != nil {
 		u.Input += d.Input
 		u.Output += d.Output
@@ -652,6 +672,18 @@ func (u Usage) billed() Usage {
 		u.CacheWrite1h += d.CacheWrite1h
 		u.Reasoning += d.Reasoning
 		u.Deferred = nil
+	}
+	return u
+}
+
+// real is u without what a plugin said it estimated (Estimated): only the
+// counts its vendor gave, which are what magpie books. The client was told
+// u as it was.
+func (u Usage) real() Usage {
+	if e := u.Estimated; e != nil {
+		u.Input = max(u.Input-e.Input, 0)
+		u.Output = max(u.Output-e.Output, 0)
+		u.Estimated = nil
 	}
 	return u
 }
@@ -741,6 +773,9 @@ func (u *Usage) add(v Usage) {
 	if v.Deferred != nil {
 		u.Deferred = v.Deferred
 	}
+	if v.Estimated != nil {
+		u.Estimated = v.Estimated
+	}
 	if v.Credits != nil {
 		u.Credits = v.Credits
 	}
@@ -757,6 +792,8 @@ type Result struct {
 	Model            string
 	Parts            []Part
 	Stop             string
+	AnthropicStop    string
+	StopSequence     *string
 	Usage            Usage
 	SafeguardResults json.RawMessage
 	StopDetails      json.RawMessage
@@ -895,6 +932,7 @@ func (c *collector) add(ev Event) {
 	case KStop:
 		c.closeTool()
 		c.res.Stop = ev.Stop
+		c.res.AnthropicStop, c.res.StopSequence = ev.AnthropicStop, ev.StopSequence
 	case KUsage:
 		c.res.Usage.add(ev.Usage)
 		c.res.Usage.add(Usage{RequestID: ev.RequestID})

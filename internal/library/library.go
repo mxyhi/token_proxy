@@ -230,6 +230,10 @@ func (a *Applied) empty() bool {
 
 var mu lock // one change at a time, from the page or the CLI's process
 
+// savedMu guards only the saved bytes, so the gateway can read them while
+// a sync holds mu to write an agent's files, including slow WSL folders
+var savedMu sync.RWMutex
+
 // lock is a mutex that counts the times it was taken, for Sync to tell
 // whether anything held it between two of its steps.
 type lock struct {
@@ -247,9 +251,11 @@ func Dir() string { return filepath.Join(settings.Dir(), "library") }
 
 func path() string { return filepath.Join(settings.Dir(), "library.json") }
 
-func load() (*Library, error) {
+func readSaved() (*Library, error) {
 	l := &Library{}
+	savedMu.RLock()
 	b, err := edit.Read(path())
+	savedMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +264,14 @@ func load() (*Library, error) {
 			return nil, fmt.Errorf("%s: %w", path(), err)
 		}
 	}
+	return l, nil
+}
+
+func load() (*Library, error) {
+	l, err := readSaved()
+	if err != nil {
+		return nil, err
+	}
 	if l.Applied == nil {
 		l.Applied = map[string]*Applied{}
 	}
@@ -265,6 +279,7 @@ func load() (*Library, error) {
 	l.carryTwin()      // Claude Magpie keeps what it was given as Claude Desktop (desktop_twin.go)
 	l.healPluginRefs() // a plugin's parts that still name its variables (plugin_env.go)
 	l.strayPiBack()    // a project's Pi sources v0.1.4702 read as "package" and "extension" (project_shapes.go)
+	l.leaveUsersOut()  // a token typed as an address's user name (skill_from.go, #8178)
 	return l, nil
 }
 
@@ -320,6 +335,7 @@ func (l *Library) save() error {
 	}
 	sort.Slice(l.Away, func(i, j int) bool { return l.Away[i].Name < l.Away[j].Name })
 	l.Instructions.Agents = orNone(l.Instructions.Agents)
+	l.leaveUsersOut()
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
@@ -327,6 +343,8 @@ func (l *Library) save() error {
 	if err := l.reshapedCopy(); err != nil {
 		return fmt.Errorf("keeping %s before writing it in magpie's shape: %w", path(), err)
 	}
+	savedMu.Lock()
+	defer savedMu.Unlock()
 	return edit.WriteAtomic(path(), append(b, '\n'))
 }
 

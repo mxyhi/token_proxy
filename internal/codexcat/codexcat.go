@@ -27,7 +27,7 @@ import (
 )
 
 // Prompt is what Codex itself sends as the instructions of a model its
-// catalog doesn't list (Apache-2.0, openai/codex rust-v0.166.0,
+// catalog doesn't list (Apache-2.0, openai/codex rust-v0.172.0,
 // models-manager/prompt.md: BASE_INSTRUCTIONS, model_info_from_slug). A
 // model_catalog_json entry has to carry its own (Codex fails the whole
 // catalog on one with neither base_instructions nor
@@ -40,7 +40,7 @@ import (
 var Prompt string
 
 // bundled is the instructions of each model in Codex's own bundled catalog
-// (rust-v0.166.0, models-manager/models.json: model_messages'
+// (rust-v0.172.0, models-manager/models.json: model_messages'
 // instructions_template), by slug, word for word; TestBundledIsCodexOwn
 // checks it against that file in testdata.
 //
@@ -325,6 +325,9 @@ type model struct {
 	// Keep doesn't carry an old catalog's over
 	MaxContext *int   `json:"max_context_window,omitempty"`
 	Tiers      []tier `json:"service_tiers"`
+	// Older app-server clients, including Lody's Codex adapter, read the
+	// legacy speed names instead of service_tiers (#7104, p1ac4).
+	SpeedTiers []string `json:"additional_speed_tiers,omitempty"`
 	// Without the search, Codex puts every MCP tool's schema (a
 	// ChatGPT sign-in's apps' among them) in every request, 190K
 	// tokens before the first word (#258); with it, they are named in
@@ -395,6 +398,12 @@ func Entries(ms []catalog.Model, after int) []any {
 	return entriesAt(ms, after, NewSessionEffort())
 }
 
+// EntriesAt is Entries for a particular Codex home's default effort,
+// instead of the home this magpie was started with.
+func EntriesAt(ms []catalog.Model, after int, effort string) []any {
+	return entriesAt(ms, after, effort)
+}
+
 func entriesAt(ms []catalog.Model, after int, effort string) []any {
 	own := CacheEntries()
 	v1 := V1()
@@ -443,6 +452,9 @@ func entriesAt(ms []catalog.Model, after int, effort string) []any {
 			// another magpie's model: the tiers it offers its own Codex
 			// (#1234)
 			e.Tiers = namedTiers(own, m.Tiers)
+		}
+		if slices.ContainsFunc(e.Tiers, func(t tier) bool { return t.ID == "priority" }) {
+			e.SpeedTiers = []string{"fast"}
 		}
 		// an OpenAI model: a ChatGPT account's (codex/), or a group one is
 		// in (Fast, see provider.codexListed), or one a provider that seals
@@ -1358,6 +1370,19 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			e["input_modalities"] = append(slices.Clone(in), "image")
 		} else if !m.Images && has {
 			e["input_modalities"] = slices.DeleteFunc(slices.Clone(in), func(x any) bool { return x == "image" })
+		}
+	}
+	// Fast, where the user said the model serves it and the vendor's
+	// entry offers no such tier (#8107: a sub2api's service_tiers: []).
+	// Only offered: Codex sends it when the user picks it
+	if m.FastOffered {
+		ts, _ := e["service_tiers"].([]any)
+		if !slices.ContainsFunc(ts, func(t any) bool { o, _ := t.(map[string]any); return o["id"] == fastTier.ID }) {
+			e["service_tiers"] = append(slices.Clone(ts), map[string]any{"id": fastTier.ID, "name": fastTier.Name, "description": fastTier.Description})
+		}
+		sp, _ := e["additional_speed_tiers"].([]any)
+		if !slices.Contains(sp, any("fast")) {
+			e["additional_speed_tiers"] = append(slices.Clone(sp), "fast")
 		}
 	}
 	if _, own := OwnSlug(m); v1 && (m.Fast || m.Seals || own) {

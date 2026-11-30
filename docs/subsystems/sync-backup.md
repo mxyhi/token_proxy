@@ -21,8 +21,11 @@ clone a working tree or synchronize arbitrary files.
   branch or using the repository's default.
 - [`backup.go`](../../internal/backup/backup.go) owns bundle contents and
   sealing. Sync divides the setup into providers, settings, profiles, agents
-  and library. Each part, provider keys, memory, usage and sign-ins have
-  their own inclusion switches (`Config.syncs`).
+  and library. Each part, provider keys, memory, usage, sign-ins and the
+  agents' own settings have their own inclusion switches (`Config.syncs`).
+- [`agent_files.go`](../../internal/library/agent_files.go) reads and
+  writes the agents' own settings files key by key; see
+  [Agents' own settings, when picked](#agents-own-settings-when-picked).
 - [`plan.go`](../../internal/davsync/plan.go) previews a sync (`Preview`,
   `PreviewWith`), runs the one previewed (`SyncPreviewed`) and undoes the
   last sync that brought parts in (`UndoSync`).
@@ -211,6 +214,22 @@ can replace it with this computer's setup, keeping the old file first.
 HTML and XML are not offered for replacement. GitHub diagnostics name the
 repository and `magpie github upload`, rather than WebDAV's recovery path.
 
+A file cut short is rebuilt, without a stop, by the computer that wrote
+it. Each write first saves `state.Sending`: a hash of the sealed file up
+to its `"data"` key (the salt and nonce before it tie it to that one
+write), its size, and the version it is written over. A write that ends
+clears it. When the next sync reads a damaged file that begins with those
+bytes and is shorter than that write, the write was cut off: magpie quit
+mid-upload, as an update does (#8129, a 52.7 MB backup on fnOS kept at
+13 MB). The bad file is kept in the sync folder, and the merge is made
+again from the cached copy of the version written over, or, for a cut
+first write, written again as from an empty server. A damaged file that is
+a prefix of the cached copy this computer last read is rebuilt the same
+way. Any other computer still stops on it, as it can't tell what the file
+held (`TestSyncHealsAWriteCutOffByQuitting`, its "killed" case with only
+the state saved as the write began,
+`TestSyncHealsAFirstWriteCutOffByQuitting`).
+
 A local file that is there but can't be read is unknown, never empty or the
 defaults. `backup.Collect` stops on an unreadable providers.json (with its groups
 and order), settings.json (`settings.LoadChecked`: unreadable, or
@@ -243,7 +262,8 @@ it does, and take it back.
   own, the server keeps the others' (a first computer puts none of it up,
   which a joining one reads as `unset`). The Settings form shows
   Providers (with their API keys under it), Settings, Agents' models,
-  Library and Memory; Profiles, Usage and Sign-ins sit under a folded
+  Library and Memory; Profiles, Usage, Sign-ins and the agents' own
+  settings sit under a folded
   Advanced, open when one of them is set away from its default. The form
   sends a part's choice only when it is off or was off, so saving an old
   setup leaves it nil. The setup text carries the choice, and the CLI's
@@ -263,7 +283,12 @@ it does, and take it back.
   `parts` is empty and Settings shows “Nothing to sync”. `Plan.Token` hashes
   what the sync would do. `SyncPreviewed(token)` runs only while a new plan
   has the same token. Otherwise it returns `ErrPlanChanged` and the GUI
-  shows the new plan. A preview from the form (`PreviewWith`) is of the
+  shows the new plan. A preview reads the server's file as a sync does:
+  only if it changed since the last sync, with the cached copy standing in
+  when it didn't. `SyncPreviewed`'s check keeps the file it read
+  (`state.justRead`, never saved), and its sync asks for that version
+  conditionally rather than reading it again, so a changed file is read
+  twice, not three times (`TestPreviewReadsAsASync`). A preview from the form (`PreviewWith`) is of the
   unsaved setup, and its Save and sync is
   the form's ordinary save, without a token. Reached by Settings → Sync →
   Preview a sync, the form's Preview, `/api/davsync/preview`,
@@ -520,6 +545,60 @@ switch that anyone with the file and the passphrase can use those accounts.
   leaves nothing out (`TestSyncSignInsExcept`, `TestSignInsExcept`,
   `sync-signins-except.test.cjs`; `magpie webdav set sign-ins-except=claude`).
 
+## Agents' own settings, when picked
+
+@Elizabe38532427 on X asked for Claude Code's and Codex's own settings to
+go with a sync. [`library.CollectAgentFiles`](../../internal/library/agent_files.go)
+reads Claude Code's `settings.json`, Codex's `config.toml` and Pi's
+`settings.json` as leaf keys (`AgentFile`, `AgentKey`), and
+`PutAgentFiles` writes them in. Each place picks them on its own: Sync's
+**Agents' own settings** under Advanced (`Config.AgentFiles`, `set
+agent-settings=yes`), Export's **With the agents' own settings**
+(`backup.WithAgentFiles`), both off by default, and Import's **Bring in the
+agents' own settings too**, on, since a file has them only when it was made
+with them (`Parts.AgentFiles`). Back up by itself doesn't carry them.
+
+- **Never carried.** Codex's auth.json and Claude's `.credentials.json` are
+  never read. A key named for a secret (`secretPath`), a value that looks
+  like one (`secretText`: `Bearer`, `Basic` or what redact's scrubber
+  masks) and any object holding
+  either are left out, with the credential helpers (`apiKeyHelper`,
+  `awsAuthRefresh`, `otelHeadersHelper`…). So is what magpie writes and
+  works out again on each computer: Claude's `env` and model keys, and a
+  status line that runs magpie; Codex's `model*`, base URLs, profiles,
+  providers and its status line feature; Pi's default provider and model.
+  A status line of the user's own goes as its command; the script it runs
+  is not copied. Any value naming magpie, its
+  data folder or the gateway's address is left out (`namesMagpie`), judged
+  after the home folder is taken out of it, so a home named like magpie
+  doesn't taint every path. What the Library carries (hooks, MCP servers,
+  plugins, skills) and what belongs to one computer (Codex's `projects`,
+  Pi's packages) are left out too. The rules are applied again as the
+  keys are put in (`TestPutAgentFilesChecksAgain`), so an older or crafted
+  file brings none of it.
+- **Home.** A value under the home folder is carried with the home taken
+  out and is put back under the other computer's home, in its separators.
+  A command line is carried as written.
+- **Put in, never taken out.** A key the incoming copy lacks stays here, a
+  key here that magpie keeps (its model, its env) is never written, and a
+  permission list (`permissions.allow`, `deny`, `ask`,
+  `additionalDirectories`) is the union of both, sorted, so two computers
+  settle. A key the incoming copy has and this computer has otherwise takes
+  the incoming value. Before a file is written it is copied to
+  `<magpie>/backups/<stamp>/<agent>/` (the newest 30 are kept); the import
+  result names that folder. JSONC comments and TOML layout outside the
+  changed keys are kept (`edit.KV`). A file that can't be parsed is left as
+  it is and reported (`Problems`), and an agent with no folder here gets no
+  file (`TestPutAgentFilesMerges`, `TestPutAgentFilesNoAgentNoFile`).
+- **Sync.** `agentfiles` is a part of its own, listed by `c.parts()` only
+  with the switch on, so a computer with it off neither sends nor takes
+  them, keeps the server's, and is never told it left them out. The newer
+  side wins the part as with any other; a computer that brings them in
+  sends the union back up, so both end with each other's keys, and a
+  second sync sends nothing (`TestSyncAgentFiles`). The preview lists them
+  per key and never as removed, since nothing here is taken out. Undo puts
+  back no file: the copies in the backups folder are the way back.
+
 ## GitHub constraints and errors
 
 - The repository must exist and be private: `prepare` refuses one whose
@@ -753,9 +832,9 @@ dependencies may need installing again there
 ## Verification
 
 ```sh
-go test -tags nogui ./internal/davsync
+go test -tags nogui ./internal/davsync ./internal/library ./internal/backup
 go test -tags nogui ./internal/cli -run 'TestGitHubCmd|TestWebdavCmd|TestS3Cmd|TestCommitAsArg'
-node --test internal/gui/tests/github-sync.test.cjs internal/gui/tests/sync-commit-as.test.cjs internal/gui/tests/s3-sync.test.cjs internal/gui/tests/sync-other-kind.test.cjs internal/gui/tests/sync-follow-server.test.cjs
+node --test internal/gui/tests/github-sync.test.cjs internal/gui/tests/sync-commit-as.test.cjs internal/gui/tests/s3-sync.test.cjs internal/gui/tests/sync-other-kind.test.cjs internal/gui/tests/sync-follow-server.test.cjs internal/gui/tests/sync-agentfiles.test.cjs
 ```
 
 `TestGitHubEmptyRepository` covers the first encrypted backup initializing an

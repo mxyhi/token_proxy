@@ -132,6 +132,7 @@ A group is several models, from one provider or many, that an agent picks as one
 | By weight `weight` | Each model takes its share of the requests by the weight set beside it in the group editor (1 to 1000, 1 if unset): one weighing 3 takes three for every one a model weighing 1 takes, spread out rather than in bursts. Each model is tried whole over its own accounts or keys, as its provider routes them, and a group in the group counts as one. One resting after a failure leaves the round; the next model is the fallback when one fails. |
 | Speed first `fast` | The member, account or key that answered this model fastest lately: the time to its first token and how fast it writes, newer answers counting more. Those within a tenth of each other keep their order. One not measured in the last hour gets one request in five, so a channel that was slow once is tried again; one resting after a failure goes last. Only streamed replies are measured, and a restart measures again from scratch. |
 | Cheapest first `cheap` | Groups only. The member whose model costs least now, by its price a million tokens in and out at this hour as Usage counts it: your own price for it, else its list price, at the provider’s price rate and rate windows. DeepSeek’s own API, Command Code’s and OpenCode Go’s DeepSeek models cost double in their peak hours (weekdays 01:00–04:00 and 06:00–10:00 UTC), and Ollama Cloud’s DeepSeek V4.1 Flash and V4 Pro in its own (weekdays 12:00–18:00 UTC, half price the rest of the time), so a DeepSeek model listed on two providers goes to the one cheaper at that hour. Members that cost the same keep their order; one with no known price goes last. |
+| Free, then cheapest `free-cheap` | Groups only. The accounts on a free plan, or whose model costs nothing there, first, the one whose free quota is lost soonest first. Once no free one has quota left, the member whose model costs least now, priced as Cheapest first prices it; of those that cost the same, the one whose allowance renews or expires soonest. One with no known price goes after the priced ones, and a used-up one last. |
 | Small context first `fit` | Groups only. Each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests. A member whose window the request is longer than is left out, as under every routing. Members of one size go as Smart orders them, and one whose window isn’t known goes last. |
 
 | Stays | How long a conversation stays with the account or key that answered it |
@@ -1994,7 +1995,7 @@ The Step Plan catalogs' chat models are step-5-preview, step-3.7-flash, step-3.5
 ## Balance and Step Plan windows
 
 - **Balance.** : magpie reads `/v1/accounts` with the API key, in yuan on the China site and dollars on the international one.
-- **Step Plan windows.** : the 5-hour and weekly windows and the month's credits are told only to a sign-in on StepFun's platform, not to a key. Sign in on the platform in your own browser, run magpie's bookmarklet on that page, and paste what it copies into magpie. magpie then renews the sign-in and reads the windows itself; it is kept in stepfun-auth.json beside providers.json, readable by you alone. Two providers on one site can be two accounts, each with its own windows.
+- **Step Plan windows.** : a Step Plan key is told its plan by StepFun's usage API (`GET /step_plan/v1/usage`), so with the key added the Usage page shows the plan, its credits used and left, and when they run out, with nothing to sign in to. A plan whose windows the API doesn't tell in a form magpie reads (the old Coding Plan's 5-hour and weekly windows) is read through a sign-in on StepFun's platform instead: sign in in your own browser, run magpie's bookmarklet on that page, and paste what it copies into magpie. magpie then renews the sign-in itself; it is kept in stepfun-auth.json beside providers.json, readable by you alone.
 
 ## In each agent
 
@@ -2017,9 +2018,9 @@ A Step Plan key works only at the endpoints under step_plan; pay as you go's /v1
 
 Yes. StepFun has no Responses endpoint, so magpie converts Codex's requests to Chat Completions. Run magpie codex stepfun/step-3.7-flash.
 
-### Can magpie show the Step Plan's 5-hour and weekly windows?
+### Can magpie show what is left of my Step Plan?
 
-Yes, once the platform's sign-in is brought over: sign in on platform.stepfun.ai or .com in your browser, run magpie's bookmarklet and paste what it copies into magpie. The balance needs only the key.
+Yes. With a Step Plan key added, magpie reads the plan from StepFun's usage API with that key: the plan's name, the credits used and left, and when they run out. A plan the API doesn't tell fully is read through the platform's sign-in, brought over with magpie's bookmarklet. The balance needs only the key.
 
 The same for other providers: [Xiaomi MiMo](https://usemagpie.ai/docs/xiaomi-mimo), [Huawei Cloud MaaS](https://usemagpie.ai/docs/huaweicloud), [MiniMax](https://usemagpie.ai/docs/minimax), [GLM Coding Plan](https://usemagpie.ai/docs/glm), [Kimi](https://usemagpie.ai/docs/kimi), [DeepSeek](https://usemagpie.ai/docs/deepseek), [Qwen](https://usemagpie.ai/docs/qwen). Hit an error? See [troubleshooting](https://usemagpie.ai/docs/troubleshooting), or ask on [Discord](https://discord.gg/vGSnD3ZKQF).
 
@@ -4422,6 +4423,8 @@ Qwen Code, the `qwen` coding agent from the Qwen team, takes models of your own 
 
 Qwen Code keeps its settings in `~/.qwen/settings.json` (under `$QWEN_HOME` if set). magpie appends one entry per model to `modelProviders.openai` there, each with the gateway’s address, the model’s id, its name as qwen’s `/model` shows it, and its context window. Then it points `model` at your pick. The gateway translates each request for the model’s provider, tool calls and reasoning included. A Qwen Code in WSL is set up the same way.
 
+Qwen Code 1.x reads models of your own from a top-level `providers` object instead. For it magpie writes one provider there, `magpie`, with the gateway’s address, a key that names Qwen Code, your pick as its `model` and every model of magpie’s in `models`, and points `model.name` at `magpie/<model>`. magpie tells the two apart by the version of the installed `qwen`, and when you update Qwen Code from 0.x it moves its own entries to the new shape, your pick kept.
+
 ## Connect Qwen Code
 
 1. **Add providers in magpie.** In the Providers tab, add an API key or sign in to a subscription.
@@ -4436,6 +4439,8 @@ magpie qwen                             # what Qwen Code runs on now
 ## The key and /auth
 
 Every magpie entry takes its key from `MAGPIE_QWEN_API_KEY`, which magpie sets in the settings’ `env` object. The name is Qwen Code’s own, so a variable you exported in your shell or in `~/.qwen/.env` is unlikely to shadow it. magpie also sets `security.auth.selectedType` to `openai`, so qwen starts without asking `/auth`.
+
+On Qwen Code 1.x the key is written in the provider itself, as `apiKey`: 1.x refuses a provider whose key is a variable it can’t read.
 
 ## Your own models
 
@@ -4458,6 +4463,10 @@ Yes. Sign in to ChatGPT in magpie and pick a GPT model under magpie on Qwen Code
 ### Why doesn’t a running session change model?
 
 Qwen Code reads a session’s model when the session starts. Start a new one, or pick the model with /model.
+
+### I updated to Qwen Code 1.x and /model lists none of magpie’s models
+
+Update magpie. It moves its entries to 1.x’s `providers` the next time it starts or the models change, or at once when you pick a model on Qwen Code’s row.
 
 ### Does it work with Qwen Code in WSL?
 
@@ -11569,6 +11578,7 @@ provider: {
 - `free: true`: the plan serves it at no cost to its allowance. Only this flag makes a model free, and magpie never reads it from `rate`: set it from the vendor’s own word (its list marks the model free, or prices it at $0), not from a rate you worked out.
 - `rate`: the credits a request costs, as a multiple, given as a number (`0.5`) or as the vendor writes it (`"x0.5"`). `0` reads as no rate given, not as free.
 - `rateWas`: the rate before a discount that is running now.
+- `tag`: a few words of your own that tell the model apart, such as `"1M context"` or `"vision"`. Shown as written beside the model’s load, as plain text (markup is shown as typed), trimmed, at most 16 characters. One per model; a model without one shows nothing. The plugin can change it while it runs, with `input.magpie.tag` (see Model load).
 
 ### When the vendor can’t be reached
 
@@ -11794,6 +11804,7 @@ throw Object.assign(new Error("Acme refused the sign-in; sign in again"), { sign
     family: "Gemini", pool: "Gemini", // a model's family, and the group sharing its allowance: the card shows a pool's own windows (no model, no family) in place of its models'
     aside: false,               // true: using it up doesn't stop the account
     runsOutAt: "2026-10-05T00:00:00Z", runsOut: 120, // when the soonest credits left are lost, and how many
+    outlasts: 80,               // how much of what is left, in unit, outlasts the reset (extra credits in a total that renews with the plan's)
     balance: 6291,              // a prepaid wallet: what is left, in unit; no used or limit
   }],
   resets: { count: 2, until: "…", byWindow: false, fiveHour: 1, weekly: 1 }, // resets the account may spend
@@ -11851,11 +11862,23 @@ export default async (input) => {
 ```
 
 - **Values..** 100 is as busy as the vendor serves at once; a vendor that queues reports past it (200 is twice that). A number below 0 counts as 0, and one past 10000 as 10000, a sanity cap. Anything else (a string, `NaN`) is dropped. Model ids match whatever their case, and `model@256k` has its model’s load unless reported itself. One call takes up to 1000 models and returns how many it took. A provider that isn’t a string, or a `loads` that isn’t an object, throws a `TypeError`.
+- **Accounts..** When a provider’s accounts differ in how busy a model is (each its own plan, permissions or pool), report for one of them with a third argument: `input.magpie.load(provider, loads, { account })`, `account` the key `input.magpie.account(provider)` gives in that account’s request. Each account keeps its own; an account with none of its own goes by the provider’s, reported without `account`. An account that isn’t one of the provider’s throws a `TypeError`. A load reported without `account` is the provider’s, even from inside one account’s request: a timer started there isn’t that account’s.
 - **Freshness..** Each model’s load counts for five minutes from the call that reported it. After that it is unknown, never 0: a plugin that stops calling leaves its models where they were. A model a call doesn’t name keeps its last load until its own five minutes run out.
-- **Where it shows..** The provider editor shows it by the model, a small grey number.
-- **Routing..** With Settings › Models › Routing › Busy models last set (Off by default; over 50, 70, 80 or 90%, or Custom… for any number from 1 to 9999, such as 150 for a vendor that queues), a model reported busier than that goes behind every other candidate a request could go to, ahead of those resting after a failure. A conversation it answered moves to the one that leads at its next turn; within a turn it stays. A model with no load known keeps its place. The Routing trace says `busy` with the load.
+- **Where it shows..** The provider editor shows it by the model, a small grey number; when the accounts on differ, the least to the most busy (18–60%). Its tooltip names each account’s, a lone account’s too. The Agents page shows it by the model picked and in the model picker, with the same tooltip; an agent set to one account shows that account’s alone.
+- **Routing..** With Settings › Models › Routing › Busy models last set (Off by default; over 50, 70, 80 or 90%, or Custom… for any number from 1 to 9999, such as 150 for a vendor that queues), a model reported busier than that goes behind every other candidate a request could go to, ahead of those resting after a failure. A conversation it answered moves to the one that leads at its next turn; within a turn it stays. Each account is judged by its own load, else the provider’s. A model with no load known keeps its place. The Routing trace says `busy` with the load.
 
-A plugin written for older hosts checks `input.magpie?.load` first, as above.
+What doesn’t change from minute to minute (a long context, a model that sees images) goes in the model’s own `tag` (see models), drawn beside the load in the same places. A tag that does change, such as what the vendor is doing now, the plugin sends with `input.magpie.tag(provider, tags)` whenever it learns it, without listing its models again:
+
+```
+input.magpie?.tag?.("acme", { "acme-large": "queue 2 min", "acme-small": "", "acme-mini": null })
+```
+
+- **Values..** `tags` maps a model id to its whole tag: a string, cleaned as `tag` is (plain text, trimmed, at most 16 characters); `""` to show none; or `null` to give back the tag the model was listed with. Each call sends the whole tag, never a part to add to the last one. A model a call doesn’t name keeps its tag. Anything else is dropped. Model ids match whatever their case, and `model@256k` has its model’s tag unless sent itself. One call takes up to 1000 models and returns how many it took. A provider that isn’t a string, or a `tags` that isn’t an object, throws a `TypeError`.
+- **Before the model..** A tag may name a model the provider doesn’t list yet: it shows once the model is listed.
+- **How long..** A tag stands until the plugin sends another; it doesn’t run out. None is kept when the plugin host starts again, so the listed tags stand until the plugin sends them again, as it loads.
+- **Where it shows..** In place of the listed tag, in the provider editor, on the Agents page and in the model picker, within a minute while they are open.
+
+A plugin written for older hosts checks `input.magpie?.load` and `input.magpie?.tag` first, as above.
 
 ## What a plugin is given
 
@@ -11872,7 +11895,7 @@ magpie hands a plugin what OpenCode’s `PluginInput` has, as far as it has mean
 | `project` | `{ id: "magpie", worktree }`. |
 | `$` | Bun’s shell. |
 | `serverUrl` | A placeholder; no OpenCode server is behind it. |
-| `magpie.option`, `.options`, `.load` | magpie’s own: the plugin’s options as the user set them, and its models’ load. |
+| `magpie.option`, `.options`, `.load`, `.tag` | magpie’s own: the plugin’s options as the user set them, and its models’ load and tags. |
 
 The hooks magpie calls are `config`, `auth` (its methods, `loader`, `usage`, `refresh` and `checkin`), `provider.models` and `chat.headers`. A plugin’s other hooks (`tool`, `event`, `chat.params`, …) are not called. The agent runs its own tools.
 

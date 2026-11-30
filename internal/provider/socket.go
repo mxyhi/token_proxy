@@ -45,6 +45,11 @@ func ParseSocket(v string) (string, bool) {
 // (SocketRelay): one that refuses the socket is spoken HTTP for hours,
 // and a delta it doesn't answer as one is sent whole.
 func (p Provider) SocketMode() string {
+	if p.AsksWhole() {
+		// its replies are asked whole (StreamOff), which the socket never
+		// gives
+		return ""
+	}
 	switch p.Socket {
 	case SocketOff:
 		return ""
@@ -122,7 +127,7 @@ func (p Provider) socketAt() (socketAt, bool) {
 	if mode == "" || !p.TakesSocket() {
 		return socketAt{}, false
 	}
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(p.Responses), "/"))
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(p.Base(Responses)), "/"))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return socketAt{}, false
 	}

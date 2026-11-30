@@ -37,7 +37,10 @@ type pluginSubJSON struct {
 	Methods  []plugin.Method `json:"methods"`
 	SignedIn bool            `json:"signedIn"`
 	Single   bool            `json:"single,omitempty"`
-	Models   int             `json:"models"`
+	// Keys says every saved account is an API key (#7819), so the editor
+	// names them Keys; OAuth, mixed and no accounts keep Accounts.
+	Keys   bool `json:"keys,omitempty"`
+	Models int  `json:"models"`
 	// Importable says its accounts can be brought in from a file
 	// (auth.import); ImportFrom(s) is which file, as the plugin says it
 	Importable  bool              `json:"importable,omitempty"`
@@ -92,7 +95,7 @@ func pluginSubs() []pluginSubJSON {
 		}
 		out = append(out, pluginSubJSON{
 			ID: provider.PluginID(pp.ID), PID: pp.ID, Name: pp.Name, Icon: pluginIcon(pp), Spec: pp.Spec,
-			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Models: len(pp.Models), Options: opts,
+			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Keys: len(pp.Accounts) > 0 && !slices.ContainsFunc(pp.Accounts, func(a plugin.Account) bool { return a.Type != "api" }), Models: len(pp.Models), Options: opts,
 			Importable: pp.Importable, ImportFrom: pp.ImportFrom, ImportFroms: pp.ImportFroms,
 		})
 	}
@@ -195,6 +198,8 @@ type pluginPageInfoJSON struct {
 	Title    string   `json:"title,omitempty"`
 	Replaces string   `json:"replaces,omitempty"` // the built-in page it takes the place of
 	Reads    []string `json:"reads"`
+	Hooks    bool     `json:"hooks,omitempty"`
+	Service  bool     `json:"service,omitempty"`
 }
 
 // pluginPanelInfoJSON is a panel a plugin adds, as its row says it.
@@ -384,7 +389,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 				reads = []string{}
 			}
 			if w.Page != nil {
-				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads}
+				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
 			}
 			for _, p := range w.Panels {
 				j.Panels = append(j.Panels, pluginPanelInfoJSON{Slot: p.Slot, Title: p.Title})
@@ -718,6 +723,20 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 			info[k] = *ns[i]
 		}
 		writeJSON(rw, map[string]any{"npm": info})
+	})
+	// what each version of the named packages changed, from the plugins
+	// repo's changes.json (plugins#1736); one it doesn't name, or every
+	// one when it can't be read, is left out, never an error
+	mux.HandleFunc("GET /api/plugins/changes", func(rw http.ResponseWriter, r *http.Request) {
+		names := []string{}
+		for _, n := range strings.Split(r.URL.Query().Get("names"), ",") {
+			if n = strings.TrimSpace(n); n != "" && len(names) < 100 {
+				names = append(names, n)
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		writeJSON(rw, map[string]any{"changes": plugin.Changes(ctx, names)})
 	})
 	// the whole market at once, npm's answers and all
 	mux.HandleFunc("GET /api/plugins/market", func(rw http.ResponseWriter, r *http.Request) {

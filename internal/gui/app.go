@@ -647,10 +647,6 @@ func Run(version string, showMain bool, link string) error {
 		// one has handed the gateway to the new version (#4938)
 		library.KeepLinked(backendCtx, 30*time.Second)
 	}()
-	// conversations read into memory, when switched on (Memory tab)
-	go keepDistilling(backendCtx)
-	// memories read for search by meaning, when switched on
-	go keepEmbedding(backendCtx)
 
 	// before the item is made, which starts as hidden as AppKit kept it
 	hiddenAtStart := bringTrayBack()
@@ -724,7 +720,7 @@ func Run(version string, showMain bool, link string) error {
 	}
 	// the quick panel by the icon, or the main window if the user would
 	// rather (Settings → Click the tray icon to)
-	h.tray.OnClick(func() {
+	click := func() {
 		if double.swallow(time.Now()) {
 			return
 		}
@@ -745,7 +741,26 @@ func Run(version string, showMain bool, link string) error {
 			h.iconX.Store(&x)
 		}
 		h.togglePanel()
-	})
+	}
+	h.tray.OnClick(click)
+	// a right click opens the menu, as Wails does by default; but on macOS
+	// 27 a left click reaches the app with no event of its own, and Wails
+	// took it for a right one, and opened the menu, while the app's last
+	// event was a right mouse-down (traySecondary; yingxianyu on X: every
+	// click showed the menu). Each is logged with what it read.
+	if runtime.GOOS == "darwin" {
+		trayWatchRight()
+		h.tray.OnRightClick(func() {
+			right, read := traySecondary()
+			if right {
+				log.Printf("tray: right click, the menu (%s)", read)
+				h.tray.OpenMenu()
+				return
+			}
+			log.Printf("tray: a click Wails took for a right one is a left one, the panel (%s)", read)
+			click()
+		})
+	}
 
 	// Wails shows a Windows webview 3s after Show whether or not WebView2
 	// has made its controller yet, and a slow first start then crashes on

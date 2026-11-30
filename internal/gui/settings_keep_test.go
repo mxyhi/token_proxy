@@ -145,6 +145,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ModelHeaders:         map[string]map[string]string{"p/m": {"X-Endpoint": "ep-1"}},
 		ModelSystemPrompts:   map[string]string{"p/m": "Answer in Chinese."},
 		ModelTiers:           map[string]string{"p/m": "ultrafast"},
+		ModelEffortOverrides: map[string][]string{"p/m": {"low", "high"}},
+		ModelFastOffered:     map[string]bool{"p/m": true},
 		RedactRules:          []redact.Rule{{Kind: "prefix", Prefix: "oc_sk_"}},
 		RedactActions:        map[string]string{"API_KEY": "block", "EMAIL": "warn"},
 		RedactAllow:          []string{"team@kelvarn.io"},
@@ -186,6 +188,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexClient:          "desktop",
 		CodexOpen:            "terminal",
 		DesktopSubagentModel: "fake/m2",
+		AgySubagentModel:     "fake/m2",
 		DesktopGateway:       "https://192.168.1.20:3425",
 		DshCompactModel:      "fake/m1",
 		CodexCompactModel:    "fake/m1",
@@ -256,8 +259,13 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.GPURendering = &gpuOn // Settings > General's Advanced › GPU rendering, sent by that row alone
 	// Settings > Usage's Bark row has its own route (settings/bark)
 	was.BarkServer, was.BarkKey, was.BarkDaily = "https://bark.example.com", "kept", "21:30"
-	// and Telegram and Discord theirs (settings/alert-channels)
+	// the zones Bark's and an account's own time were set in, by their own
+	// routes (plugins#1346); a theme save sends the browser's zone and
+	// changes neither time
+	was.ClockZones = map[string]string{settings.ClockBarkDaily: "Asia/Tokyo", settings.ClockCodexWarmOf("me@example.com"): "America/New_York"}
+	// and Telegram, Discord and Pushover theirs (settings/alert-channels)
 	was.TelegramToken, was.TelegramChat, was.DiscordWebhook = "1:kept", "12345", "https://discord.com/api/webhooks/1/kept"
+	was.PushoverToken, was.PushoverUser = "aKeptPushoverTokenForTests0001", "uKeptPushoverUserKeyForTest001"
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
 	was.FoundRouting, was.FoundAffinity, was.FoundRoutedAt = "order", "off", 1764100000000

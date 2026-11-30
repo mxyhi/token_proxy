@@ -204,8 +204,9 @@ func skillDir(name string) string { return filepath.Join(skillsDir(), name) }
 
 // meta is what a SKILL.md says of itself in its front matter.
 type meta struct {
-	Name        string `yaml:"name" json:"name"`
-	Description string `yaml:"description" json:"description"`
+	Name             string `yaml:"name" json:"name"`
+	Description      string `yaml:"description" json:"description"`
+	FrontmatterError string `yaml:"-" json:"-"`
 	// Manual is its disable-model-invocation: Claude Code runs it only
 	// when the user types /name, never on the model's own (sunset3279 on
 	// Discord). False when the front matter doesn't parse, or the value
@@ -232,7 +233,13 @@ func parseMeta(b []byte) meta {
 	s := strings.ReplaceAll(string(b), "\r\n", "\n")
 	if rest, ok := strings.CutPrefix(s, "---\n"); ok {
 		if front, _, ok := strings.Cut(rest, "\n---"); ok {
-			_ = yaml.Unmarshal([]byte(front), &m)
+			// a front matter that isn't YAML says nothing of itself
+			// (#7988); a value of the wrong type leaves the rest read, as
+			// before (Manual: a disable-model-invocation that isn't a bool)
+			var te *yaml.TypeError
+			if err := yaml.Unmarshal([]byte(front), &m); err != nil && !errors.As(err, &te) {
+				m = meta{FrontmatterError: err.Error()}
+			}
 		}
 	}
 	m.Name, m.Description = strings.TrimSpace(m.Name), strings.Join(strings.Fields(m.Description), " ")
@@ -1048,10 +1055,12 @@ func (l *Library) sweepShared(all []*Target, res *Result) {
 // Candidate is a skill found where the user pointed: in a repository, or
 // in a folder.
 type Candidate struct {
-	Path        string `json:"path"` // in the repository or the folder; "" for its root
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Have        bool   `json:"have"` // the library has this skill (from here, or the very same files)
+	Path             string `json:"path"`                  // in the repository or the folder; "" for its root
+	Name             string `json:"name"`                  // the name the library can install as
+	DisplayName      string `json:"displayName,omitempty"` // the folder's literal name when metadata is unreadable
+	Description      string `json:"description"`
+	FrontmatterError string `json:"frontmatterError,omitempty"`
+	Have             bool   `json:"have"` // the library has this skill (from here, or the very same files)
 	// As is the name the library has it by, or would add it by, when
 	// that isn't Name: another skill from elsewhere has that name
 	As string `json:"as,omitempty"`
@@ -1365,7 +1374,11 @@ func candidates(root, sub, top string) []Candidate {
 			if rel == "." {
 				rel, folder = "", top
 			}
-			out = append(out, Candidate{Path: filepath.ToSlash(rel), Name: nameFor(folder, m), Description: m.Description})
+			c := Candidate{Path: filepath.ToSlash(rel), Name: nameFor(folder, m), Description: m.Description, FrontmatterError: m.FrontmatterError}
+			if m.FrontmatterError != "" {
+				c.DisplayName = folder
+			}
+			out = append(out, c)
 			if skillsBeside(dir) < 2 {
 				return
 			}
@@ -1530,7 +1543,7 @@ func probeSkills(input, name string) (*Probe, error) {
 		}
 		tmp, part, err := fetchPart(src, name)
 		if err != nil {
-			return nil, err
+			return nil, userLeftOut(input, err)
 		}
 		p.Kind, p.root, p.src = src.Kind, tmp, src
 		if _, err := os.Stat(filepath.Join(tmp, filepath.FromSlash(src.Path))); src.Path != "" && err != nil {
@@ -2348,6 +2361,24 @@ func RemoveSkills(names []string) (*Result, error) {
 // (~/.agents/skills, or anywhere else) is only unlinked, as with keep,
 // and one brought in from the agents still goes back to them.
 func RemoveSkillsHow(names []string, keep bool) (*Result, error) {
+	return removeSkills(names, keep, true)
+}
+
+// DeleteSkill takes a skill out of the library and every agent, as
+// RemoveSkillsHow does, but one brought in from the agents doesn't go
+// back to them (Eternalfate__ on X: Remove only ever put an imported
+// skill back, so nothing removed it from this computer). What the import
+// brought in goes with it: the folder moved into the library, or, for
+// one the library only linked to in ~/.agents/skills, that entry (its
+// folder, or only its link when it links on to a folder elsewhere). keep
+// moves a folder to the backups rather than deleting it. A folder
+// elsewhere the library linked to stays, and so does an agent's own
+// skill by that name: neither was brought in.
+func DeleteSkill(name string, keep bool) (*Result, error) {
+	return removeSkills([]string{name}, keep, false)
+}
+
+func removeSkills(names []string, keep, back bool) (*Result, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no skills to remove")
 	}
@@ -2359,7 +2390,7 @@ func RemoveSkillsHow(names []string, keep bool) (*Result, error) {
 			stamp = ""
 		}
 		for _, name := range names {
-			if err := removeSkill(l, name, stamp); err != nil {
+			if err := removeSkillHow(l, name, stamp, back); err != nil {
 				failed = append(failed, Problem{What: "skill:" + name, Error: err.Error()})
 			}
 		}
@@ -2376,19 +2407,34 @@ func RemoveSkillsHow(names []string, keep bool) (*Result, error) {
 
 // removeSkill takes a skill out of l, its folder moved aside to the backup
 // stamped so (with no stamp, deleted), or its link to a folder of the
-// user's taken away. The entry goes only once its folder has.
+// user's taken away. The entry goes only once its folder has. One brought
+// in from the agents goes back to them.
 func removeSkill(l *Library, name, stamp string) error {
+	return removeSkillHow(l, name, stamp, true)
+}
+
+// removeSkillHow is removeSkill; with giveBack false one brought in from
+// the agents is taken out as any other, with what the import brought in
+// (DeleteSkill).
+func removeSkillHow(l *Library, name, stamp string, giveBack bool) error {
 	i := slices.IndexFunc(l.Skills, func(s *Skill) bool { return s.Name == name })
 	if i < 0 {
 		return fmt.Errorf("no skill called %s", name)
 	}
+	s := l.Skills[i]
 	// brought in from the agents: it goes back to them as it was
 	back := false
-	if canPutBack(l.Skills[i]) {
+	if giveBack && canPutBack(s) {
 		var err error
-		if back, err = putBack(l.Skills[i]); err != nil {
+		if back, err = putBack(s); err != nil {
 			return err
 		}
+	}
+	// brought in from ~/.agents/skills by a link, and deleted: that entry
+	// is what was brought in, and agents reading the folder would keep it
+	shared := ""
+	if !giveBack && s.Home != nil {
+		shared = sharedEntry(name)
 	}
 	p := skillDir(name)
 	fi, err := os.Lstat(p)
@@ -2400,19 +2446,18 @@ func removeSkill(l *Library, name, stamp string) error {
 		if err := os.Remove(p); err != nil { // a folder of the user's: only the link goes
 			return err
 		}
-	case stamp == "":
-		// deleted, as asked: p is the library's own folder, not a link
-		// (that case is above), and RemoveAll takes a link inside it away
-		// without following it
-		if err := os.RemoveAll(p); err != nil {
-			return err
-		}
 	default:
-		aside := filepath.Join(BackupDir(), stamp, "skills", name)
-		if err := os.MkdirAll(filepath.Dir(aside), 0o700); err != nil {
+		if err := dropSkillFolder(p, name, stamp); err != nil {
 			return err
 		}
-		if err := move(p, aside); err != nil {
+	}
+	if shared != "" {
+		if linked(shared) {
+			// it links on to a folder elsewhere: that folder stays
+			if err := os.Remove(shared); err != nil {
+				return err
+			}
+		} else if err := dropSkillFolder(shared, name, stamp); err != nil {
 			return err
 		}
 	}
@@ -2425,6 +2470,20 @@ func removeSkill(l *Library, name, stamp string) error {
 	// called so later is not in it
 	l.pruneSkillGroups()
 	return nil
+}
+
+// dropSkillFolder deletes a skill's folder p (no stamp) or moves it to
+// the backup stamped so. p is a folder, not a link: RemoveAll takes a
+// link inside it away without following it.
+func dropSkillFolder(p, name, stamp string) error {
+	if stamp == "" {
+		return os.RemoveAll(p)
+	}
+	aside := filepath.Join(BackupDir(), stamp, "skills", name)
+	if err := os.MkdirAll(filepath.Dir(aside), 0o700); err != nil {
+		return err
+	}
+	return move(p, aside)
 }
 
 // UseLibrarySkill settles an agent's own skill that stands in the way of
@@ -2599,10 +2658,11 @@ func sharing(t *Target) []string {
 
 // FoundSkill is a skill an agent has that the library doesn't.
 type FoundSkill struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Agents      []string `json:"agents"`           // the agents that have this very folder
-	Others      []string `json:"others,omitempty"` // agents with another by that name
+	Name             string   `json:"name"`
+	Description      string   `json:"description"`
+	FrontmatterError string   `json:"frontmatterError,omitempty"`
+	Agents           []string `json:"agents"`           // the agents that have this very folder
+	Others           []string `json:"others,omitempty"` // agents with another by that name
 	// Copies are the agents with another folder by that name holding the
 	// very same files (CC Switch copies a skill into each agent): brought
 	// in, they get the library's in its place
@@ -2668,7 +2728,7 @@ func foundSkills(l *Library) []FoundSkill {
 			r := realDir(p)
 			switch {
 			case f == nil:
-				f = &FoundSkill{Name: name, Description: m.Description, Manual: m.Manual, Agents: []string{}, real: r, at: p}
+				f = &FoundSkill{Name: name, Description: m.Description, FrontmatterError: m.FrontmatterError, Manual: m.Manual, Agents: []string{}, real: r, at: p}
 				switch {
 				case pl.lib:
 					f.Library = p

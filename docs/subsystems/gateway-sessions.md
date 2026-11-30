@@ -67,6 +67,36 @@ Both are read on Messages and Responses as on Chat Completions, which a
 user's own llm-deepseek row pointed at magpie relies on (#3298,
 `TestDshMarksOnEveryRoute`).
 
+Grok Build names its session in `x-grok-session-id`, read the same way after
+the others (`sessionIn`). A turn's requests carry the session's id, also after
+the session is resumed, and so does the title Grok asks with the whole
+conversation; all of them send `x-grok-conv-id` alike. A subagent's requests
+carry an id of their own, and nothing in them names the session that started
+it. The id is the name of the session's own folder (`sessions/<cwd>/<id>`), so
+a session seen through the gateway and its native row are one. Two requests
+name no session and are told apart by how they open, as before: the one Grok
+sends before a session exists, whose header is empty, and the summary it asks
+after a turn, which sends the session's id with a conv id of its own
+(`turn-summary-…`) on the turn's own model. Named for the session, the
+summary's short answer would be kept as the conversation's (the account's
+record under `stickKey`) and the next turn would be routed as if little were
+cached. Without the header every Grok conversation was known only by its
+opening, and Grok opens every conversation with the same message (`<user_info>`
+and `<rules>`, context alone, which `userWords` takes for the user's): all the
+conversations started in a folder on one day were one conversation, a subagent
+was its lead, and a plugin's fetch was told no session
+(`TestGrokBuildNamesItsSession`, on grok 1.0.89's and 1.0.92's own headers and
+first message; `TestPluginToldTheSession` checks the plugin fetch). Everything
+that goes by the session an agent names goes by
+Grok's from then on: the conversation an account is kept for, the usage
+record's session and its By session views, a recorded gateway session, the
+turn-done alert, what a provider's header template is given as the session,
+and the hop to a remote magpie, which is sent the header as it is the others'
+(`TestRemoteMagpieKeepsTheSession`). The accounts kept in `affinity.json`
+under the opening's hash are not carried over: a Grok conversation begun
+before the upgrade is, at its next turn, a conversation not seen before, and
+can choose an account anew, once. Usage recorded before is not backfilled.
+
 When the same identity is present in a native session, the native session wins
 and the gateway projection is omitted. A native session can stand for more
 than its own key (`sessions.GatewayKeys`): Raft's (slock's raft-computer)
@@ -171,6 +201,16 @@ project move rewrites `relocatedCwd` and judges the session by its last
 move. See `TestClaudeCdListedUnderNewFolder` and the fixtures in
 `internal/sessions/testdata/claude-cd` (Claude Code 2.1.316's own lines,
 usrname1833 on Discord).
+A Claude Code fork subagent's file opens with a `fork-context-ref` line,
+then a copy of the parent's reply that started the fork, before the fork's
+first user line. The session and stats readers skip those copied replies,
+which the parent's file counts already, and count the fork's own replies
+after (`claudeLine`, `claudeFull`, `StateMore.ForkHead`). The flag is kept in
+the parse cache, so a scan that stops inside the copied head goes on
+skipping. Claude's `parseVersions` entry re-reads older parses once. An
+ordinary subagent has no marker and keeps every reply. Calls were already
+counted once, by message id. See `TestClaudeForkSubagentCountsParentReplyOnce`
+(#3735).
 Gateway projections have no path,
 resume command or terminal action: the agent's own files of them are not on
 this computer. Their rows carry `gateway: true`; the Sessions page groups them
@@ -364,6 +404,15 @@ changes it. A session with no title says nothing more, and
 neither does a Codex request whose parent was only matched by its prompt
 (`parentMatched`), since that match is a guess. Verification:
 `routing-session-title.test.cjs`.
+
+The stage's agent node names the reasoning effort after its model
+(aodlaodl261224 on X): the level its request was last sent at (the last
+try's `effort`), else the one the agent asked for (`effort`), with
+`effortNote`'s line (who asked for it, or a group's fixed level and what
+was asked) under the pointer. A long model name is cut short first and the
+level stays whole; a node standing for several folders, or for another
+computer, shows none, and a request with no level shows only its model.
+Verification: `routing-stage-effort.test.cjs`.
 
 A By session head reads as its title (flandern1211_58540 on Discord: a
 folder and an id told nothing): the agent, then the session's title on one
@@ -1043,6 +1092,20 @@ summary and gets the ledger filtered to its own `CallerKey`, with its filter
 lists cut to its own rows (`usageapi.OwnPage`): the ledger's facets are drawn
 from every call in the period, so without the cut they would name other keys.
 `TestUsageOverGateway` covers both, and a red when either cut is removed.
+A page of the ledger, the heatmap and a key's own page take a turn before
+they read anything (`usage.QueryPageContext`, `HeatmapOfContext`,
+[`query_gate.go`](../../internal/usage/query_gate.go)): three are worked
+out at once and 32 more wait; one past them is a 503 with `Retry-After: 1`
+(`usageBusy`, `usageUnread` in the window), and one whose reader goes while
+it waits lets go of its place, reads nothing and is answered nothing. A page
+already being worked out when its reader goes is finished and kept for the
+next ask. Before, each ask read its blocks first and then waited for
+`holdBigBuild` with no end, past its reader's going: x_iucai's v0.1.5052
+held 4,437 of them at once and was killed for its memory 12 times in two
+days (`TestPagesPastTheirTurnReadNothing`, `TestGoneUsageReaderReadsNothing`).
+The window's cold-start wait (`coldTurn`) ends when its reader goes too. The
+tray's totals, warm-up and the day plugin's `SpanOf` call `QueryPage`
+directly and take no turn.
 Each gateway row keeps the address its request came from
 (`Record.ClientIP`, set in `appendUsage` from `peerAddr`: the connection's
 own, never a forwarding header). The window's `/api/usage/requests` has it
@@ -1125,8 +1188,8 @@ A call an agent made without magpie reaches Usage only when its own files
 are read (`sessions.Calls`, from `callSources` in
 [`calls.go`](../../internal/sessions/calls.go)). The readers are Claude
 Code's, Claude Desktop's and Cowork's, Codex's (and both in WSL), and,
-read a file at a time (`wholeCallReaders` in
-[`call_cache.go`](../../internal/sessions/call_cache.go)), OpenCode's
+through the format-specific readers in
+[`call_cache.go`](../../internal/sessions/call_cache.go), OpenCode's
 (#680), ZCode's, DeepSeek Harness's (`dsh`), WorkBuddy's, WorkBuddy
 AI's (the international build's own `~/.workbuddy-ai`, read as
 WorkBuddy's with its own models.json, listed and deletable under its own
@@ -1212,6 +1275,19 @@ reporter's real wire files), `TestCodeBuddyCalls`, `TestWorkBuddyCalls*`,
 `TestPiCalls*` (Pi 1.1.0's and omp 18.9.1's own files) and
 `TestWSLSessionsListed`.
 
+WorkBuddy, WorkBuddy AI and CodeBuddy Code append JSONL replies, so their
+calls use `lineCallReaders`: only complete new lines are parsed, and an
+unfinished last line waits for its newline. `buddyCallCarry` keeps the last
+usage line's message id in memory and in the call shard. An appended update
+of that reply replaces its call and patches the shard; a zero-token usage
+line still ends the previous reply's run. A truncated or overwritten file,
+or a changed models.json on the next append, rebuilds the calls from the
+start. A shard the whole-file reader saved has no carry, so it is read
+again once (`buddyCallsKept`); `callParseVersions` is not raised, so no
+other agent's calls and none of usage's caches are rebuilt. See
+`TestBuddyCallsAppendAndResume`,
+`TestBuddyCallsWaitForWholeLine` and `TestBuddyCallsRecheckGatewayOnAppend`.
+
 Antigravity CLI's (agy's) conversations are sessions too (RickyWei on
 Discord): one per `brain/<conversation id>/` of `~/.gemini/antigravity-cli`,
 read from the same `transcript_full.jsonl` its calls are (`agyFiles`,
@@ -1250,6 +1326,26 @@ distro's listing as call sources alone (`wslT3Agy`, entries marked
 Verification: `TestAgySessions`, `TestAgyTitleLater`, `TestAgyGrows`,
 `TestAgyTranscript`, `TestAgyFolder`, `TestAgyRowOnly`, on conversations agy 1.3.5 and 1.4.7
 wrote in a sandbox.
+
+A request's details in Usage › Requests read what was said in an agy call
+from its step (`agyContent` in
+[`content_agy.go`](../../internal/sessions/content_agy.go), wodtroz on X):
+the input is what came after the call step before it (the user's words, the
+tools' results), the output the step's own thinking, words and tool calls,
+a step agy wrote again read as written last. agy sends no session header,
+so a gateway row names no conversation; `/api/usage/requests/content` takes
+its counts (`in`, `out`, `cache_read`, `cache_write`) and `FindAgyStep`
+finds the one step whose counts are the row's and that began in the window
+usage's matcher pairs them in (`AgyStepLongest`, held to `agyStepLongest`
+by `TestAgyStepWindowIsTheMatchers`); two such steps, or none, say no
+session was named. The conversation found is shown as the row's Session ID.
+`ContentAgents` lists the agents whose files say what was said in a call
+(Claude Code, Claude Desktop, Codex, Qoder, Qoder CN, agy); another agent's
+row names them, from that list, and points to the Sessions page when its
+whole conversations are read there (`HasTranscript`). Nothing here is part
+of the call cache or of rowSource, so the request cache keeps its key.
+Verification: `TestContentOfAgy`, `TestFindAgyStep`, `TestContentOfQoder`,
+`TestUsageRequestContentAgy`, `usage-ledger-content.test.cjs`.
 
 The Antigravity desktop app's stable and Insiders stores are read by
 [`antigravity_app.go`](../../internal/sessions/antigravity_app.go):
@@ -1798,7 +1894,7 @@ in [reference.md](../reference.md); the code is
   identical lines. A native row is keyed by what the agent's file gave
   (`Record.MessageID` comes from the call's `Msg` and is not persisted).
   Adding a field to a key changes every id: don't.
-- **Changes.** Every read runs the whole-ledger `LedgerOfAt(All, …)` (memo
+- **Changes.** A read runs the whole-ledger `LedgerOfAt(All, …)` (memo
   only for the next page of a read that had more), compares each id's
   `feedVersion` (tokens, outcome, names; not the price) with the journal's,
   and gives each new or changed id the next `seq`; an id no longer in the
@@ -1810,8 +1906,22 @@ in [reference.md](../reference.md); the code is
   dropped; a bad line elsewhere is a new epoch (`cursor_reset`). Tombstones
   older than `FeedKeep` (30 days) are dropped, the floor raised, and a cursor
   under the floor is `cursor_expired`.
-- **Cost.** A read costs a ledger read; poll in minutes. Not tried: a very
-  long history (700k+ requests) on the first read, and the journal's size.
+- **Caught up.** A read whose cursor is at the newest change, or `now`,
+  reads no ledger while `readRequestState`'s key (the log's snapshot, the
+  session files' sizes and times, other computers' days, the settings and
+  names the rows are read under, the day) is the one the last whole read
+  was of (`feed.scanned`, `feedStateKey`, `feedCaughtUp`): nothing it is
+  made of changed, so nothing is new (x_iucai on X; before, each such poll
+  read the whole ledger to find nothing). The Requests page's cache trusts
+  the same key. `TestCaughtUpFeedReadsNoLedger` counts a caught-up poll's
+  allocations over 10 and 4,000 rows.
+- **Turns.** Reads take turns, one at a time beside 16 waiting
+  (`FeedReadContext`, `takeTurn`); one more is a 503 with `Retry-After: 1`,
+  and one whose reader goes while it waits reads nothing and is answered
+  nothing.
+- **Cost.** A read with changes costs a ledger read; poll in minutes. Not
+  tried: a very long history (700k+ requests) on the first read, and the
+  journal's size.
 - **Scope.** A cursor carries a fingerprint of its filter and key. A held key
   sees its own rows and tombstones only. `TestUsageRequestsFeedOverGateway`
   and the `TestFeed…` tests in `internal/usage/feed_test.go` guard these.

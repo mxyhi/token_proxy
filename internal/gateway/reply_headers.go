@@ -4,17 +4,20 @@ package gateway
 // id by default, and whatever else the provider lists (ReplyHeaders).
 //
 // Every request that may become the agent's reply goes out through
-// forward (each API, translated or not, a plugin's fetch) or retrieveAs
-// (embeddings, audio), and both say what they heard to the try that asked
-// (heardReply). A try's writer keeps it until the try has its status:
+// forward (each API, translated or not, a plugin's fetch), retrieveAs
+// (embeddings, audio) or sendWith (images, video), and says what it heard
+// to the try that asked (heardReply). A try's writer keeps it until its status:
 // the holdWriter of a candidate's try, so a try that fails and is let go
 // takes its vendor's headers with it, and the agent has those of the
-// reply it is given alone.
+// reply it is given alone. An image or video reply takes the headers of
+// the member that answered before it is written; OpenAI's video content
+// passes its own reply's straight.
 
 import (
 	"context"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -35,13 +38,24 @@ func withReplySink(ctx context.Context, id string, put func(http.Header)) contex
 }
 
 // heardReply tells the try of ctx the headers res passes on, when res is
-// its provider's reply: none for a request the try makes elsewhere.
+// its provider's reply: none for a request the try makes elsewhere. No
+// reply at all (a media key about to be asked, or one that got none)
+// clears what an earlier one said.
 func heardReply(ctx context.Context, p provider.Provider, res *http.Response) {
 	s, ok := ctx.Value(replySinkKey{}).(replySink)
-	if !ok || res == nil || s.id != p.ID {
+	if !ok || s.id != p.ID {
 		return
 	}
-	s.put(tierThere(p, res.Header, p.PassedReplyHeaders(res.Header)))
+	if res == nil {
+		s.put(nil)
+		return
+	}
+	passed := p.PassedReplyHeaders(res.Header)
+	if own, _ := ctx.Value(codexCatalogReply{}).(bool); own {
+		// The Codex route's tag is magpie's model list's, not the vendor's.
+		passed.Del("X-Models-Etag")
+	}
+	s.put(tierThere(p, res.Header, passed))
 }
 
 // passReplyHeaders puts what the vendor's reply res passes on into dst,
@@ -77,12 +91,21 @@ func (h *holdWriter) heardUpstream(got http.Header) {
 
 // heardHeaders keeps the last reply's passed headers, for a try that
 // writes the agent's reply itself.
-type heardHeaders struct{ h http.Header }
+type heardHeaders struct {
+	mu sync.Mutex // an image request may draw several pictures at once
+	h  http.Header
+}
 
-func (s *heardHeaders) put(h http.Header) { s.h = h }
+func (s *heardHeaders) put(h http.Header) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.h = h
+}
 
 // into puts them into dst.
 func (s *heardHeaders) into(dst http.Header) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, vs := range s.h {
 		dst[k] = vs
 	}

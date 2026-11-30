@@ -80,7 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         const card = page.locator(".rt-group", { hasText: "Sol" }).first();
         await card.waitFor();
-        assert.equal(await card.locator(".mem").first().textContent(), `A Cloud · sol → B Cloud · sol (${off}) → c/sol`);
+        assert.equal(await card.locator(".mem").first().textContent(), `A Cloud sol → B Cloud sol (${off}) → c/sol`);
         // a manual group's pick says why it is skipped
         const hand = page.locator(".rt-group", { hasText: "Hand" });
         const pick = hand.locator('.rt-pick[data-member="b/sol"]');
@@ -94,7 +94,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // its logos are theirs: the switched-off one is counted in a tag
         // that says why when hovered
         const found = page.locator(".rt-group", { hasText: "Luna" }).first();
-        assert.equal(await found.locator(".mem").first().textContent(), "A Cloud · luna");
+        assert.equal(await found.locator(".mem").first().textContent(), "A Cloud luna");
         const tag = found.locator(".tag.rt-goff");
         assert.equal(await tag.textContent(), await say("{n} switched off", { n: 1 }));
         if (lang !== "en") assert.notEqual(await tag.textContent(), "1 switched off", `${lang} has it in its own words`);
@@ -102,7 +102,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const logos = await found.locator(".rt-ghandle").innerHTML();
         assert.ok(!logos.includes("anthropic"), "no logo of the provider switched off: " + logos);
         const terra = page.locator(".rt-group", { hasText: "Terra" }).first();
-        assert.equal(await terra.locator(".mem").first().textContent(), `B Cloud · terra (${off})`);
+        assert.equal(await terra.locator(".mem").first().textContent(), `B Cloud terra (${off})`);
         assert.equal(await terra.locator(".tag.rt-goff").count(), 0);
         // its editor still has the member, greyed with why
         await found.locator("button", { hasText: await say("Edit") }).dispatchEvent("click");

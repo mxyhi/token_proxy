@@ -1,6 +1,6 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // A plugin option that says placement "top" is drawn under the accounts,
-// above Routing (#5269, mycf_711): WorkBuddy Pro's "panel" switch is about
+// above Models (#5269, mycf_711): WorkBuddy Pro's "panel" switch is about
 // the whole plugin, and under the models it took a scroll past the whole
 // list each time. The rest stay under the models, where they always were;
 // a plugin that says no placement is drawn as before. The note saying the
@@ -85,7 +85,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const seen = await ed.evaluate((ed, w) => {
           const e = ed.querySelector(":scope > .ebody") || ed, kids = [...e.children];
           const at = (x) => kids.findIndex((k) => k.contains(x));
-          const label = (text) => kids.findIndex((k) => k.tagName === "LABEL" && k.textContent === text);
+          const label = (text) => at([...e.querySelectorAll("label")].find((l) => l.textContent === text) || null);
           return {
             accounts: at(e.querySelector(".accts")), routing: label(w.routing), models: label(w.models),
             blocks: [...e.querySelectorAll(".plugin-options")].map((b) => ({
@@ -96,15 +96,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             spill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           };
         }, w);
-        assert.ok(seen.accounts >= 0 && seen.routing > seen.accounts && seen.models > seen.routing, JSON.stringify(seen));
+        assert.ok(seen.accounts >= 0 && seen.models > seen.accounts && seen.routing > seen.models, JSON.stringify(seen));
         const shape = seen.blocks.map((b) => [b.top, b.label, b.keys, b.note]);
         if (which === "mixed") {
           assert.deepEqual(shape, [[true, w.field, ["panel"], true], [false, w.field, ["free_only"], false]]);
-          assert.ok(seen.blocks[0].at > seen.accounts && seen.blocks[0].at < seen.routing, "the top block sits between the accounts and Routing: " + JSON.stringify(seen));
+          assert.ok(seen.blocks[0].at > seen.accounts && seen.blocks[0].at < seen.models, "the top block sits between the accounts and Models: " + JSON.stringify(seen));
           assert.ok(seen.blocks[1].at > seen.models, "the rest stay under the models: " + JSON.stringify(seen));
         } else if (which === "top") {
           assert.deepEqual(shape, [[true, w.field, ["panel"], true]]);
-          assert.ok(seen.blocks[0].at > seen.accounts && seen.blocks[0].at < seen.routing, JSON.stringify(seen));
+          assert.ok(seen.blocks[0].at > seen.accounts && seen.blocks[0].at < seen.models, JSON.stringify(seen));
         } else {
           assert.deepEqual(shape, [[false, w.field, ["panel", "free_only"], true]]);
           assert.ok(seen.blocks[0].at > seen.models, "as before, under the models: " + JSON.stringify(seen));

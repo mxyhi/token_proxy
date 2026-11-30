@@ -37,6 +37,8 @@ function server(lang, posts, refuse) {
     const req = route.request();
     const url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
+    // The window's in-use signal does not change the model or fast setting.
+    if (url.pathname === "/api/update/using") return json({});
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     // the panel fitting its window is no setting

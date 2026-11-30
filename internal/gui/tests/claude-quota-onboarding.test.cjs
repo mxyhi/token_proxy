@@ -27,6 +27,13 @@ const provider = { id: "claude", name: "Claude Code", icon: "claude", models: []
 function serve(lang, state) {
   return async route => {
     const url = new URL(route.request().url()), json = body => route.fulfill({ json: body });
+    if (url.pathname === "/api/update/using") return json({});
+    // The editor checks its egress on opening; this reads no account quota.
+    if (url.pathname === "/api/egress/check") {
+      assert.equal(route.request().method(), "POST");
+      assert.deepEqual(route.request().postDataJSON(), {});
+      return json({ state: "supported", loc: "US" });
+    }
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = ${JSON.stringify({ lang, theme: "light", web: false })};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });

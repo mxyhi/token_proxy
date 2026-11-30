@@ -69,11 +69,11 @@ function server(lang, saved) {
 }
 
 const LANGS = [
-  ["en", "By provider", "Totals in", "Advanced", "Menu bar currency", "Same as totals"],
-  ["zh", "按供应商", "合计币种", "高级", "菜单栏币种", "同合计"],
-  ["zh-TW", "按供應商", "合計幣種", "進階", "選單列幣種", "同合計"],
-  ["ja", "プロバイダー別", "合計の通貨", "詳細設定", "メニューバーの通貨", "合計と同じ"],
-  ["de", "Je Anbieter", "Summen in", "Erweitert", "Währung in der Menüleiste", "Wie Summen"],
+  ["en", "By provider", "Totals in", "Advanced", "Menu bar currency", "Same as totals", "Tray currency"],
+  ["zh", "按供应商", "合计币种", "高级", "菜单栏币种", "同合计", "托盘币种"],
+  ["zh-TW", "按供應商", "合計幣種", "進階", "選單列幣種", "同合計", "托盤幣種"],
+  ["ja", "プロバイダー別", "合計の通貨", "詳細設定", "メニューバーの通貨", "合計と同じ", "トレイの通貨"],
+  ["de", "Je Anbieter", "Summen in", "Erweitert", "Währung in der Menüleiste", "Wie Summen", "Währung im Tray"],
 ];
 
 const modelCost = (page, name) => page.locator("#usageModels .row", { hasText: name }).locator(".cost").textContent().then((s) => s.trim());
@@ -104,7 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await browser.close();
     });
 
-    for (const [lang, byProvider, totalsIn, advanced, menuBar, sameAs] of LANGS) {
+    for (const [lang, byProvider, totalsIn, advanced, menuBar, sameAs, tray] of LANGS) {
       for (const width of [900, 420]) {
         await t.test(`${lang} at ${width}px`, async () => {
           const errors = [], saved = [];
@@ -170,7 +170,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await page.locator("#trayCurrencyRow").isVisible(), false);
           await more.locator("summary").click();
           await page.locator("#trayCurrencyRow").waitFor({ state: "visible" });
-          assert.equal((await page.locator("#trayCurrencyRow .name").textContent()).trim(), menuBar);
+          const mac = await page.evaluate(() => /^Mac/.test(navigator.platform));
+          assert.equal((await page.locator("#trayCurrencyRow .name").textContent()).trim(), mac ? menuBar : tray);
           const bar = page.locator("#trayCurrencySegs .opt");
           assert.equal(await bar.count(), 3, "same as totals, $ and ¥");
           assert.equal((await bar.nth(0).textContent()).trim(), sameAs);

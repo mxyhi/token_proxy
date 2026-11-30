@@ -36,8 +36,8 @@ function server(lang, posts, web, { provs = ["codex", "claude"], off = [], built
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
-    // the window's in-use signal (any key or click, 10c4dc109) writes no setting (#6133)
-    if (req.method() !== "GET" && url.pathname !== "/api/update/using" && url.pathname !== "/api/page-away") posts.push(url.pathname);
+    // Window/page notices and the editor's egress lookup write no setting.
+    if (req.method() !== "GET" && !["/api/update/using", "/api/page-away", "/api/page", "/api/egress/check"].includes(url.pathname)) posts.push(url.pathname);
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:${web},textSize:100,featuresOff:${JSON.stringify(off)}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light", textSize: 100 }, fx: cur.fx });
@@ -207,7 +207,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const page = await open("en", [], set);
         await page.waitForFunction(() => providers || providersEarly?.got);
         await type(page, "warm up on reset");
-        const links = page.locator("#provPrefLinks .agent-pref-link:visible");
+        const links = page.locator("#provPrefLinks .agent-pref-link:visible").filter({ has: page.getByText("Warm up on reset", { exact: true }) });
         assert.deepEqual((await links.locator(".sub").allTextContents()).map((s) => s.replace(/^In (.*)'s editor.*$/, "$1")), want, JSON.stringify(set));
         assert.deepEqual(page.errors, []);
         await page.context().close();

@@ -85,6 +85,7 @@ function serve(lang, posts) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings") return json({});
     if (url.pathname === "/api/copy") { posts.push(["copy", body().text]); return json({}); }
     if (url.pathname === "/api/open") { posts.push(["open", body().url]); return json({}); }
     if (act) {

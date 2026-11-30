@@ -22,6 +22,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openPage } = require("./reader.cjs");
 
 const assets = process.env.MAGPIE_OPEN_WHEEL_ASSETS || path.resolve(__dirname, "../assets");
 const now = new Date();
@@ -110,7 +111,7 @@ for (const engine of ["chromium", "webkit"]) {
     const browser = await (engine === "webkit" ? webkit : chromium).launch();
     t.after(() => browser.close());
     for (const heard of HEARD) for (const lang of LANGS) for (const width of [420, 1000]) for (const name of ["usage", "routing"]) for (const visit of ["opened", "opened again"]) {
-      await t.test(`${name}, ${visit}, wheels ${heard}, ${lang}, ${width}px`, async () => {
+      await t.test(`${name}, ${visit}, wheels ${heard}, ${lang}, ${width}px`, async (t) => {
         const ctx = await browser.newContext({ viewport: { width, height: 600 }, reducedMotion: "reduce" });
         t.after(() => ctx.close());
         const p = await ctx.newPage();
@@ -137,15 +138,15 @@ for (const engine of ["chromium", "webkit"]) {
         const view = p.locator("#view-" + name);
         // opened again: what it drew the first time is there while it reads again
         if (visit === "opened again") {
-          await p.locator(`#nav button[data-view="${name}"]`).click();
+          await openPage(p, name);
           await p.waitForTimeout(1000);
-          await p.locator('#nav button[data-view="agents"]').click();
+          await openPage(p, "agents");
           await p.waitForTimeout(300);
         }
         let release;
         gate.wait = new Promise((ok) => { release = ok; });
         gate.on = true;
-        await p.locator(`#nav button[data-view="${name}"]`).click();
+        await openPage(p, name);
         await view.waitFor();
         await p.waitForTimeout(150);
         // every frame's place, and how far what was under the pointer the
@@ -187,5 +188,53 @@ for (const engine of ["chromium", "webkit"]) {
         assert.deepEqual(errors, []);
       });
     }
+  });
+
+  test(engine + ": a layout read waits for an unheard scroll to be classified", async (t) => {
+    const browser = await (engine === "webkit" ? webkit : chromium).launch();
+    t.after(() => browser.close());
+    const p = await browser.newPage({ viewport: { width: 420, height: 600 }, reducedMotion: "reduce" });
+    p.setDefaultTimeout(8000);
+    p.setDefaultNavigationTimeout(60000);
+    await p.addInitScript(() => localStorage.setItem("magpie.unheardWheels", "1"));
+    await p.route("**/*", server("zh", { on: false }));
+    await p.goto("http://magpie.test/?view=usage");
+    await p.locator("#view-usage").waitFor();
+    await p.waitForFunction(() => pinOf.has(document.querySelector("#view-usage")) && !readerTurn());
+    const check = async (pair) => p.evaluate(async (pair) => {
+      const v = document.querySelector("#view-usage");
+      // Start from a recorded place with a real pin, as Usage's first wheel does.
+      v.scrollTop = 21;
+      readerLeaves(v);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const before = v.scrollTop;
+      return new Promise(resolve => {
+        v.addEventListener("scroll", () => {
+          const pending = waits.has(v), moved = v.scrollTop;
+          // The ResizeObserver and a plugin's redraw call this same entry point.
+          followPin(v);
+          const afterLayout = v.scrollTop;
+          if (pair) {
+            // The second scroll uses the real handler in this task, keeping
+            // the 80 ms window independent of the driver's round trips.
+            v.scrollTop += 30;
+            v.dispatchEvent(new Event("scroll"));
+          }
+          resolve({ before, pending, moved, afterLayout, top: v.scrollTop, classified: !waits.has(v) });
+        }, { once: true });
+        v.scrollTop += 30;
+      });
+    }, pair);
+    const pair = await check(true);
+    assert.equal(pair.pending, true, "the first unheard scroll is still undecided");
+    assert.equal(pair.afterLayout, pair.moved, "layout must not put back an undecided scroll");
+    assert.equal(pair.classified, true, "the second scroll makes the pair the reader's");
+    assert.equal(pair.top, pair.before + 60);
+    await p.waitForFunction(() => !readerTurn());
+    const lone = await check(false);
+    assert.equal(lone.afterLayout, lone.moved, "a lone scroll gets the same decision window");
+    await p.waitForFunction(() => !waits.has(document.querySelector("#view-usage")));
+    assert.equal(await p.locator("#view-usage").evaluate(v => v.scrollTop), lone.before,
+      "a lone code scroll is still put back when the decision window ends");
   });
 }

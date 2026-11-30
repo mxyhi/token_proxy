@@ -17,6 +17,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { strings } = require("./strings.cjs");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/me";
@@ -80,6 +81,7 @@ function server(lang, state, posts) {
 // a click where the thing is, as the reader's, and what was clicked stays
 // where it was on the screen while the click redraws around it
 const press = async (page, loc) => {
+  // The wheel belongs inside the list, above the phone's navigation.
   await reach(page, loc);
   await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
   const b = await loc.boundingBox();
@@ -92,29 +94,6 @@ const press = async (page, loc) => {
   if (!(await loc.count())) return;
   const a = await loc.boundingBox();
   if (a && a.width) assert(Math.abs(a.y - b.y) <= 1, `${sel} moved on the screen from ${Math.round(b.y)} to ${Math.round(a.y)}`);
-};
-// the reader scrolls the Library (not a click) till what they'll press is
-// out from under the bar that stays in view at its foot: at 390px a row's
-// chips wrap, and the last rows start under it
-const reach = async (page, loc) => {
-  for (let i = 0; i < 20; i++) {
-    const b = await loc.boundingBox();
-    if (b && await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [b.x + b.width / 2, b.y + b.height / 2])) {
-      // the wheel's scroll has come to rest before the reader clicks
-      await page.evaluate(() => new Promise((done) => {
-        const at = () => [...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => e.scrollTop).join(" ");
-        let last = at(), still = 0;
-        const tick = () => { const now = at(); still = now === last ? still + 1 : 0; last = now; still >= 5 ? done() : requestAnimationFrame(tick); };
-        requestAnimationFrame(tick);
-      }));
-      return;
-    }
-    const vh = page.viewportSize().height, up = b.y + b.height / 2 < vh / 2;
-    await page.mouse.move(b.x + b.width / 2, Math.min(Math.max(up ? b.y + b.height + 20 : b.y - 40, 10), vh - 10));
-    await page.mouse.wheel(0, up ? -120 : 120);
-    await page.waitForTimeout(80);
-  }
-  assert.fail(`${loc} is never out from under the bar`);
 };
 const settled = (page) => page.waitForFunction(() => !document.querySelector("#modal").getAnimations({ subtree: true }).length);
 // nothing wider than the window: the page, the Library, its rows, bar and sheet

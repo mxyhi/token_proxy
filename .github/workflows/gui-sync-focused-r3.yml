@@ -1,0 +1,126 @@
+name: 临时 GUI 定向收口验证
+
+"on":
+  push:
+    branches: [verify/gui-sync-20261130-r3]
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 2a3274a423098e94bc5c09b04b408265bdbea798
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+      - name: 固定源码与浏览器
+        run: |
+          test "$(git rev-parse HEAD)" = "2a3274a423098e94bc5c09b04b408265bdbea798"
+          test -z "$(git status --porcelain)"
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" install --with-deps chromium webkit
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          node -e 'if (process.versions.node !== "24.22.3" || require("playwright/package.json").version !== "1.62.1") throw new Error("tool version mismatch")'
+      - name: 旧资产负对照与候选定向验证
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tarfile
+
+          work = Path(os.environ["RUNNER_TEMP"]) / "gui-focused"
+          work.mkdir()
+          archive = work / "before.tar"
+          base = "4b31ff8328b38fb7fb5144bfe1a7372df406415e"
+          subprocess.run(["git", "archive", "-o", str(archive), base, "internal/gui/assets"], check=True)
+          with tarfile.open(archive) as tar:
+              tar.extractall(work / "before", filter="data")
+          reporter = work / "events.mjs"
+          reporter.write_text("""
+          export default async function* report(source) {
+            for await (const {type, data} of source) {
+              if (type === "test:summary") yield JSON.stringify({event:type,file:data.file,counts:data.counts,success:data.success}) + "\\n";
+              if (type === "test:fail" || type === "test:pass") yield JSON.stringify({
+                event:type,name:data.name,file:data.file,
+                failureType:data.details?.error?.failureType,
+                message:data.details?.error?.message,
+                skip:!!data.skip,todo:!!data.todo
+              }) + "\\n";
+            }
+          }
+          """)
+          suites = {
+              "before": ["internal/gui/tests/web-text-size.test.cjs"],
+              "after": [
+                  "internal/gui/tests/web-text-size.test.cjs",
+                  "internal/gui/tests/gateway-state-order.test.cjs",
+                  "internal/gui/tests/gateway-port-holder.test.cjs",
+                  "internal/gui/tests/old-webkit.test.cjs",
+                  "internal/gui/tests/model-key-tag.test.cjs",
+                  "internal/gui/tests/login-import.test.cjs",
+                  "internal/gui/tests/signin-paste-import.test.cjs",
+                  "internal/gui/tests/claude-import-words.test.cjs",
+                  "internal/gui/tests/nav-timeout.test.cjs",
+              ],
+          }
+          failures = []
+          for label, files in suites.items():
+              env = os.environ.copy()
+              for key in ("BROWSER", "ARTIFACT_DIR", "LANGS", "WIDTHS", "MAGPIE_ASSETS"):
+                  env.pop(key, None)
+              if label == "before":
+                  env["MAGPIE_ASSETS"] = str(work / "before/internal/gui/assets")
+              dest = work / f"{label}.jsonl"
+              cmd = ["node", "--test", "--test-concurrency=1", "--test-reporter=tap",
+                     f"--test-reporter={reporter}", "--test-reporter-destination=stdout",
+                     f"--test-reporter-destination={dest}", *files]
+              result = subprocess.run(cmd, env=env)
+              records = [json.loads(line) for line in dest.read_text().splitlines()]
+              summary = [r for r in records if r["event"] == "test:summary" and r.get("file") is None]
+              assert len(summary) == 1, f"{label}: missing complete summary"
+              counts = summary[0]["counts"]
+              per_file = [r for r in records if r["event"] == "test:summary" and r.get("file")]
+              assert sorted(Path(r["file"]).name for r in per_file) == sorted(Path(f).name for f in files), f"{label}: incomplete files"
+              for field in ("tests", "failed", "passed", "cancelled", "skipped", "todo"):
+                  assert sum(r["counts"][field] for r in per_file) == counts[field], (label, field)
+              bad = [r for r in records if r["event"] == "test:fail" and r.get("failureType") != "subtestsFailed"]
+              print("FOCUSED_RESULT " + json.dumps({
+                  "label":label,"source":"2a3274a423098e94bc5c09b04b408265bdbea798","asset_base":base if label == "before" else "2a3274a423098e94bc5c09b04b408265bdbea798",
+                  "exit_code":result.returncode,"counts":counts,"failures":bad,
+              }, ensure_ascii=False), flush=True)
+              for record in records:
+                  print("FOCUSED_EVENT " + json.dumps({"label":label,**record}, ensure_ascii=False), flush=True)
+              if counts["cancelled"] or counts["skipped"] or counts["todo"]:
+                  failures.append(f"{label}: cancelled/skipped/todo results")
+              if label == "before":
+                  narrow = [r for r in bad if "nothing runs off the side at 150%" in r["name"]]
+                  wide = [r for r in bad if "a long brand yields" in r["name"]]
+                  if result.returncode != 1 or len(narrow) != 8 or len(wide) != 2 or len(bad) != 10:
+                      failures.append(f"before: unexpected negative control: {len(narrow)} narrow, {len(wide)} wide, {len(bad)} failures")
+                  if (counts["tests"], counts["passed"], counts["failed"]) != (34, 22, 12):
+                      failures.append(f"before: unexpected result counts: {counts}")
+                  if any("agents at 420px" not in r.get("message", "") or not re.search(r"header 28[56]>280", r["message"]) for r in narrow):
+                      failures.append("before: default-font failures did not reproduce the original overflow")
+                  if any("the brand must not push the header wider" not in r.get("message", "") or not re.search(r"header [0-9]+>280", r["message"]) for r in wide):
+                      failures.append("before: wide-font failures did not reproduce header overflow")
+              elif result.returncode != 0 or bad or counts["failed"] or not summary[0]["success"]:
+                  failures.append("after: candidate tests failed")
+          assert not failures, failures
+          PY

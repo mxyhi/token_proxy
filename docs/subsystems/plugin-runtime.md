@@ -54,6 +54,8 @@ plugins' scripts and `app.js`, all classic scripts sharing one scope. It is
   around `/api/providers` for a page that `loads: "providers"`, `open` when
   `show` opens it (a promise it gives back puts the reader back where they
   were once it settles), `relang` when the language changes on it.
+  Gateway also receives its `state` hook after `/api/state` is applied,
+  including while hidden: its port holder is independent of providers.
   `title` is the page's header (English; `show` translates it).
   `magpie.pages()` adds the plugins' pages to the views `show` and
   `?view=` know.

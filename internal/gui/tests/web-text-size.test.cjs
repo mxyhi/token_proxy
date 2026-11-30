@@ -227,5 +227,27 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         });
       }
     }
+
+    await t.test("a long brand yields to the phone's controls in a wider font", async () => {
+      const page = await open("en", [], { width: 420, height: 760, size: 150 });
+      await settings(page);
+      const name = page.locator(".brand > span:not(.logo)");
+      const fullName = await name.textContent();
+      // System fonts differ across macOS and Linux; a user-selected wider
+      // font exercises the narrow header on either platform.
+      await page.evaluate(async () => {
+        document.documentElement.style.setProperty("--ui-font", "monospace");
+        await document.fonts.ready;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      });
+      shots.push(["wide-font-header", await page.screenshot()]);
+      assert.deepEqual(await sideways(page), [], "the brand must not push the header wider");
+      const brand = await page.locator(".brand").boundingBox();
+      const actions = await page.locator(".top .actions").boundingBox();
+      assert(brand.x + brand.width <= actions.x, "the name must not cover the controls");
+      assert.equal(await name.textContent(), fullName, "the full name remains available");
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+    });
   });
 }

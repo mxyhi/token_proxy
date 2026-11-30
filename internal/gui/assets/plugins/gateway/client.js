@@ -29,6 +29,7 @@ const wireOpen = new Set(); // recent-call ids whose HTTP headers are open
 // says (callsPage)
 let callsPage = 20;
 let callsShown = callsPage;
+let gatewayHeldShown;
 
 function renderGatewayLoading() {
   const page = $("#view-gateway");
@@ -73,6 +74,8 @@ function renderGatewayLoading() {
 }
 
 function renderGatewayView() {
+  // Providers may arrive first; an unread state is not a free port.
+  if (!load.done) return renderGatewayLoading();
   const page = $("#view-gateway");
   page.classList.remove("loading");
   page.removeAttribute("aria-busy");
@@ -279,6 +282,7 @@ function gatewaySkewLine(list) {
 const GW_GLYPH = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/></g><circle class="led" cx="6.2" cy="6.5" r="1.1"/><circle class="led" cx="6.2" cy="13.5" r="1.1"/></svg>';
 function renderGateway() {
   const g = providers.gateway;
+  gatewayHeldShown = JSON.stringify(state.gatewayHeld);
   const box = $("#gateway");
   box.replaceChildren();
   // an older magpie keeping the port sends every agent's request its own
@@ -987,6 +991,14 @@ magpie.plugin("gateway", (ctx) => {
     },
     // nothing read yet: the page's skeleton (#123)
     loading: renderGatewayLoading,
+    // A state read can change the holder without changing providers.
+    // Keep an opened card current behind another page too, without
+    // rebuilding its keys, editors or unchanged controls.
+    state() {
+      if (!providers || !$("#gateway").childElementCount) return;
+      if ($("#view-gateway").classList.contains("loading")) renderGatewayView();
+      else if (gatewayHeldShown !== JSON.stringify(state.gatewayHeld)) renderGateway();
+    },
     // opened from another page that had the list: drawn from it at once,
     // not left as empty cards until the new one is in (#123)
     draft() {

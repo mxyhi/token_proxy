@@ -13,6 +13,10 @@ three.
 
 macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyhi.token-proxy.magpie`，与发行包 Info.plist 一致，避免唤起官方 Magpie 并重建其配置。
 
+网页窄屏在放大文字后会缩短页首显示的品牌文字，完整名称保留在 DOM 中；图标和操作按钮保持原有尺寸，避免长品牌将页面撑宽。对应 `app.css` 的手机页首规则及 `web-text-size.test.cjs` 的双引擎 150% 缩放检查。
+
+账户导入表单在 `startImport` 打开时懒加载 `acctimport.js`；表单与提交、结果处理逻辑位于同一模块，普通页面只保留打开表单的入口，导入开始前不增加核心脚本负担。
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |
@@ -108,8 +112,8 @@ Providers menu and in the tray panel; `codex-credits-first.test.cjs`
 measures each rendered switch before and after settings writes (#5144).
 `panelQuotaCard` keeps up to five allowance rings beside the account name;
 with a sixth, the rings go under the lines and wrap inside the card
-(`.pq-card:has(> .pq-rings > .pq-ring:nth-child(6))` in `app.css`, #6674;
-an engine without `:has()` keeps them beside the name).
+(`panelQuotaCard` marks `.pq-card.many-rings`, styled in `app.css`, #6674;
+the same layout works on Safari 15.0 without `:has()`).
 `panel-rings-wrap.test.cjs` covers 5, 6 and 13 rings in both engines, all
 five languages, at 440 and 360px.
 Redrawing the cards preserves their refresh controls and any running turn.
@@ -1943,4 +1947,5 @@ saves, narrow layouts and all five languages in Chromium and WebKit.
 
 - The Gateway page's card opens DeepSeek's chat page (Chat page, `gw-chat` in `plugins/gateway/client.js`) at the gateway's address, or `MAGPIE_PUBLIC_URL`'s on a page other machines open, through `/api/open`, while the gateway runs and isn't paused. It sits with Restart gateway in one `.gw-acts`, so a narrow card wraps the two together. See [gateway routing](gateway-routing.md#deepseeks-chat-page) and `gateway-chat-page.test.cjs`.
 - A gateway port another program holds names that program (pluoki on X). `gateway.NoteHeld` reads the holder with `proc.PortHolder` (lsof on the Mac, /proc on Linux, Get-NetTCPConnection on Windows) and, when the daemon is root's and unreadable, falls back to `tailscale serve status --json` for the port. Tailscale's line carries `tailscale serve --https=<other> http://127.0.0.1:<port>`. The sentence (`PortHeld.Sentence`) goes to the `magpie serve` standby line and bind error, the app's log, `gatewayHeld` in `/api/state` (Gateway page) and Start's `taken` answer. A holder that can't be read says nothing, and the old wording stands. Nothing is killed or touched. See `TestWhoHolds`, `TestListenErrorNamesTheHolder`, `TestPortHolderNamesTheProgram` and `gateway-port-holder.test.cjs`.
+- The Gateway card waits for both its first state and providers reads. A state read that failed stays unknown; it does not imply an unoccupied port. `load` calls Gateway's `state` hook after applying state, even while Providers has its Add sheet open. That hook updates a previously opened card when `gatewayHeld` changes, including behind another page, without rebuilding unchanged controls or key editors. `gateway-state-order.test.cjs` holds each response order, changes only the holder behind Providers, and retries a failed first state read in both engines.
 - A port Windows reserves (a Hyper-V, WSL, Docker or winnat excluded range) is said as that, not as another program (Shen Bao on Discord: netstat showed nothing on 3425). bind answers WSAEACCES (10013) with no holder, and `proc.PortReserved` is the one check for it, shared by the gateway's listen (`listenHeld` in `portbusy.go`: `PortHeld.Reserved`, Start's `reserved` answer), Settings' port (`errPortBlocked`), the app's page in a browser (`busySays`, `StartWeb`), the MCP OAuth callback and the sign-in callback (`callbackBlocked`). A program bound with SO_EXCLUSIVEADDRUSE gets the same errno, so the holder is still asked first, once per reserved port while the GUI retries. The line names another port in Settings and `net stop winnat` / `net start winnat` as administrator. magpie never moves to another port by itself: agents, scripts and remote magpies are pointed at the one set. See `TestPortReserved`, `TestListenErrorSaysWindowsReservesThePort`, `TestGatewayStartSaysAReservedPort`, `TestReservedPortsAreNotCalledTaken` and the reserved cases in `gateway-port-holder.test.cjs` and `gateway-port.test.cjs`.

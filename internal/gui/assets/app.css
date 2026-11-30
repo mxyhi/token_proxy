@@ -401,6 +401,11 @@ body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="artifacts"]
     padding: calc(6px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
   }
   body.web .top .brand, body.web .top .actions { min-height: 40px; align-items: center; }
+  /* At a larger text size the name yields to the header's controls; the
+     full name stays in the DOM, and the logo and buttons keep their size. */
+  body.web .top .brand { min-width: 0; }
+  body.web .top .brand .logo, body.web .top .actions { flex: none; }
+  body.web .top .brand > span:not(.logo) { overflow: hidden; text-overflow: ellipsis; }
   body.web:not(.panel) .top #nav {
     position: fixed; z-index: 15; left: 0; right: 0; top: auto; bottom: 0; transform: none;
     display: flex; height: var(--tabbar); padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
@@ -812,13 +817,13 @@ body.window .row .ic { width: 22px; height: 22px; }
    owner, 11-21 for Usage and 11-28 for every list: 「靠文字顶部对齐」). A
    row of one line stays centred, and no row grows: the icon's margin takes
    off below what it puts on above. The handle's logo sits 3px inside it.
-   An engine without :has() drops the rule and keeps every icon centred.
+   settleRows marks the content before paint, including on Safari 15.0.
    A Usage row's logo keeps its own 4px, held to its name's own letters
    (usage-row-logo-top.test.cjs). icon-text-top.test.cjs finds such rows by
    their geometry, on every page. */
-:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo, .who) { align-self: flex-start; }
-.row:not(.stat):has(> .who > .sub:not(:empty), > .who.with-models) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
-:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
+:is(.row.stat, .row.with-lines) > :is(.ic, .pm-logo, .who) { align-self: flex-start; }
+.row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+:is(.row.stat, .row.with-lines) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--muted); }
 .empty-state b { display: block; color: var(--fg); font-weight: 500; margin-bottom: 4px; }
 
@@ -2435,10 +2440,10 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
 .pq-rings.many { gap: 7px; }
 /* past five rings (a model's own pools beside Gemini's and Claude's), a
    row beside the name leaves it almost nothing or runs past the card:
-   the rings go under the lines and wrap inside the card (#6674). An
-   engine without :has() keeps them beside the name */
-.pq-card:has(> .pq-rings > .pq-ring:nth-child(6)) { grid-template-columns: minmax(0, 1fr); }
-.pq-card:has(> .pq-rings > .pq-ring:nth-child(6)) > .pq-rings { grid-row: auto; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px 7px; margin-top: 2px; }
+   the rings go under the lines and wrap inside the card (#6674).
+   panelQuotaCard marks their count for Safari 15.0 too. */
+.pq-card.many-rings { grid-template-columns: minmax(0, 1fr); }
+.pq-card.many-rings > .pq-rings { grid-row: auto; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px 7px; margin-top: 2px; }
 .pq-ring { display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer; }
 .pq-dial { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--fg-2) calc(var(--p) * 1%), color-mix(in srgb, var(--fg) 9%, transparent) 0); }
 .pq-dial b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--card); font-size: 9.5px; font-weight: 600; color: var(--fg-2); font-variant-numeric: tabular-nums; }
@@ -3048,7 +3053,10 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .row.model .lib-switch.gw-agents i { width: 12px; height: 12px; }
 .row.model .lib-switch.gw-agents.on i { transform: translateX(12px); }
 .row.model .lib-switch.gw-agents[aria-disabled="true"] { cursor: default; }
-.row.model:hover .gw-agents, .row.model.selected .gw-agents, .row.model .gw-agents:focus-visible, .row.model.agents-off .gw-agents { opacity: 1; }
+.row.model:hover .gw-agents, .row.model.selected .gw-agents, .row.model.agents-off .gw-agents { opacity: 1; }
+/* Safari before 15.4 drops a whole selector list with :focus-visible in it. */
+.row.model .gw-agents:focus-visible { opacity: 1; }
+@supports not selector(:focus-visible) { .row.model .gw-agents:focus { opacity: 1; } }
 .row.model:is(:hover, .selected) .gw-agents[aria-disabled="true"] { opacity: .45; }
 .row.model.agents-off > :is(.ic, .who, .minfo) { opacity: .5; }
 @media (hover: none) { .row.model .gw-agents { opacity: 1; } .row.model .gw-agents[aria-disabled="true"] { opacity: .45; } }
@@ -3870,7 +3878,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .tile.two .ic { width: 22px; height: 22px; margin-top: 4px; }
 .tile .col { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tile .sub { min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sheet .grid:has(> .tile.two) { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; }
+.sheet .grid.two-lines { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; }
 .tile .have { flex: none; width: 6px; height: 6px; border-radius: 3px; background: var(--green); }
 .tile .cnt { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sheet .row-head .custom { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
@@ -4702,7 +4710,7 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
    sends, who the allow list lets in), a line with a button or link in
    it. A touch screen, with no hover, keeps them all. */
 @media (hover: hover) {
-  :is(#view-settings:not(.set-searching), .editor.roomy .prov-prefs) .row.pref > .who > .sub:not(.err, .bad, .say, .proxy-check, .lib-way, .image-gen-hidden, .sync-sign-in, .no-names, .pv-hits, .feat-why, .vision-not-marked, .video-gen-how, .font-note, .acts, [role="status"], #proxySub, :has(> .warn)):not(#otelSessionsRow *, #allowList *, .disabled-model *) {
+  :is(#view-settings:not(.set-searching), .editor.roomy .prov-prefs) .row.pref > .who > .sub:not(.err, .bad, .say, .proxy-check, .lib-way, .image-gen-hidden, .sync-sign-in, .no-names, .pv-hits, .feat-why, .vision-not-marked, .video-gen-how, .font-note, .acts, [role="status"], #proxySub):not(#otelSessionsRow *, #allowList *, .disabled-model *) {
     --hint: 1; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   /* the line held out of sight stays in its row's box: placed against the

@@ -21,7 +21,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
-const { webkit } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { babelParse } = require("playwright/lib/transform/babelBundle");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -194,11 +194,16 @@ test("compat.js is the first of the page's own scripts", async () => {
   // tzshim.js inside boot.js, after bootPrefs, when a time zone is set;
   // passkeys.js when Settings draws Network and sharing in a browser;
   // the checks above
-  // still read them. A file some script imports (import("./x.js")) is
-  // loaded on demand too: headerpresets.js, navpages.js and pasteread.js
-  // were each left out of this list and turned it red on main (#6030)
+  // still read them. Resolve literal imports from the importing script,
+  // and the URL-based imports of page plugins from the document root.
   const lazy = new Set();
-  for (const f of await scripts()) for (const m of (await read(f)).matchAll(/import\(\s*["']\.\/([\w.-]+\.js)["']\s*\)/g)) lazy.add(m[1]);
+  for (const f of await scripts()) {
+    const source = stripComments(await read(f));
+    for (const m of source.matchAll(/\bimport(?:\s*\(\s*|\s+)(["'])(\.\.?\/[\w./-]+\.js)\1/g)) {
+      lazy.add(path.posix.join(path.posix.dirname(f), m[2]));
+    }
+    for (const m of source.matchAll(/\bimport\(new URL\(["']([\w./-]+\.js)["'],\s*document\.baseURI\)/g)) lazy.add(m[1]);
+  }
   for (const f of await scripts()) if (!lazy.has(f) && !["webfonts.js", "cfgblocked.js", "signsheets.js", "ruleedit.js", "ratewindows.js", "traywindows.js", "autoresetown.js", "registry.js", "navlamp.js", "whatsnew.js", "claudemode.js", "ctxtext.js", "resetask.js", "quotaall.js", "quotatable.js", "quitask.js", "checkinnow.js", "proxies.js", "autobackup.js", "scrollends.js", "profilerename.js", "settingshints.js", "keyspend.js", "syncfiles.js", "agentcompact.js", "agentwindow.js", "balfound.js", "passerrors.js", "tlscerts.js", "keybalance.js", "modellimits.js", "notices.js", "videogen.js", "provlinks.js", "setfeats.js", "pageshare.js", "panelfirst.js", "panelarrange.js", "modelfind.js", "agentsmanager.js", "agentsuffix.js", "phonetabs.js", "pluginmd.js", "bark.js", "acctexport.js", "plugincounts.js", "navicons.js", "autoswitchtip.js", "codexprojects.js", "pipecheck.js", "relaycheck.js", "addfloat.js", "plugingrid.js", "plugininstalled.js", "rotfig.js", "ompadvisor.js", "kimisub.js", "agentspeed.js", "claudemagpie.js", "keyrates.js", "maximages.js", "qianwenplan.js", "qianfanplan.js", "agymove.js", "updatetrust.js", "currencyprefs.js", "appearance.js", "mirroredit.js", "navorder.js", "instancename.js", "tzshim.js", "passkeys.js"].includes(f)) assert(all.includes(f), f + " is not loaded by index.html, and no script imports it");
 });
 
@@ -311,6 +316,70 @@ test("with Safari 15.0's built-ins, the panel and the window draw every page", a
       assert.deepEqual(errors, [], mode + ": no error on the page");
       await page.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+for (const [engine, launch] of [["chromium", chromium], ["webkit", webkit]]) test(`${engine}: row alignment and warnings follow changed content without :has()`, async () => {
+  const browser = await launch.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(60000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", serve);
+    await page.goto("http://magpie.test/?mode=window");
+    await page.locator("#agents .row").first().waitFor();
+    await page.evaluate(() => {
+      const row = document.createElement("div");
+      row.id = "compatRow";
+      row.className = "row";
+      row.innerHTML = '<span class="ic"></span><div class="who"><div class="name">Account</div><div class="sub"></div></div>';
+      document.getElementById("agents").append(row);
+      window.compatChanges = 0;
+      new MutationObserver((records) => { window.compatChanges += records.length; }).observe(row, { attributes: true, attributeFilter: ["class"] });
+    });
+    const aligned = (value) => page.waitForFunction((value) => getComputedStyle(document.querySelector("#compatRow > .ic")).alignSelf === value, value);
+    await aligned("auto");
+    await page.evaluate(() => document.querySelector("#compatRow .sub").append(document.createTextNode("A second line")));
+    await aligned("flex-start");
+    await page.evaluate(() => { document.querySelector("#compatRow .sub").firstChild.data = ""; });
+    await aligned("auto");
+    await page.evaluate(() => { document.querySelector("#compatRow .sub").firstChild.data = "A second line"; });
+    await aligned("flex-start");
+    await page.evaluate(() => document.querySelector("#compatRow .sub").remove());
+    await aligned("auto");
+    await page.evaluate(() => document.querySelector("#compatRow .who").classList.add("with-models"));
+    await aligned("flex-start");
+    await page.evaluate(() => document.querySelector("#compatRow .who").classList.remove("with-models"));
+    await aligned("auto");
+    const changes = await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      const before = window.compatChanges;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      return [before, window.compatChanges];
+    });
+    assert(changes[0] > 0, "changed content realigned the row");
+    assert.equal(changes[1], changes[0], "marking the row does not keep mutating its class");
+    await page.locator(".set-hint").waitFor({ state: "attached" });
+    await page.evaluate(() => {
+      const row = document.createElement("div");
+      row.id = "compatWarning";
+      row.className = "row pref";
+      row.innerHTML = '<div class="who"><div class="name">Setting</div><div class="sub">An explanation</div></div>';
+      document.getElementById("view-settings").append(row);
+    });
+    const hiddenHint = (hidden) => page.waitForFunction((hidden) => (getComputedStyle(document.querySelector("#compatWarning .sub")).getPropertyValue("--hint").trim() === "1") === hidden, hidden);
+    await hiddenHint(true);
+    await page.evaluate(() => document.querySelector("#compatWarning .sub").insertAdjacentHTML("beforeend", '<span class="warn">A warning to keep visible</span>'));
+    await hiddenHint(false);
+    await page.evaluate(() => document.querySelector("#compatWarning .warn").remove());
+    await hiddenHint(true);
+    assert.deepEqual(errors, [], "content changes leave no page error");
+    await page.close();
   } finally {
     await browser.close();
   }

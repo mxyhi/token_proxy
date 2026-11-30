@@ -83,6 +83,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(".row.provider", { hasText: "Relay" }).click();
       const chips = editor.locator(".mchips .mchip");
       await chips.first().waitFor();
+      // Each tag arrives through an async import; the first chip can precede all four.
+      await chips.locator(".mkey").nth(3).waitFor();
       const drawn = await chips.evaluateAll((cs) => cs.map((c) => {
         const tag = c.querySelector(".mkey");
         return [c.querySelector("span").textContent, tag?.textContent ?? null, tag?.title ?? null];

@@ -1,0 +1,181 @@
+name: 临时 Linux 共享滚轮辅助函数验收
+
+# 仅放入临时验证分支；不得合入 main。
+"on":
+  push:
+    branches:
+      - verify/gui-sync-20261130-r18
+
+permissions:
+  contents: read
+
+env:
+  GUI_SOURCE_SHA: 79a7bb998ca60ab2964acce8cc6b1b1a690cc868
+  BASE_REF: 2445fb2461fc3f0ba5c4d77b02bd58e30b431a85
+  GUI_EXPECTED_FILE_COUNT: "1836"
+  GUI_SELECTED_FILE_COUNT: "345"
+  # 仓库相对路径按 ASCII 排序，每行一个路径，最后一行也有 LF。
+  GUI_EXPECTED_MANIFEST_SHA256: 7ef8eb43b766556ba9f1838bde8dbf4d4a29615544d96fd50658b9f8130078c0
+
+jobs:
+  gui:
+    name: GUI 分片 ${{ matrix.shard }}/16
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      GUI_SHARD: ${{ matrix.shard }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出固定待交付提交
+        uses: actions/checkout@v5
+        with:
+          ref: 79a7bb998ca60ab2964acce8cc6b1b1a690cc868
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 安装固定 Node 版本
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+
+      - name: 断言源提交和完整测试清单
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import os
+          import re
+          import subprocess
+
+          expected_source = os.environ["GUI_SOURCE_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", expected_source), "待测 SHA 必须是完整的 40 位十六进制提交号"
+          source = subprocess.check_output(
+              ["git", "rev-parse", "HEAD"], text=True
+          ).strip()
+          print(f"source_sha={source}", flush=True)
+          print(f"expected_source_sha={expected_source}", flush=True)
+          assert source == expected_source, "实际检出提交与待验收提交不符"
+
+          baseline = subprocess.check_output(
+              ["git", "rev-parse", f'{os.environ["BASE_REF"]}^{{commit}}'],
+              text=True,
+          ).strip()
+          print(f"base_ref={baseline}", flush=True)
+          assert baseline == os.environ["BASE_REF"], "固定比较基线对象缺失或错误"
+
+          files = sorted(
+              path.as_posix()
+              for path in Path("internal/gui/tests").glob("*.test.cjs")
+              if path.is_file()
+          )
+          tracked = sorted(subprocess.check_output(
+              ["git", "ls-files", "--", ":(glob)internal/gui/tests/*.test.cjs"],
+              text=True,
+          ).splitlines())
+          assert files == tracked, "磁盘测试集合与提交跟踪集合不符"
+          manifest = "".join(f"{path}\n" for path in files).encode("utf-8")
+          digest = hashlib.sha256(manifest).hexdigest()
+          print(f"gui_file_count={len(files)}", flush=True)
+          print(f"gui_manifest_sha256={digest}", flush=True)
+          assert len(files) == int(os.environ["GUI_EXPECTED_FILE_COUNT"]), "测试文件数变化"
+          assert digest == os.environ["GUI_EXPECTED_MANIFEST_SHA256"], "完整测试文件清单变化"
+
+          asset_override_keys = {
+              "ASSET_DIR", "ASSETS", "MAGPIE_APP_JS", "MAGPIE_TEST_APP_JS",
+              "MAGPIE_BRIDGE", "MAGPIE_LIBRARY_ICON_CLIENT",
+              "AGENT_VISIBILITY_APP", "TITLE_ASSOCIATION_FIXTURE",
+          }
+          asset_overrides = sorted(
+              key for key in os.environ
+              if key.endswith("_ASSETS") or key in asset_override_keys
+          )
+          assert not asset_overrides, f"禁止覆盖待测资产路径: {asset_overrides}"
+          manifest_path = Path(os.environ["RUNNER_TEMP"]) / "gui-test-files.txt"
+          selected = ['internal/gui/tests/about-log.test.cjs', 'internal/gui/tests/about-notices.test.cjs', 'internal/gui/tests/about-report.test.cjs', 'internal/gui/tests/about-website.test.cjs', 'internal/gui/tests/account-discovery.test.cjs', 'internal/gui/tests/agent-compact.test.cjs', 'internal/gui/tests/agent-details-ready.test.cjs', 'internal/gui/tests/agent-expand-steady.test.cjs', 'internal/gui/tests/agent-models-redraw.test.cjs', 'internal/gui/tests/agent-prefs.test.cjs', 'internal/gui/tests/agent-suffix.test.cjs', 'internal/gui/tests/agent-window.test.cjs', 'internal/gui/tests/agy-signed-in.test.cjs', 'internal/gui/tests/agy-subagent-model.test.cjs', 'internal/gui/tests/alert-channels.test.cjs', 'internal/gui/tests/alert-field-height.test.cjs', 'internal/gui/tests/alert-pushover.test.cjs', 'internal/gui/tests/allow-ips.test.cjs', 'internal/gui/tests/another-magpie.test.cjs', 'internal/gui/tests/api-key-theme.test.cjs', 'internal/gui/tests/auto-backup.test.cjs', 'internal/gui/tests/bare-ids.test.cjs', 'internal/gui/tests/bark.test.cjs', 'internal/gui/tests/browser-access.test.cjs', 'internal/gui/tests/call-headers.test.cjs', 'internal/gui/tests/checkin-account.test.cjs', 'internal/gui/tests/checkin-at.test.cjs', 'internal/gui/tests/checkin-early-done.test.cjs', 'internal/gui/tests/checkin-now-account.test.cjs', 'internal/gui/tests/checkin-reason-once.test.cjs', 'internal/gui/tests/checkin-reason.test.cjs', 'internal/gui/tests/classify-timeout-setting.test.cjs', 'internal/gui/tests/claude-attribution.test.cjs', 'internal/gui/tests/claude-cache.test.cjs', 'internal/gui/tests/claude-extra-usage-setting.test.cjs', 'internal/gui/tests/claude-lean-prompt-setting.test.cjs', 'internal/gui/tests/claude-permission-mode.test.cjs', 'internal/gui/tests/claude-tui-setting.test.cjs', 'internal/gui/tests/cli-path.test.cjs', 'internal/gui/tests/codex-async-compact.test.cjs', 'internal/gui/tests/codex-auto-reset-settings.test.cjs', 'internal/gui/tests/codex-auto-review.test.cjs', 'internal/gui/tests/codex-client.test.cjs', 'internal/gui/tests/codex-compact-held.test.cjs', 'internal/gui/tests/codex-descriptions.test.cjs', 'internal/gui/tests/codex-memories-settings.test.cjs', 'internal/gui/tests/codex-open-button.test.cjs', 'internal/gui/tests/codex-predictions.test.cjs', 'internal/gui/tests/codex-reset-days.test.cjs', 'internal/gui/tests/codex-reset-lead.test.cjs', 'internal/gui/tests/codex-reset-wait.test.cjs', 'internal/gui/tests/codex-service-tier.test.cjs', 'internal/gui/tests/codex-sheet-providers.test.cjs', 'internal/gui/tests/codex-subagents-lead.test.cjs', 'internal/gui/tests/codex-suggestions.test.cjs', 'internal/gui/tests/codex-titles.test.cjs', 'internal/gui/tests/compact-at.test.cjs', 'internal/gui/tests/compact-one-value.test.cjs', 'internal/gui/tests/compact-pct.test.cjs', 'internal/gui/tests/connect-address-kept.test.cjs', 'internal/gui/tests/context-cap.test.cjs', 'internal/gui/tests/cors-origins.test.cjs', 'internal/gui/tests/currency-provider.test.cjs', 'internal/gui/tests/currency.test.cjs', 'internal/gui/tests/data-folder.test.cjs', 'internal/gui/tests/day-start.test.cjs', 'internal/gui/tests/disabled-models.test.cjs', 'internal/gui/tests/dock-choice.test.cjs', 'internal/gui/tests/editor-chips-wheel.test.cjs', 'internal/gui/tests/egress-line.test.cjs', 'internal/gui/tests/egress-ways-out.test.cjs', 'internal/gui/tests/find-anywhere.test.cjs', 'internal/gui/tests/fonts.test.cjs', 'internal/gui/tests/gateway-caller-keys.test.cjs', 'internal/gui/tests/gateway-connect-keys.test.cjs', 'internal/gui/tests/gateway-mode.test.cjs', 'internal/gui/tests/gateway-model-info.test.cjs', 'internal/gui/tests/gateway-pause.test.cjs', 'internal/gui/tests/gateway-port.test.cjs', 'internal/gui/tests/gateway-systemone.test.cjs', 'internal/gui/tests/github-token-refused.test.cjs', 'internal/gui/tests/github-token.test.cjs', 'internal/gui/tests/gpu-rendering.test.cjs', 'internal/gui/tests/grok-compact.test.cjs', 'internal/gui/tests/group-disabled-contrast.test.cjs', 'internal/gui/tests/group-found-one.test.cjs', 'internal/gui/tests/group-member-weight.test.cjs', 'internal/gui/tests/group-redact.test.cjs', 'internal/gui/tests/https-settings.test.cjs', 'internal/gui/tests/image-resolution.test.cjs', 'internal/gui/tests/image-timeout-setting.test.cjs', 'internal/gui/tests/images-library-way.test.cjs', 'internal/gui/tests/input-look.test.cjs', 'internal/gui/tests/instance-name.test.cjs', 'internal/gui/tests/keep-awake.test.cjs', 'internal/gui/tests/key-switch.test.cjs', 'internal/gui/tests/kimi-direct-lead.test.cjs', 'internal/gui/tests/lan-addr-env.test.cjs', 'internal/gui/tests/lan-address-height.test.cjs', 'internal/gui/tests/lan-docker.test.cjs', 'internal/gui/tests/lan-join.test.cjs', 'internal/gui/tests/lan-lazycat.test.cjs', 'internal/gui/tests/lan-public.test.cjs', 'internal/gui/tests/ledger-cache-hit.test.cjs', 'internal/gui/tests/ledger-cache-tokens.test.cjs', 'internal/gui/tests/ledger-cache-unknown.test.cjs', 'internal/gui/tests/ledger-hscroll.test.cjs', 'internal/gui/tests/ledger-in-uncached.test.cjs', 'internal/gui/tests/ledger-protocol.test.cjs', 'internal/gui/tests/ledger-retried.test.cjs', 'internal/gui/tests/ledger-service-tier.test.cjs', 'internal/gui/tests/library-bar-more.test.cjs', 'internal/gui/tests/library-bili.test.cjs', 'internal/gui/tests/library-claude-market.test.cjs', 'internal/gui/tests/library-discover-jump.test.cjs', 'internal/gui/tests/library-mcp-first-click.test.cjs', 'internal/gui/tests/library-mcp-on.test.cjs', 'internal/gui/tests/library-mcp-route-row.test.cjs', 'internal/gui/tests/library-mcp-tools.test.cjs', 'internal/gui/tests/library-pi-direct.test.cjs', 'internal/gui/tests/library-pi-extensions.test.cjs', 'internal/gui/tests/library-pi-market.test.cjs', 'internal/gui/tests/library-plugin-icons.test.cjs', 'internal/gui/tests/library-problems-hide.test.cjs', 'internal/gui/tests/lightweight.test.cjs', 'internal/gui/tests/login-allow.test.cjs', 'internal/gui/tests/loop-guard-setting.test.cjs', 'internal/gui/tests/market-icon-corners.test.cjs', 'internal/gui/tests/mask-actions.test.cjs', 'internal/gui/tests/mask-alert.test.cjs', 'internal/gui/tests/mcp-call-timeout.test.cjs', 'internal/gui/tests/mcp-hub-direct.test.cjs', 'internal/gui/tests/mcp-keep-running.test.cjs', 'internal/gui/tests/mobile-web.test.cjs', 'internal/gui/tests/model-load.test.cjs', 'internal/gui/tests/model-suffix-own.test.cjs', 'internal/gui/tests/mtls-settings.test.cjs', 'internal/gui/tests/name-suffix-saved.test.cjs', 'internal/gui/tests/notify-warn-places.test.cjs', 'internal/gui/tests/number-units.test.cjs', 'internal/gui/tests/otel-langfuse.test.cjs', 'internal/gui/tests/otel.test.cjs', 'internal/gui/tests/own-requests.test.cjs', 'internal/gui/tests/panel-effort.test.cjs', 'internal/gui/tests/panel-shortcut.test.cjs', 'internal/gui/tests/passkeys.test.cjs', 'internal/gui/tests/phone-no-sideways.test.cjs', 'internal/gui/tests/pi-subagents.test.cjs', 'internal/gui/tests/pick-skills.test.cjs', 'internal/gui/tests/plain-names.test.cjs', 'internal/gui/tests/plugin-api-prompt-key.test.cjs', 'internal/gui/tests/plugin-checkin.test.cjs', 'internal/gui/tests/plugin-password-prompt.test.cjs', 'internal/gui/tests/privacy-agent-telemetry.test.cjs', 'internal/gui/tests/privacy-model.test.cjs', 'internal/gui/tests/privacy-usage-stats.test.cjs', 'internal/gui/tests/profile-in-use.test.cjs', 'internal/gui/tests/proto-menu-overflow.test.cjs', 'internal/gui/tests/provider-combo.test.cjs', 'internal/gui/tests/provider-editor-overflow.test.cjs', 'internal/gui/tests/provider-prefs-layout.test.cjs', 'internal/gui/tests/provider-prefs.test.cjs', 'internal/gui/tests/providers-reset-use.test.cjs', 'internal/gui/tests/proxy-own-wording.test.cjs', 'internal/gui/tests/proxy-test.test.cjs', 'internal/gui/tests/public-url-default.test.cjs', 'internal/gui/tests/qoder-checkin-recheck.test.cjs', 'internal/gui/tests/quit-ask-setting.test.cjs', 'internal/gui/tests/quota-pace.test.cjs', 'internal/gui/tests/quota-reads.test.cjs', 'internal/gui/tests/readable-focus.test.cjs', 'internal/gui/tests/reader-wheel.test.cjs', 'internal/gui/tests/redact-kinds.test.cjs', 'internal/gui/tests/redact-route.test.cjs', 'internal/gui/tests/redact-rule-edit.test.cjs', 'internal/gui/tests/redact-rule-row.test.cjs', 'internal/gui/tests/redact-rules-import.test.cjs', 'internal/gui/tests/redact-set-import.test.cjs', 'internal/gui/tests/redact-shape.test.cjs', 'internal/gui/tests/redact-words-any-case.test.cjs', 'internal/gui/tests/redact-words-hidden.test.cjs', 'internal/gui/tests/redact-words-import.test.cjs', 'internal/gui/tests/redact-words-list.test.cjs', 'internal/gui/tests/redact-words-whole.test.cjs', 'internal/gui/tests/refusal-retries-setting.test.cjs', 'internal/gui/tests/reply-model-setting.test.cjs', 'internal/gui/tests/request-archive-usage.test.cjs', 'internal/gui/tests/request-archive.test.cjs', 'internal/gui/tests/request-text-hidden.test.cjs', 'internal/gui/tests/reset-reminder.test.cjs', 'internal/gui/tests/rest-try-now.test.cjs', 'internal/gui/tests/restore-on-quit.test.cjs', 'internal/gui/tests/retry-after-cap-setting.test.cjs', 'internal/gui/tests/routing-bodies.test.cjs', 'internal/gui/tests/routing-copilot-tos.test.cjs', 'internal/gui/tests/routing-depth.test.cjs', 'internal/gui/tests/routing-fold-all.test.cjs', 'internal/gui/tests/routing-group-fold.test.cjs', 'internal/gui/tests/routing-held-dot.test.cjs', 'internal/gui/tests/routing-intent-entry.test.cjs', 'internal/gui/tests/routing-key-labels.test.cjs', 'internal/gui/tests/routing-manual.test.cjs', 'internal/gui/tests/routing-model-rest.test.cjs', 'internal/gui/tests/routing-request-metrics.test.cjs', 'internal/gui/tests/routing-sessions.test.cjs', 'internal/gui/tests/routing-upstream.test.cjs', 'internal/gui/tests/routing-wb-restricted.test.cjs', 'internal/gui/tests/s3-sync.test.cjs', 'internal/gui/tests/search-all.test.cjs', 'internal/gui/tests/search-api.test.cjs', 'internal/gui/tests/search-count.test.cjs', 'internal/gui/tests/search-first.test.cjs', 'internal/gui/tests/search-key-list.test.cjs', 'internal/gui/tests/search-keys.test.cjs', 'internal/gui/tests/search-mcp-library.test.cjs', 'internal/gui/tests/search-mix.test.cjs', 'internal/gui/tests/search-order.test.cjs', 'internal/gui/tests/search-signs-in.test.cjs', 'internal/gui/tests/searcher-pick.test.cjs', 'internal/gui/tests/searcher-then.test.cjs', 'internal/gui/tests/segs-glide.test.cjs', 'internal/gui/tests/segs-press-redraw.test.cjs', 'internal/gui/tests/sent-model.test.cjs', 'internal/gui/tests/session-identity.test.cjs', 'internal/gui/tests/sessions-export.test.cjs', 'internal/gui/tests/sessions-paging.test.cjs', 'internal/gui/tests/settings-general.test.cjs', 'internal/gui/tests/settings-groups.test.cjs', 'internal/gui/tests/settings-hints.test.cjs', 'internal/gui/tests/settings-lines-wrap.test.cjs', 'internal/gui/tests/settings-no-empty-cards.test.cjs', 'internal/gui/tests/settings-search-reach.test.cjs', 'internal/gui/tests/settings-search-related.test.cjs', 'internal/gui/tests/settings-search.test.cjs', 'internal/gui/tests/settings-sections.test.cjs', 'internal/gui/tests/side-effort.test.cjs', 'internal/gui/tests/side-gateway-lan.test.cjs', 'internal/gui/tests/signin-browser-down.test.cjs', 'internal/gui/tests/signin-link-only.test.cjs', 'internal/gui/tests/skill-how.test.cjs', 'internal/gui/tests/statusline-remote.test.cjs', 'internal/gui/tests/sync-agentfiles.test.cjs', 'internal/gui/tests/sync-auto-restore.test.cjs', 'internal/gui/tests/sync-commit-as.test.cjs', 'internal/gui/tests/sync-follow-server.test.cjs', 'internal/gui/tests/sync-library-left.test.cjs', 'internal/gui/tests/sync-not-backup.test.cjs', 'internal/gui/tests/sync-note-show.test.cjs', 'internal/gui/tests/sync-other-kind.test.cjs', 'internal/gui/tests/sync-own-fields.test.cjs', 'internal/gui/tests/sync-provider-settings-here.test.cjs', 'internal/gui/tests/sync-scope.test.cjs', 'internal/gui/tests/sync-setup-text.test.cjs', 'internal/gui/tests/sync-sign-in.test.cjs', 'internal/gui/tests/sync-signins-except.test.cjs', 'internal/gui/tests/sync-signins.test.cjs', 'internal/gui/tests/sync-usage-error.test.cjs', 'internal/gui/tests/tap-inverted.test.cjs', 'internal/gui/tests/tap-lost-click.test.cjs', 'internal/gui/tests/time-zone.test.cjs', 'internal/gui/tests/tray-anthropic-mark.test.cjs', 'internal/gui/tests/tray-bird.test.cjs', 'internal/gui/tests/tray-cost.test.cjs', 'internal/gui/tests/tray-inuse.test.cjs', 'internal/gui/tests/tray-logos.test.cjs', 'internal/gui/tests/tray-text-only.test.cjs', 'internal/gui/tests/tray-totals.test.cjs', 'internal/gui/tests/tray-usage-redraw.test.cjs', 'internal/gui/tests/tray-usages.test.cjs', 'internal/gui/tests/tray-windows.test.cjs', 'internal/gui/tests/tray-words.test.cjs', 'internal/gui/tests/turn-done.test.cjs', 'internal/gui/tests/uninstall-settings.test.cjs', 'internal/gui/tests/unmasked-providers.test.cjs', 'internal/gui/tests/update-auto.test.cjs', 'internal/gui/tests/update-blocked.test.cjs', 'internal/gui/tests/update-channel.test.cjs', 'internal/gui/tests/update-check.test.cjs', 'internal/gui/tests/update-download.test.cjs', 'internal/gui/tests/update-hide.test.cjs', 'internal/gui/tests/update-mirror.test.cjs', 'internal/gui/tests/update-network.test.cjs', 'internal/gui/tests/update-restart-check.test.cjs', 'internal/gui/tests/update-restart.test.cjs', 'internal/gui/tests/update-row-held.test.cjs', 'internal/gui/tests/update-row-steady.test.cjs', 'internal/gui/tests/update-stable-newest.test.cjs', 'internal/gui/tests/update-using.test.cjs', 'internal/gui/tests/update-wait.test.cjs', 'internal/gui/tests/usage-agents-hide.test.cjs', 'internal/gui/tests/usage-agents-other.test.cjs', 'internal/gui/tests/usage-alert.test.cjs', 'internal/gui/tests/usage-card-more.test.cjs', 'internal/gui/tests/usage-card-refresh.test.cjs', 'internal/gui/tests/usage-cards-hide.test.cjs', 'internal/gui/tests/usage-checkin.test.cjs', 'internal/gui/tests/usage-clear.test.cjs', 'internal/gui/tests/usage-computers.test.cjs', 'internal/gui/tests/usage-count-client.test.cjs', 'internal/gui/tests/usage-curve-zoom-back.test.cjs', 'internal/gui/tests/usage-exact-cost.test.cjs', 'internal/gui/tests/usage-hidden-way-back.test.cjs', 'internal/gui/tests/usage-hit-exact.test.cjs', 'internal/gui/tests/usage-ledger-abort.test.cjs', 'internal/gui/tests/usage-ledger-bytes.test.cjs', 'internal/gui/tests/usage-ledger-content.test.cjs', 'internal/gui/tests/usage-ledger-deleted-merge.test.cjs', 'internal/gui/tests/usage-ledger-detail.test.cjs', 'internal/gui/tests/usage-ledger-fit.test.cjs', 'internal/gui/tests/usage-ledger-key-split.test.cjs', 'internal/gui/tests/usage-ledger-leave.test.cjs', 'internal/gui/tests/usage-ledger-model-pick.test.cjs', 'internal/gui/tests/usage-ledger-reported.test.cjs', 'internal/gui/tests/usage-ledger-search.test.cjs', 'internal/gui/tests/usage-ledger-ttft.test.cjs', 'internal/gui/tests/usage-ledger.test.cjs', 'internal/gui/tests/usage-model-at-provider.test.cjs', 'internal/gui/tests/usage-overview-fold.test.cjs', 'internal/gui/tests/usage-request-page.test.cjs', 'internal/gui/tests/usage-rows-hide.test.cjs', 'internal/gui/tests/usage-session-speed.test.cjs', 'internal/gui/tests/usage-sort.test.cjs', 'internal/gui/tests/usage-speed-count.test.cjs', 'internal/gui/tests/usage-speed-tip-side.test.cjs', 'internal/gui/tests/usage-speed-tip.test.cjs', 'internal/gui/tests/usage-speed.test.cjs', 'internal/gui/tests/usage-spend-card.test.cjs', 'internal/gui/tests/usage-traffic.test.cjs', 'internal/gui/tests/usage-ttft-chart.test.cjs', 'internal/gui/tests/usage-ttft-rounding.test.cjs', 'internal/gui/tests/usage-upload.test.cjs', 'internal/gui/tests/version-restart.test.cjs', 'internal/gui/tests/view-open-wheel.test.cjs', 'internal/gui/tests/view-wheel-after-redraw.test.cjs', 'internal/gui/tests/vision-mcp-library.test.cjs', 'internal/gui/tests/warm-advanced.test.cjs', 'internal/gui/tests/warm-at-own.test.cjs', 'internal/gui/tests/warm-at-times.test.cjs', 'internal/gui/tests/warm-now.test.cjs', 'internal/gui/tests/warm-reset-asleep.test.cjs', 'internal/gui/tests/webdav-settings-refresh.test.cjs', 'internal/gui/tests/whats-new-failed.test.cjs', 'internal/gui/tests/whats-new-range.test.cjs', 'internal/gui/tests/whats-new.test.cjs', 'internal/gui/tests/wsl-agents-setting.test.cjs']
+          assert set(selected).issubset(files)
+          assert len(selected) == int(os.environ["GUI_SELECTED_FILE_COUNT"])
+          selected_bytes = "".join(f"{f}\n" for f in selected).encode()
+          assert hashlib.sha256(selected_bytes).hexdigest() == "7b0f440b037b5b344efd1930a3860067302c40cc2f90139a433c8f53e77969ef"
+          manifest_path.write_bytes(selected_bytes)
+          print("selected_manifest_sha256=7b0f440b037b5b344efd1930a3860067302c40cc2f90139a433c8f53e77969ef", flush=True)
+          print("::group::完整 GUI 测试文件清单", flush=True)
+          print(manifest.decode("utf-8"), end="", flush=True)
+          print("::endgroup::", flush=True)
+          PY
+          node -e 'if (process.versions.node !== "24.22.3") throw new Error(`Node 版本不符: ${process.versions.node}`); console.log(`node_version=${process.versions.node}`)'
+
+      - name: 安装浏览器与 shell 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh curl fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" \
+            --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" \
+            install --with-deps chromium webkit
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          node -e 'const version = require("playwright/package.json").version; if (version !== "1.62.1") throw new Error(`Playwright 版本不符: ${version}`); console.log(`playwright_version=${version}`)'
+          command -v bash
+          command -v zsh
+          command -v curl
+
+      - name: 准备逐条测试结果报告
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          Path(os.environ["RUNNER_TEMP"], "gui-result-reporter.mjs").write_text('// Node 24\'s public TestsStream events retain each test\'s file and parent.\nimport path from "node:path";\n\nconst relative = (file) => file ? path.relative(process.cwd(), file).split(path.sep).join("/") : null;\nconst errorOf = (error, depth = 0) => error && depth < 4 ? {\n  name: error.name, message: error.message, code: error.code,\n  failureType: error.failureType, stack: error.stack,\n  cause: errorOf(error.cause, depth + 1),\n} : undefined;\n\nexport default async function* results(source) {\n  const nodes = new Map();\n  for await (const { type, data: d } of source) {\n    const file = relative(d.entryFile || d.file);\n    const key = (id) => `${file}:${id}`;\n    if (type === "test:enqueue" || type === "test:start") {\n      if (d.testId !== undefined) nodes.set(key(d.testId), { name: d.name, parent: d.parentId });\n      continue;\n    }\n    if (type === "test:summary") {\n      yield JSON.stringify({ event: type, file, counts: d.counts, duration_ms: d.duration_ms, success: d.success }) + "\\n";\n      continue;\n    }\n    if (type !== "test:pass" && type !== "test:fail") continue;\n    const ancestors = [], visited = new Set();\n    let parent = d.parentId;\n    while (parent !== undefined && !visited.has(parent)) {\n      visited.add(parent);\n      const node = nodes.get(key(parent));\n      if (!node) break;\n      ancestors.unshift(node.name);\n      parent = node.parent;\n    }\n    yield JSON.stringify({\n      event: type, file, entryFile: relative(d.entryFile),\n      declarationFile: relative(d.file),\n      scope: d.entryFile === undefined ? "file" : "test",\n      name: d.name, ancestors, nesting: d.nesting,\n      testId: d.testId, parentId: d.parentId,\n      line: d.line, column: d.column,\n      skip: d.skip !== undefined && d.skip !== false,\n      skipReason: typeof d.skip === "string" ? d.skip : null,\n      todo: d.todo !== undefined && d.todo !== false,\n      todoReason: typeof d.todo === "string" ? d.todo : null,\n      duration_ms: d.details?.duration_ms, type: d.details?.type,\n      error: errorOf(d.details?.error),\n    }) + "\\n";\n  }\n}\n')
+          PY
+
+      - name: 执行完整覆盖的文件分片
+        run: |
+          # 每个 job 使用同一定向清单，Node 只按文件分片。
+          # 不设置浏览器、语言或宽度过滤，保留每个文件原有的默认覆盖。
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          gui_test_home="$RUNNER_TEMP/gui-home-$GUI_SHARD"
+          mkdir -p "$gui_test_home"
+          export HOME="$gui_test_home" USERPROFILE="$gui_test_home" ZDOTDIR="$gui_test_home"
+          export XDG_CONFIG_HOME="$gui_test_home/.config" XDG_CACHE_HOME="$gui_test_home/.cache"
+          export XDG_DATA_HOME="$gui_test_home/.local/share" XDG_STATE_HOME="$gui_test_home/.local/state"
+          mapfile -t gui_test_files < "$RUNNER_TEMP/gui-test-files.txt"
+          test "${#gui_test_files[@]}" -eq "$GUI_SELECTED_FILE_COUNT"
+          printf 'gui_shard=%s/16\n' "$GUI_SHARD"
+          env -u BROWSER -u ARTIFACT_DIR -u LANGS -u WIDTHS \
+            -u GUI_LANG -u MAGPIE_LANGS -u FRONTMATTER_LANG \
+            -u PAGES -u QUIET_PART -u THEME \
+            -u MAGPIE_OPEN_WHEEL_HEARD \
+            -u PLAYWRIGHT_CHANNEL -u CHROMIUM_CHANNEL \
+            node --test --test-concurrency=1 --test-reporter=tap \
+              --test-reporter="$RUNNER_TEMP/gui-result-reporter.mjs" \
+              --test-reporter-destination=stdout \
+              --test-reporter-destination="$RUNNER_TEMP/gui-results.jsonl" \
+              --test-shard="$GUI_SHARD/16" \
+              "${gui_test_files[@]}"
+
+      - name: 留存完整逐条结果
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          p = Path(os.environ["RUNNER_TEMP"], "gui-results.jsonl")
+          assert p.is_file(), "测试结果文件缺失，不能作为完整运行"
+          complete = False
+          for line in p.read_text().splitlines():
+              record = json.loads(line)
+              if record["event"] == "test:summary" and record["file"] is None:
+                  complete = True
+              print("GUI_EVENT " + json.dumps(record, ensure_ascii=False), flush=True)
+          assert complete, "缺少 Node 全局结束统计，运行不完整"
+          print("gui_events_complete=true", flush=True)
+          PY

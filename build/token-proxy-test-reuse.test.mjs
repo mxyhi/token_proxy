@@ -99,9 +99,11 @@ test('every API read failure falls back to the full suite', async () => {
 });
 
 test('invalid release identity falls back without API access', async () => {
-  const api = () => assert.fail('must not request an invalid identity');
+  let requests = 0;
+  const api = () => { requests++; throw new Error('Unexpected API request'); };
   assert.equal((await testReuse(repository, 'main', api)).reuse, false);
   assert.equal((await testReuse('../repo', main, api)).reuse, false);
+  assert.equal(requests, 0);
 });
 
 // Exercise the actual workflow conditions, especially GitHub's default skip

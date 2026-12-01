@@ -21,7 +21,7 @@ async function github(path) {
 export async function testReuse(repository, mainSHA, api = github) {
   const full = reason => ({ reuse: false, reason });
   try {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !shaPattern.test(mainSHA)) {
+    if (!/^[\w-]+\/[\w.-]+$/.test(repository) || !shaPattern.test(mainSHA)) {
       return full('Invalid repository or release commit');
     }
     const root = `repos/${repository}`;

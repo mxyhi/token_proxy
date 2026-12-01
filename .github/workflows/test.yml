@@ -39,9 +39,10 @@ jobs:
           - os: windows-latest
           # ARM64 capacity repeatedly left this shard without a runner.
           - {os: macos-15-intel, part: '1/3'}
-          - {os: macos-latest, part: '2/3'}
-          - {os: macos-latest, part: '3/3'}
-          - {os: macos-latest, part: gateway}
+          # macOS 26 ARM64 jobs repeatedly failed to acquire a runner.
+          - {os: macos-15, part: '2/3'}
+          - {os: macos-15, part: '3/3'}
+          - {os: macos-15, part: gateway}
     runs-on: ${{ matrix.os }}
 
     steps:

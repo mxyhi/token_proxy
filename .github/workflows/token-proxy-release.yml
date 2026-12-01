@@ -45,7 +45,7 @@ jobs:
     name: Installer (${{ matrix.os }})
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -67,7 +67,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, target: darwin-arm64}
+          # Keep the ARM64 package on a native ARM64 runner.
+          - {os: macos-15, target: darwin-arm64}
           - {os: macos-15-intel, target: darwin-amd64}
           - {os: ubuntu-latest, target: linux-amd64}
           - {os: ubuntu-24.04-arm, target: linux-arm64}

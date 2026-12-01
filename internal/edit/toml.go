@@ -1255,7 +1255,6 @@ func tomlLift(lines []string, doc tomlFile, owned func(string) bool) ([]string, 
 				out = append(out, "")
 			}
 		}
-		out = append(out, "")
 	}
 	return tomlInsert(out, tail, moved...), true
 }

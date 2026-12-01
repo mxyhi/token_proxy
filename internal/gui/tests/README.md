@@ -62,6 +62,17 @@ WebKit, each row's words keep 150px, its name shows, no button runs past the
 row and the row stays a few lines tall; wide, the buttons stay beside the
 words. The API is faked; `MAGPIE_ASSETS` selects older assets to see it fail.
 
+`plugin-button-shape.test.cjs` checks that every drawn button on the Plugins
+page is the plugin pill (gandli on X, 12-01: an Installed row's Sign in was a
+square, and on a phone 44px tall, block beside Update's pill). Discover's
+cards, install box and npm registry being changed, and Installed's row to
+sign in with an update out, a row asking before a remove and an open options
+editor: each filled or ringed button is a pill no taller than 28px, each
+place has a filled one, a finger 6px above a pill on a phone reaches it, and
+the registry's Save stays on its field's line in zh. At 390px as magpie web
+and 1100px, in all five languages on Chromium and WebKit. The API is faked;
+`MAGPIE_ASSETS` selects older assets to see it fail.
+
 `settings-proxy-auth.test.cjs` checks a proxy's optional username and
 password in Settings, in fields of their own for SOCKS5/SOCKS5h, HTTP,
 HTTPS and bare host:port proxies alike, using the real page with isolated
@@ -151,6 +162,13 @@ kept across a reload (a restart or an update opens the page again; coeo91 on
 Discord). With no local network address yet, this computer's is shown, and
 the pick comes back once the address does. It runs on both engines, at 1100
 and 420 wide, in every language.
+
+`connect-model-pick.test.cjs` checks that Connect's Model is picked right in
+the example (aiandcloud on X), in the one model picker: a routing group or a
+model, the snippet following at once with the list below folded away, the
+pick kept across a reload and lit in the list once unfolded. System One's
+snippets pick among the decision models alone. No click moves the page. It
+runs on both engines, at 1100 and 420 wide, in every language.
 
 `gateway-takeover.test.cjs` checks the Gateway card's button: with an older
 magpie serving the gateway it reads "Quit magpie {v} and take over" and posts

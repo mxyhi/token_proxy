@@ -1415,7 +1415,10 @@ function connectLine(a, kind) {
   if (!a.wired) {
     const src = a.source || "";
     const sw = switchEntry(a);
-    if (kindOf(a) === "agy" && !sw) say(t("Not connected · once connected, start it with magpie's command"));
+    // on magpie through another app's gateway, which it reads and can't
+    // stay off alone (agent.ThroughApp: agy and the Antigravity app, KorwinTeo on X)
+    if (a.through) say(t("On magpie through the {app} app · goes off only with it", { app: a.through }), "on");
+    else if (kindOf(a) === "agy" && !sw) say(t("Not connected · once connected, start it with magpie's command"));
     // through magpie only for failover (#1385): the line says so
     else if (a.failover) {
       say(t("Not connected · goes through magpie only to fail over to your other ChatGPT accounts"));
@@ -1510,6 +1513,8 @@ function expandLink(a) {
     const request = ++agentExpandRequest;
     const want = open ? null : a.id;
     const own = want && agentPrefsOf(a);
+    // its sheet's rows (agentcompact.js: Context window, a plugin agent's
+    // settings, Advanced) drawn with it, so it measures once
     const compact = own && !window.agentCompactFill;
     // and Kimi Code's Subagents line (kimisub.js) is there to measure
     const kim = want && subLine(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField;
@@ -1654,7 +1659,8 @@ function switchEntry(a) {
   if (!p) return null;
   // agy's with Only switch off: magpie's order isn't agy's sign-in, so none is said
   const held = agyShares(a) && !p.switchOnly;
-  const ls = loginsInOrder(p.account, p), cur = held ? "" : ls.find((l) => l.active)?.user || "", ag = { agent: a.name };
+  // agy's: the account its keyring names, in magpie's list or not (#1762)
+  const ls = loginsInOrder(p.account, p), cur = held ? "" : ls.find((l) => l.active)?.user || (agyShares(a) && p.account.agyOn) || "", ag = { agent: a.name };
   // the panel's a line of its opened row
   const pn = mode === "panel", b = el("button", pn ? "field ag-who" : "ag-acc ag-who"), cx = a.id === "codex";
   b.type = "button";
@@ -1691,20 +1697,12 @@ function switchEntry(a) {
       if (v === "only") accountAction("provider/switchonly", { id: p.id, switchOnly: !p.switchOnly }, !p.switchOnly ? on
         : cx ? t("A connected {agent} fails over to your other accounts through magpie again", ag) : t("magpie serves requests on these accounts again"));
       else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(a.id);
-      else if (l && held) switchTurningOn(a, p, l.user, ag);
+      // agy's alone, in switchticks.js
+      else if (l && held) import("./switchticks.js").then(() => switchTurningOn(a, p, l.user, ag), statusErr);
       else if (l && l.user !== cur) switchAccountTo(a, p, l.user);
     }, "Switch accounts only", "sess-menu", "right");
   };
   return { p, button: b };
-}
-
-// a pick from agy's switch with Only switch off: it turns on first, asked,
-// since magpie then serves no requests on these accounts
-async function switchTurningOn(a, p, user, ag) {
-  if (!await confirmAction(t("Only switch {agent}'s sign-in", ag), t("Using an account signs agy and the Antigravity app in to it. Requests on these accounts don't go through magpie."), t("Turn on"))) return;
-  if (!await accountAction("provider/switchonly", { id: p.id, switchOnly: true }, "")) return;
-  const on = switchable(a);
-  if (on?.switchOnly) switchAccountTo(a, on, user);
 }
 
 async function switchAccountTo(a, p, user) {
@@ -9905,7 +9903,7 @@ function drawEditor(p, presetID) {
       if (a.agent === "claude" && !p.switchOnly) ed.append(claudeModeRow());
       // switched connected or not (Greatrobbort on X)
       const via = a.wsl ? t("Runs through WSL · {distro}: Claude Code there signs in and answers; Windows has none of its own.", { distro: a.wsl }) + " " : "", alone = /^c(laude|odex)$/.test(a.agent) ? " " + t("Just want accounts switched? {agent} needn't be connected to magpie.", { agent: a.agentName }) : "";
-      ed.append(...field(t(sub.plugin?.keys ? "Keys" : "Accounts"), renderAccounts(a, p), via + (p.switchOnly && (p.routing || sub.own || sub.plugin) ? t("magpie only switches {agent}'s own sign-in between these accounts; no requests go through magpie.", { agent: a.agentName || p.name }) : p.routing ? t("Tick every account to use; Routing says how requests spread over them.") + (sub.own ? " " + t("Only requests through magpie use them; {agent} itself stays signed in as it is.", { agent: a.agentName || p.name }) : "") : sub.single ? t("{agent} keeps one account; the gateway runs it for every request. Signing in to another replaces it.", { agent: a.agentName }) : sub.plugin ? t("The gateway tries the ticked accounts that list the model first, in order, and moves on to the next when one is out of quota or fails.") : sub.own && (a.logins || []).some((l) => l.own) ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota. {agent} itself stays signed in as it is.", { agent: a.agentName && a.agentName !== a.agent ? a.agentName : p.name }) : sub.own ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota.") : t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota. Sessions already running keep theirs until restarted.", { agent: a.agentName })) + (p.switchOnly ? "" : alone)));
+      ed.append(...field(t(sub.plugin?.keys ? "Keys" : "Accounts"), renderAccounts(a, p), via + (p.switchOnly && (p.routing || sub.own || sub.plugin) ? t("magpie only switches {agent}'s own sign-in between these accounts; no requests go through magpie.", { agent: a.agentName || p.name }) : p.routing ? t("Tick every account to use; Routing says how requests spread over them.") + (sub.own ? " " + t("Only requests through magpie use them; {agent} itself stays signed in as it is.", { agent: a.agentName || p.name }) : "") : sub.single ? t("{agent} keeps one account; the gateway runs it for every request. Signing in to another replaces it.", { agent: a.agentName }) : sub.plugin ? t("The gateway tries the ticked accounts that list the model first, in order, and moves on to the next when one is out of quota or fails.") : sub.own && (a.logins || []).some((l) => l.own) ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota. {agent} itself stays signed in as it is.", { agent: a.agentName && a.agentName !== a.agent ? a.agentName : p.name }) : sub.own ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota.") : a.agent === "claude" ? t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota.", { agent: a.agentName }) : t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota. Sessions already running keep theirs until restarted.", { agent: a.agentName })) + (a.agent === "claude" && (p.switchOnly || !p.routing) ? " " + t("A session begun on another account may ask first; Copy to … and continue keeps the conversation.") : "") + (p.switchOnly ? "" : alone)));
       ed.append(...pluginOptionsField(sub, true));
       if ((a.logins || []).filter((l) => l.active || l.on).length > 1) advIn.append(...routingAdvanced(p));
       if (p.move) ed.append(...renderMove(p));
@@ -10063,7 +10061,17 @@ function drawEditor(p, presetID) {
     }
     // no key box when keys are Accounts: none taken unseen
     if (c.key && key.isConnected) { key.value = draft.key = c.key; countKeys(); took.push(t("API key")); }
-    if (curlModel && c.model) { curlModel(c.model); took.push(t("model {model}", { model: c.model })); }
+    const models = c.models?.length ? c.models : c.model ? [c.model] : [];
+    if (curlModel && models.length) { models.forEach(curlModel); took.push(models.length > 1 ? t("{n} models", { n: models.length }) : t("model {model}", { model: models[0] })); }
+    // an opencode.json's limits, into Advanced's boxes left empty
+    for (const [cls, v, word] of [["contexts", c.contexts, t("Context window")], ["outputs", c.outputs, t("Max output")]]) {
+      const box = curlModel && v && ed.querySelector("input." + cls);
+      if (!box || box.value.trim()) continue;
+      box.value = v;
+      box.dispatchEvent(new Event("input"));
+      took.push(word);
+      adv.open = true;
+    }
     if (took.length) notes.push(env ? t("Filled in from the pasted text: {what}.", { what: took.join(" · ") }) : t("Filled in from the curl command: {what}.", { what: took.join(" · ") }));
     if (curlBase && !c.api) notes.push(t("Its URL isn't an address ending in /chat/completions, /messages or /responses: type the base URL."));
     if (curlBase && c.urlHole) notes.push(t("Replace {part} in the base URL.", { part: c.urlHole }));
@@ -10191,12 +10199,14 @@ function drawEditor(p, presetID) {
   // A user-defined provider can have its own picture; presets keep theirs.
   if (custom) ed.append(...field(t("Icon"), iconPicker(ed), ""));
 
-  // the user's own request headers, a preset's or a custom one's
+  // the user's own request headers, a preset's or a custom one's; the
+  // model name's parts in them (bestforestdz on X)
+  const mp = " " + t("${modelProvider} and ${modelName} are the model's name before and after its first \"/\"; with ${modelProvider} in one, the Gemini URL names only the part after.");
   if (custom) {
     if (!draft.headers.length) draft.headers.push(["", ""]);
-    advIn.append(...field(t("Headers"), headerEditor(), t("Extra HTTP headers sent to the vendor, applied after auth. For gateways that need a private scheme. ${sessionId} in a value is the conversation's id; ${threadId} is the thread's, where the agent names one (Codex), else the same.")));
+    advIn.append(...field(t("Headers"), headerEditor(), t("Extra HTTP headers sent to the vendor, applied after auth. For gateways that need a private scheme. ${sessionId} in a value is the conversation's id; ${threadId} is the thread's, where the agent names one (Codex), else the same.") + mp));
   } else {
-    advIn.append(...field(t("Headers"), headerEditor(pr?.headerHints || []), t("Optional headers sent with every request to {p}, applied after auth. ${sessionId} in a value is the conversation's id; ${threadId} is the thread's, where the agent names one (Codex), else the same.", { p: pr?.name || p?.name })));
+    advIn.append(...field(t("Headers"), headerEditor(pr?.headerHints || []), t("Optional headers sent with every request to {p}, applied after auth. ${sessionId} in a value is the conversation's id; ${threadId} is the thread's, where the agent names one (Codex), else the same.", { p: pr?.name || p?.name }) + mp));
   }
   // and JSON fields of the user's own for each request's body (#1604)
   advIn.append(...field(t("Extra body"), extraBodyEditor(), t("JSON fields added to the body of every request to the vendor. A field the request has already is kept; write \"!name\" to replace it. ${sessionId} is the conversation's id; ${threadId} is the thread's, where the agent names one (Codex), else the same.")));
@@ -10580,7 +10590,8 @@ function drawEditor(p, presetID) {
     const mu = el("i");
     mu.hidden = 1;
     inner.append(mu);
-    import("./moreurls.js").then(() => draft === certDraft && mu.isConnected && mu.replaceWith(...moreURLFields(p)), () => {});
+    // an editor put away before it loads has no draft to draw from
+    import("./moreurls.js").then(() => draft === certDraft && mu.isConnected && draft && mu.replaceWith(...moreURLFields(p)), () => {});
     const cat = input(draft.catalog, t("models.dev ids, e.g. openai, deepseek"));
     cat.oninput = () => { draft.catalog = cat.value; };
     inner.append(...field(t("Catalog"), cat, t("Display names, reasoning levels and list prices for the models; for a gateway that serves several vendors, list them all, first match wins")));
@@ -12559,13 +12570,15 @@ function renderVideomakers(p) {
   return field(t("Video models"), mediaChips("mchips videomakers", p.filmIds, "hiddenVideomakers", p), t("Only the ticked ones are offered when making a video. Agents don't chat with these, so they aren't among its models."));
 }
 
-// retrievalRows: its embedding and rerank models, which need no pick and
-// aren't among its models since agents don't chat with them: they were
-// nowhere to be seen (@rfiacne on X). Each kind with the path it is asked
-// on, drawn by retrievalrows.js; inline in the add form's Fetch models,
-// where a count alone read as no models (solider1394 on X)
+// retrievalRows: its embedding, rerank and audio models, which need no
+// pick and aren't among its models since agents don't chat with them:
+// they were nowhere to be seen (@rfiacne on X). Each kind with the path it
+// is asked on, drawn by retrievalrows.js; inline in the add form's Fetch
+// models, where a count alone read as no models (solider1394 on X). The
+// server says whether there are any (apiModels), so the core asks one
+// field however many kinds there are
 function retrievalRows(p, inline, at = el("span")) {
-  if (!p?.embedIds && !p?.rerankIds) return [];
+  if (!p?.apiModels) return [];
   at.hidden = 1;
   import("./retrievalrows.js").then(() => at.isConnected && at.replaceWith(...retrievalField(p, inline)), () => {});
   return [at];
@@ -12897,9 +12910,11 @@ const SUBS = [
   // signed in with GitHub's device code; the editors' own sign-in stays theirs
   { agent: "copilot", name: "Copilot", icon: "githubcopilot", plans: "Free · Education · Pro · Pro+ · Max · Business · Enterprise", own: true },
   // Z.ai's GLM Coding Plan; sites [id, label, host, word]: asked before the
-  // sign-in (a team's too); its plugin way's label holds word, else label
+  // sign-in (a team's too); its plugin way's label holds word, else label.
+  // Z.ai China (zchat.z.ai, ZCode 3.18's 国内 sign-in) is the plugin's
+  // alone, from 0.1.76 (siteChoices)
   { agent: "zcode", name: "ZCode (GLM Coding Plan)", icon: "zcode", plans: "Lite · Pro · Max · Team", own: true,
-    sites: [["zai", "Z.ai", "z.ai"], ["bigmodel", "BigModel (Zhipu)", "bigmodel.cn", "BigModel (智谱)"]] },
+    sites: [["zai", "Z.ai", "z.ai"], ["zai_cn", "Z.ai China", "zchat.z.ai", "Z.ai China (国内)"], ["bigmodel", "BigModel (Zhipu)", "bigmodel.cn", "BigModel (智谱)"]] },
   { agent: "workbuddy", name: "WorkBuddy (CodeBuddy)", icon: "workbuddy-color", plans: "Free · Pro", own: true, risk: true, riskNote: WORKBUDDY_RISK },
   { agent: "workbuddy-ai", get name() { return t("WorkBuddy AI (international)"); }, icon: "workbuddy-color", plans: "Free · Pro", own: true, risk: true, riskNote: WORKBUDDY_RISK },
   { agent: "commandcode-plan", name: "Command Code", icon: "commandcode", plans: "Go · Pro · GOAT · Max · Ultra", own: true, risk: true,
@@ -12947,6 +12962,14 @@ function pluginMethod(sub, site) {
   const word = s && (s[3] || s[1]);
   const at = word ? sub.plugin.methods.findIndex((m) => (m.label || "").includes(word)) : -1;
   return at < 0 ? 0 : at;
+}
+
+// siteChoices: the sites a subscription's sign-in offers: a moved one's
+// those its plugin has a way for (an older plugin has no Z.ai China), the
+// built-in's those it signs in to itself
+function siteChoices(sub) {
+  if (!sub.plugin || !sub.moved) return (sub.sites || []).filter(([id]) => id !== "zai_cn");
+  return (sub.sites || []).filter(([, label, , word]) => sub.plugin.methods.some((m) => (m.label || "").includes(word || label)));
 }
 
 // pluginSubs: the providers OpenCode plugins sign in to (Settings →
@@ -13532,7 +13555,7 @@ function renderSigning(sub) {
     box.append(close);
     const sites = el("div", "sites");
     const flow = signing;
-    for (const [id, label, host] of sub.sites) {
+    for (const [id, label, host] of siteChoices(sub)) {
       const b = el("button", "text primary", t(label));
       b.dataset.site = id;
       b.title = host;
@@ -14293,7 +14316,7 @@ function redrawAccounts(agent) {
 // SIGN_IN_GONE: a read saying the sign-in is gone (signInGone)
 const SIGN_IN_GONE = /sign-in has (expired|lapsed)|sign in again/i;
 // the grants Alibaba's Token Plan asks of a RAM user's AccessKey (aliRAMHint): the editor's note and its card's refusal
-const ALI_RAM = "A RAM user's AccessKey needs AliyunTokenPlanReadOnlyAccess and AliyunBSSReadOnlyAccess, and Administrator or Subscription plan in Model Studio → Account Management; the main account's needs none";
+const ALI_RAM = "A RAM user's AccessKey needs AliyunTokenPlanReadOnlyAccess and AliyunBSSReadOnlyAccess, a custom policy allowing modelstudio:GenerateCLIAccessToken, and Administrator or Subscription plan in Model Studio → Account Management; the main account's needs none";
 
 function quotaError(err, q) {
   if (/^Claude Code: claude-tui: .{0,40}(stays on its first-run screens|shows its first-run notes)/.test(err)) return t("Finish Claude Code's first-run setup, then refresh. Run magpie claude-code to find its executable.");
@@ -14313,7 +14336,9 @@ function quotaError(err, q) {
   // a Volcengine or Tencent plan with no access key (#1821)
   if (/^this plan's usage is read with the account's access key: give its SecretId/.test(err)) return t("This plan's usage needs the account's SecretId and SecretKey — give them in the provider's settings");
   if (/^this plan's usage is read with the account's access key/.test(err)) return t("This plan's usage needs the account's AccessKey ID and Secret — give them in the provider's settings");
-  if (/a RAM user's AccessKey needs/.test(err)) return t(ALI_RAM);
+  // the grants (aliRAMHint), or GenerateCLIAccessToken's NoPermission naming the one action RAM held back (aliNoPermission, @ZDegress on X)
+  const ram = /(?:call (\S+), which )?a RAM user's AccessKey needs/.exec(err);
+  if (ram) return ram[1] ? t("This AccessKey may not call {action}: give the RAM user a custom policy that allows it — hover for the policy", { action: ram[1] }) : t(ALI_RAM);
   // a Qwen AI platform plan (qianwen_plan.go)
   if (/^(this plan's usage is told only to a sign-in on|signed out of) the Qwen AI platform/.test(err)) return t("This plan's usage needs a sign-in to the Qwen AI platform — sign in in the provider's settings");
   // a Baidu Qianfan Token Plan Personal (qianfan_plan.go)
@@ -16675,6 +16700,8 @@ function renderQuotas(lazy) {
       }
       // a Claude account at its limit: where its free resets are used
       if (!brief && !history) box.append(claudeResets(sub, "quota-resets", "text"));
+      // the plugin's own buttons on its card (auth.usage's actions)
+      if (!brief && !history && sub.actions?.length) box.append(cardActs(sub, "quota-resets quota-acts"));
       // the account's standing say on its resets, held or not (#719)
       const policy = !brief && !history && autoResetRow(sub, "quota-autoreset");
       if (policy) box.append(policy);
@@ -18223,6 +18250,7 @@ function panelQuotaCard(q, first = false) {
     card.append(r);
   }
   card.append(claudeResets(q, "pq-resets", "pq-use"));
+  if (q.actions?.length) card.append(cardActs(q, "pq-resets pq-acts"));
   const policy = autoResetRow(q, "pq-autoreset");
   const credits = creditsRow(q, "pq-credits");
   if (policy || credits) {
@@ -18719,22 +18747,6 @@ function checkinDue(x, today = wbToday()) {
   return x.checkins && !x.checkinOff && !(x.checkin?.day === today && x.checkin.outcome !== "failed" && !x.checkin.again && !(later && x.checkin.outcome === "inactive"));
 }
 
-// checkinPressSaid: what a press came to, a count per kind (#3326)
-function checkinPressSaid(rs) {
-  const n = {};
-  let cr = 0;
-  for (const r of rs || []) {
-    const o = r.outcome, k = r.again || o === "inactive" || o === "ineligible" ? "Not available yet: {n}"
-      : o === "claimed" && r.asked ? "Claimed: {n}"
-      : o === "claimed" || o === "done" ? "Already checked in today: {n}"
-      : o === "captcha" || o === "own-app" ? "Check in in its own app: {n}" : "Check-in failed for {n} account(s)";
-    n[k] = (n[k] || 0) + 1;
-    if (r.asked && o === "claimed") cr += r.credit || 0;
-  }
-  const bad = n["Check-in failed for {n} account(s)"] || 0;
-  return { bad, text: Object.keys(n).map((k) => t(k === "Claimed: {n}" && cr ? "Claimed: {n} (+{credits} credits)" : k, { n: n[k], credits: Math.round(cr * 100) / 100 })).join(" · ") || t("Check-in status refreshed") };
-}
-
 function checkinVendorName(r, fallback) {
   return r?.vendor || { trae: "Trae CN", minimax: "MiniMax Code", qoder: "Qoder", "": "WorkBuddy" }[r?.by || ""] || fallback || "";
 }
@@ -18750,6 +18762,9 @@ async function askReset(q) {
   try { await import("./resetask.js"); } catch (err) { return statusErr(err); }
   askResetSheet(q);
 }
+// a plugin card's buttons (cardactions.js, loaded when a card has them);
+// once it is, a card drawn again has them at once, not a frame later
+const cardActs = (q, c, r = el("div", c)) => (self.cardActsFill ? cardActsFill(r, q) : import("./cardactions.js").then(() => cardActsFill(r, q), statusErr), r);
 // a Quit's question (quitask.js); unloaded, it quits
 window.askQuit = () => import("./quitask.js").then(() => askQuitSheet(), () => api("window/quit?now=1", {}));
 // closes a confirmation, nothing more (its Cancel, or an OK that only dismisses)
@@ -19270,7 +19285,9 @@ function ledGroupSpeed(x) {
   const [a, b] = measured && floor && kf > kv ? [floor, measured] : [measured || floor, measured && floor];
   const say = (p) => p.count ? p.head + " · " + p.count : p.head;
   const main = say(a), other = b ? say(b) : "";
-  return { v: a.s, text: other ? t("{a}; {b}", { a: main, b: other }) : main, main, mainParts: a.count ? [a.head, " " + a.count] : [a.head], other, title: tipLines(a.title, b?.title) };
+  // rest: what a ranking's row by speed says under its name, past the head
+  const rest = a.count && other ? t("{a}; {b}", { a: a.count, b: other }) : a.count || other;
+  return { v: a.s, text: other ? t("{a}; {b}", { a: main, b: other }) : main, main, mainParts: a.count ? [a.head, " " + a.count] : [a.head], head: a.head, rest, other, title: tipLines(a.title, b?.title) };
 }
 // their mean wait for the first token, 0 for none
 const ledTTFT = (x) => x?.timed > 0 ? x.ttft_ms / x.timed : 0;
@@ -19293,9 +19310,12 @@ const ledFormatLong = (m, v, p) => m === "speed" ? (v > 0 ? t("{n} tok/s", { n: 
 // ledProv is the provider whose currency a cost of share id (by split) of
 // l shows in: the one provider l is filtered to, the share's own (a
 // provider, or a model at one), or a model's when every provider that
-// served it sells in one currency; "" (a sum: Totals in) otherwise
+// served it sells in one currency; "" (a sum: Totals in) otherwise. A sum
+// and "Other" have no id, and the chart's tooltip asks for theirs too: at
+// takes none, as a split by model at a provider read the provider off
+// undefined, which threw in the middle of every hover (GoForceX on X)
 function ledProv(l, s, id) {
-  const at = (x) => x.split("/")[0], ps = s == "model" ? ((l.chartBy || l.by)?.modelAt || []).filter((x) => x.id.slice(at(x.id).length + 1) == id).map((x) => at(x.id)) : [s == "provider" ? id : s == "modelAt" && at(id)];
+  const at = (x = "") => x.split("/")[0], ps = s == "model" ? ((l.chartBy || l.by)?.modelAt || []).filter((x) => x.id.slice(at(x.id).length + 1) == id).map((x) => at(x.id)) : [s == "provider" ? id : s == "modelAt" && at(id)];
   return l.provider || (id?.[0] > "\0" && ps[0] && ps.every((p) => costInYuan(p) == costInYuan(ps[0])) ? ps[0] : "");
 }
 
@@ -19530,9 +19550,15 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     sw.style.background = color;
     l1.append(sw);
     if (x.icon && split !== "model") l1.append(icon(x.icon));
-    const nm = el("span", "rk-nm", t(x.name || x.id || "—"));
-    nm.title = t(x.name || x.id || "");
-    const prov = ledProv(l, split, x.id), long = ledFormatLong(metric, v, prov), val = el("span", "rk-val", metric == "speed" ? gs?.text || "—" : metric == "cost" || metric == "traffic" ? long : ledFormat(metric, v));
+    // a model at a provider is its model, then " · provider": the model is
+    // what the row keeps whole, the provider is cut first
+    const name = t(x.name || x.id || "—"), nm = el("span", "rk-nm");
+    nm.append(...(split == "modelAt" ? name.split(/(?= · )/) : [name]).map((s, i) => el("span", i && "rk-at", s)));
+    nm.title = x.name || x.id ? name : "";
+    // by speed, only the speed beside the name: its count, and the other
+    // speed, go on the line of figures, or a narrow ranking cut the model's
+    // name to "claud…" (tmr11235 on X)
+    const prov = ledProv(l, split, x.id), long = ledFormatLong(metric, v, prov), val = el("span", "rk-val", metric == "speed" ? gs?.head || "—" : metric == "cost" || metric == "traffic" ? long : ledFormat(metric, v));
     val.title = metric == "speed" ? gs?.title || "" : long;
     l1.append(nm, val);
     const bar = el("div", "rk-bar"), fill = el("i");
@@ -19540,6 +19566,7 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     fill.style.background = color;
     bar.append(fill);
     const more = [];
+    if (metric === "speed" && gs?.rest) more.push(Object.assign(el("span", "rk-of", gs.rest), { title: gs.title }));
     if (metric === "traffic") more.push("↑ " + fmtBytes(x.up_bytes || 0) + " · ↓ " + fmtBytes(x.down_bytes || 0));
     if (metric !== "calls") more.push(t(x.calls === 1 ? "{n} request" : "{n} requests", { n: fmtN(x.calls) }));
     if (metric !== "tokens") more.push(t("{n} tokens", { n: fmtN(allTokens(x)) }));
@@ -20529,16 +20556,7 @@ function renderSettings() {
   const pill = row(t("Update button"), t("Shows in the header when a newer magpie is out"),
     "", segs([["off", t("Off")], ["on", t("On")]], s.noUpdatePill ? "off" : "on", (v) => savePrefs({ ...keep, noUpdatePill: v === "off" }).then(renderUpdateBadge)));
   pill.classList.add("update-pill-row");
-  // hidden by its × for 3 days, across the releases out meanwhile (u.quiet)
-  if (!s.noUpdatePill) {
-    api(updatePath("update")).then((u) => {
-      if (!pill.isConnected || !u?.quiet) return;
-      pill.querySelector(".sub").textContent = t("Hidden for 3 days");
-      const back = el("button", "text", t("Show again"));
-      back.onclick = () => skipUpdate("");
-      pill.querySelector(".val").prepend(back);
-    }, () => {});
-  }
+  // hidden by its × for 3 days: updatesource.js's pillQuiet says so
   // whether magpie asks for a newer version by itself, and how often;
   // off, only the version row's Check asks (#472)
   row(t("Automatic updates"), t("Checks for a newer magpie by itself"),
@@ -20577,8 +20595,10 @@ function renderSettings() {
   // once loaded, drawn with the page: drawn a moment later, its line was
   // missing for a frame, the page shorter, and a reader at its foot was
   // moved under the pointer (#8061)
-  const source = () => src.isConnected && (renderUpdateMirror(mr, s), updateSourcePick(s, keep));
-  window.renderUpdateMirror ? source() : import("./updatesource.js").then(source, statusErr);
+  // and, in a container, the update webhook under Advanced (updatehook.js)
+  const source = () => src.isConnected && (renderUpdateMirror(mr, s), updateSourcePick(s, keep), window.pillQuiet?.(pill, s), window.hookFold?.(about, s));
+  if (window.renderUpdateMirror && window.pillQuiet && window.hookFold) source();
+  else import("./updatesource.js").then(source, statusErr);
   const open = el("button", "text", t("Open"));
   open.onclick = () => api("settings/reveal", {}).catch(statusErr);
   // portable (a data folder beside magpie, #508): everything is in there
@@ -22860,6 +22880,8 @@ async function renderUpdate(r, u) {
     }
     case "available":
       sub.textContent = t("{v} is out", { v: u.latest });
+      // in a container with an update webhook, Update asks it (updatehook.js)
+      if (u.hook) { const at = seqOf(r); import("./updatehook.js").then(() => r.isConnected && seqOf(r) === at && hookRow(r, u, sub, btn, check), statusErr); break; }
       if (u.stuck) sub.textContent += " · " + updateStuck(u);
       if (u.packaged) { sub.classList.add("wraps"); btn(t("Check"), check); break; }
       btn(t("Download"), () => (web && u.url ? window.open(u.url, "_blank", "noopener") : api("update/install", {})));
@@ -23661,7 +23683,7 @@ function offView(v) {
   // a page left out of the sidebar (navMine) still opens when asked for
   const gone = (x) => featureHides($(`#nav button[data-view="${x}"]`));
   if (!gone(v)) return v;
-  if (v === "groups" && !gone("routing")) return "routing";
+  if (/^g(roups|allery)$/.test(v) && !gone("routing")) return "routing";
   return gatewayMode || gone("agents") ? "providers" : "agents";
 }
 // a list the sidebar keeps: the pages hidden (navpages.js), the lists folded (navicons.js navFold)
@@ -24033,7 +24055,7 @@ document.fonts?.addEventListener("loadingdone", fitTop);
 // the shown page's tab; in the header's row, which has no room for theirs
 // (app.css), Routing's for its groups and Library's for Artifacts
 function markNav(v) {
-  const tab = sideNav() ? v : { groups: "routing", artifacts: "library" }[v] || v;
+  const tab = sideNav() ? v : { groups: "routing", gallery: "routing", artifacts: "library" }[v] || v;
   for (const b of $("#nav").querySelectorAll("button[data-view]")) {
     const on = b.dataset.view === tab;
     b.classList.toggle("on", on);

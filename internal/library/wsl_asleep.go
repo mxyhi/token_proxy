@@ -37,6 +37,8 @@ type shape struct {
 	NoEnvRefs    bool     `json:"noEnvRefs,omitempty"`
 	ToolsOff     bool     `json:"toolsOff,omitempty"`
 	Startup      bool     `json:"startup,omitempty"`
+	// Subagents is the folder its subagents are written to
+	Subagents string `json:"subagents,omitempty"`
 }
 
 // shapeKey is the key a WSL agent's shape is kept under in its distro's
@@ -58,6 +60,9 @@ func keepShape(t *Target) {
 		sh.ToolsOff = toolsOffOf(t) != toolsNone
 		sh.Startup = t.MCP.Format == fmtCodex
 	}
+	if sp, _ := subagentSpecOf(t); sp != nil {
+		sh.Subagents = sp.dir
+	}
 	b, err := json.Marshal(sh)
 	if err != nil {
 		return
@@ -68,11 +73,11 @@ func keepShape(t *Target) {
 }
 
 // shapeOf is the shape kept for a, an agent in a stopped distro; nil when
-// magpie never saw it with an instructions file, an MCP file or a skills
-// folder.
+// magpie never saw it with an instructions file, an MCP file, a skills
+// folder or a subagents one.
 func shapeOf(a *agent.Agent) *shape {
 	var sh shape
-	if json.Unmarshal([]byte(agent.WSLKept(a.WSL, shapeKey(a.ID))), &sh) != nil || sh.Instructions == "" && sh.MCP == "" && sh.Skills == "" {
+	if json.Unmarshal([]byte(agent.WSLKept(a.WSL, shapeKey(a.ID))), &sh) != nil || sh.Instructions == "" && sh.MCP == "" && sh.Skills == "" && sh.Subagents == "" {
 		return nil
 	}
 	return &sh
@@ -114,6 +119,9 @@ func (l *Library) asleepView(a *agent.Agent) (AgentView, bool) {
 	}
 	av.MCP, av.Skills, av.SkillsAlso, av.MCPVia = sh.MCP, sh.Skills, sh.SkillsAlso, sh.MCPVia
 	av.NoSSE, av.NoRemote, av.NoEnvRefs, av.ToolsOff, av.Startup = sh.NoSSE, sh.NoRemote, sh.NoEnvRefs, sh.ToolsOff, sh.Startup
+	if l.MCPHub && !sh.NoRemote && l.server(HubEntry) != nil && slices.ContainsFunc(l.MCP, func(s *Server) bool { return inHub(s, a.ID) }) {
+		av.Hub = hubTaken
+	}
 	if sh.Skills != "" {
 		// as a running one's: links to magpie's copy there, or copies
 		_, av.HowOwn = l.SkillHow[a.ID]
@@ -154,7 +162,8 @@ func (l *Library) names(id string) bool {
 }
 
 // distrosNamed are the WSL distros the library names an agent in: one it
-// gives anything, instructions included, or holds anything it gave.
+// gives anything, instructions and subagents included, or holds anything
+// it gave.
 func (l *Library) distrosNamed() []string {
 	in := map[string]bool{}
 	add := func(id string) {
@@ -163,7 +172,7 @@ func (l *Library) distrosNamed() []string {
 		}
 	}
 	for id, a := range l.Applied {
-		if l.names(id) || a != nil && a.Instructions {
+		if l.names(id) || l.namesSubagents(id) || a != nil && a.Instructions {
 			add(id)
 		}
 	}
@@ -176,6 +185,11 @@ func (l *Library) distrosNamed() []string {
 		}
 	}
 	for _, s := range l.MCP {
+		for _, id := range s.Agents {
+			add(id)
+		}
+	}
+	for _, s := range l.Subagents {
 		for _, id := range s.Agents {
 			add(id)
 		}

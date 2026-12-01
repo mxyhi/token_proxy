@@ -17,6 +17,7 @@ import (
 	"github.com/yetone/magpie/internal/desktopdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -702,6 +703,18 @@ func targetOf(a *agent.Agent) *Target {
 		// ProjectSettingsContent.context_servers, zed-industries/zed
 		// 2c99f547; lc on Discord)
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtZed}
+	case "oi":
+		// oi reads AGENTS.md in its config folder ($XDG_CONFIG_HOME/oi,
+		// else ~/.config/oi: agent.oi's Dir) before the workspace's
+		// (src/agent.zig), skills from ~/.agents/skills and its folder's
+		// skills, a later one of the same name over an earlier
+		// (src/skills.zig), and its servers from mcp.json there (oi.go;
+		// egoist/oi 83bb6e91, docs/prompts.md, docs/mcp.md)
+		d := a.Dir
+		t.Instructions = filepath.Join(d, "AGENTS.md")
+		p := filepath.Join(d, "mcp.json")
+		t.MCP = &mcpFile{Path: p, Format: fmtOi, Key: oiMCPKey(p)}
+		t.Skills = filepath.Join(d, "skills")
 	case "kiro-cli":
 		// Kiro CLI — and the Kiro IDE, which reads the same files — finds
 		// its global skills in ~/.kiro/skills, its user-wide MCP servers
@@ -762,11 +775,13 @@ func targetOf(a *agent.Agent) *Target {
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtOpenClaw}
 	case "claude-desktop":
 		// Claude Desktop reads only commands from its file: a remote server
-		// is added in its own Connectors settings. In its 3p mode (magpie's
-		// gateway, or any other) it reads the file in Claude-3p instead, so
-		// where that folder is the servers go into both: each mode finds
-		// them, a switch between the two leaves nothing behind in either
-		t.MCP = &mcpFile{Path: filepath.Join(filepath.Dir(a.Path), "claude_desktop_config.json"), Format: fmtDesktop}
+		// is added in its own Connectors settings, or, on magpie's gateway,
+		// goes into magpie's profile (desktop_managed.go). In its 3p mode
+		// (magpie's gateway, or any other) it reads the file in Claude-3p
+		// instead, so where that folder is the servers go into both: each
+		// mode finds them, a switch between the two leaves nothing behind
+		// in either
+		t.MCP = &mcpFile{Path: filepath.Join(filepath.Dir(a.Path), "claude_desktop_config.json"), Format: fmtDesktop, Managed: agent.DesktopProfiles(h, false)}
 		for _, p := range agent.DesktopConfigs3p(h) {
 			if p != t.MCP.Path && isDir(filepath.Dir(p)) {
 				t.MCP.Also = append(t.MCP.Also, p)
@@ -780,7 +795,7 @@ func targetOf(a *agent.Agent) *Target {
 		// Claude Magpie, the isolated Desktop: its servers in the one file
 		// it reads, its Cowork skills in its own skills-plugin, neither
 		// the user's own Desktop's (xMopf7RF on X)
-		t.MCP = &mcpFile{Path: a.Path, Format: fmtDesktop}
+		t.MCP = &mcpFile{Path: a.Path, Format: fmtDesktop, Managed: agent.DesktopProfiles(h, true)}
 		if t.Desktop = desktopSkillRootsIn([]string{a.Dir}); len(t.Desktop) > 0 {
 			t.Skills = filepath.Join(t.Desktop[0], "skills")
 		}
@@ -1164,8 +1179,14 @@ var detectAgents = agent.All
 // targetsAsleep is targets, and the agents in WSL distros that aren't
 // running now: none is a target, as its files can't be opened without
 // starting the distro, but the page lists them (asleepView). Each running
-// one's places are kept for when it is stopped (keepShape).
-func targetsAsleep(gone bool) ([]*Target, []*agent.Agent) {
+// one's places are kept for when it is stopped (keepShape). Each agent's
+// command is looked for under one stamp of the PATH folders (proc.Steady).
+func targetsAsleep(gone bool) (out []*Target, asleep []*agent.Agent) {
+	proc.Steady(func() { out, asleep = targetsAsleepNow(gone) })
+	return out, asleep
+}
+
+func targetsAsleepNow(gone bool) ([]*Target, []*agent.Agent) {
 	var out []*Target
 	var asleep []*agent.Agent
 	own := map[string]bool{}
@@ -1303,8 +1324,10 @@ func takesCopies(id string) bool { return id == "trae-cn" }
 // Pi from after Pi 0.54 (its oldest on npm is 0.74.0), reads it as Pi
 // does (core/package-manager.js, userAgentsSkillsDir, @code-yeongyu/senpi
 // 2026.5.13). ZCode reads it beside ~/.zcode/skills (#4987). mu is Pi
-// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu"}
+// 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18). oi reads it
+// before its own folder, a skill there by a name in both giving way
+// (src/skills.zig, egoist/oi 83bb6e91).
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "oi"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library

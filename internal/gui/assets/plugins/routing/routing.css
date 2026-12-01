@@ -325,11 +325,19 @@
    accounts beside it, German ran 38px past a 560px window (#6669) */
 #view-routing > .row-head .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-gnew { display: inline-flex; align-items: center; gap: 4px; }
+/* the way to the gallery: a globe and its words; the globe alone where
+   the toolbar is tight (German and Japanese ran past a 560px page) */
+.rt-togallery { display: inline-flex; align-items: center; gap: 5px; }
+.rt-togallery svg { flex: none; }
+:where(.rt-gpage.max720) .rt-togallery > span { display: none; }
 /* the toolbar's Hide plans: every group's quota lines folded */
 .rt-groups.rt-noplans .rt-gquota { display: none; }
 /* the groups page's toolbar: the filter first, then how many */
 .rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
-.rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; }
+/* the count gives way first, as Routing's note does (#6669): with the
+   gallery's globe beside Import, Japanese ran 1px past a 560px page */
+.rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt-gsec > .row-head:first-child > .grow ~ * { flex: none; }
 .rt-gsec > .row-head:first-child .rt-gfilter + .rt-gcount { margin-left: 10px; }
 /* its buttons on the right apart, so one's hover never meets the next,
    and New group, the filled one, a little further */
@@ -718,6 +726,21 @@ button.rt-session { cursor: pointer; }
    (tmr11235 on X) */
 .rt-group .mem .mn { color: var(--fg-2); }
 .rt-group.disabled .mem .mn { color: inherit; }
+/* a provider's plan, once Show plans is on (groupQuota, chen2652 on
+   Discord): its name, a bar as long as what is left, and the figure,
+   each in a column of the same width on every row, so the bars stand in
+   one column down the page; a dotted leader takes the eye from a short
+   name to its bar. The bar is hollow where used, quieter than the
+   group's name above it. */
+/* (shown only: display grid would undo Hide plans' display none) */
+.rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 112px) minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.rt-gplan .pv { display: flex; align-items: center; min-width: 0; }
+.rt-gplan .pv .n { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gplan .pv::after { content: ""; flex: 1 1 0; min-width: 6px; margin-left: 6px; border-bottom: 1px dotted var(--line-2); transform: translateY(2px); }
+.rt-gplan .rt-pbar { display: block; height: 6px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
+.rt-gplan .rt-pbar i { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); opacity: .5; }
+.rt-gplan .rt-pbar.none { visibility: hidden; }
+.rt-gplan .fig { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
@@ -839,6 +862,15 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
   /* wrapped, a member moves to the next line whole, cut short only when
      it is wider than the card */
   body.web .rt-group .mem .mbr { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  /* narrow, the name and its figure on one line and the bar under them
+     the card's width, as iOS's storage list: every bar still starts and
+     ends in one place */
+  body.web .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  body.web .rt-gplan .pv { grid-area: pv; }
+  body.web .rt-gplan .rt-pbar { grid-area: bar; }
+  body.web .rt-gplan .fig { grid-area: fig; text-align: end; white-space: normal; overflow-wrap: normal; }
+  /* how many couldn't be read goes under the figure, the name keeps its room */
+  body.web .rt-gplan .fig .unk { display: block; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
   body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
@@ -1121,10 +1153,23 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 /* the levels a group names for agents (#295): one toggle each */
 .rt-levels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
 .rt-levels[hidden] { display: none; }
+/* each level is picked and unpicked on its own, so it looks like the
+   provider editor's model chips (.mchip.pick): a tick in a place held
+   for it, so the chip keeps its width, and the accent when picked */
+.rt-cond.pick { padding-left: 8px; }
+.rt-cond.pick::before { content: "✓"; font-size: 10px; margin-right: -1px; visibility: hidden; }
+.rt-cond.pick.on { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.rt-cond.pick.on::before { visibility: visible; }
 /* the field is the pill: the editor's boxed input (its border and focus ring) stays off it */
 .rt-cond input, .editor .rt-cond input[type="text"], .editor .rt-cond input[type="number"], .editor .rt-cond input:focus { box-shadow: none; border-radius: 0; }
 .editor .rt-cond input:focus-visible { box-shadow: none; border-radius: 0; }
-.rt-cond:focus-within { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+/* a pill holding a field shows the field's focus; a button pill only the
+   keyboard's: a click's focus ring, the strongest mark in the row, stayed
+   on the chip last clicked, a chip just turned off too, and read as the
+   one picked (connor_yang on Discord). Two rules: Safari before 15.4
+   drops a whole list that names :focus-visible */
+span.rt-cond:focus-within { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-cond input, .editor .rt-cond input[type="text"], .editor .rt-cond input[type="number"] { width: 7ch; height: 20px; padding: 0 2px; border: 0; background: transparent; color: inherit; font: inherit; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; }
 .rt-cond input::-webkit-outer-spin-button, .rt-cond input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .rt-rwarn { color: var(--amber, var(--muted)); font-size: 11.5px; }
@@ -1269,28 +1314,57 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
 .rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
 .rt-gimp-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the groups others shared on usemagpie.ai */
-.rt-ggal { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); min-width: 0; }
-.rt-ggal[hidden] { display: none; }
-.rt-ggal-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.rt-ggal-hd b { font-size: 12.5px; font-weight: 600; }
-.rt-ggal-q { width: 180px; max-width: 100%; }
-.rt-ggal-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
-.rt-ggal-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; transition: border-color .15s ease; }
-@media (hover: hover) and (pointer: fine) { .rt-ggal-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); } }
-.rt-ggal-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.rt-ggal-card.none { opacity: .72; }
-.rt-ggal-card .hd { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
-.rt-ggal-card .hd b { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
-.rt-ggal-card .about { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.rt-ggal-card .mem { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-ggal-card .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 11px; }
-.rt-ggal-like { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11px; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
-.rt-ggal-like:active { transform: scale(.97); }
-.rt-ggal-like.on { color: var(--red); }
-.rt-ggal-like.on svg path { fill: currentColor; }
-.rt-ggal-none { font-size: 12px; padding: 6px 0; }
-.rt-ggal-more { justify-self: center; }
+/* the groups others shared on usemagpie.ai, a page of their own (galSec) */
+.rt-gal { display: grid; gap: 10px; min-width: 0; }
+.rt-gal-head { gap: 8px; }
+.rt-gal-head .rt-gal-q { flex: 0 1 240px; width: auto; min-width: 0; margin: 0; }
+.rt-gal.open .rt-gal-head { display: none; }
+.rt-galpage.max520 .rt-gal-head .rt-gal-q { flex: 1 1 auto; }
+.rt-galpage.max520 .rt-gal-detail { padding: 14px; }
+.rt-gal-body { display: grid; gap: 10px; min-width: 0; transition: opacity .15s ease; }
+.rt-gal-body.busy { opacity: .6; }
+.rt-gal-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+/* each card the same parts in the same places: what it says about itself
+   on top, how it stands here at its foot, the feet of a row level */
+.rt-gal-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .rt-gal-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); } }
+.rt-gal-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rt-gal-card .hd, .rt-gal-detail .hd { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.rt-gal-card .hd b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-card .by, .rt-gal-detail .by { margin-top: -4px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gal-card .about { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-card .mem { font-size: 12px; line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.rt-gal-card .rt-gal-facts { margin-top: auto; padding-top: 4px; }
+.rt-gal-facts .here { display: inline-flex; align-items: center; gap: 6px; }
+.rt-gal-facts .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.rt-gal-facts .here.some .dot { background: var(--amber); }
+.rt-gal-facts .here.all .dot { background: var(--green); }
+.rt-gal-facts .tag { margin-left: auto; }
+.rt-gal-card.none { opacity: .72; }
+.rt-gal-like { display: inline-flex; align-items: center; gap: 3px; flex: none; margin: -2px -4px 0 0; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.rt-gal-like:active { transform: scale(.97); }
+.rt-gal-like.on { color: var(--red); }
+.rt-gal-like.on svg path { fill: currentColor; }
+.rt-gal-none { font-size: 12px; padding: 6px 0; }
+.rt-gal-more { justify-self: center; }
+/* a group opened: what it is, how it routes, its models as they'd be here */
+.rt-gal-dhead { display: flex; align-items: center; height: 26px; }
+.rt-gal-back { white-space: nowrap; }
+.rt-gal-detail { display: grid; gap: 10px; padding: 16px 18px; max-width: 760px; }
+.rt-gal-detail h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rt-gal-detail .by { margin-top: -6px; white-space: normal; }
+.rt-gal-detail .about { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+.rt-gal-how { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 12.5px; }
+.rt-gal-how dt { color: var(--muted); }
+.rt-gal-how dd { margin: 0; }
+.rt-gal-sub { margin-top: 4px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rt-gal-models .rt-gimp-m.wait .dot { background: var(--line); }
+.rt-gal-models .rt-gimp-m .from { max-width: 50%; }
+.rt-gal-models .rt-gimp-m .to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gal-detail .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+/* Import reads as a button where a phone's taps make it 44px tall too */
+.rt-gal-import { padding-inline: 16px; }
 /* under a group its author shared a newer version of */
 /* the words keep their width: a long language puts its buttons on the next line */
 .rt-group .mem.rt-gupdate { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 12px; white-space: normal; overflow: visible; }

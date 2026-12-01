@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -110,6 +111,9 @@ type Quota struct {
 	// ResetsUsed are the Codex account's resets magpie spent, newest
 	// first, by itself or by hand (codex_resets_used.go)
 	ResetsUsed []ResetUse `json:"resetsUsed,omitempty"`
+	// Actions are the buttons a plugin's card names, which `magpie quota
+	// action` runs (SubscriptionQuota.Actions).
+	Actions []plugin.UsageAction `json:"actions,omitempty"`
 	// LastServedAt is when the account, plan or key last answered a
 	// request through the gateway, nil when it hasn't in the last 30 days
 	// (served.go); Last is on the latest of them (#570).
@@ -165,6 +169,10 @@ type QuotaSpan struct {
 	// set, else left out.
 	Holds    *WindowHolds `json:"holds,omitempty"`
 	HoldsWhy string       `json:"holdsWhy,omitempty"`
+	// Aside: using the window up doesn't stop the account
+	// (QuotaWindow.Aside): WorkBuddy's plan and extra credits beside its
+	// Total credits, which does
+	Aside bool `json:"aside,omitempty"`
 }
 
 // ReckonHolds is usage.WithWindowHolds, which package usage sets: it reads
@@ -211,13 +219,13 @@ func quotaReport(subs, plans, balances []SubscriptionQuota, now time.Time) []Quo
 	}{{"subscription", subs}, {"plan", plans}, {"balance", balances}} {
 		for _, q := range g.qs {
 			r := Quota{Provider: q.Provider, Name: q.Name, Kind: g.kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadError: q.ReadError,
-				Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, From: q.From, Alias: q.Alias, Seat: q.Seat}
+				Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, Error: q.Error, Until: q.Until, Renew: q.Renew, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat}
 			// a pool's own windows stand in for the models' drawing on it,
 			// as the usage page shows them
 			for _, w := range PooledWindows(q.Windows) {
 				s := QuotaSpan{Unlimited: w.Unlimited, Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, Display: w.Display, Text: w.Text, Lane: w.Lane,
 					Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
-					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy}
+					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Aside: w.Aside}
 				if s.ResetsAt == nil && w.ResetSecs > 0 {
 					t := now.Add(time.Duration(w.ResetSecs) * time.Second)
 					s.ResetsAt = &t

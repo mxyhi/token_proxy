@@ -103,6 +103,43 @@ var usageWithheld = map[string]bool{agyCLIID: true, "agy-tui": true, "antigravit
 // usage (usageWithheld), so the editor says so in place of a reading.
 func UsageWithheld(id string) bool { return usageWithheld[id] }
 
+// UsageWithheldCard is the name a usageWithheld provider's usage card had,
+// by the card's provider id (PluginID): the menu bar keeps a card ticked
+// before magpie stopped reading it, and says why it has no figure
+// (plugins#1761) rather than leaving it out without a word.
+func UsageWithheldCard(cardProvider string) (string, bool) {
+	for _, pp := range plugin.Cached() {
+		if usageWithheld[pp.ID] && PluginID(pp.ID) == cardProvider {
+			name, _ := pluginCard(pp)
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// UsageUnread is why `magpie accounts` shows no allowance for agent's
+// accounts, "" when magpie reads it: an Antigravity provider's is
+// withheld (usageWithheld), and the retired Antigravity built-in's
+// accounts, with no plugin of their own, serve nothing and are read by
+// nothing. Without it a row's "windows": [] read as a reading that
+// failed, and Switch by itself as one that could never fire (#1762).
+func UsageUnread(agent string) string {
+	if pp, ok := pluginOfAgent(agent); ok {
+		if !usageWithheld[pp.ID] {
+			return ""
+		}
+		why := "usage not read: asking Google for it every few minutes puts the account at risk"
+		if pp.ID == agyCLIID && agyAutoSwitching() {
+			why += "; Switch by itself reads the account agy is on, and app.log says why it didn't switch"
+		}
+		return why
+	}
+	if agent == "antigravity" && BuiltinRetired(agent) {
+		return "retired: these sign-ins serve nothing and aren't read; agy's accounts are agy-cli's (magpie accounts agy-cli)"
+	}
+	return ""
+}
+
 // agySwitchReadKey marks a context as Switch automatically's own reading
 // of agy-cli's accounts (nextAgyLogin): the one read usageWithheld lets by.
 type agySwitchReadKey struct{}
@@ -172,6 +209,9 @@ func pluginLoginQuota(ctx context.Context, l Login) SubscriptionQuota {
 		notePluginLapseSince(pp, key, http.StatusOK, began)
 	}
 	keepPluginPlan(pp, key, u.Plan)
+	if len(u.Actions) > 0 && u.User != "" {
+		notePluginCardKey(PluginID(pp.ID), u.User, key)
+	}
 	// a wallet's spend counted, for a cap to hold it (#5770)
 	q = namedModelWindows(quotaOfPlugin(q, u), pp.Models)
 	q = scopePluginWindows(pp.ID, q)
@@ -241,6 +281,7 @@ func quotaOfPlugin(q SubscriptionQuota, u plugin.Usage) SubscriptionQuota {
 	if t, err := time.Parse(time.RFC3339, u.Until); err == nil {
 		q.Until = &t
 	}
+	q.Actions = u.Actions
 	if r := u.Resets; r != nil {
 		q.Resets = &ResetCredits{Count: r.Count, ByWindow: r.ByWindow, FiveHour: r.FiveHour, Weekly: r.Weekly, Team: r.Team}
 		if t, err := time.Parse(time.RFC3339, r.Until); err == nil {

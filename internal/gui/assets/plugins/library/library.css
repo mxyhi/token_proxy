@@ -517,6 +517,11 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 
 /* the dialog */
 .lib-editor .ehead .lib-glyph { width: 24px; height: 24px; }
+/* a saved server's icon: a click opens its menu (Change Icon…) */
+.lib-iconpick { flex: none; display: inline-flex; padding: 0; margin: 0; border: 0; border-radius: 7px; background: none; color: inherit; cursor: pointer; transition: opacity .15s ease, transform 120ms cubic-bezier(.23, 1, .32, 1); }
+.lib-iconpick:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) { .lib-iconpick:hover { opacity: .8; } }
+@media (prefers-reduced-motion: reduce) { .lib-iconpick { transition: opacity .15s ease; } .lib-iconpick:active { transform: none; } }
 .lib-editor .ehead .note { font-size: 11.5px; color: var(--faint); margin-left: auto; }
 .lib-editor .lib-slot { display: contents; }
 .lib-editor .lib-grid { display: contents; }
@@ -695,7 +700,13 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-projhead .lib-tags { max-width: 45%; overflow: hidden; flex-wrap: nowrap; }
 /* whether a server works, beside its name: a dot and a few words, the
    whole reason in the tooltip; a click checks it again */
-.lib-srvwho { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); align-items: center; }
+/* The name and its tags share the line with the status: each column grows
+   to its words, and when they can't both, the room is shared, so the
+   status keeps its count whole instead of being squeezed to its dot
+   (@qingnianxiaozhe on X). It sits on the name's first line. The lines
+   under them span the last, flexible column too, so they take the whole
+   width and size neither. */
+.lib-srvwho { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, max-content) minmax(0, 1fr); align-items: start; }
 .lib-srvwho > .name { min-width: 0; }
 .lib-srvwho > .lib-health { justify-self: start; max-width: min(220px, 100%); }
 .lib-srvwho > :not(.name):not(.lib-health) { grid-column: 1 / -1; }
@@ -840,6 +851,7 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-vl > .row.lib-skill.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-server.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-found.picked { background: var(--accent-soft); }
+.lib-list > .row.lib-subagent.picked { background: var(--accent-soft); }
 .lib-pickbar { position: sticky; bottom: 12px; z-index: 3; margin-top: 8px; min-height: 44px; flex-wrap: wrap; row-gap: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
 .lib-pickall { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
 .lib-pickn { font-size: 12px; font-weight: 500; color: var(--fg); white-space: nowrap; }
@@ -895,6 +907,9 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-subagentedit .lib-menu > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-subagentedit .lib-subagentdescin, .lib-subagentedit .lib-subagentprompt { width: 100%; box-sizing: border-box; resize: none; font: inherit; font-size: 12.5px; line-height: 1.45; }
 .lib-subagentedit .lib-subagentprompt { max-height: 40vh; overflow-y: auto; }
+/* its front matter: whose words, then the YAML as written, in code type */
+.lib-subagentedit .lib-subagentfront { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.lib-subagentedit .lib-subagentfrontin { width: 100%; font-size: 12px; line-height: 1.45; max-height: 40vh; overflow-y: auto; }
 .lib-subagentedit .hint:empty { display: none; }
 /* a slash command's row: its /name in mono, its description under it;
    its editor's prompt a box that grows */
@@ -1279,3 +1294,8 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
   .lib-mcpc-chev svg { transition: none; }
   .lib-mcpbar, button.row.lib-mcpfailrow, button.row.lib-mcpsrv { transition: none; }
 }
+/* skills found in the agents since: one line to take them over (newFoundPart) */
+.lib-list.lib-newfound { margin-bottom: 16px; }
+.lib-list .row.lib-newfound-row { flex-wrap: nowrap; align-items: center; }
+.lib-newfound-row .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-newfound-row > button { flex: none; }

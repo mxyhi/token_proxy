@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/yetone/magpie/internal/gateway"
 )
 
 func registryEntry(t *testing.T, s string) *registryServer {
@@ -117,6 +119,78 @@ func TestMetaDescription(t *testing.T) {
 	} {
 		if got := metaDescription([]byte(page)); got != want {
 			t.Errorf("%s: %q, want %q", page, got, want)
+		}
+	}
+}
+
+// @qingnianxiaozhe on X: of five Cloudflare servers added by hand only
+// Cloudflare Docs, the featured one, had an icon. The registry lists
+// Cloudflare's as one server with 15 remotes under mcp.cloudflare.com,
+// the domain its name proves, and every remote of a registry server, or
+// a host under that domain, takes its icon.
+func TestPublisherIcons(t *testing.T) {
+	icon := func(id string) string {
+		i := slices.IndexFunc(popularServers(), func(m MarketServer) bool { return m.ID == id })
+		if i < 0 || popularServers()[i].Icon == "" {
+			t.Fatalf("%s isn't in the crawl with an icon", id)
+		}
+		return popularServers()[i].Icon
+	}
+	l := &Library{}
+	remote := func(u string) *Server { return &Server{Name: "x", Transport: "http", URL: u} }
+	for u, want := range map[string]string{
+		"https://mcp.cloudflare.com/mcp":                    gh("cloudflare"),
+		"https://bindings.mcp.cloudflare.com/mcp":           gh("cloudflare"),
+		"https://builds.mcp.cloudflare.com/mcp":             gh("cloudflare"),
+		"https://observability.mcp.cloudflare.com/mcp":      gh("cloudflare"),
+		"https://observability.mcp.cloudflare.com/sse":      gh("cloudflare"),
+		"https://docs.mcp.cloudflare.com/mcp":               gh("cloudflare"),
+		"https://mcp.eu.postman.com/minimal":                icon("com.postman/postman-mcp-server"),
+		"https://mcp.cryptosieve.com/mcp":                   icon("io.github.atilaahmettaner/tradingview-mcp"), // a GitHub account's: its remotes only
+		"https://tcb-api.cloud.tencent.com/mcp/v1?env_id=a": icon("io.github.TencentCloudBase/cloudbase-mcp"),  // its query left out
+		"https://cloudflare.com/mcp":                        "",                                                // above the domain proved
+		"https://mcpcloudflare.com/mcp":                     "",
+		"https://evil.mcp.cloudflare.com.example.org/mcp":   "",
+		"https://other.cryptosieve.com/mcp":                 "",
+		"https://mcp.example.org/mcp":                       "",
+	} {
+		if got := serverIcon(l, remote(u)); got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
+	}
+	if got := serverIcon(l, &Server{Name: "x", Command: "npx", Args: []string{"mcp.cloudflare.com"}}); got != "" {
+		t.Errorf("a local server: %q", got)
+	}
+
+	// a search's servers too, and two publishers at one match are none
+	seenServers.Lock()
+	seenServers.m["dev.acme/one"] = MarketServer{ID: "dev.acme/one", Icon: "https://acme.dev/a.png", addrs: addrsOf("https://mcp.acme.dev/mcp")}
+	seenServers.m["dev.acme.eu/one"] = MarketServer{ID: "dev.acme.eu/one", Icon: "https://acme.dev/eu.png"}
+	seenServers.m["io.github.x/twin"] = MarketServer{ID: "io.github.x/twin", Icon: gh("x"), addrs: addrsOf("https://twin.example.net/mcp")}
+	seenServers.m["io.github.y/twin"] = MarketServer{ID: "io.github.y/twin", Icon: gh("y"), addrs: addrsOf("https://twin.example.net/mcp")}
+	seenServers.Unlock()
+	t.Cleanup(func() {
+		seenServers.Lock()
+		for _, id := range []string{"dev.acme/one", "dev.acme.eu/one", "io.github.x/twin", "io.github.y/twin"} {
+			delete(seenServers.m, id)
+		}
+		seenServers.Unlock()
+	})
+	for u, want := range map[string]string{
+		"https://tools.acme.dev/mcp":    "https://acme.dev/a.png",
+		"https://mcp.eu.acme.dev/mcp":   "https://acme.dev/eu.png", // the closer domain
+		"https://twin.example.net/mcp/": "",
+	} {
+		if got := serverIcon(l, remote(u)); got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
+		if got := serverIcon(l, remote(u)); got != "" && !offered(got) {
+			t.Errorf("%s: %s isn't offered", u, got)
+		}
+	}
+	for _, o := range registryOwners() {
+		if !offered(o.icon) {
+			t.Errorf("%v: %s isn't offered", o.addrs, o.icon)
 		}
 	}
 }
@@ -546,6 +620,43 @@ func TestSessionsServerInDiscover(t *testing.T) {
 	}
 	if mem := (Server{Name: "m", Transport: "stdio", Command: s.Command, Args: []string{"mcp", "memory"}}); serverKey(&mem) == serverKey(s) {
 		t.Fatal("memory and sessions share a key")
+	}
+}
+
+// Magpie Settings is offered beside magpie's other servers but, since an
+// agent given it changes what other agents run on, only to the agents
+// picked for it; it acts as this computer's user, so the hub gives it to
+// no other computer, and a copy at another path is the same server.
+func TestSettingsServerInDiscover(t *testing.T) {
+	sandbox(t)
+	list, err := MarketServers("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(list, func(m MarketServer) bool { return m.ID == settingsServerName && m.OptIn }) {
+		t.Fatalf("%s not in Discover as opt-in: %+v", settingsServerName, list)
+	}
+	ok(t)(InstallServer(settingsServerName, nil, []string{"claude"}))
+	l, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := l.server(settingsServerName)
+	if s == nil || strings.Join(s.Agents, ",") != "claude" || !filepath.IsAbs(s.Command) || strings.Join(s.Args, " ") != "mcp settings" {
+		t.Fatalf("added as %+v", s)
+	}
+	if !hereOnly(s) || !hubServerOf(s).HereOnly {
+		t.Fatal("the settings server is offered to other computers")
+	}
+	if (gateway.HubVisitor{Away: true, Key: "k1"}).Gives(hubServerOf(s)) {
+		t.Fatal("a keyed visitor from another computer is given the settings server")
+	}
+	other := Server{Name: "conf", Transport: "stdio", Command: "/opt/other/magpie", Args: []string{"mcp", "settings"}}
+	if serverKey(&other) != serverKey(s) {
+		t.Fatalf("keys %q and %q", serverKey(&other), serverKey(s))
+	}
+	if said := (Server{Name: "s", Transport: "stdio", Command: s.Command, Args: []string{"mcp", "sessions"}}); serverKey(&said) == serverKey(s) {
+		t.Fatal("sessions and settings share a key")
 	}
 }
 

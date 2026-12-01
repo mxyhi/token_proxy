@@ -105,6 +105,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	usage.Saw(agentOf(r))
 	// a model the user disabled (#1867), or a group of them all
 	if msg, off := idOff(asked); off {
+		msg = toldOff(r, asked, msg)
 		call.Status, call.Error = 403, msg
 		writeError(w, provider.Chat, 403, msg)
 		s.record(call)
@@ -114,6 +115,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	p, model, ok := resolveRetrievalModel(asked, kind)
 	if _, _, isGroup := mediaMembers(asked, kind); ok && !isGroup {
 		if msg, off := modelOff(p, model, asked); off {
+			msg = toldOff(r, asked, msg)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
 			s.record(call)
@@ -121,8 +123,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 	}
 	if !ok {
-		msg := unknownModel(asked, "")
-		if off, isOff := provider.SwitchedOff(asked); isOff {
+		msg := unknownModel(r, asked, "")
+		if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
 			msg = switchedOff(off, asked)
 		}
 		call.Status, call.Error = 404, msg
@@ -297,6 +299,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		ctx, cancel := context.WithTimeout(r.Context(), retrieveTimeout)
 		// the headers the user gave the model
 		ctx = provider.WithModel(ctx, c.p.ID, c.model)
+		// asked by its id: a retrieval body never carries an upstream name
+		ctx = provider.WithSentName(ctx, c.p.ID, c.model)
 		// the headers of the vendor's reply passed on (#4145)
 		var heard heardHeaders
 		ctx = withReplySink(ctx, c.p.ID, heard.put)

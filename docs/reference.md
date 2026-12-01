@@ -80,7 +80,8 @@ line; agents connected to magpie lose it when it quits.
   that agent's picker (Codex's `/model` included, its ChatGPT models too) or
   put it back; other agents still use it, and a new model is shown. Its
   "Only models I pick" switch turns the list around: the models ticked
-  when it is switched on stay, and a model added later, of any provider,
+  when it is switched on stay (every one shown, so it hides none until
+  some are unticked or the agent is narrowed to a few providers), and a model added later, of any provider,
   stays out of that agent's picker and its config until it is ticked
   (`magpie visible <agent> --only-picked`, back with `--show-new`). With
   "Add models I pick in a provider" on beside it, a model ticked in a
@@ -149,6 +150,7 @@ line; agents connected to magpie lose it when it quits.
 | Dim (alpha, `dima`) | Dim's built-in **Magpie** provider, through Dim's own daemon (`$DIMCODE_HOME`, else `~/.dimcode-alpha`), and magpie's own `dim.json` beside its settings | model (Dim's Magpie provider gets the gateway's `/v1` and magpie's key, is turned on and made Dim's model, so a plain `dima` runs on magpie; no other provider is touched, and a key or address you set on the Magpie entry yourself is kept. Picking Dim's own again turns the entry off and puts back the model Dim was on. When Dim's daemon can't be reached, a `dima` function in your shell profiles starts it with `DIM_BASE_URL`, `DIM_API_KEY`, `DIM_MODEL` and the token limits for that run instead) |
 | Mistral Vibe | `config.toml` in `$VIBE_HOME`, else `~/.vibe` | model (a `[[providers]]` entry named magpie with the gateway's `/v1` and the key as an `Authorization` header in `extra_headers`, since Vibe reads keys only from the environment; one `[[models]]` entry per model, aliased `magpie/<provider>/<model>`; `active_model` set to the alias, what was there put back on Disconnect; a `thinking` level the user set on a model kept; restart open vibe sessions after connecting). Vibe Desktop (bundle `ai.mistral.lechat.desktop`; `le-chat-desktop\Vibe.exe` on Windows) runs the same app server on the same file, lists the agent with no CLI installed, and reads the file when a chat starts |
 | Bub | `config.yml` in `$BUB_HOME`, else `~/.bub` | model (a `providers.magpie` entry, Republic's `magpie` type with the gateway's `/v1` and the key naming Bub, `openai` on a Bub 0.5 install; `model` set to `magpie:<provider>/<model>`, what was there, and an entry of your own named magpie, put back on Disconnect; Bub lists the provider's models itself; restart open bub sessions after connecting) |
+| oi | `config.json` in `$XDG_CONFIG_HOME/oi`, else `~/.config/oi` (on Windows too) | model (a `providers.magpie` entry, chat completions at the gateway's `/v1` with no key and the catalog as its models, each with its window and reply limit; `model` set to `magpie/<provider>/<model>`; what was there, and an entry of your own named magpie, put back on Disconnect; restart open oi sessions after connecting) |
 | MiniMax Code (mcode) | `~/.minimax/config.yaml` (`$MINIMAX_DATA_DIR`, or the folder the desktop app moved it to) | model (a `magpie` custom provider; magpie's models in its /model) |
 | Droid (Factory) | `~/.factory/settings.json` (`$FACTORY_HOME_OVERRIDE`) | model (magpie's models as BYOK `customModels`, in Droid's /model) |
 | Cline (CLI)  | `~/.cline/data/settings/providers.json` (`$CLINE_DIR`) | model, effort (magpie takes its openai-compatible provider) |
@@ -500,11 +502,14 @@ tokens of every timed request over the sum of their windows, so concurrent
 subagents never add up. The first output is the earlier of the first content
 and the first sign the stream gave of reasoning (a reasoning item's or a
 thinking block's start, or reasoning deltas over 100 ms or more; a summary is
-no sign). A reply that reasoned with no sign of when counts only its answer,
-from its first text (`usage.DecodeOf`): its reasoning was written before the
+no sign). A reply whose stream didn't show its reasoning being written (none
+of it streamed, sealed thinking first, a summary, or deltas that came at once
+or showed far fewer bytes than the reasoning tokens counted) is timed from
+when its request went to the vendor: its reasoning was written before the
 stream showed anything, so counting it in a window that starts after it read
-gpt-6.1-sol at hundreds of tok/s. Such a reply that then wrote only
-tool calls, one not streamed, and a burst (under 100 ms, or over 10,000 tok/s)
+hidden-reasoning models many times their pace (Anotiaww on X). Requests
+recorded before v0.1.5180 count only such a reply's answer, from its first
+text, and none that then wrote only tool calls. A reply not streamed, and a burst (under 100 ms, or over 10,000 tok/s)
 tell no speed. So does a reply its vendor held back and let go in a burst at
 its end, however long the burst took to come: one whose content came in under
 a quarter of its window (`flow_ms`, from a tenth of its bytes to nine tenths,
@@ -4224,6 +4229,47 @@ update at most daily (with Renovate, pin its digest);
 `stable` is the desktop app's Stable channel, one a week. `0.1.N` is one
 release, `0.1` the newest of its line, and `edge` every change on `main`.
 
+A magpie in a container can't replace itself, so by default its Update
+only says to pull the image. Given an update webhook, its Update asks that
+instead: Watchtower's HTTP API, a Portainer or Dokploy redeploy webhook, or
+a script of your own that pulls the image and recreates the container. Set
+it in Settings › About › Advanced › Update webhook (shown in a container
+only), or with `MAGPIE_UPDATE_HOOK` and, when it needs one,
+`MAGPIE_UPDATE_HOOK_TOKEN` (one set in Settings comes first). magpie POSTs
+it `{"version": "0.1.N", "current": "0.1.M", "image":
+"ghcr.io/yetone/magpie:0.1.N"}` as JSON, with `Authorization: Bearer
+<token>` when a token is set, follows no redirect, and counts only a 2xx
+answer as taken. The version row says what came back: the answer's status,
+no answer in 3 minutes (Watchtower answers only once it has recreated the
+containers, this one among them, so its answer may never come), or why the
+address couldn't be reached. Under `magpie web`, with Automatic updates,
+Download updates automatically and Restart automatically on, a newer
+version found asks the webhook by itself once nothing is in flight, once a
+version (a failed ask is tried again after 30 minutes). `magpie update` in
+the container, and an update asked from a remote magpie, ask it too; plain
+`serve` has no clock of its own for it. The address and token are this
+computer's own: neither is shown again, logged (only the host is), backed
+up or synced. With Watchtower beside the magpie above:
+
+```yaml
+services:
+  magpie:
+    # … as above, with:
+    environment:
+      MAGPIE_UPDATE_HOOK: http://watchtower:8080/v1/update
+      MAGPIE_UPDATE_HOOK_TOKEN: ${WATCHTOWER_TOKEN}
+  watchtower:
+    image: containrrr/watchtower
+    command: --http-api-update
+    environment:
+      WATCHTOWER_HTTP_API_TOKEN: ${WATCHTOWER_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+```
+
+`--http-api-update` makes Watchtower update only when asked; add
+`--http-api-periodic-polls` to keep its own schedule too.
+
 #### LazyCat
 
 On a [LazyCat](https://lazycat.cloud) box (懒猫微服) magpie runs as an
@@ -4910,6 +4956,8 @@ The gateway and usage:
 - `client-shapes.json` — the headers the gateway last let through for each
   client, for a test from the CLI
 - `gateway-sessions-hidden.json` — gateway sessions you deleted
+- `kept-calls/` — what the calls of sessions you deleted, or whose files
+  went, spent, numbers only, so Usage still counts them
 
 Kept for the window:
 

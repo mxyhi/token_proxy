@@ -115,6 +115,11 @@ type Library struct {
 	// install, or set aside after a check. A check offers only the others
 	// as new (skillnew.go).
 	SeenSkills map[string][]string `json:"seenSkills,omitempty"`
+	// FoundLeft are the skills found in the agents that the user left
+	// where they are when the page offered to take them over: not offered
+	// as new again (skill_takeover.go). This computer's own: Collect
+	// doesn't carry it
+	FoundLeft []string `json:"foundLeft,omitempty"`
 	// kept is where a change put what it kept aside before the sync, for
 	// the sync to keep the agents' files beside it
 	kept *backups
@@ -164,7 +169,11 @@ type Applied struct {
 	Instructions bool     `json:"instructions,omitempty"`
 	InstrHash    string   `json:"instrHash,omitempty"` // of the part last written
 	MCP          []string `json:"mcp,omitempty"`
-	Skills       []string `json:"skills,omitempty"`
+	// Managed are the servers magpie put in Claude Desktop's profile's
+	// managedMcpServers (desktop_managed.go): an entry by another name
+	// there is the user's
+	Managed []string `json:"managed,omitempty"`
+	Skills  []string `json:"skills,omitempty"`
 	// ToolsOff are, for each server, the tools magpie put in the list its
 	// entry has of those the agent leaves out; ToolRules the rules beside
 	// the servers magpie added to leave tools out (Claude Code's deny
@@ -223,7 +232,7 @@ type Applied struct {
 // the library's to give it — makes no record, and a save drops the entry
 // it looked at the agent through (#4247).
 func (a *Applied) empty() bool {
-	return !a.Instructions && a.InstrHash == "" && len(a.MCP) == 0 && len(a.Skills) == 0 &&
+	return !a.Instructions && a.InstrHash == "" && len(a.MCP) == 0 && len(a.Managed) == 0 && len(a.Skills) == 0 &&
 		len(a.ToolsOff) == 0 && len(a.ToolRules) == 0 && !a.ArtifactOwn && len(a.Hooks) == 0 && len(a.Env) == 0 &&
 		len(a.Subagents) == 0 && len(a.Commands) == 0 && len(a.Rules) == 0 && len(a.Startup) == 0 && len(a.Calls) == 0 && len(a.Picked) == 0 && !a.Router && len(a.RouterRules) == 0 && len(a.RouterCommands) == 0
 }
@@ -280,6 +289,7 @@ func load() (*Library, error) {
 	l.healPluginRefs() // a plugin's parts that still name its variables (plugin_env.go)
 	l.strayPiBack()    // a project's Pi sources v0.1.4702 read as "package" and "extension" (project_shapes.go)
 	l.leaveUsersOut()  // a token typed as an address's user name (skill_from.go, #8178)
+	l.liftModels()     // a subagent's model its front matter named (subagent_import.go)
 	return l, nil
 }
 
@@ -473,6 +483,7 @@ func changeLocked(f func(l *Library) error, mcp bool) (*Result, error) {
 	if err := l.save(); err != nil {
 		return nil, err
 	}
+	pruneServerIcons(l) // a server's own icon it no longer has (server_icon.go)
 	var res *Result
 	if mcp && was != nil && bytes.Equal(was, l.beyondMCP()) {
 		res = l.syncMCPOnly()
@@ -502,6 +513,11 @@ func (l *Library) beyondMCP() []byte {
 			if x := l.server(n); x != nil && !x.Hidden {
 				b = append(b, "\x00"+s.Name+"\x00"+n...)
 			}
+		}
+		// and its tools by the names Claude Code sees (subagent_tools.go),
+		// which a server put in the hub or kept direct changes
+		for _, n := range l.subagentToolNames(append(slices.Clone(s.Tools), s.Disallowed...)) {
+			b = append(b, "\x00"+s.Name+"\x01"+n...)
 		}
 	}
 	return b

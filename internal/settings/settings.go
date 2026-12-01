@@ -221,6 +221,20 @@ type Settings struct {
 	// on X). The release is held to its signature whichever source gave
 	// it. This computer's own (KeepOwn).
 	UpdateSource string `json:"updateSource,omitempty"`
+	// UpdateHook is an address magpie POSTs to in a container, where it
+	// can't replace itself, to have the container updated to a newer
+	// version: Watchtower's /v1/update, a Portainer or Dokploy redeploy
+	// webhook, or a script of the user's own that pulls the image and
+	// recreates the container (Sunwuyuan on Discord). The body is
+	// {"version", "current", "image"} (update.CallHook), with
+	// UpdateHookToken as a Bearer token when one is set. Both are secrets
+	// (a redeploy webhook's path is its key): the Settings page is told
+	// only the address's host and that a token is set, neither is logged,
+	// and both are this computer's own (KeepOwn), never in a backup or a
+	// sync. MAGPIE_UPDATE_HOOK and MAGPIE_UPDATE_HOOK_TOKEN stand in for
+	// them when the address is unset (update.UpdateHook).
+	UpdateHook      string `json:"updateHook,omitempty"`
+	UpdateHookToken string `json:"updateHookToken,omitempty"`
 	// Proxies are the proxies kept by name (NamedProxy); a proxy choice
 	// "@"+id anywhere (Proxy, PluginProxy, a provider's, a key's, an
 	// account's) uses one. This computer's own (KeepOwn).
@@ -948,6 +962,11 @@ type Settings struct {
 	TelegramToken  string `json:"telegramToken,omitempty"`
 	TelegramChat   string `json:"telegramChat,omitempty"`
 	DiscordWebhook string `json:"discordWebhook,omitempty"`
+	// TelegramAPI is the Bot API server Telegram's alerts go to, where
+	// api.telegram.org is blocked: a self-hosted one or a proxy to it
+	// (Hexguu on X). "" is Telegram's own. No secret, as BarkServer isn't:
+	// the token goes in the path of each request, not here.
+	TelegramAPI string `json:"telegramAPI,omitempty"`
 	// PushoverToken and PushoverUser are a Pushover application's API token
 	// and the user (or group) key it sends to (VersunPan on X): secrets
 	// both, kept as the Telegram token is.
@@ -1441,6 +1460,13 @@ type Settings struct {
 	// Absent leaves it to the vendor's list and the model's name (see
 	// provider.SetModelKind).
 	ModelKinds map[string]string `json:"modelKinds,omitempty"`
+	// ModelUpstreams is the upstream provider the user picked for one
+	// model of an OpenRouter provider, by "<provider id>/<model id>": an
+	// endpoint slug of OpenRouter's ("deepinfra/fp4", "anthropic"), sent
+	// as its provider routing field on every request for the model
+	// (weir2009 on X). Absent is OpenRouter's own choice
+	// (provider.SetModelUpstream).
+	ModelUpstreams map[string]string `json:"modelUpstreams,omitempty"`
 	// The main window's size as it last settled, width and height, so it
 	// opens at it again after a restart: the size it is restored to, kept as
 	// it was while it is maximised, and a side fitted to a smaller screen
@@ -2068,6 +2094,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
 	s.UpdateProxy, s.UpdateProxyCustom = cur.UpdateProxy, cur.UpdateProxyCustom
 	s.UpdateSource = cur.UpdateSource
+	s.UpdateHook, s.UpdateHookToken = cur.UpdateHook, cur.UpdateHookToken // this container's
 	s.WindowMaximised, s.KeepAwake, s.KeepAwakeDisplay = cur.WindowMaximised, cur.KeepAwake, cur.KeepAwakeDisplay
 	s.WindowAt, s.OnTop = cur.WindowAt, cur.OnTop
 	s.TrayUsages, s.TrayUsage, s.TrayUsageEvery, s.TrayNoLogos, s.TrayNoBird, s.TrayPace, s.TrayNoCost = cur.TrayUsages, cur.TrayUsage, cur.TrayUsageEvery, cur.TrayNoLogos, cur.TrayNoBird, cur.TrayPace, cur.TrayNoCost
@@ -3039,7 +3066,13 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if err := CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
 		return err
 	}
+	if err := CheckTelegramAPI(s.TelegramAPI); err != nil {
+		return err
+	}
 	if err := CheckDiscord(s.DiscordWebhook); err != nil {
+		return err
+	}
+	if err := CheckUpdateHook(s.UpdateHook, s.UpdateHookToken); err != nil {
 		return err
 	}
 	if err := CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
@@ -3370,7 +3403,9 @@ func (s Settings) normal() Settings {
 	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
 	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
+	s.TelegramAPI = NormalTelegramAPI(s.TelegramAPI)
 	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
+	s.UpdateHook, s.UpdateHookToken = strings.TrimSpace(s.UpdateHook), strings.TrimSpace(s.UpdateHookToken)
 	s.PushoverToken, s.PushoverUser = strings.TrimSpace(s.PushoverToken), strings.TrimSpace(s.PushoverUser)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that

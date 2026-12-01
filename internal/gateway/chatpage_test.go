@@ -11,12 +11,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // The page is DeepSeek's release, as published: its zip is the one
@@ -42,6 +44,33 @@ func TestChatPageIsTheRelease(t *testing.T) {
 	js, page := strings.Index(index, `src="magpie.js"`), strings.Index(index, `src="`+chatDemoMain+`"`)
 	if js < 0 || page < 0 || js > page {
 		t.Fatalf("magpie.js isn't loaded before the page's script: %s", index)
+	}
+}
+
+// The page is called magpie's chat wherever the release names itself
+// "API 使用 demo": the tab's title, and the sidebar's head in Chinese and
+// English. DeepSeek's MIT license is served with it as released.
+func TestChatPageCallsItselfMagpieChat(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, main := string(files["index.html"]), string(files[chatDemoMain])
+	if !strings.Contains(index, "<title>magpie chat</title>") {
+		t.Errorf("the tab isn't titled magpie chat: %s", index)
+	}
+	if n := strings.Count(main, `appName:"magpie chat"`); n != 2 {
+		t.Errorf("the sidebar's head is magpie chat in %d of the page's 2 languages", n)
+	}
+	for name, b := range files {
+		for _, old := range []string{"API 使用 demo", "API usage demo"} {
+			if bytes.Contains(b, []byte(old)) {
+				t.Errorf("%s still says %q", name, old)
+			}
+		}
+	}
+	if lic := string(files["LICENSE"]); !strings.Contains(lic, "MIT License") || !strings.Contains(lic, "DeepSeek") {
+		t.Error("the release's MIT license, with DeepSeek's copyright, isn't served with it")
 	}
 }
 
@@ -202,6 +231,50 @@ func TestChatPageConversation(t *testing.T) {
 	}
 	if out["stream"] != true {
 		t.Error("not streamed")
+	}
+}
+
+// A question the page searches for asks the model for a thorough,
+// cited answer from the results (heyiwei5 on X: searched answers were a
+// few lines); read_url is named only when the page reads links, and a
+// question not searched for gets no such line. The line goes to the
+// model's vendor, so it names neither magpie nor a vendor.
+func TestChatPageSearchLine(t *testing.T) {
+	fresh(t)
+	r := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", nil)
+	system := func(tools string) string {
+		t.Helper()
+		var in chatRequest
+		body := `{"model":"deepseek-flash","system":"` + chatDemoSystem + `","tools":[` + tools + `],
+			"messages":[{"role":"latest_reminder","content":"2026-11-14,Saturday,,Web,zh-CN"},{"role":"user","content":"What changed in Go 1.26?"}]}`
+		if err := json.Unmarshal([]byte(body), &in); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := chatUpstream(r, &in, "deep/deepseek-v4.1-flash")
+		sys, _ := out["system"].(string)
+		return sys
+	}
+	search := `{"type":"deepseek_web_search","name":"deepseek_web_search"}`
+	read := `{"type":"deepseek_read_url","name":"deepseek_read_url"}`
+
+	both := system(search + "," + read)
+	if !strings.Contains(both, "thoroughly") || !strings.Contains(both, "cite the pages") || !strings.Contains(both, "with read_url") || !strings.Contains(both, "2026-11-14, Saturday") {
+		t.Errorf("searching and reading: %q", both)
+	}
+	if only := system(search); !strings.Contains(only, "thoroughly") || strings.Contains(only, "read_url") {
+		t.Errorf("searching only: %q", only)
+	}
+	for _, tools := range []string{"", read} {
+		if sys := system(tools); strings.Contains(sys, "thoroughly") || strings.Contains(sys, "cite") {
+			t.Errorf("not searching (%s): %q", tools, sys)
+		}
+	}
+	names := regexp.MustCompile(`(?i)\b(magpie|deepseek|claude|anthropic|openai|chatgpt|gpt\S*|gemini|google|bing|grok|xai|kimi|moonshot|qwen|alibaba|zhipu|glm|mistral|llama|meta|copilot|github|codex|cursor|brave|tavily|exa|perplexity|jina|serper|volcengine|doubao|minimax)\b`)
+	for _, line := range []string{chatSearchLine, chatReadLine, both} {
+		line = strings.ReplaceAll(line, "2026-11-14, Saturday", "")
+		if m := names.FindString(line); m != "" {
+			t.Errorf("the line names %q: %q", m, line)
+		}
 	}
 }
 
@@ -427,5 +500,146 @@ func TestChatPageFiles(t *testing.T) {
 	}
 	if code, out := upload("a.docx", []byte("PK\x03\x04\x00\x00binary\x00")); code != http.StatusUnsupportedMediaType || !strings.Contains(out["error"].(map[string]any)["message"].(string), "PDF") {
 		t.Errorf("docx: %d %v", code, out)
+	}
+}
+
+// heyiwei5 on X: the page couldn't draw. With an image model to draw
+// with, the model is given generate_image; its call is drawn as the
+// image MCP server draws, and the page is shown the image as a markdown
+// image at its file's URL on the page's own origin (which its CSP lets
+// load, MAGPIE_PUBLIC_URL or not), never its bytes, which would be kept
+// in the page's history. The model is told it is shown, not given the
+// image. Off in Settings, there is no tool, and the picker is told so.
+func TestChatPageDrawsImages(t *testing.T) {
+	s, e := easeled(t)
+	t.Cleanup(s.imageStore.running.Wait)
+	t.Setenv("MAGPIE_PUBLIC_URL", "https://elsewhere.example.net")
+	var mu sync.Mutex
+	var asked []string
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		asked = append(asked, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(string(b), "link or repeat it") {
+			io.WriteString(w, sse(`data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"Here is your magpie."}}]}`,
+				`data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":5}}`,
+				`data: [DONE]`))
+			return
+		}
+		io.WriteString(w, sse(`data: {"id":"c","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"generate_image","arguments":"{\"prompt\":\"a magpie on a branch\",\"reference_images\":[\"/etc/passwd\"]}"}}]}}]}`,
+			`data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":2}}`,
+			`data: [DONE]`))
+	}))
+	defer model.Close()
+	if err := provider.Save(provider.Provider{ID: "deep", Name: "Deep", Key: "k", Chat: model.URL, Models: []string{"deepseek-v4.1-flash"}}); err != nil {
+		t.Fatal(err)
+	}
+	h := lanGuard(s.Handler())
+	const origin = "http://127.0.0.1:3425"
+	ask := func() *httptest.ResponseRecorder {
+		body := `{"model":"deepseek-flash","system":"` + chatDemoSystem + `","thinking":{"type":"disabled"},
+			"tools":[{"type":"deepseek_read_url","name":"deepseek_read_url"}],
+			"messages":[{"role":"user","content":"Draw a magpie"}]}`
+		req := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", strings.NewReader(body))
+		req.RemoteAddr, req.Host = "127.0.0.1:5000", "127.0.0.1:3425"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("x-api-key", "magpie-deepseek-chat")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	images := func() any {
+		req := httptest.NewRequest("GET", ChatPagePath+"/models", nil)
+		req.RemoteAddr, req.Host = "127.0.0.1:5000", "127.0.0.1:3425"
+		req.Header.Set("Authorization", "Bearer magpie-deepseek-chat")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var list map[string]any
+		json.Unmarshal(rec.Body.Bytes(), &list)
+		return list["images"]
+	}
+	if got := images(); got != true {
+		t.Fatalf("the picker isn't told the page draws: %v", got)
+	}
+	rec := ask()
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	var texts []string
+	for _, ev := range events(rec.Body.String()) {
+		switch ev["type"] {
+		case "content_block_start":
+			cb := ev["content_block"].(map[string]any)
+			if cb["type"] == "text" {
+				texts = append(texts, "")
+			} else {
+				t.Errorf("block %v", cb)
+			}
+		case "content_block_delta":
+			d := ev["delta"].(map[string]any)
+			texts[len(texts)-1] += d["text"].(string)
+		}
+	}
+	if len(texts) != 2 || texts[1] != "Here is your magpie." {
+		t.Fatalf("texts %q\n%s", texts, rec.Body.String())
+	}
+	u, ok := strings.CutPrefix(texts[0], "![image]("+origin+ImageMCPFiles)
+	if !ok || !strings.HasSuffix(u, ")") || !strings.Contains(u, ".png?t=") {
+		t.Fatalf("the image isn't shown at the page's origin: %q", texts[0])
+	}
+	got := imageGet(h, "127.0.0.1:5000", origin+ImageMCPFiles+strings.TrimSuffix(u, ")"))
+	if got.Code != 200 || got.Body.String() != string(pngBytes) {
+		t.Fatalf("the image's URL: %d %q", got.Code, got.Body.String())
+	}
+	sent := e.got("/v1/images/generations")
+	if len(sent) != 1 || !strings.Contains(sent[0], `"prompt":"a magpie on a branch"`) || len(e.got("/v1/images/edits")) != 0 {
+		t.Fatalf("drawn with %v, edits %v", sent, e.got("/v1/images/edits"))
+	}
+	mu.Lock()
+	first, second := asked[0], asked[len(asked)-1]
+	mu.Unlock()
+	if !strings.Contains(first, `"name":"generate_image"`) || strings.Contains(first, "reference_images") {
+		t.Errorf("the model wasn't given generate_image as the page's: %s", first)
+	}
+	if b64 := base64.StdEncoding.EncodeToString(pngBytes); strings.Contains(second, b64) || strings.Contains(second, ImageMCPFiles) || !strings.Contains(second, "link or repeat it") {
+		t.Errorf("the model was given the image, or not told it is shown: %s", second)
+	}
+
+	st := settings.Load()
+	st.ImageGen = "off"
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if got := images(); got != false {
+		t.Fatalf("off, the picker is told the page draws: %v", got)
+	}
+	var in chatRequest
+	json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"Draw a magpie"}]}`), &in)
+	r := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", nil)
+	if out, _ := chatUpstream(r, &in, "deep/deepseek-v4.1-flash"); out["tools"] != nil {
+		t.Errorf("off, the model is given %v", out["tools"])
+	}
+}
+
+// The images a page is shown are at its own origin, which its request's
+// Origin names (behind a proxy too), else the address it called.
+func TestChatPageOrigin(t *testing.T) {
+	for _, c := range []struct{ host, origin, want string }{
+		{"127.0.0.1:3425", "", "http://127.0.0.1:3425"},
+		{"127.0.0.1:3425", "https://chat.example.net", "https://chat.example.net"},
+		{"192.168.1.9:3425", "null", "http://192.168.1.9:3425"},
+		{"192.168.1.9:3425", "http://192.168.1.9:3425/x", "http://192.168.1.9:3425"},
+	} {
+		r := httptest.NewRequest("POST", ChatPagePath+"/anthropic/v1/messages", nil)
+		r.Host = c.host
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		if got := chatPageOrigin(r); got != c.want {
+			t.Errorf("%s from %q: %s, want %s", c.host, c.origin, got, c.want)
+		}
 	}
 }

@@ -45,16 +45,18 @@ const fixture = (on, st = {}) => ({
     { id: "claude", name: "Claude Code", icon: "claudecode-color", skills: `${HOME}/.claude/skills`, mcp: `${HOME}/.claude.json`, ...(on ? { hub: "on" } : {}) },
     { id: "codex", name: "Codex", icon: "codex-color", mcp: `${HOME}/.codex/config.toml`, ...(on ? { hub: "own" } : {}) },
     { id: "claude-desktop", name: "Claude Desktop", icon: "claude-color", mcp: `${HOME}/Library/Application Support/Claude/claude_desktop_config.json`, noRemote: true, ...(on ? { hub: "no-remote" } : {}) },
+    ...(st.conflict ? [{ id: "agy", name: "Antigravity", icon: "antigravity-color", mcp: `${HOME}/.agy/mcp.json`, noEnvRefs: true, ...(on ? { hub: st.conflictState || "taken" } : {}) }] : []),
     // given none of the library's servers yet: Connect gives it them
     ...(st.cursor ? [{ id: "cursor", name: "Cursor", icon: "cursor", mcp: `${HOME}/.cursor/mcp.json`, ...(on && st.cursorOn ? { hub: "on" } : {}) }] : []),
     ...(st.many ? MANY.map((a, i) => ({ ...a, ...(on && (i < 17 || st.manyOn) ? { hub: "on" } : {}) })) : []),
   ],
   instructions: { agents: [], sets: [] }, foundServers: [], projects: [], foundSkills: [], skills: [], problems: [],
   servers: [
-    { name: "my-tools", transport: "stdio", command: "node", args: [`${HOME}/code/my-tools/index.js`], agents: ["claude", "codex", "claude-desktop", ...(st.cursorOn ? ["cursor"] : [])] },
+    { name: "my-tools", transport: "stdio", command: "node", args: [`${HOME}/code/my-tools/index.js`], agents: st.directAgents || ["claude", "codex", "claude-desktop", ...(st.cursorOn ? ["cursor"] : [])] },
     { name: "notes", transport: "stdio", command: "uvx", args: ["notes-mcp"], agents: ["claude", "codex", ...(st.cursorOn ? ["cursor"] : [])] },
     // magpie's own: in the hub too, saving into the calling agent's project
     { name: "magpie-image", transport: "stdio", command: "/Applications/magpie.app/Contents/MacOS/magpie", args: ["mcp", "image"], agents: ["claude"] },
+    ...(st.conflict ? [{ name: "docs", transport: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer ${DOCS_TOKEN}" }, agents: st.docsAgents || ["claude", "codex"] }] : []),
   ],
 });
 
@@ -92,6 +94,10 @@ function server(lang, st) {
       if (body.agents.includes("cursor")) st.cursorOn = body.on;
       if (body.agents.includes("agent18")) st.manyOn = body.on;
       return json({ ...fixture(st.on, st), result: { changed: body.agents } });
+    }
+    if (url.pathname === "/api/library/servers/agents") {
+      st.sent.push(req.postDataJSON());
+      return json({ ...fixture(st.on, st), result: { changed: req.postDataJSON().agents } });
     }
     if (url.pathname === "/api/copy") {
       st.copied.push(req.postDataJSON().text);
@@ -215,7 +221,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await at.locator(".lib-hubconnect").textContent()).trim(), w("Connect…"));
         const why = v.locator(".lib-hub-why");
         assert.deepEqual(await why.evaluateAll((ps) => ps.map((p) => p.dataset.why)), ["no-remote", "own"]);
-        assert.equal((await v.locator('.lib-hub-why[data-why="no-remote"]').textContent()).trim(), w("{agents} reaches no MCP server over HTTP, so it keeps each server's own entry.", { agents: "Claude Desktop" }));
+        assert.equal((await v.locator('.lib-hub-why[data-why="no-remote"]').textContent()).trim(), w("{agents} keeps each server's own entry, so its servers stay when it leaves magpie's gateway.", { agents: "Claude Desktop" }));
         assert.equal((await v.locator('.lib-hub-why[data-why="own"]').textContent()).trim(), w("{agents} has an MCP server called magpie of its own, which magpie leaves as it is, so it keeps each server's own entry.", { agents: "Codex" }));
         // the switch sits beside its text, inside the row
         const fits = await page.evaluate(() => {
@@ -256,10 +262,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the kept: a word for why, the reason in full behind (i)
         assert.equal(await agent("codex").locator(".lib-switch").count(), 0);
         assert.equal((await agent("codex").locator(".lib-hubtag").textContent()).trim(), w("Has its own magpie"));
-        assert.equal((await agent("claude-desktop").locator(".lib-hubtag").textContent()).trim(), w("No HTTP"));
+        assert.equal((await agent("claude-desktop").locator(".lib-hubtag").textContent()).trim(), w("Own entries"));
         assert.equal(await sheet.locator(".lib-hubwhy").count(), 0);
         await agent("claude-desktop").locator(".lib-hubinfo").click();
-        assert.equal((await sheet.locator('.lib-hubwhy[data-why="no-remote"]').textContent()).trim(), w("It reaches no MCP server over HTTP, so it keeps each server's own entry"));
+        assert.equal((await sheet.locator('.lib-hubwhy[data-why="no-remote"]').textContent()).trim(), w("It keeps each server's own entry, so its servers stay when it leaves magpie's gateway"));
         assert.equal(await agent("claude-desktop").locator(".lib-hubinfo").getAttribute("aria-expanded"), "true");
         await agent("codex").locator(".lib-hubinfo").click();
         assert.equal((await sheet.locator('.lib-hubwhy[data-why="own"]').textContent()).trim(), w("It has a server called magpie of its own, which magpie leaves as it is"));
@@ -409,3 +415,54 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
   });
 }
+
+test("router entry conflicts block the affected server chip", async (t) => {
+  I18N = strings().I18N;
+  for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
+    try {
+      for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) for (const conflictState of ["own", "taken"]) {
+        await t.test(`${engine} ${lang} ${conflictState}`, async () => {
+          const st = { on: true, sent: [], opened: [], all: [], copied: [], conflict: true, conflictState, web: false };
+          const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 }, reducedMotion: "reduce" });
+          try {
+            const page = await ctx.newPage();
+            page.setDefaultTimeout(5000);
+            page.setDefaultNavigationTimeout(60000);
+            const pageErrors = [];
+            page.on("pageerror", (error) => pageErrors.push(error.message));
+            await page.addInitScript(() => { try { localStorage.setItem("magpie.libTab", "mcp"); } catch {} });
+            await page.route("**/*", server(lang, st));
+            await page.goto("http://magpie.test/");
+            await page.locator('button[data-view="library"]').click();
+            const row = page.locator('.lib-server[data-server="docs"]');
+            await row.waitFor().catch(async () => assert.fail(`docs row missing; page errors: ${pageErrors.join(" | ")}; page: ${(await page.locator("#view-library").innerText()).slice(0, 1000)}`));
+            const agy = row.locator('.lib-ag[data-agent="agy"]');
+            const codex = row.locator('.lib-ag[data-agent="codex"]');
+            const direct = page.locator('.lib-server[data-server="my-tools"] .lib-ag[data-agent="agy"]');
+            assert.equal(await agy.getAttribute("aria-disabled"), "true");
+            assert.ok((await agy.getAttribute("title")));
+            assert.equal(await codex.getAttribute("aria-disabled"), null);
+            assert.equal(await direct.getAttribute("aria-disabled"), null);
+            await agy.dispatchEvent("click");
+            assert.deepEqual(st.sent, []);
+            assert.deepEqual(st.all, []);
+            await direct.click();
+            assert.deepEqual(st.sent, [{ name: "my-tools", agents: ["claude", "codex", "claude-desktop", "agy"] }]);
+            await page.locator(".lib-serverhead .lib-barmore").click();
+            const bulk = page.waitForResponse((response) => response.url().includes("/servers/agents-all") && response.request().method() === "POST");
+            await page.locator(".row-menu .lib-everyon").click();
+            await bulk;
+            assert.deepEqual(st.all, [{ agents: ["claude", "codex", "claude-desktop", "agy"], on: true }]);
+            assert.equal(await agy.getAttribute("aria-disabled"), "true", "the conflicting router chip stopped being blocked");
+            assert.equal(await direct.getAttribute("aria-disabled"), null, "a directly supported server stopped being selectable");
+          } finally {
+            await ctx.close();
+          }
+        });
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+});

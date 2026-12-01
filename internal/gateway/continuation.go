@@ -541,13 +541,20 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		spent = spent || spends(ev)
 		switch ev.Kind {
 		case KThink, KSealed:
-			if ev.Kind == KThink && !summaryUpstream {
-				break
-			}
 			if h, ok := w.(*holdWriter); ok {
 				h.mu.Lock()
-				h.first.hidden = true
-				h.first.summarized = h.first.summarized || ev.Kind == KThink
+				// the client's thinking block or reasoning item is the
+				// translator's, opened at the upstream's first reasoning
+				// event, not as the model began to think: whether the
+				// stream showed the reasoning being written is told by
+				// what the upstream sent (unseenReasoning)
+				h.first.translated = true
+				h.first.sealed = h.first.sealed || ev.Kind == KSealed && !h.first.upThought
+				h.first.upThought = true
+				if ev.Kind == KSealed || summaryUpstream {
+					h.first.hidden = true
+					h.first.summarized = h.first.summarized || ev.Kind == KThink
+				}
 				h.mu.Unlock()
 			}
 		case KError:
@@ -615,7 +622,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		res, actual, err := s.forwardTranslated(r.Context(), p, to, req, model, r.Header)
 		if err != nil {
 			if !cont.resume {
-				return writeError(w, from, 502, p.Name+": "+err.Error()), err.Error()
+				return writeError(w, from, 502, nameOnce(p, err.Error())), err.Error()
 			}
 			serr = err
 		}
@@ -675,7 +682,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					return writeError(w, from, 502, failed), failed
 				}
 			} else {
-				dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual)
+				dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
 				attemptSee := see
 				if names := textCallNames(request.Tools); names != nil {
 					t := &textCallSee{names: names, see: see}

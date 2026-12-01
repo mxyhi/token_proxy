@@ -27,9 +27,11 @@ import (
 // subagent's.
 //
 // The subagent gets the file's name, description and prompt (the body).
-// Every other key is left out: an agent's tools, model, colour, emoji and
-// the like are not magpie's to write into every agent alike, and the
-// subagent then uses what its agent has.
+// Every other key is kept as the file wrote it, and written into the files
+// of the agent whose shape the file has alone (subagent_front.go): an
+// agent's tools, model, colour, emoji and the like are not magpie's to
+// write into every agent alike, and in another agent the subagent uses
+// what its agent has.
 //
 // Each one remembers the file it came from (From) and what it was then
 // (FromHash), so importing the same files again updates the ones still
@@ -129,7 +131,9 @@ func ImportSubagents(input string, paths, agents []string) (*Result, error) {
 	}
 	given := []string{}
 	for _, a := range agents {
-		if slices.Contains(SubagentAgents, a) && !slices.Contains(given, a) {
+		// one in a WSL distro too (chenxiang on Discord: picked, and
+		// given nothing), as check takes it
+		if base, _, _ := strings.Cut(a, "@wsl:"); slices.Contains(SubagentAgents, base) && !slices.Contains(given, a) {
 			given = append(given, a)
 		}
 	}
@@ -152,7 +156,7 @@ func ImportSubagents(input string, paths, agents []string) (*Result, error) {
 				done.Kept = append(done.Kept, name)
 			case "update":
 				s := l.subagent(name)
-				s.Description, s.Prompt = c.s.Description, c.s.Prompt
+				s.Description, s.Prompt, s.Model, s.Front, s.Shape = c.s.Description, c.s.Prompt, c.s.Model, c.s.Front, c.s.Shape
 				s.From, s.FromHash = c.s.From.clone(), c.s.FromHash
 				done.Updated = append(done.Updated, name)
 			default:
@@ -385,6 +389,13 @@ func readSubagentAt(f string) (*Subagent, string) {
 		Prompt:      strings.TrimRight(strings.TrimLeft(body, "\n"), " \n\t"),
 		Agents:      []string{},
 	}
+	if shape := subagentShape(front, f); shape != "" {
+		s.Front, s.Shape = frontOf(b, shape), shape
+		s.liftModel(false)
+		if len(s.Front) == 0 {
+			s.Front, s.Shape = nil, ""
+		}
+	}
 	if len(s.Name) < 2 {
 		return nil, "a name of one character"
 	}
@@ -394,9 +405,22 @@ func readSubagentAt(f string) (*Subagent, string) {
 	return s, ""
 }
 
-// importHash is what a subagent says, as it came from its file.
+// importHash is what a subagent says, as it came from its file. One with
+// no front matter kept hashes as it did before there was any, so one
+// imported then is updated by importing it again; one with no model as
+// it did before its front matter's model was its Model (liftModels).
 func importHash(s *Subagent) string {
-	h := sha256.Sum256([]byte(s.Description + "\x00" + s.Prompt))
+	said := s.Description + "\x00" + s.Prompt
+	if len(s.Front) > 0 {
+		said += "\x00" + s.Shape
+		for _, e := range s.Front {
+			said += "\x00" + e.YAML
+		}
+	}
+	if s.Model != "" {
+		said += "\x00model\x00" + s.Model
+	}
+	h := sha256.Sum256([]byte(said))
 	return hex.EncodeToString(h[:8])
 }
 
@@ -454,6 +478,19 @@ func (l *Library) markSubagents(p *SubagentProbe) {
 		taken[name] = true
 		if name != c.Name {
 			c.As = name
+		}
+	}
+}
+
+// liftModels makes the model each subagent's front matter names its Model
+// (liftModel), for a library kept before it was: one imported then whose
+// front matter or model the page hasn't changed is still the import's,
+// and is updated by importing it again.
+func (l *Library) liftModels() {
+	for _, s := range l.Subagents {
+		was := importHash(s)
+		if s.liftModel(false) && s.FromHash != "" && s.FromHash == was {
+			s.FromHash = importHash(s)
 		}
 	}
 }

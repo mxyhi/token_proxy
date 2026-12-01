@@ -96,10 +96,15 @@ type QuotaWindow struct {
 	// not known; the only models it counts, by a word in their ids
 	// ("opus"), when it doesn't count them all; and Aside when using it up
 	// doesn't stop the account — on-demand spending past the allowance,
-	// or Copilot's code completions, which no request here makes.
+	// or Copilot's code completions, which no request here makes. Aside
+	// is told in the json too: a place that shows one window for an
+	// account or a provider (the Routing page's folds and groups) shows
+	// one that stops it, as routing goes by, not WorkBuddy's plan credits
+	// used up beside its Total credits (chen on Discord: an empty bar
+	// over accounts with 72% left).
 	Span  time.Duration `json:"-"`
 	Model string        `json:"-"`
-	Aside bool          `json:"-"`
+	Aside bool          `json:"aside,omitempty"`
 	// Credits is set on each window of a ChatGPT account that holds
 	// credits (has_credits with a balance left, or unlimited): using the
 	// window up doesn't stop it, the vendor spends the credits instead
@@ -280,6 +285,11 @@ type SubscriptionQuota struct {
 	// Kind is the card's kind as another magpie is told it (CachedCards):
 	// subscription, plan or balance; "" here.
 	Kind string `json:"kind,omitempty"`
+	// Actions are the buttons a plugin's card names (auth.usage's
+	// actions), each run by the plugin on the user's click
+	// (RunPluginAction); never kept for a stand-in, nor told to another
+	// magpie.
+	Actions []plugin.UsageAction `json:"actions,omitempty"`
 	// From is the remote magpie a card is that one's (remote_quotas.go),
 	// by its name here; "" for this computer's own.
 	From string `json:"from,omitempty"`
@@ -309,7 +319,8 @@ type SubscriptionQuota struct {
 	// holds the key to, beside the windows that show it.
 	GatewayKey *GatewayKeyLimit `json:"gatewayKey,omitempty"`
 	// Routing is, on a card told another magpie (RemoteCardsPath), what
-	// each window's json leaves out for routing (Span, Model, Aside), in
+	// routing reads of each window that its json leaves out (Span, Model)
+	// or an older magpie's did (Aside), in
 	// the windows' order: that magpie weighs its Remote magpie by the card
 	// (RemoteAllowance, #6708). Set only as cards are told; nil elsewhere.
 	Routing []lastWindow `json:"routing,omitempty"`
@@ -1004,7 +1015,7 @@ func claudeWindows(ctx context.Context, user string, active bool) ([]QuotaWindow
 	// (claudeWaitOf), and at once once Claude Code was refused for its
 	// limit since (claudeLimitHitAfter, #4443)
 	due := e.tried.IsZero() || claudeAsked.Load() != 0 && asked > e.asked ||
-		active && now.Sub(e.tried) >= claudeWaitOf(e, now) && (e.heard.After(e.tried) || claudeUsedSince(e.tried)) ||
+		active && now.Sub(e.tried) >= claudeWaitOf(user, e, now) && (e.heard.After(e.tried) || claudeUsedSince(e.tried)) ||
 		active && claudeLimitHitAfter(e.tried) ||
 		// a first reading that failed (Claude Code not on a GUI's PATH, a
 		// network blink) is tried again after the wait, as nothing is kept

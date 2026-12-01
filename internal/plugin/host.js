@@ -1558,8 +1558,10 @@ async function loadPlugins(list) {
     $: Bun.$,
     // magpie's own (OpenCode has none): the plugin's options as the user
     // set them in magpie, read when wanted, so a change reaches the
-    // plugin without a restart (#2038)
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor },
+    // plugin without a restart (#2038). cardActions says this magpie
+    // shows a card's actions and runs auth.action, for a plugin to
+    // feature-detect before naming them
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -2253,6 +2255,15 @@ function fromModelsDev(p, m) {
 // refused by Zed, ~30 times a minute (JZGiVvkSOA75376 on X). Signing in
 // again (another sign-in) asks at once.
 const refusedLists = new Map()
+// listErrorsSaid: by plugin, provider and account, the models hook's
+// error last logged and when. A list that fails the same way on every
+// refresh is logged once, again when what it says changes, once more
+// every listErrorEvery, and anew after a list came in: a plugin whose
+// accounts are all turned off said the same error every half hour, 210
+// lines in four days (plugins#1712). The editor still shows it each
+// time (listError).
+const listErrorsSaid = new Map()
+const listErrorEvery = 6 * 60 * 60 * 1000
 
 // signInOf is what tells one sign-in of an account from the next.
 const signInOf = (a) => JSON.stringify([a?.access ?? "", a?.refresh ?? "", a?.key ?? ""])
@@ -2364,6 +2375,7 @@ async function info(id, key, strict, limit, quiet, signal) {
       if (out.fellBack) out.listError = l.said || "the plugin couldn't get its vendor's list"
       out.models = Object.fromEntries(Object.entries(next ?? {}).map(([k, m]) => [k, { ...m, id: k, providerID: id }]))
       refusedLists.delete(k)
+      listErrorsSaid.delete(`${h.spec}\n${id}\n${k}`)
     } catch (e) {
       // a listing that gave up waiting: what the hook gives later is no
       // list a request should be built from
@@ -2389,7 +2401,15 @@ async function info(id, key, strict, limit, quiet, signal) {
       out.listError = e?.message ?? String(e)
       // a listing the caller gave up on says its abort itself, not as if
       // the vendor had failed
-      if (!ctl.signal.aborted) send({ event: "log", level: "error", message: `${h.spec}: provider.models: ${e?.message ?? e}` })
+      if (!ctl.signal.aborted) {
+        const said = `${h.spec}: provider.models: ${e?.message ?? e}`
+        const sk = `${h.spec}\n${id}\n${k}`
+        const was = listErrorsSaid.get(sk)
+        if (!was || was.said !== said || Date.now() - was.at >= listErrorEvery) {
+          listErrorsSaid.set(sk, { said, at: Date.now() })
+          send({ event: "log", level: "error", message: said })
+        }
+      }
     }
   }
   for (const [k, m] of Object.entries(cfg?.models ?? {})) if (m?.disabled) delete out.models[k]
@@ -2777,6 +2797,7 @@ function rowOf(id, a, keys, stored, p, own) {
     usage: typeof a.auth.usage === "function",
     checkin: typeof a.auth.checkin === "function",
     calls: typeof a.auth.calls === "function",
+    actions: typeof a.auth.action === "function",
     // its sign-ins are renewed in the background as they come due, so
     // long before expires (keepSignedIn)
     renews: keepsAlive(a.auth),
@@ -3567,7 +3588,64 @@ async function usageOf(provider, account, signal) {
       credits: !!w?.credits,
       balance: typeof w?.balance === "number" && isFinite(w.balance) ? Math.max(0, w.balance) : null, // null: not said
     })),
+    actions: actionsOf(provider, key, a, u.actions),
   }
+}
+
+// ---- card actions --------------------------------------------------------------
+
+// A usage reading may name the buttons its card shows (magpie's own field,
+// which OpenCode ignores):
+//   actions: [{ id ([a-z0-9_-]{1,40}), label, confirm? (asked before it runs) }]
+// and the plugin runs one when the user clicks it, never on its own:
+//   auth.action(getAuth, provider, { id, signal }) → {
+//     message? (what came of it, shown on the card),
+//     url? (an https page magpie opens in the browser after the click:
+//       the vendor's own page for what magpie doesn't do, as paying)
+//   }
+// A hook that throws failed, with its message. Actions are kept only
+// when the plugin has auth.action; the first 4 with an id and a label,
+// an id seen before dropped, the label capped at 40 characters and
+// confirm at 300. The ids each account's last reading named are kept,
+// and an action asks only one of those.
+const ACTION_ID = /^[a-z0-9_-]{1,40}$/
+const cardActionIDs = new Map()
+
+function actionsOf(provider, key, a, list) {
+  const out = []
+  if (typeof a.action === "function" && Array.isArray(list)) {
+    for (const x of list) {
+      if (out.length >= 4) break
+      const id = typeof x?.id === "string" ? x.id : ""
+      const label = typeof x?.label === "string" ? x.label.trim().slice(0, 40) : ""
+      if (!ACTION_ID.test(id) || !label || out.some((o) => o.id === id)) continue
+      out.push({ id, label, confirm: typeof x.confirm === "string" ? x.confirm.trim().slice(0, 300) : "" })
+    }
+  }
+  cardActionIDs.set(provider + "\x00" + key, out.map((o) => o.id))
+  return out
+}
+
+async function action({ provider, account, proxy, id }, signal) {
+  return via.run(proxy ?? "", () => actionOf(provider, account, id, signal))
+}
+
+async function actionOf(provider, account, id, signal) {
+  const a = auths().get(provider)?.auth
+  if (typeof a?.action !== "function") throw new Error(`${provider}'s plugin has no card actions`)
+  const key = accountKey(provider, account)
+  if (!readAuth()[key]) throw new Error("not signed in")
+  // a host started since the card was read reads it again first
+  if (!cardActionIDs.has(provider + "\x00" + key) && typeof a.usage === "function") await usageOf(provider, account, signal)
+  if (!(cardActionIDs.get(provider + "\x00" + key) ?? []).includes(id)) throw new Error(`the card doesn't have the action ${JSON.stringify(String(id))}`)
+  await fresh(provider, key)
+  const p = await infoOf(provider, key)
+  const r = (await inScope(provider, key, () => a.action(async () => authCopy(key), JSON.parse(JSON.stringify(p)), { id, ...(signal === undefined ? {} : { signal }) }))) ?? {}
+  let url = ""
+  try {
+    if (typeof r.url === "string" && new URL(r.url).protocol === "https:") url = new URL(r.url).href
+  } catch {}
+  return { message: typeof r.message === "string" ? r.message.slice(0, 300) : "", url }
 }
 
 // ---- check-in ----------------------------------------------------------------
@@ -3887,6 +3965,7 @@ const handlers = {
   usage,
   checkin,
   calls,
+  action,
   keepSignedIn,
   // setOptions takes the user's option values over, as init did: the
   // plugin reads them when it next asks (#2038)

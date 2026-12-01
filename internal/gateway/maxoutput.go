@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -222,17 +220,17 @@ func withReplyCap(proto provider.Protocol, body []byte, limit int) ([]byte, bool
 	var key string
 	switch proto {
 	case provider.Chat:
-		if gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "max_completion_tokens").Exists() {
+		if topGet(body, "max_tokens").Exists() || topGet(body, "max_completion_tokens").Exists() {
 			return nil, false
 		}
 		key = "max_tokens"
 	case provider.Responses:
-		if gjson.GetBytes(body, "max_output_tokens").Exists() {
+		if topGet(body, "max_output_tokens").Exists() {
 			return nil, false
 		}
 		key = "max_output_tokens"
 	case provider.Gemini:
-		gc := gjson.GetBytes(body, "generationConfig")
+		gc := topGet(body, "generationConfig")
 		if gc.Get("maxOutputTokens").Exists() {
 			return nil, false
 		}
@@ -257,13 +255,13 @@ func withReplyCap(proto provider.Protocol, body []byte, limit int) ([]byte, bool
 func namesOutput(proto provider.Protocol, body []byte) bool {
 	switch proto {
 	case provider.Chat:
-		return gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "max_completion_tokens").Exists()
+		return topGet(body, "max_tokens").Exists() || topGet(body, "max_completion_tokens").Exists()
 	case provider.Responses:
-		return gjson.GetBytes(body, "max_output_tokens").Exists()
+		return topGet(body, "max_output_tokens").Exists()
 	case provider.Anthropic:
-		return gjson.GetBytes(body, "max_tokens").Exists()
+		return topGet(body, "max_tokens").Exists()
 	case provider.Gemini:
-		return gjson.GetBytes(body, "generationConfig.maxOutputTokens").Exists()
+		return topGet(body, "generationConfig").Get("maxOutputTokens").Exists()
 	}
 	return true
 }
@@ -404,16 +402,19 @@ func namesReasoning(proto provider.Protocol, body []byte) bool {
 	case provider.Chat:
 		// extra_body's google.thinking_config is Gemini's own, through
 		// its OpenAI-compatible API
-		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning", "extra_body.google.thinking_config", "thinking_config"} {
-			if gjson.GetBytes(body, k).Exists() {
+		for _, k := range []string{"reasoning_effort", "thinking", "enable_thinking", "chat_template_kwargs", "reasoning", "thinking_config"} {
+			if topGet(body, k).Exists() {
 				return true
 			}
 		}
+		if topGet(body, "extra_body").Get("google.thinking_config").Exists() {
+			return true
+		}
 		return false
 	case provider.Responses:
-		return gjson.GetBytes(body, "reasoning").Exists()
+		return topGet(body, "reasoning").Exists()
 	case provider.Anthropic:
-		return gjson.GetBytes(body, "thinking").Exists() || gjson.GetBytes(body, "output_config.effort").Exists()
+		return topGet(body, "thinking").Exists() || topGet(body, "output_config").Get("effort").Exists()
 	}
 	return true
 }
@@ -432,7 +433,7 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 	switch proto {
 	case provider.Chat:
 		field = "max_tokens"
-		if !gjson.GetBytes(body, field).Exists() {
+		if !topGet(body, field).Exists() {
 			field = "max_completion_tokens"
 		}
 	case provider.Responses:
@@ -444,7 +445,7 @@ func withThinkingRoom(p provider.Provider, model string, proto provider.Protocol
 		// which count the thoughts: its own choice
 		return body
 	}
-	n := int(gjson.GetBytes(body, field).Int())
+	n := int(topGet(body, field).Int())
 	if n <= 0 || n > thinkingRoomBelow {
 		return body
 	}

@@ -384,7 +384,7 @@ body.window .top.inrow .actions { margin-left: 0; }
 .top.crowded .brand { display: none; }
 /* Artifacts too: a tab of its own only in the sidebar, and Library's head
    the way to it in the header's row (markNav) */
-body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="artifacts"]), body.side-nav :is(.rt-togroups, .lib-toart) { display: none; }
+body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="gallery"], [data-view="artifacts"]), body.side-nav :is(.rt-togroups, .lib-toart) { display: none; }
 .top.packed .seg button { padding: 0 3px; font-size: 11.5px; }
 /* and when even that doesn't fit, the tabs scroll sideways rather than push the page wider */
 .top.packed .seg { min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -413,7 +413,7 @@ body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="artifacts"]
     background: color-mix(in srgb, var(--bg) 86%, transparent);
     -webkit-backdrop-filter: saturate(1.6) blur(20px); backdrop-filter: saturate(1.6) blur(20px);
   }
-  body.web:not(.panel) .top #nav > :is(.thumb, .tb-over), body.web:not(.side-nav, .panel) .top #nav > :is([data-view="groups"], [data-view="artifacts"]) { display: none; }
+  body.web:not(.panel) .top #nav > :is(.thumb, .tb-over), body.web:not(.side-nav, .panel) .top #nav > :is([data-view="groups"], [data-view="gallery"], [data-view="artifacts"]) { display: none; }
   body.web:not(.panel) .top #nav > button {
     flex: 1 1 0; min-width: 0; height: 50px; padding: 5px 2px 3px; border-radius: 0;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -703,6 +703,7 @@ body:not(.side-nav) .side-toggle .st-pane { opacity: 0; }
 .nav-morph #nav button[data-view="providers"] { view-transition-name: nav-providers; }
 .nav-morph #nav button[data-view="routing"] { view-transition-name: nav-routing; }
 .nav-morph #nav button[data-view="groups"] { view-transition-name: nav-groups; }
+.nav-morph #nav button[data-view="gallery"] { view-transition-name: nav-gallery; }
 .nav-morph #nav button[data-view="gateway"] { view-transition-name: nav-gateway; }
 .nav-morph #nav button[data-view="usage"] { view-transition-name: nav-usage; }
 .nav-morph #nav button[data-view="masking"] { view-transition-name: nav-masking; }
@@ -759,7 +760,7 @@ body.window .view { padding: 2px max(0px, calc(16px - var(--bar, 0px))) 8px 16px
    stretch them alone edge to edge while the others sit in the middle (面条 on
    Discord): their tables and charts lay out by the room they get. Masking
    too, which stretched alone (refeccd on Discord) */
-body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #view-groups, #view-gateway, #view-usage, #view-masking, #view-library, #view-artifacts, #view-plugins, #view-settings) { padding-left: max(16px, calc(50% - 600px)); padding-right: max(0px, calc(max(16px, calc(50% - 600px)) - var(--bar, 0px))); }
+body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #view-groups, #view-gallery, #view-gateway, #view-usage, #view-masking, #view-library, #view-artifacts, #view-plugins, #view-settings) { padding-left: max(16px, calc(50% - 600px)); padding-right: max(0px, calc(max(16px, calc(50% - 600px)) - var(--bar, 0px))); }
 /* a view takes focus (tabIndex -1) only so the keys scroll it after a click;
    a ring round the whole list there marks nothing a reader can act on (#1601) */
 .view:focus { outline: none; }
@@ -820,10 +821,21 @@ body.window .row .ic { width: 22px; height: 22px; }
    settleRows marks the content before paint, including on Safari 15.0.
    A Usage row's logo keeps its own 4px, held to its name's own letters
    (usage-row-logo-top.test.cjs). icon-text-top.test.cjs finds such rows by
-   their geometry, on every page. */
-:is(.row.stat, .row.with-lines) > :is(.ic, .pm-logo, .who) { align-self: flex-start; }
-.row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
-:is(.row.stat, .row.with-lines) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
+   their geometry, on every page.
+   The words go up only with an icon beside them: a row with none keeps
+   them centred. A Settings row's line rests out of sight
+   (settingshints.js), so its name is one line beside a taller control,
+   and held at the top it sat 4.4px over the row's middle (selenoskia on
+   X, 11-30: 「设置中选项文本有的垂直居中，有的是歪的」;
+   settings-name-centre.test.cjs). */
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo) { align-self: flex-start; }
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)):has(> :is(.ic, .pm-logo, .ag-handle)) > .who { align-self: flex-start; }
+.row:not(.stat):has(> .who > .sub:not(:empty), > .who.with-models) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
+ /* Safari 15.0 cannot parse :has(); settleRows marks these rows explicitly. */
+ :is(.row.stat, .row.with-lines) > :is(.ic, .pm-logo, .who) { align-self: flex-start; }
+ .row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+ :is(.row.stat, .row.with-lines) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--muted); }
 .empty-state b { display: block; color: var(--fg); font-weight: 500; margin-bottom: 4px; }
 
@@ -1364,6 +1376,12 @@ body.panel .row.pref.flash { border-radius: 10px; }
 :root[data-colorblind="1"] :is(.qc-line, .qc-dash)[data-series="6"] { stroke-dasharray: 12 4 3.5 4 3.5 4; }
 .quota-resets { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .quota-resets .text { margin-left: auto; flex: none; font-size: 11px; padding: 2px 7px; }
+/* a plugin card's own buttons (cardactions.js): to the right, wrapping
+   when the card is narrow, the plugin's labels kept to one line each */
+.quota-acts, .pq-acts { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+.quota-acts .text, .pq-acts .pq-use { margin-left: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pq-resets + .pq-acts { margin-top: 5px; padding-top: 0; border-top: 0; }
+.card-act-ask .card-act-who { color: var(--muted); }
 /* a remote magpie's gateway key (#1547): its cycle, calls, used up */
 .quota-keyline { margin-top: 7px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .quota-keyline.spent { color: var(--red); }
@@ -1770,10 +1788,16 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-rank .rk.on { background: var(--accent-soft); }
 .led-rank .rk.plain { cursor: default; }
 .led-rank .rk.plain:hover { background: transparent; }
-.led-rank .rk-a { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; }
+/* a name keeps its model whole beside the figure, " · provider" cut first;
+   a model too long for both keeps the line, and the figure goes under it
+   (tmr11235 on X: the model was cut to "claud…"). The provider's part is
+   0 wide to the name's own size, so the name is never less than its model */
+.led-rank .rk-a { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 7px; min-width: 0; font-size: 12px; }
 .led-rank .rk-sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .led-rank .rk-a .ic { width: 13px; height: 13px; flex: none; }
-.led-rank .rk-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.led-rank .rk-nm { display: flex; flex: 1 1 0; max-width: calc(100% - 35px); font-weight: 500; }
+.led-rank .rk-nm > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.led-rank .rk-nm > .rk-at { width: 0; flex-grow: 1; white-space: pre; }
 .led-rank .rk-val { margin-left: auto; padding-left: 8px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .led-rank .rk-bar { height: 4px; margin: 5px 0 4px 15px; border-radius: 2px; background: var(--pill); overflow: hidden; }
 .led-rank .rk.on .rk-bar { background: var(--card); }
@@ -3233,6 +3257,8 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* every row of the box ruled off from the one above it, a setting's too
    (the owner, 10-29: Add another sat unruled under Only switch) */
 .accts > :is(.auto-switch, .switch-only, .restart-app, .pool-ends) + .acc { border-top: 1px solid var(--line-2); }
+.editor .accts .agy-on { display: flex; align-items: flex-start; gap: 7px; padding: 8px 11px; font-size: 12px; line-height: 18px; border-top: 1px solid var(--line-2); overflow-wrap: anywhere; }
+.editor .accts .agy-on::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); margin-top: 6px; }
 .editor .accts .switch-only, .editor .accts .restart-app, .editor .accts .pool-ends { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 34px; padding: 6px 11px; font-size: 12px; border-top: 1px solid var(--line-2); }
 .editor .accts .auto-switch { display: flex; flex-direction: column; gap: 6px; padding: 8px 11px; font-size: 12px; border-top: 1px solid var(--line-2); }
 .editor .accts .auto-switch .as-head { display: flex; text-align: left; padding-top: 0; align-items: center; gap: 8px; min-height: 18px; cursor: pointer; }
@@ -4410,6 +4436,9 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
    the row's height is whole when its editor holds the scroll */
 .mname > .munsaved, .mname > .action { order: 2; }
 .mname .mspeed { display: flex; align-items: center; flex: none; }
+/* a model's upstream at OpenRouter: the app menu's button, beside its speed */
+.mname .mupstream { flex: 0 1 auto; }
+.mname .mupstream .sess-pick { height: 25px; min-width: 0; font-size: 11.5px; }
 .mname .mmore { order: 1; flex: 1 1 100%; min-width: 0; font-size: 11.5px; }
 .mname .mmore summary { width: max-content; color: var(--muted); cursor: default; }
 .mname .mmore[open] summary { margin-bottom: 4px; }
@@ -4630,6 +4659,11 @@ img.nav-ic { border-radius: 3px; object-fit: contain; }
 /* Keep export consent readable, and give collector URLs their own line. */
 #otelList .row .sub { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 #otelList .row { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
+/* its name stays on the row's middle: its line under it rests out of sight
+   at rest (settingshints.js), leaving one line beside the switch, and at
+   the top it sat 4.4px high (settings-name-centre.test.cjs). With the line
+   in sight the words are the row's tallest part, where the two meet. */
+#otelList .row > .who { align-self: center; }
 #otelList .otel-stacked { flex-wrap: wrap; gap: 8px; }
 #otelList .otel-stacked > .who { flex-basis: 100%; }
 #otelList .otel-stacked > .val { width: 100%; max-width: none; margin-left: 0; }
@@ -5954,6 +5988,7 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 .rate-win .rate-win-del:hover { color: var(--red); }
 .rate-win .rate-time { width: 86px; height: 28px; justify-content: space-between; padding: 0 8px; flex: none; }
 .rate-win .rate-time[data-value=""] span { color: var(--muted); }
+.rate-win .rate-models { width: 180px; min-height: 44px; padding: 5px 8px; resize: vertical; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--fg); font: 11px/1.35 var(--code); }
 .sess-pick.led-more { padding: 0 6px; }
 .sess-pick.led-more svg { transform: none; }
 .sess-tools .led-rename { flex: none; width: 180px; height: 26px; padding: 0 8px; border-radius: 7px; font-size: 12px; }

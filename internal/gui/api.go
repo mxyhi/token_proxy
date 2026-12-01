@@ -31,6 +31,7 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/applog"
 	"github.com/yetone/magpie/internal/autostart"
 	"github.com/yetone/magpie/internal/bark"
@@ -196,6 +197,25 @@ type fieldJSON struct {
 	// groups doesn't, each with why (provider.UnservedGroups): its
 	// picker shows them, not to be picked
 	Unserved []unservedJSON `json:"unserved,omitempty"`
+	// Setting is a plugin agent's own setting's row (agent.Field.Setting)
+	Setting *settingJSON `json:"setting,omitempty"`
+}
+
+// settingJSON is how the Settings box draws a plugin agent's own setting:
+// its words as the plugin gives them, by language too, its kind, its
+// default as the field's value is written, the file and key path it is in,
+// and its options.
+type settingJSON struct {
+	Type     string                    `json:"type"`
+	Label    string                    `json:"label"`
+	Labels   map[string]string         `json:"labels,omitempty"`
+	Hint     string                    `json:"hint,omitempty"`
+	Hints    map[string]string         `json:"hints,omitempty"`
+	Default  string                    `json:"default"`
+	Advanced bool                      `json:"advanced,omitempty"`
+	File     string                    `json:"file"`
+	Path     string                    `json:"path"`
+	Options  []agentplug.SettingOption `json:"options,omitempty"`
 }
 
 // unservedJSON is a routing group a model field doesn't offer: its value
@@ -283,6 +303,10 @@ type agentJSON struct {
 	// Failover: not connected, yet its requests go through magpie for
 	// account failover alone (agent.Agent.FailingOver, #1385)
 	Failover bool `json:"failover,omitempty"`
+	// Through: not connected, yet on magpie through this app's gateway,
+	// which it reads and can't stay off alone (agent.Agent.ThroughApp:
+	// agy and the Antigravity app, KorwinTeo on X)
+	Through string `json:"through,omitempty"`
 	// CLIMissing: its settings are here, its CLI isn't (#843), which
 	// the row says with none of its settings offered (#2177), and Install
 	// another agent offers it again where magpie knows how
@@ -631,6 +655,14 @@ type settingsJSON struct {
 	// whether Pushover's token and user key are set; never either
 	// (VersunPan on X)
 	PushoverSet bool `json:"pushoverSet,omitempty"`
+	// the update webhook a container calls to be updated (update.Hook):
+	// its host alone, never its path, query or token; UpdateHookEnv, it
+	// is MAGPIE_UPDATE_HOOK's; UpdateHookShow, magpie runs in a container,
+	// where Settings › About offers it
+	UpdateHookHost     string `json:"updateHookHost,omitempty"`
+	UpdateHookTokenSet bool   `json:"updateHookTokenSet,omitempty"`
+	UpdateHookEnv      bool   `json:"updateHookEnv,omitempty"`
+	UpdateHookShow     bool   `json:"updateHookShow,omitempty"`
 	// where other machines reach the gateway while it is shared
 	LANURLs []string `json:"lanURLs,omitempty"`
 	// LANURLs are a container's own addresses, not the host's: the page
@@ -949,6 +981,11 @@ func settingsState() settingsJSON {
 	s.DiscordSet, s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook) != "", ""
 	s.PushoverSet = strings.TrimSpace(s.PushoverToken) != "" && strings.TrimSpace(s.PushoverUser) != ""
 	s.PushoverToken, s.PushoverUser = "", ""
+	if h := update.HookOf(s.Settings); h.On() {
+		s.UpdateHookHost, s.UpdateHookTokenSet, s.UpdateHookEnv = h.Host(), h.Token != "", h.Env
+	}
+	s.UpdateHook, s.UpdateHookToken = "", ""
+	s.UpdateHookShow = inContainer()
 	// the GitHub token, masked, and where the library's requests take one
 	// from: Settings, or the environment variable named
 	own := strings.TrimSpace(s.GitHubToken)
@@ -3219,11 +3256,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// Pushover's token and user key (VersunPan on X), that every alert and
 	// the daily summary also go to. A field left out stays; "" takes it
 	// away. The tokens, the webhook and the user key are written and never
-	// read back by the page.
+	// read back by the page. telegramAPI is the Bot API server Telegram's
+	// go to, "" Telegram's own (Hexguu on X); it is no secret, and Save
+	// checks it and keeps it with no slash at its end.
 	mux.HandleFunc("POST /api/settings/alert-channels", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			TelegramToken  *string `json:"telegramToken"`
 			TelegramChat   *string `json:"telegramChat"`
+			TelegramAPI    *string `json:"telegramAPI"`
 			DiscordWebhook *string `json:"discordWebhook"`
 			PushoverToken  *string `json:"pushoverToken"`
 			PushoverUser   *string `json:"pushoverUser"`
@@ -3238,6 +3278,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		if in.TelegramChat != nil {
 			s.TelegramChat = *in.TelegramChat
+		}
+		if in.TelegramAPI != nil {
+			s.TelegramAPI = *in.TelegramAPI
 		}
 		if in.DiscordWebhook != nil {
 			s.DiscordWebhook = *in.DiscordWebhook
@@ -3261,6 +3304,38 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		summaryNeedsChannel(&s)
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// the update webhook a container calls to be updated (update.Hook;
+	// Sunwuyuan on Discord), and its token: written and never read back by
+	// the page, as the alert channels' are. A field left out stays; ""
+	// takes it away, and the address taken away takes its token too.
+	mux.HandleFunc("POST /api/settings/update-hook", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Hook  *string `json:"hook"`
+			Token *string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		if in.Hook != nil {
+			if s.UpdateHook = strings.TrimSpace(*in.Hook); s.UpdateHook == "" {
+				s.UpdateHookToken = ""
+			}
+		}
+		if in.Token != nil {
+			s.UpdateHookToken = *in.Token
+		}
+		if err := settings.CheckUpdateHook(s.UpdateHook, s.UpdateHookToken); err != nil {
+			fail(rw, err)
+			return
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -3619,6 +3694,7 @@ func stateSettings(s settings.Settings) settings.Settings {
 	s.Proxies, s.LANKey, s.BarkKey, s.GitHubToken = nil, "", "", ""
 	s.TelegramToken, s.DiscordWebhook = "", ""
 	s.PushoverToken, s.PushoverUser = "", ""
+	s.UpdateHook, s.UpdateHookToken = "", ""
 	return s
 }
 
@@ -3674,6 +3750,9 @@ func state() stateJSON {
 		} else {
 			aj.Source = a.Source()
 			aj.Failover = a.FailingOver != nil && a.FailingOver()
+			if a.ThroughApp != nil {
+				aj.Through = a.ThroughApp()
+			}
 		}
 		if a.ID == "codex" && a.WSL == "" {
 			aj.AppSnag = provider.CodexAppSnagged()

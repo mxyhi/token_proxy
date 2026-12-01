@@ -423,6 +423,11 @@ var (
 	claudeCacheC   claudeCredentials
 	claudeCacheLoc claudeCredentialLocation
 	claudeCacheOK  bool
+	// claudeCacheReadAt is when the sign-in was last read, and claudeCacheStamp
+	// what its files were then (claudeSourceStamp); claudeCacheAt is when
+	// it was last read or found unchanged
+	claudeCacheReadAt time.Time
+	claudeCacheStamp  string
 
 	claudeAskMu sync.Mutex
 	claudeAskAt time.Time // a keychain read that may have shown a dialog
@@ -431,6 +436,56 @@ var (
 // claudeCacheTTL keeps All() from spawning `security` on every gateway
 // request while still noticing a fresh login quickly.
 const claudeCacheTTL = 10 * time.Second
+
+// claudeKeptFor is how long a read is kept while the files it came from
+// are unchanged (claudeSourceStamp, looked at every claudeCacheTTL): each
+// read spawns `security` once or twice, ~90M instructions apiece, which
+// every 10s was more CPU than an idle magpie's own. It is the backstop
+// for an item in a keychain the stamp doesn't see.
+const claudeKeptFor = 10 * time.Minute
+
+// claudeSourceStamp is the time and size of each file a Claude sign-in is
+// read from: the keychains in ~/Library/Keychains, which `security`
+// writes when an item changes (a read leaves them as they are), and
+// .credentials.json, with the item's service. It is "" when there is no
+// keychain file to go by, a file can't be looked at, or one was written
+// in the last two seconds, a time a file system may not tell apart from
+// the read's own: the sign-in is then read again.
+func claudeSourceStamp() string {
+	var b strings.Builder
+	b.WriteString(claudeHomeService())
+	add := func(path string) bool {
+		fi, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			b.WriteString("|-")
+			return true
+		}
+		if err != nil || time.Since(fi.ModTime()) < 2*time.Second {
+			return false
+		}
+		fmt.Fprintf(&b, "|%d:%d", fi.ModTime().UnixNano(), fi.Size())
+		return true
+	}
+	if claudeKeychain {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		names, _ := filepath.Glob(filepath.Join(home, "Library", "Keychains", "*.keychain*"))
+		if len(names) == 0 {
+			return ""
+		}
+		for _, n := range names {
+			if !add(n) {
+				return ""
+			}
+		}
+	}
+	if !add(claudeCredentialsPath()) {
+		return ""
+	}
+	return b.String()
+}
 
 // keychainDeniedTTL is how long a keychain read that may have shown the
 // user a dialog is not asked again, as copilotCLISecret doesn't re-ask a
@@ -464,9 +519,11 @@ func claudePlan(sub, tier string) string { return claudePlanShown(sub, tier, "")
 //
 // The tier decides a Pro account too: Claude Code keeps the subscription
 // type it was signed in with (subscriptionType, "the stored login plan")
-// and renews only the tier from the profile, so an account upgraded from
-// Pro to Max still says "pro" beside a Max tier (CoderMaurice on X: the
+// and may renew the tier from the profile, so an account upgraded from
+// Pro to Max can say "pro" beside a Max tier (CoderMaurice on X: the
 // editor read "Claude Pro" while the account drew Max's Fable window).
+// When it renews neither, the profile it read since may still say Ultra
+// (claudeUltraSince).
 // A Team or Enterprise seat is named as it is, whatever its seat's tier.
 func claudePlanShown(sub, tier, shown string) string {
 	if sub != "max" && sub != "pro" {
@@ -493,15 +550,78 @@ func claudeShownPlan(acct map[string]any) string {
 	return s
 }
 
+// claudeUltraSince says a Pro or Max account (plan, as its credentials
+// name it) is Ultra now by the profile Claude Code read for it, acct.
+// Claude Code reads /api/oauth/profile again at most a day apart and
+// stamps it (profileFetchedAt), keeping plan_display_name as
+// planDisplayName, which it shows the plan by ("Claude Ultra"). The
+// credentials it keeps aren't renewed with it: a login it signed in
+// ("subscriptionTypeSource": "sign_in") keeps its subscription type, and
+// a refresh with the profile's fields kept reads no profile, so its
+// rate-limit tier stays the one signed in with (2.1.316's Xae and _L).
+// A Pro account upgraded to Ultra is "pro" beside "default_claude_ai" for
+// good while its allowance is Ultra's (GuanM on Discord: the page kept
+// showing Pro after an upgrade to Ultra). A profile Claude Code didn't
+// stamp renames no known tier (claudePlanShown); one beside another
+// account's sign-in is the caller's to rule out (claudeProfileHolds).
+func claudeUltraSince(plan string, acct map[string]any) bool {
+	if plan != "pro" && plan != "max" || !strings.EqualFold(strings.TrimSpace(claudeShownPlan(acct)), "ultra") {
+		return false
+	}
+	switch at := acct["profileFetchedAt"].(type) {
+	case json.Number:
+		n, err := at.Float64()
+		return err == nil && n > 0
+	case float64:
+		return at > 0
+	}
+	return false
+}
+
+// claudeProfileHolds says the profile acct is that of the account whose
+// sign-in c is, as far as magpie knows: no saved account but the
+// profile's own holds the sign-in. A Claude Code started on one account
+// can write its profile after magpie signed it in to another (netfishx
+// on X, claudeSignInOwner), and that profile names no plan of this one.
+func claudeProfileHolds(c claudeCredentials, acct map[string]any) bool {
+	email, _ := acct["emailAddress"].(string)
+	b, err := c.marshal()
+	if strings.TrimSpace(email) == "" || err != nil {
+		return false
+	}
+	l := savedLogin{Agent: "claude", User: strings.TrimSpace(email), Auth: b}
+	if l.Profile, err = json.Marshal(acct); err != nil {
+		return false
+	}
+	same, others := claudeHolders(sharedLogins(), l)
+	return same || len(others) == 0
+}
+
+// claudeProfileIs says the profile acct is the one of the account magpie
+// names user ("email" or "email · Org"): its email is the account's.
+func claudeProfileIs(acct map[string]any, user string) bool {
+	email, _ := acct["emailAddress"].(string)
+	mine, _, _ := strings.Cut(user, " · ")
+	return email != "" && strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(mine))
+}
+
 // claudeLivePlan is the plan of Claude Code's own sign-in c: the
 // credentials', or `claude auth status`'s when it said one, named by the
-// tier (claudePlanShown); acct is Claude Code's profile, nil when unread.
+// tier (claudePlanShown), or Ultra when the profile Claude Code read
+// since says so (claudeUltraSince); acct is Claude Code's profile, nil
+// when unread.
 func claudeLivePlan(c claudeCredentials, statusPlan string, acct map[string]any) string {
 	sub := c.OAuth.SubscriptionType
 	if statusPlan != "" {
 		sub = statusPlan
 	}
-	return claudePlanShown(sub, c.OAuth.RateLimitTier, claudeShownPlan(acct))
+	plan := claudePlanShown(sub, c.OAuth.RateLimitTier, claudeShownPlan(acct))
+	// the cheap checks first: the profile's owner is looked up in the
+	// saved accounts only for an account it may rename
+	if claudeUltraSince(plan, acct) && claudeProfileHolds(c, acct) {
+		return "ultra"
+	}
+	return plan
 }
 
 // claudeCredentials keeps the whole credential blob in raw, so refreshing a
@@ -723,14 +843,22 @@ func claudeCredential() (claudeCredentials, claudeCredentialLocation, bool) {
 	if time.Since(claudeCacheAt) < ttl {
 		return claudeCacheC, claudeCacheLoc, claudeCacheOK
 	}
+	// taken before the read: a write during it changes the stamp seen next
+	stamp := claudeSourceStamp()
+	if stamp != "" && stamp == claudeCacheStamp && time.Since(claudeCacheReadAt) < claudeKeptFor {
+		claudeCacheAt = time.Now()
+		return claudeCacheC, claudeCacheLoc, claudeCacheOK
+	}
 	c, loc, ok := readClaudeCredential()
-	claudeCacheC, claudeCacheLoc, claudeCacheOK, claudeCacheAt = c, loc, ok, time.Now()
+	now := time.Now()
+	claudeCacheC, claudeCacheLoc, claudeCacheOK, claudeCacheAt, claudeCacheReadAt, claudeCacheStamp = c, loc, ok, now, now, stamp
 	return c, loc, ok
 }
 
 func cacheClaudeCredential(c claudeCredentials, loc claudeCredentialLocation) {
 	claudeCacheMu.Lock()
 	claudeCacheC, claudeCacheLoc, claudeCacheOK, claudeCacheAt = c, loc, true, time.Now()
+	claudeCacheStamp = "" // its own write: read again once the TTL is past
 	claudeCacheMu.Unlock()
 }
 
@@ -738,6 +866,7 @@ func cacheClaudeCredential(c claudeCredentials, loc claudeCredentialLocation) {
 func forgetClaudeCredential() {
 	claudeCacheMu.Lock()
 	claudeCacheAt = time.Time{}
+	claudeCacheStamp = ""
 	claudeCacheMu.Unlock()
 	claudeAskMu.Lock()
 	claudeAskAt = time.Time{}
@@ -1923,6 +2052,8 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 			Billing   *struct {
 				Premium bool               `json:"is_premium"`
 				Prices  copilotTokenPrices `json:"token_prices"`
+				// the plans the model is for ("pro_plus", "business", …)
+				Plans []string `json:"restricted_to"`
 			} `json:"billing"`
 			Capabilities struct {
 				Type     string `json:"type"`
@@ -1946,6 +2077,15 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 	var picks []string
 	rank := map[string]int{} // how early a pick stands in for Auto
 	waiting := map[string]bool{}
+	tier := copilotTierOf(app)
+	// notFor is a model Copilot's list says is for other plans than the
+	// account's: its policy reads "enabled" all the same, and Copilot
+	// answers 400 "The requested model is not supported." (plugins#1751:
+	// claude-opus-5.5, for pro_plus, business, enterprise and max). An
+	// account whose plan magpie hasn't read is left its whole list.
+	notFor := func(plans []string) bool {
+		return tier != "" && len(plans) > 0 && !slices.Contains(plans, tier)
+	}
 	copilotSeenMu.Lock()
 	for _, m := range v.Data {
 		if m.Capabilities.Type == "chat" {
@@ -1957,7 +2097,7 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 		if copilotDrawsModel(m.Capabilities.Type, m.ID) && !copilotInternal.MatchString(m.ID) {
 			// an image model (GPT Image 2.5 Flare in Copilot CLI): drawn at
 			// the account's /images API, never offered to an agent's chat
-			if m.Policy == nil || m.Policy.State == "enabled" {
+			if (m.Policy == nil || m.Policy.State == "enabled") && (m.Billing == nil || !notFor(m.Billing.Plans)) {
 				out = append(out, catalog.Model{ID: m.ID, Name: m.Name, Draws: true})
 			}
 			continue
@@ -1970,6 +2110,9 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 		// offers it (#4343: mai-code-2-flash, an Enterprise account's,
 		// served on /responses)
 		if !m.Picker && (m.Category == "" || m.Vendor == "Experimental") {
+			continue
+		}
+		if m.Billing != nil && notFor(m.Billing.Plans) {
 			continue
 		}
 		switch {

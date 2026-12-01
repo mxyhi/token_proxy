@@ -352,6 +352,8 @@ func Collect(keys bool, app string) (Bundle, error) {
 		}
 		// the saved proxies hold passwords and are this computer's own (KeepOwn)
 		s.Proxies = nil
+		// as is the update webhook, whose address and token are its keys
+		s.UpdateHook, s.UpdateHookToken = "", ""
 		if !keys {
 			s.LANKey, s.LANKeyID = "", ""
 			s.OTel.Headers = nil
@@ -635,8 +637,11 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 		if !keys {
 			s.LANKey, s.LANKeyID = cur.LANKey, cur.LANKeyID
 			s.GitHubToken = cur.GitHubToken
-			s.BarkKey = cur.BarkKey
-			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.DiscordWebhook
+			// a key stays with the server it is sent to, as the OTLP
+			// headers below do: a backup's own Bark or Telegram Bot API
+			// server would be handed this machine's key or bot token
+			s.BarkServer, s.BarkKey = cur.BarkServer, cur.BarkKey
+			s.TelegramToken, s.TelegramChat, s.TelegramAPI, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.TelegramAPI, cur.DiscordWebhook
 			s.PushoverToken, s.PushoverUser = cur.PushoverToken, cur.PushoverUser
 			s.OTel.Headers = nil
 			if strings.TrimRight(strings.TrimSpace(s.OTel.Endpoint), "/") == cur.OTel.Endpoint {

@@ -84,7 +84,7 @@ func addSystem(from provider.Protocol, body []byte, text string) []byte {
 }
 
 func addSystemAnthropic(body []byte, text string) []byte {
-	s := gjson.GetBytes(body, "system")
+	s := topGet(body, "system")
 	switch {
 	case !s.Exists():
 		return withTopField(body, "system", noteQuoted(text))
@@ -102,7 +102,7 @@ func addSystemAnthropic(body []byte, text string) []byte {
 }
 
 func addSystemChat(body []byte, text string) []byte {
-	msgs := gjson.GetBytes(body, "messages")
+	msgs := topGet(body, "messages")
 	if !msgs.IsArray() {
 		return body
 	}
@@ -129,10 +129,10 @@ func addSystemChat(body []byte, text string) []byte {
 }
 
 func addSystemResponses(body []byte, text string) []byte {
-	if gjson.GetBytes(body, "previous_response_id").String() != "" {
+	if topGet(body, "previous_response_id").String() != "" {
 		return body
 	}
-	in := gjson.GetBytes(body, "input")
+	in := topGet(body, "input")
 	dev := noteJSON(map[string]any{"type": "message", "role": "developer", "content": []any{map[string]any{"type": "input_text", "text": text}}})
 	if in.Type == gjson.String {
 		user := noteJSON(map[string]any{"role": "user", "content": in.String()})
@@ -161,11 +161,11 @@ func addSystemResponses(body []byte, text string) []byte {
 func addSystemGemini(body []byte, text string) []byte {
 	part := noteJSON(map[string]any{"parts": []any{map[string]any{"text": text}}})
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		si := gjson.GetBytes(body, key)
+		si := topGet(body, key)
 		if !si.Exists() || si.Type == gjson.Null {
 			continue
 		}
-		parts := gjson.GetBytes(body, key+".parts")
+		parts := si.Get("parts")
 		switch {
 		case parts.IsArray() && len(parts.Array()) > 0:
 			return appended(body, parts, noteJSON(map[string]any{"text": "\n\n" + text}))
@@ -175,7 +175,7 @@ func addSystemGemini(body []byte, text string) []byte {
 		return body
 	}
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		if si := gjson.GetBytes(body, key); si.Type == gjson.Null && si.Exists() {
+		if si := topGet(body, key); si.Type == gjson.Null && si.Exists() {
 			return spliced(body, si, part)
 		}
 	}

@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -336,6 +337,55 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		rw.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'") // an SVG opened on its own runs nothing
 		rw.Write(b)
 	})
+	// a server's own icon, picked in the window's file picker
+	// (library/server_icon.go); with no data the server goes back to the
+	// icon found for it
+	mux.HandleFunc("POST /api/library/mcp-icon", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Name, Data string }
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 2*library.MaxServerIcon)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		b, err := base64.StdEncoding.DecodeString(in.Data)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		res, err := library.SetServerIcon(in.Name, b)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if res.MCPOnly() {
+			v, err := mcpView(res)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, v)
+			return
+		}
+		v, err := libraryView(res)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("GET /api/library/mcp-icon/{name}", func(rw http.ResponseWriter, r *http.Request) {
+		f, ctype := library.ServerIconFile(r.PathValue("name"))
+		if f == "" {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", ctype)
+		rw.Header().Set("X-Content-Type-Options", "nosniff")
+		// an SVG is only ever drawn as an image, never run
+		rw.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+		// named after its content: a new picture is a new name
+		rw.Header().Set("Cache-Control", "max-age=31536000, immutable")
+		http.ServeFile(rw, r, f)
+	})
 	mux.HandleFunc("POST /api/library/skills/probe", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct{ Source string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -592,7 +642,27 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 	// billion-context: which agents have its plugin, switching one on or
 	// off, and installing bili when the page is asked to
 	mux.HandleFunc("GET /api/library/bili", func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, library.ReadBili())
+		v := library.ReadBili()
+		// npm's latest, when the registry answers in time: the page is
+		// drawn without it otherwise, and has it next time (it is kept
+		// for hours either way)
+		if v.Path != "" {
+			checked := make(chan *library.BiliView, 1)
+			go func() { c := *v; c.CheckLatest(); checked <- &c }()
+			select {
+			case v = <-checked:
+			case <-time.After(3 * time.Second):
+			}
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/bili/update", func(rw http.ResponseWriter, r *http.Request) {
+		v, err := library.UpdateBili()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
 	})
 	mux.HandleFunc("POST /api/library/bili", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -859,6 +929,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			On       bool              // every skill or server given to the agents, or taken from them
 			How      string            // link or copy: how skills are given to Agent, or to every agent with none (#896)
 			Tag      string            // the release tag a pinned plugin is upgraded to (plugins/upgrade, #7549)
+
+			// a subagent's front matter as its editor's text, in
+			// Subagent.Shape's words; nil keeps what it had
+			FrontText *string `json:"frontText"`
 			// Replace updates a skill changed here all the same, its
 			// changed version kept with the backups (#1449)
 			Replace bool
@@ -980,13 +1054,26 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "plugins/remove":
 			res, err = library.RemovePlugin(in.Name)
 		case "subagents/save":
-			if err = codexSubagentEffort(in.Subagent); err == nil {
+			if in.FrontText != nil {
+				// a model typed there is the one the picker sets
+				if in.Subagent.Front, err = library.SubagentFrontOf(*in.FrontText, in.Subagent.Shape); err == nil {
+					in.Subagent.TakeFrontModel()
+				}
+			}
+			if err == nil {
+				err = codexSubagentEffort(in.Subagent)
+			}
+			if err == nil {
 				res, err = library.SaveSubagent(in.Old, in.Subagent)
 			}
 		case "subagents/agents":
 			res, err = library.SubagentAgentsSet(in.Name, in.Agents)
+		case "subagents/agents-all":
+			res, err = library.EverySubagentAgents(in.Agents, in.On)
 		case "subagents/remove":
 			res, err = library.RemoveSubagents([]string{in.Name})
+		case "subagents/remove-all":
+			res, err = library.RemoveSubagents(in.Names)
 		case "commands/save":
 			res, err = library.SaveCommand(in.Old, in.Command)
 		case "commands/agents":
@@ -1058,6 +1145,11 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveFoundSkillsHow([]string{in.Name}, !in.NoBackup)
 		case "skills/remove-found-some":
 			res, err = library.RemoveFoundSkillsHow(in.Names, !in.NoBackup)
+		case "skills/take-over":
+			// found in the agents since: brought in and handed over at once
+			res, err = library.TakeOverSkills(in.Names)
+		case "skills/leave-found":
+			err = library.LeaveFoundSkills(in.Names)
 		case "skills/hand-over":
 			// out of ~/.agents/skills, into the library's own folder (tnt1223)
 			res, err = library.HandOverSkills(oneOrMore(in.Name, in.Names))

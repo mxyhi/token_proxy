@@ -204,11 +204,12 @@ magpie library sync     # 重新写进各个 Agent</pre>
     </table></div>
     <ul>
       <li><b>变量。</b>请求头或环境变量里的 <code>${NAME}</code> 会按每个 Agent 自己的写法写入。不支持这种写法的 Agent 不会拿到这个服务器，页面会说明原因。</li>
-      <li><b>SSE。</b>Codex、Goose、dsh、Grok、Command Code 和 Zed 用不了 SSE 服务器。Claude Desktop 完全不接受远程服务器。</li>
+      <li><b>SSE。</b>Codex、Goose、dsh、Grok、Command Code 和 Zed 用不了 SSE 服务器。Claude Desktop 只有在使用 magpie 的网关时才接受远程服务器，而且只走 https，或本机上的 http。</li>
       <li><b>单独关掉工具。</b>Codex、Gemini CLI、Qwen Code、Crush、Hermes Agent、Claude Code 和 OpenCode 可以逐个关掉工具，各自写进自己的设置。其他 Agent 拿到的是整个服务器。</li>
       <li><b>登录。</b>需要 OAuth 的服务器只在 magpie 里登录一次，之后 Agent 通过 magpie 网关的 <code>/mcp/&lt;name&gt;</code> 访问它。</li>
       <li><b>只在这台电脑。</b>不想同步到别处的服务器，关掉 <span class="ui">同步到其他电脑</span>（<code>magpie library mcp local &lt;name&gt; on</code>）。</li>
       <li><b>这台电脑用另一条命令。</b>同步的服务器在这台电脑上的程序路径不同（比如 Mac 和 WSL），点命令下方的 <span class="ui">在这台电脑上用另一条命令</span>。名称、Agent 和备注照常同步，其他电脑仍运行它们自己的命令（<code>magpie library mcp here &lt;name&gt; &lt;命令…&gt;</code>）。</li>
+      <li><b>Magpie Settings。</b>在 <span class="ui">发现</span> 中，让你选中的 Agent 读取 magpie 的配置（各 Agent 及其模型、提供商、路由组、设置），并在你要求时把某个 Agent 换到另一个模型，或修改模型相关的设置。它从不读取密钥或登录信息，不删除任何东西，只回应这台电脑上的 Agent（<code>magpie mcp settings</code>）。</li>
     </ul>
     <p>打开 <a href="/docs/zh/mcp-router">MCP 路由</a> 后，每个 Agent 只拿到一个名为 <code>magpie</code> 的服务器来代替这些条目，命令型服务器由 magpie 为所有 Agent 只运行一份。它默认关闭。</p>
 
@@ -299,7 +300,7 @@ magpie library sync     # 重新写进各个 Agent</pre>
       <li>从不碰你自己的同名文件、条目或技能。页面会显示冲突，让你选择。</li>
       <li>被替换的内容都会先进备份。</li>
     </ul>
-    <p>项目也可以拿到技能和 MCP 服务器，放在项目自己的目录里（比如 <code>.claude/skills</code>、<code>.agents/skills</code>、<code>.mcp.json</code> 或 <code>.codex/config.toml</code>）。在终端里，<code>magpie library project add .</code> 添加当前目录，<code>magpie library project skill add . pdf docx</code> 给它技能，<code>magpie library project skill rm . pdf</code> 拿走一个，<code>magpie library project skills .</code> 列出它的技能。<code>magpie library project plugin on . superpowers</code> 只为这个目录打开 Claude Code 装好的插件（或库里的插件），<code>magpie library project plugin off . superpowers</code> 再关掉，<code>magpie library project plugin .</code> 列出哪些已打开。想在终端里把插件放进库里（和「查找插件」再「安装」一样），运行 <code>magpie library plugin import ./my-plugin</code>，后面跟一个目录（Claude 插件、Pi 包或 marketplace）、<code>owner/repo</code> 或 git 地址；加 <code>agents=none</code> 则只留给项目用，<code>magpie library plugin</code> 列出库里已有的插件。</p>
+    <p>项目也可以拿到技能和 MCP 服务器，放在项目自己的目录里（比如 <code>.claude/skills</code>、<code>.agents/skills</code>、<code>.mcp.json</code> 或 <code>.codex/config.toml</code>）。在终端里，<code>magpie library project add .</code> 添加当前目录，<code>magpie library project skill add . pdf docx</code> 给它技能，<code>magpie library project skill rm . pdf</code> 拿走一个，<code>magpie library project skills .</code> 列出它的技能。<code>magpie library project plugin on . superpowers</code> 只为这个目录打开 Claude Code 装好的插件（或库里的插件），<code>magpie library project plugin off . superpowers</code> 再关掉，<code>magpie library project plugin .</code> 列出哪些已打开。想在终端里把插件放进库里（和「查找插件」再「安装」一样），运行 <code>magpie library plugin import ./my-plugin</code>，后面跟一个目录（Claude 插件、Pi 包或 marketplace）、<code>owner/repo</code> 或 git 地址；加 <code>agents=none</code> 则只留给项目用，<code>magpie library plugin</code> 列出库里已有的插件。库里存的是插件目录的一份副本：改完目录后运行 <code>magpie library plugin update my-plugin</code> 即可把改动收进来，和卡片上的“更新”一样。<code>magpie library plugin off my-plugin</code> 和 <code>on</code> 关闭或打开它，<code>magpie library plugin agents my-plugin claude,codex</code> 设定给哪些智能体，<code>magpie library plugin rm my-plugin</code> 删除它。</p>
     <p>项目也可以有自己的指令，这样全局指令只留下处处适用的规则。在指令页，展开共享指令下面的项目，写下只有它需要的内容。magpie 会把它写进每个智能体在该项目里读取的文件，放在两行标记之间：Claude Code 是 <code>CLAUDE.md</code>，Codex、Cursor 和多数智能体是 <code>AGENTS.md</code>，Gemini CLI 是 <code>GEMINI.md</code>。文件其余内容仍归你。magpie 新建的文件不会进入 git，关掉某个智能体时它那一段会被拿掉。在终端里：<code>magpie library project instructions . text "这里用 pnpm。"</code>，以及 <code>… agents claude,codex</code> 或 <code>… agents none</code>。</p>
   </article>
 </main>

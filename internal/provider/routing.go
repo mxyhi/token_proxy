@@ -213,6 +213,9 @@ func SetKeepLogin(id string, keep bool) error {
 	if err := Save(*p); err != nil {
 		return err
 	}
+	// switching on again asks for the sign-in to be moved on: an account
+	// the user signed it in to by hand is held no longer (noteSignIn)
+	defer switchAskedFor(p.ID)
 	if chosen {
 		return signInToFirst(p.ID)
 	}
@@ -234,10 +237,18 @@ func SetSwitchOnly(id string, on bool) error {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
 	}
 	p.SwitchOnly = on
+	if on {
+		// moving the sign-in is then all magpie is asked to do: an
+		// account the user signed it in to by hand is held no longer
+		defer switchAskedFor(p.ID)
+	}
 	if !on {
 		// ticked again, it starts off: switching by itself is asked for
 		// each time (#1908)
 		p.AutoSwitch = false
+	}
+	if agy {
+		defer forgetAgyOn() // AgyOnHeld reads the keyring again once ticked
 	}
 	return Save(*p)
 }
@@ -1011,13 +1022,29 @@ func (l Limit) expiring(u float64, now, ends time.Time) (pace float64, at time.T
 // with the plan's credits, while the extra credits in them run on to
 // their own ends: with the plan's spent, nothing of the 57% left is lost
 // at the reset a day away (yegetables, plugins#1731).
+//
+// Less than lostNothing of Unit is nothing: the used share and Outlasts
+// are two sums of the vendor's 8-decimal counts, read from two lists, and
+// a few millionths of a credit apart kept the reset as the renewal of an
+// account whose plan's credits were spent, every extra credit it had
+// left outlasting it, so Free quota by expiry kept it first beside
+// accounts whose plan's credits were still to lose at the same hour
+// (joeshen2021, plugins#1498).
 func (l Limit) atReset(u float64) float64 {
 	left := 100 - u
 	if l.Outlasts > 0 && l.Of > 0 {
 		left = max(0, left-100*l.Outlasts/l.Of)
+		if left*l.Of/100 < lostNothing {
+			left = 0
+		}
 	}
 	return left
 }
+
+// lostNothing is how little of a window's Unit, lost at its reset, is
+// taken as nothing (atReset): under a hundredth, what the vendor's own
+// panel rounds to.
+const lostNothing = 0.01
 
 // Allowances is each of an agent's accounts' allowance by user, as last
 // known, asked for again in the background when that was over a minute

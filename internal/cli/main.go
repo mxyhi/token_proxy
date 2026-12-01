@@ -20,7 +20,6 @@ import (
 	"github.com/yetone/magpie/internal/browsermcp"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/ccswitchlink"
-	"github.com/yetone/magpie/internal/claudebridge"
 	"github.com/yetone/magpie/internal/claudecode"
 	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/codexrelay"
@@ -38,6 +37,9 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/tuitools"
+	// the settings MCP server's tools (gateway.SettingsMCP)
+	_ "github.com/yetone/magpie/internal/settingsmcp"
 	"github.com/yetone/magpie/internal/shortcut"
 	"github.com/yetone/magpie/internal/tui"
 	"github.com/yetone/magpie/internal/tuihelper"
@@ -243,6 +245,16 @@ func Main(v string) {
 		// with the agent's HOME (an account's own), where magpie has no
 		// folders and makes none
 		if err := tuihelper.Run(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "magpie:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == tuitools.Command {
+		// internal: the tool server an agent a plugin drives starts (the
+		// MCP server tui-helper names). Like the helper, it runs with the
+		// agent's HOME, where magpie makes nothing
+		if err := tuitools.RunMCP(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "magpie:", err)
 			os.Exit(1)
 		}
@@ -506,11 +518,14 @@ func run(args []string) error {
 			if len(args) > 1 && args[1] == "artifacts" {
 				return browsermcp.RunArtifacts(args[2:])
 			}
+			if len(args) > 1 && args[1] == "settings" {
+				return browsermcp.RunSettings(args[2:])
+			}
 			return imagemcp.Run(args[1:])
 		case "fast-tools": // what Antigravity's fast-tools plugin starts: its MCP server and SessionStart hook
 			return fasttools.Run(args[1:])
 		case "claude-mcp-helper": // internal: stdio MCP subprocess spawned by Claude Code
-			return claudebridge.RunMCP(args[1:])
+			return tuitools.RunMCP(args[1:])
 		case claudetui.Command: // internal: Claude Code's interactive mode for the bridge
 			// it ends its Claude Code and removes its files on SIGINT,
 			// SIGTERM and SIGHUP itself: magpie dying of the signal first
@@ -1053,7 +1068,12 @@ func list(agents []*agent.Agent, detectedOnly bool, dimFrom int) error {
 			}
 			r.vals = strings.Join(parts, label.Render("  ·  "))
 			// through magpie for account failover while not connected (#1385)
-			if said := a.FailoverSaid(); said != "" {
+			// and on magpie through another app's gateway (agent.ThroughSaid)
+			said := a.FailoverSaid()
+			if said == "" {
+				said = a.ThroughSaid()
+			}
+			if said != "" {
 				r.vals += label.Render("  ·  " + said)
 			}
 			if a.Import != nil {

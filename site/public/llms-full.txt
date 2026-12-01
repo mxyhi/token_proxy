@@ -90,6 +90,7 @@ Picking a model writes it into the agent’s own config file. Only the keys magp
 | Claude Code | `~/.claude/settings.json`: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the model variables in its `env` block |
 | Codex | `~/.codex/config.toml`: a `[model_providers.magpie]` table and the model, with the list in `magpie-models.json`. Your ChatGPT sign-in is left alone |
 | OpenCode, MiMo Code, DevEco Code, Pi, Crush | A `magpie` provider entry, and `magpie/provider/model` |
+| oi | `~/.config/oi/config.json`: a `magpie` provider with the models, and `model` set to `magpie/provider/model` |
 | Bub | `~/.bub/config.yml`: a `magpie` provider, and `model` set to `magpie:provider/model` |
 | Open Code Review | `~/.opencodereview/config.json`: a `magpie` custom provider, made the one `ocr` uses |
 | Kigi | `~/.kigi/config.toml`: a `[model."magpie/…"]` table per model, the one picked made the default |
@@ -10480,11 +10481,12 @@ An MCP server is either a command (a program the agent starts, such as `npx …`
 | Zed | `context_servers` in its `settings.json` |
 
 - **Variables..** `${NAME}` in a header or an env value is written in each agent’s own syntax. An agent that has no such syntax is not given that server, and the page says why.
-- **SSE..** Codex, Goose, dsh, Grok, Command Code and Zed can’t use an SSE server. Claude Desktop takes no remote servers at all.
+- **SSE..** Codex, Goose, dsh, Grok, Command Code and Zed can’t use an SSE server. Claude Desktop takes a remote server only while it is on magpie’s gateway, and then only over https or over http on this computer.
 - **Single tools off..** You can turn off tools one by one for Codex, Gemini CLI, Qwen Code, Crush, Hermes Agent, Claude Code and OpenCode, each in its own setting. Every other agent gets the whole server.
 - **Sign-in..** A server that needs OAuth is signed in to once, in magpie. Agents then reach it through magpie’s gateway at `/mcp/<name>`.
 - **This computer only..** Turn off Sync to your other computers for a server that should stay here (`magpie library mcp local <name> on`).
 - **Another command here..** For a synced server whose program sits elsewhere on this computer (a Mac and WSL), click Use another command on this computer under its command. Its name, agents and note still sync; your other computers keep running theirs (`magpie library mcp here <name> <command…>`).
+- **Magpie Settings..** In Discover, a server that lets the agents you pick read how magpie is set up (agents and their models, providers, routing groups, settings) and, when you ask, put an agent on another model or change a model setting. It never reads a key or a sign-in, removes nothing, and answers the agents on this computer only (`magpie mcp settings`).
 
 With the [MCP router](https://usemagpie.ai/docs/mcp-router) on, each agent gets one server named `magpie` in place of these entries, and magpie runs each command server once for all of them. It is off by default.
 
@@ -10589,7 +10591,7 @@ The card shows how many tokens billion-context saved, in its own count: the net 
 - Never a file, entry or skill of yours with the same name. The page shows the clash and lets you choose.
 - Anything it replaces goes to the backups first.
 
-Projects can get skills and MCP servers too, in the project’s own folders (such as `.claude/skills`, `.agents/skills`, `.mcp.json` or `.codex/config.toml`). From a terminal, `magpie library project add .` adds the folder you are in, `magpie library project skill add . pdf docx` gives it skills, `magpie library project skill rm . pdf` takes one away, and `magpie library project skills .` lists them. `magpie library project plugin on . superpowers` turns on, for this folder alone, a plugin Claude Code has installed (or a plugin in the library), `magpie library project plugin off . superpowers` turns it off again, and `magpie library project plugin .` lists which are on. To put a plugin in the library from a terminal, as Find plugins and Install do, run `magpie library plugin import ./my-plugin` with a folder (a Claude plugin, a Pi package or a marketplace), `owner/repo` or a git address; `agents=none` keeps it for projects alone, and `magpie library plugin` lists what the library has.
+Projects can get skills and MCP servers too, in the project’s own folders (such as `.claude/skills`, `.agents/skills`, `.mcp.json` or `.codex/config.toml`). From a terminal, `magpie library project add .` adds the folder you are in, `magpie library project skill add . pdf docx` gives it skills, `magpie library project skill rm . pdf` takes one away, and `magpie library project skills .` lists them. `magpie library project plugin on . superpowers` turns on, for this folder alone, a plugin Claude Code has installed (or a plugin in the library), `magpie library project plugin off . superpowers` turns it off again, and `magpie library project plugin .` lists which are on. To put a plugin in the library from a terminal, as Find plugins and Install do, run `magpie library plugin import ./my-plugin` with a folder (a Claude plugin, a Pi package or a marketplace), `owner/repo` or a git address; `agents=none` keeps it for projects alone, and `magpie library plugin` lists what the library has. The library keeps a copy of a plugin's folder: after you edit the folder, `magpie library plugin update my-plugin` takes the edits in, as Update on its card does. `magpie library plugin off my-plugin` and `on` switch it, `magpie library plugin agents my-plugin claude,codex` sets who gets it, and `magpie library plugin rm my-plugin` removes it.
 
 A project can have instructions of its own as well, so your shared instructions keep only what holds everywhere. On the Instructions page, open a project under the shared text and write what only it needs. magpie puts it between its two marker lines in the file each agent reads in that project: `CLAUDE.md` for Claude Code, `AGENTS.md` for Codex, Cursor and most others, `GEMINI.md` for Gemini CLI. The rest of the file stays yours. A file magpie makes is kept out of git, and turning an agent off takes its part out again. From a terminal: `magpie library project instructions . text "Use pnpm here."`, and `… agents claude,codex` or `… agents none`.
 
@@ -10644,7 +10646,7 @@ With the router on, the Other apps row shows an address ending in `/mcp/magpie/h
 An app on another computer is given less than an app on the computer magpie runs on. That includes an app that comes through a tunnel or proxy, and one on the host of a Docker magpie, since it reaches the container from outside.
 
 - **Servers that run as programs here.** (a command such as `npx …` or `uvx …`, or a plugin’s tools) are given only to a gateway key with no model, account or spend limit. A key with any of those limits gets the Library’s URL servers alone.
-- **Servers that act as you here.** are never given: magpie’s image and sessions servers, and another magpie’s router. For images, call `/mcp/magpie/image` with the key, which keeps to the key’s limits.
+- **Servers that act as you here.** are never given: magpie’s image, sessions and settings servers, and another magpie’s router. For images, call `/mcp/magpie/image` with the key, which keeps to the key’s limits.
 - **Magpie Browser.** is given to any gateway key, and reaches only a browser connected with that same key.
 - **Magpie Memory.** is given only to a key allowed to use it (see [Memory from other computers](https://usemagpie.ai/docs/remote#memory)).
 - A key allowed only some MCP servers gets only those.
@@ -10657,7 +10659,7 @@ The app is told what it didn’t get. magpie’s instructions to it end with a l
 
 These agents keep each server’s own entry, and the Library page says which and why:
 
-- **No remote servers..** The agent can’t reach an MCP server over HTTP, such as Claude Desktop.
+- **Claude Desktop..** Its servers stay in its own settings, so they stay when it leaves magpie’s gateway.
 - **A server named magpie..** One of your Library servers is itself called `magpie`, so the names would clash.
 - **Its own magpie entry..** The agent already has an entry called `magpie` that magpie didn’t write; it is left as it is.
 
@@ -11323,7 +11325,7 @@ Source: https://usemagpie.ai/docs/plugins
 
 A plugin signs in to a service and makes its requests. magpie turns it into a provider that every agent can use, with several accounts, failover, usage and the rest. magpie runs [OpenCode’s provider plugins](https://opencode.ai/docs/plugins/), so a plugin written for OpenCode works here unchanged, and it runs [pi](https://github.com/earendil-works/pi)’s packages that register a provider too (see pi packages). This page covers what a plugin author needs: the hooks magpie calls, what it does with their answers, and how to test, publish and list a plugin.
 
-> **In one paragraph.** A plugin is an npm package, a git repository or a folder. Its module exports an async function in OpenCode’s v1 plugin shape. magpie loads every plugin into one [Bun](https://bun.sh) process, the *plugin host*. The function returns hooks: `config` declares the provider and its default models. `auth` gives the sign-in methods, plus a `loader` whose `fetch` makes each request. `provider.models` lists the models one account has. `auth.usage` says how much of the plan is used. It is magpie’s own hook, and OpenCode ignores it. `auth.refresh` renews an account’s token before it runs out, once at a time. It is magpie’s own hook too. `auth.checkin` presses the vendor’s daily check-in for an account. It is magpie’s own hook too. An agent can send in any API. The gateway translates the request into the API the model speaks (chat completions, Responses, Anthropic Messages or Gemini), hands it to the plugin’s `fetch`, and streams the answer back.
+> **In one paragraph.** A plugin is an npm package, a git repository or a folder. Its module exports an async function in OpenCode’s v1 plugin shape. magpie loads every plugin into one [Bun](https://bun.sh) process, the *plugin host*. The function returns hooks: `config` declares the provider and its default models. `auth` gives the sign-in methods, plus a `loader` whose `fetch` makes each request. `provider.models` lists the models one account has. `auth.usage` says how much of the plan is used. It is magpie’s own hook, and OpenCode ignores it. `auth.refresh` renews an account’s token before it runs out, once at a time. It is magpie’s own hook too. `auth.checkin` presses the vendor’s daily check-in for an account. It is magpie’s own hook too. `auth.action` runs a button the account’s usage card names, when the user clicks it. It is magpie’s own hook too. An agent can send in any API. The gateway translates the request into the API the model speaks (chat completions, Responses, Anthropic Messages or Gemini), hands it to the plugin’s `fetch`, and streams the answer back.
 
 ## A plugin in five minutes
 
@@ -11592,7 +11594,7 @@ If what failed was the sign-in, throw an error with `signIn: "expired"` on it. T
 
 ## Signing in
 
-The `auth` hook is `{ provider, methods, loader, usage?, refresh?, refreshLead?, checkin?, icon?, maxConcurrency? }`. Each method is a way to sign in that the user can pick. In the app the methods are buttons; in a terminal, `magpie plugin login <id> [<method>]` asks which one.
+The `auth` hook is `{ provider, methods, loader, usage?, refresh?, refreshLead?, checkin?, action?, icon?, maxConcurrency? }`. Each method is a way to sign in that the user can pick. In the app the methods are buttons; in a terminal, `magpie plugin login <id> [<method>]` asks which one.
 
 ### An API key
 
@@ -11809,6 +11811,7 @@ throw Object.assign(new Error("Acme refused the sign-in; sign in again"), { sign
   }],
   resets: { count: 2, until: "…", byWindow: false, fiveHour: 1, weekly: 1 }, // resets the account may spend
   signIn: "kept",               // as X-Magpie-Sign-In
+  actions: [{ id: "use-reset", label: "Use a banked reset", confirm: "…" }], // the card's buttons, see Card actions
 }
 ```
 
@@ -11844,6 +11847,47 @@ It answers `{ outcome, credit?, streak?, message? }`:
 | `failed` | It didn’t work. magpie asks again later that day. |
 
 `streak` is the days in a row, and `message` is shown as it is. A hook that throws, or answers no outcome above, is `failed`. It runs in the account’s scope, so a token it renews with `client.auth.set` is saved to that account.
+
+## Card actions
+
+An account’s usage card can carry buttons of the plugin’s own: use one of the vendor’s banked resets, say, or open the vendor’s top-up page. `auth.usage` names them in `actions`, and `auth.action`, magpie’s own hook (OpenCode ignores it), runs one when the user clicks it. magpie shows them where its own cards’ buttons are: on the Usage page, in the menu bar panel, on the terminal’s Usage page (a) and in `magpie quota action <provider>[/<account>] [<id>]`. An action runs only on the user’s click, never on a timer, a reading or a request.
+
+```
+export const AcmePlugin = async ({ magpie }) => ({
+  auth: {
+    provider: "acme",
+    async usage(getAuth) {
+      const r = await readPlan((await getAuth()).access)
+      return {
+        windows: r.windows,
+        resets: { count: r.banked },
+        // a magpie that shows them says so; an older one ignores the field
+        actions: magpie?.cardActions ? [
+          ...(r.banked ? [{ id: "use-reset", label: "Use a banked reset", confirm: "Uses one of your " + r.banked + " banked resets now." }] : []),
+          { id: "top-up", label: "Top up" },
+        ] : undefined,
+      }
+    },
+    async action(getAuth, provider, { id, signal }) {
+      if (id === "top-up") return { url: "https://acme.example/billing" }
+      await spendReset((await getAuth()).access, signal) // throws with the vendor's reason
+      return { message: "Reset used" }
+    },
+  },
+})
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | What `auth.action` is given: lower-case letters, digits, `_` and `-`, 40 at most. |
+| `label` | The button, as written, in every language: 40 characters at most. |
+| `confirm` | A question magpie asks in its own sheet before the action runs, for one that spends something. 300 characters at most. Left out, a click runs it at once. |
+
+`auth.action(getAuth, provider, { id, signal })` runs in the account’s scope, as `usage` does, and answers `{ message?, url? }`. magpie shows `message` (300 characters at most), or “Done” when there is none. An `https://` `url` is opened in the user’s browser after the click, and any other is dropped. A hook that throws failed, and its message is shown. Then the card is read again, so `usage` says what changed.
+
+magpie keeps the first 4 actions with a good `id` and a `label`, and drops an `id` seen before. It keeps them only when the plugin has `auth.action`, and runs only an `id` the account’s last reading named. A card read from another computer’s magpie, or kept from an earlier reading because the last one failed, shows none. magpie handles no payments: a top-up is the vendor’s own page, which `url` opens.
+
+A magpie older than v0.1.5169 shows no actions and never calls `auth.action`. Check `magpie?.cardActions` in the plugin’s input before naming them. Where it isn’t `true`, leave `actions` out: the card still shows `resets`, and OpenCode, which has no `magpie` input, runs the plugin as before.
 
 ## Model load
 
@@ -11896,8 +11940,9 @@ magpie hands a plugin what OpenCode’s `PluginInput` has, as far as it has mean
 | `$` | Bun’s shell. |
 | `serverUrl` | A placeholder; no OpenCode server is behind it. |
 | `magpie.option`, `.options`, `.load`, `.tag` | magpie’s own: the plugin’s options as the user set them, and its models’ load and tags. |
+| `magpie.cardActions` | `true` where magpie shows a card’s actions. |
 
-The hooks magpie calls are `config`, `auth` (its methods, `loader`, `usage`, `refresh` and `checkin`), `provider.models` and `chat.headers`. A plugin’s other hooks (`tool`, `event`, `chat.params`, …) are not called. The agent runs its own tools.
+The hooks magpie calls are `config`, `auth` (its methods, `loader`, `usage`, `refresh`, `checkin` and `action`), `provider.models` and `chat.headers`. A plugin’s other hooks (`tool`, `event`, `chat.params`, …) are not called. The agent runs its own tools.
 
 ## Provider ids
 

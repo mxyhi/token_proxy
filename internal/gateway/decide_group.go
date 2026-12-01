@@ -88,7 +88,7 @@ func (s *Server) decideFailed(c candidate, status int, header http.Header, body 
 // in turn until one answers, or the last one's answer passed on.
 func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body []byte, asked string, g provider.Group, ms []provider.Member) {
 	start := time.Now()
-	if refuseOff(w, provider.Chat, asked) { // every model of it disabled (#1867)
+	if refuseOff(w, r, provider.Chat, asked) { // every model of it disabled (#1867)
 		return
 	}
 	// routed as the calling key says, where it says (justforlxz on X)
@@ -257,7 +257,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 				try.Done, try.Status, try.Millis, try.Error, try.Fail, try.Rest = true, status, ms, msg, fail, rest
 				if status < 400 || last || r.Context().Err() != nil {
 					t.Done, t.Status, t.Error, t.Millis, t.Tokens = true, status, msg, time.Since(start).Milliseconds(), used.Input+used.Output
-					t.Usage = routeUsage(c.p.ID, c.model, keyID, used)
+					t.Usage = routeUsage(c.p.ID, c.model, keyID, used, try.Tier, try.TierServed)
 				}
 			})
 		}

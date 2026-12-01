@@ -695,13 +695,26 @@ transaction on a read-only connection; magpie never writes, locks or
 migrates the file. A read that fails (Dim's daemon holding it) is
 "unknown", not "no sessions": the last listing stands, cold, and so does
 each parse (`parseDim` is a grow parser and gives back the last one).
-Dim's requests through the gateway can't be matched to these sessions:
-Dim sends no session header and no `prompt_cache_key`, its session and
-request ids stay in its own recording, so they are logged with agent
-`dim` and no session. Read only, no resume or delete. Tests:
-`TestDimSessions`, `TestDimTranscript`, `TestDimBusyKeepsLastRead`,
-`TestDimDir` (rows made from Dim's own CREATE statements and event
-types; no real Dim store was on a test machine).
+Dim sends no session header and no `prompt_cache_key` (its session and
+request ids stay in its own recording), so its requests are matched to
+these sessions by the first prompt typed in the session: every request
+carries it as the first user text after Dim's `<dim-state>` messages,
+and the session keeps it as the first text block of its first
+`input/message`. The gateway keys a Dim route by it (`Route.Conv` =
+`sessions.DimConv`, read from the body as Dim sent it, `dimConv`), the
+session lists the same id among its `Convs`, and the Routing page names
+the route by it as it does dsh's (`convAgents`; quentin_hsu on X). Two
+sessions opened with the same words name neither; a fork repeats its
+source's first prompt, so its requests and its source's name neither
+once both are listed; a member's requests (its task) and Dim's own
+title and suggestion calls are not matched. Read only, no resume or
+delete. Tests: `TestDimSessions`, `TestDimTranscript`,
+`TestDimBusyKeepsLastRead`, `TestDimDir` (rows made from Dim's own
+CREATE statements and event types), `TestDimSessionConvIsItsFirstPrompt`
+and the gateway's `TestDimRequestsAreKeyedByTheirFirstPrompt` and
+`TestDimRoutesCarryTheirFirstPrompt` (the rows and requests real dim
+0.1.0-alpha.30 wrote and sent against a local endpoint in a sandbox
+home), gui's `TestRoutingDimRoutesNameTheirSession`.
 
 Hermes Agent keeps its sessions as rows in each profile's `state.db`
 (SQLite in WAL mode): the home (`HERMES_HOME`, else `~/.hermes`, else
@@ -1420,6 +1433,63 @@ the pack, and 2.0 to 2.2 s on a restart (shangyuan0818 on X). See
 [`internal/sessions/call_pack.go`](../../internal/sessions/call_pack.go),
 `TestColdSessionsReadWritesOnePack`, `TestPackedCallsServeRequests` and
 `TestPackedSessionGrows`.
+
+A session deleted from the Sessions page keeps what its calls spent
+(naibo303 on Discord: agy's numbers went with its sessions). Before
+`sessions.Delete` moves a file, it reads the calls of every call source
+that is one of the session's paths or in one (`keepCallsIn` in
+[`manage.go`](../../internal/sessions/manage.go)) and keeps their numbers
+in `kept-calls/<agent>/<YYYY-MM>.json` in the config folder, each tagged
+with the trash entry; a delete that can't keep them moves nothing, and a
+move that fails takes them out again. The trash note lists the month files
+written (`kept_calls`), and Restore takes that entry's calls out of them
+once the files are back, so nothing counts twice. Delete forever and
+Empty trash keep them. Every reader of the agents' calls reads them:
+`sharedCalls` adds them to the live calls (`withKept`; so the Usage
+overview, per-agent numbers, the CSV, sync's own days and Codex's
+model/effort), and `CallSources` lists each month file as one more source,
+read by `ReadCallSource`, for the Requests page and the heatmap. A kept
+call that a live one is too (the same Claude message id, or the same
+response id, or session, time, model and tokens: `keptKey`) is left out.
+Only numbers and ids are kept (`numbersOnly`: no error text, folder or
+file path), the files are 0600 and local (neither sync nor a backup
+carries `kept-calls/`), and they are written through `lastgood.Keep` and a
+renamed temp file under a lock across magpies. A month file that doesn't
+parse reads as its `.bak`, or counts nothing when that doesn't parse
+either, and the next write copies it aside (`.bad-<time>`) before
+replacing it. A kept call is ~300 bytes, so a month of 1,000 deleted
+calls a day is ~9 MB, and a read of the last 30 days opens at most two
+files an agent; nothing is pruned by age, as Usage's All shows every day.
+A kept call has no file, so the Requests page shows it with no subagent
+and no conversation, and the Sessions page's totals, which count the
+sessions listed, don't count it. See
+[`internal/sessions/kept_calls.go`](../../internal/sessions/kept_calls.go),
+`TestDeleteKeepsWhatCallsSpent`, `TestRestoreDropsKeptCalls`,
+`TestKeptCallsHoldNoText`, `TestKeptCallsFileUnreadable`,
+`TestKeptCallsLastGood` and `TestKeptCallsAreASource`.
+
+A session file that goes on its own (Claude Code's cleanup of old
+sessions, a session removed in the agent or by hand) keeps what its calls
+spent the same way, untagged. The sweep in `pruneCalls`, before it removes
+a shard no listed file owns, and for each packed session not listed (once
+a process, `goneSeen`), keeps the calls the cache holds (`keepGone` in
+[`kept_gone.go`](../../internal/sessions/kept_gone.go)); nothing is read
+again from the agent's files, so only what magpie read before is kept. A
+file counts as gone only when it surely is (`surelyGone`): its agent is
+read, `Lstat` says it doesn't exist (any other error is unknown), its
+folder or the one above can be read, and it isn't in a WSL distro
+(`inWSL`), whose files are out of reach while it is stopped. A row of a
+file of many (OpenCode, Cursor's editor, ...) counts only with its file,
+so a session removed inside a database that is still there keeps nothing.
+A shard whose calls can't be written is left for the next sweep. A file
+moved, archived or put back is listed again under its new name, and the
+calls it has are taken out of the kept ones as soon as they are read:
+`dropRelisted` in `callSourcesOf`, before the Requests page reads its
+sources, and `withKept` (`keptDrop`) for the other readers, so nothing
+counts twice. A call-cache version raise that drops every shard keeps
+nothing of files already gone. See `TestGoneFileKeepsItsCalls`,
+`TestMovedFileCountsOnce`, `TestGoneInWSLKeepsNothing` and
+`TestGoneUnknownKeepsNothing`.
 
 ### Calls an app reports itself
 

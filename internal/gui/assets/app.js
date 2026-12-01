@@ -20525,6 +20525,7 @@ function renderSettings() {
   renderRedact(s, keep);
   renderDiscovery(s, keep);
   renderSessionReads(s);
+  renderGatewayKeep(s, keep);
   renderOTel(s, keep);
   renderPort(s);
   renderBareIds(s);

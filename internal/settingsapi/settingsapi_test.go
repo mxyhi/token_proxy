@@ -468,3 +468,26 @@ func TestFoundRoutingStampsItsChange(t *testing.T) {
 		t.Fatalf("after a refusal: %q", s.FoundRouting)
 	}
 }
+
+// How long and how much recorded gateway conversations are kept
+// (wangdepan on X): a save that doesn't send them (another row of
+// Settings, the tray panel, a page from before them) keeps what the user
+// set, and one that sends them sets them, for ever (-1) too.
+func TestGatewayKeepKeptUnlessSent(t *testing.T) {
+	cur := settings.Defaults()
+	cur.GatewayKeepDays, cur.GatewayKeepMB = -1, 4096
+	in, err := Merge([]byte(`{"theme":"dark"}`), cur, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.GatewayKeepDays != -1 || in.GatewayKeepMB != 4096 {
+		t.Errorf("a save that didn't send them made them %d days, %d MiB", in.GatewayKeepDays, in.GatewayKeepMB)
+	}
+	in, err = Merge([]byte(`{"theme":"dark","gatewayKeepDays":30,"gatewayKeepMB":-1}`), cur, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.GatewayKeepDays != 30 || in.GatewayKeepMB != -1 {
+		t.Errorf("sent 30 days and no limit, got %d days, %d MiB", in.GatewayKeepDays, in.GatewayKeepMB)
+	}
+}

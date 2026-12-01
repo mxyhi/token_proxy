@@ -127,8 +127,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await mins(page).isVisible(), true, "the minutes box shows for Custom");
       await mins(page).fill("5");
       await page.locator(".editor input.first-token").fill("45");
+      await page.locator(".editor input.max-sessions").fill("3");
       body = await save(page, posts);
       assert.equal(body.restCap, 5);
+      assert.equal(body.maxSessions, 3, "Sessions at once and Failure rest save together");
       assert.equal(body.firstToken, 45, "Slow to start and Failure rest save together");
 
       await reopen(page, "Relay");

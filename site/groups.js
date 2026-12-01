@@ -455,6 +455,7 @@ const T = {
     more: "More routing groups", gone: "This routing group isn’t shared any more.",
     gallery: "Routing groups", gallerySub: "Routing groups magpie users shared. Open one in magpie to add it.", search: "Search by name or model", go: "Search",
     top: "Popular", fresh: "New", none: "Nothing here yet.", next: "More", desc: "A routing group for magpie: {}",
+    how: "How it routes", rest: "Anything else", nModels: "{} models", all: "Show all {}", stays: "Stays", classifier: "Intent told by", compactTurn: "Compacting the conversation", then: "then {}",
   },
   zh: {
     open: "在 magpie 中打开", download: "还没有 magpie？下载", by: "作者 {}", models: "模型", matches: "匹配", routing: "路由", rules: "规则",
@@ -464,6 +465,7 @@ const T = {
     more: "更多路由组", gone: "这个路由组已不再分享。",
     gallery: "路由组", gallerySub: "magpie 用户分享的路由组。在 magpie 中打开即可添加。", search: "按名称或模型搜索", go: "搜索",
     top: "最热", fresh: "最新", none: "这里还没有内容。", next: "更多", desc: "magpie 路由组：{}",
+    how: "怎么路由", rest: "其他", nModels: "{} 个模型", all: "显示全部 {} 个", stays: "会话保持", classifier: "意图判断", compactTurn: "压缩对话", then: "其次 {}",
   },
   ja: {
     open: "magpie で開く", download: "magpie をお持ちでない方はダウンロード", by: "作成者 {}", models: "モデル", matches: "マッチ", routing: "ルーティング", rules: "ルール",
@@ -473,9 +475,42 @@ const T = {
     more: "他のルーティンググループ", gone: "このルーティンググループは共有されていません。",
     gallery: "ルーティンググループ", gallerySub: "magpie ユーザーが共有したルーティンググループ。magpie で開くと追加できます。", search: "名前またはモデルで検索", go: "検索",
     top: "人気", fresh: "新着", none: "まだありません。", next: "次へ", desc: "magpie のルーティンググループ：{}",
+    how: "振り分け方", rest: "それ以外", nModels: "{} モデル", all: "{} 件すべて表示", stays: "維持", classifier: "意図の判定", compactTurn: "会話の圧縮", then: "次に {}",
   },
 };
 const LANG_NAMES = { en: "en", zh: "zh-CN", ja: "ja" };
+
+// SAY is what the stage says as it plays; {x} are filled in on the page
+const SAY = {
+  en: {
+    agent: "Your agent", intro: "Your agent sends each turn to magpie. magpie checks the rules from the top, and the first that matches picks the model.", introSim: "Your agent sends each request to magpie.",
+    newTurn: "A new turn: {s}", classifying: "Classifying…", rule: "Rule {n}", matched: "Rule {n} matches, so {m} answers. The rest of the group waits behind it in case it fails.",
+    rest: "No rule matches, so “{mode}” picks from all {count} models.", tool: "Tool result", same: "Same turn", stay: "The turn’s tool round stays on {m}; the rules aren’t checked again.",
+    req: "Request {k}", goes: "Request {k} goes to {m}.", tag429: "429 · rate limited", limited: "rate limited", limitedCap: "{m} is rate limited. magpie passes the request on; your agent never sees the error.",
+    usedUp: "used up", usedUpCap: "{m} is used up, so the next request goes to the next model.",
+  },
+  zh: {
+    agent: "你的 Agent", intro: "你的 Agent 每轮对话都发给 magpie。magpie 从上往下检查规则，第一条匹配的决定用哪个模型。", introSim: "你的 Agent 把每个请求发给 magpie。",
+    newTurn: "新的一轮：{s}", classifying: "判断意图…", rule: "规则 {n}", matched: "匹配规则 {n}，由 {m} 回答；组里其他模型排在后面，它失败时接手。",
+    rest: "没有规则匹配，按「{mode}」从全部 {count} 个模型中选。", tool: "工具结果", same: "同一轮", stay: "同一轮的工具调用留在 {m}，不再重新匹配规则。",
+    req: "第 {k} 个请求", goes: "第 {k} 个请求交给 {m}。", tag429: "429 · 限流", limited: "限流中", limitedCap: "{m} 被限流，magpie 把请求转给下一个模型，你的 Agent 看不到这个错误。",
+    usedUp: "已用完", usedUpCap: "{m} 已用完，下一个请求交给下一个模型。",
+  },
+  ja: {
+    agent: "エージェント", intro: "エージェントは各ターンを magpie に送ります。magpie は上からルールを確認し、最初に一致したルールがモデルを決めます。", introSim: "エージェントは各リクエストを magpie に送ります。",
+    newTurn: "新しいターン：{s}", classifying: "意図を判定中…", rule: "ルール {n}", matched: "ルール {n} に一致、{m} が応答します。他のモデルは失敗に備えて後ろで待機します。",
+    rest: "どのルールにも一致しないため、「{mode}」で {count} モデルから選びます。", tool: "ツール結果", same: "同じターン", stay: "同じターンのツール呼び出しは {m} のまま。ルールは確認し直しません。",
+    req: "リクエスト {k}", goes: "リクエスト {k} は {m} へ。", tag429: "429 · レート制限", limited: "レート制限中", limitedCap: "{m} がレート制限中。magpie は次のモデルに回し、エージェントにエラーは見えません。",
+    usedUp: "使い切り", usedUpCap: "{m} を使い切ったので、次のリクエストは次のモデルへ。",
+  },
+};
+
+// MODES is how each routing spreads requests, as the docs' start page says
+const MODES = {
+  en: { "": "The model with room to spare whose limit resets soonest goes first.", order: "The first model takes every request until it can’t answer.", rotate: "Each request goes to the next model; tool rounds stay.", usage: "The model with the most left goes first.", pace: "The model with the most left per hour until its reset goes first.", weight: "Requests are spread by each model’s weight.", drain: "One model until it’s used up, then the next.", "pace-drain": "Pick by what’s left per hour, use it up, then pick again.", manual: "The model picked takes every request." },
+  zh: { "": "额度有余的模型中，最先重置的先用。", order: "第一个模型接下每个请求，直到它答不了。", rotate: "每个请求交给下一个模型，工具调用不换。", usage: "剩余最多的先用。", pace: "到重置前每小时剩余最多的先用。", weight: "按每个模型的权重分配请求。", drain: "一个模型用完，再换下一个。", "pace-drain": "按每小时剩余挑一个，用完再挑。", manual: "选定的模型接下每个请求。" },
+  ja: { "": "余裕のあるモデルのうち、リセットが最も近いものを先に使います。", order: "応答できなくなるまで最初のモデルが全リクエストを受けます。", rotate: "リクエストごとに次のモデルへ。ツール呼び出しは同じまま。", usage: "残りが最も多いモデルを先に使います。", pace: "リセットまでの 1 時間あたりの残りが最も多いモデルを先に使います。", weight: "各モデルの重みでリクエストを配分します。", drain: "使い切るまで 1 つのモデル、その後に次へ。", "pace-drain": "1 時間あたりの残りで選び、使い切ってから選び直します。", manual: "選んだモデルが全リクエストを受けます。" },
+};
 
 // langOf is the page's language: ?lang=, then the browser's first that
 // the pages have, then English
@@ -502,21 +537,167 @@ function chain(members, routing, most = Infinity) {
   return out + (members.length > shown.length ? `<span class="arr">+${members.length - shown.length}</span>` : "");
 }
 
-// ruleLine is a rule as one line: its conditions, then where it sends
-function ruleLine(r, t) {
-  const when = [];
-  if (typeof r.intent === "string" && r.intent) when.push(`“${esc(r.intent)}”`);
-  if (Number.isFinite(r.tokens) && r.tokens > 0) when.push(esc(fill(t.tokens, r.tokens.toLocaleString("en"))));
-  if (r.images === true) when.push(esc(t.images));
-  if (typeof r.effort === "string" && r.effort) when.push(esc(r.effort === "on" ? t.anyEffort : fill(t.effort, r.effort)));
-  if (Array.isArray(r.agents) && r.agents.length) when.push(esc(r.agents.filter((a) => typeof a === "string").join(", ")));
-  if (r.compact === true) when.push(esc(t.compact));
-  if (r.time && typeof r.time === "object" && typeof r.time.from === "string" && typeof r.time.to === "string")
-    when.push(esc(`${r.time.from}–${r.time.to}` + (Array.isArray(r.time.days) && r.time.days.length ? ` ${r.time.days.join(" ")}` : "")));
-  const to = [r.use, ...(Array.isArray(r.more) ? r.more : [])].filter((m) => typeof m === "string" && m);
-  const use = to.map((m) => `<span class="m">${esc(m)}</span>`).join(`<span class="arr">→</span>`) + (typeof r.useEffort === "string" && r.useEffort ? ` <span class="eff">${esc(r.useEffort)}</span>` : "");
-  return `<div class="rule"><span class="when">${when.length ? esc(t.when) + " " + when.join(" · ") : esc(t.otherwise)}</span><span class="arr">→</span>${use}</div>`;
+const STAYS = {
+  en: { "": "Auto", auto: "Auto", session: "Session", turn: "Within a turn", off: "Off", strict: "Strict" },
+  zh: { "": "自动", auto: "自动", session: "整个会话", turn: "一轮之内", off: "关闭", strict: "严格" },
+  ja: { "": "自動", auto: "自動", session: "セッション", turn: "ターン内", off: "オフ", strict: "厳格" },
+};
+
+// ICONS is a member's provider's logo in /icons; MONO are the ones drawn
+// in currentColor, which an <img> draws black, turned white in the dark
+const ICONS = {
+  codex: "codex-color.svg", chatgpt: "openai.svg", openai: "openai.svg", claude: "claude-color.svg", anthropic: "claude-color.svg",
+  copilot: "githubcopilot.svg", "github-copilot": "githubcopilot.svg", gemini: "gemini-color.svg", google: "gemini-color.svg",
+  antigravity: "antigravity-color.svg", deepseek: "deepseek-color.svg", cursor: "cursor.svg", xai: "xai.svg", grok: "xai.svg",
+  kimi: "kimi.svg", "kimi-code": "kimi.svg", moonshot: "kimi.svg", zhipu: "zhipu-color.svg", glm: "zhipu-color.svg", qwen: "qwen-color.svg",
+  minimax: "minimax-color.svg", mistral: "mistral-color.svg", openrouter: "openrouter.svg", groq: "groq.svg", ollama: "ollama.svg",
+  volcengine: "volcengine-color.svg", opencode: "opencode.svg", "opencode-zen": "opencode.svg", factory: "factory.svg", devin: "devin.svg",
+  zcode: "zcode.png", vercel: "vercel.svg", nvidia: "nvidia-color.svg", modelscope: "modelscope-color.svg", longcat: "longcat.svg", meta: "meta-color.svg",
+};
+const MONO = new Set(["openai.svg", "cursor.svg", "xai.svg", "githubcopilot.svg", "openrouter.svg", "groq.svg", "ollama.svg", "opencode.svg", "factory.svg", "devin.svg", "vercel.svg", "kimi.svg", "longcat.svg"]);
+const EFFORTS = /^(none|minimal|low|medium|high|xhigh|max)$/;
+
+// split is a member as its provider, its model and the reasoning it is
+// fixed at (provider/model:high)
+function split(id) {
+  const s = String(id);
+  const slash = s.indexOf("/");
+  let name = slash > 0 ? s.slice(slash + 1) : s;
+  let effort = "";
+  const c = name.lastIndexOf(":");
+  if (c > 0 && EFFORTS.test(name.slice(c + 1))) [name, effort] = [name.slice(0, c), name.slice(c + 1)];
+  return { provider: slash > 0 ? s.slice(0, slash) : "", name, effort };
 }
+
+// chip is a member as its provider's logo, its model's name and its
+// reasoning; the whole id is its title
+function chip(id, effort = "", index = 0) {
+  const m = split(id);
+  const icon = ICONS[m.provider.replace(/^free:/, "").replace(/-plugin$/, "")];
+  const ic = icon ? `<img class="ic${MONO.has(icon) ? " bird" : ""}" src="/icons/${icon}" alt="">` : `<span class="ic t">${esc((m.provider || m.name).slice(0, 1).toUpperCase())}</span>`;
+  const eff = effort || m.effort;
+  return `<span class="mc" title="${esc(id)}">${index ? `<span class="ix">${index}</span>` : ""}${ic}<span class="mn">${esc(m.name)}</span>${eff ? `<span class="eff">${esc(eff)}</span>` : ""}</span>`;
+}
+
+// gist is an intent's first sentence, and the rest after it
+function gist(s) {
+  const m = s.match(/^(.+?[.。!?！？])(\s+|$)/s);
+  return m ? [m[1], s.slice(m[0].length)] : [s, ""];
+}
+
+// row is a rule as a row of the stage: its number, what the turn is, and
+// the model it goes to first; the rest of its intent and the models after
+// it show when the row is opened. data-turn is what the demo says of a
+// turn it takes, data-m the model it names.
+function row(r, n, t) {
+  const when = [];
+  if (Number.isFinite(r.tokens) && r.tokens > 0) when.push(fill(t.tokens, r.tokens.toLocaleString("en")));
+  if (r.images === true) when.push(t.images);
+  if (typeof r.effort === "string" && r.effort) when.push(r.effort === "on" ? t.anyEffort : fill(t.effort, r.effort));
+  if (Array.isArray(r.agents) && r.agents.length) when.push(r.agents.filter((a) => typeof a === "string").join(", "));
+  if (r.compact === true) when.push(t.compactTurn);
+  if (r.time && typeof r.time === "object" && typeof r.time.from === "string" && typeof r.time.to === "string")
+    when.push(`${r.time.from}–${r.time.to}` + (Array.isArray(r.time.days) && r.time.days.length ? ` ${r.time.days.join(" ")}` : ""));
+  const intent = typeof r.intent === "string" ? r.intent.trim() : "";
+  const [lead, rest] = intent ? gist(intent) : ["", ""];
+  const said = [lead.replace(/[.。]$/, ""), ...when].filter(Boolean).join(" · ");
+  const to = [r.use, ...(Array.isArray(r.more) ? r.more : [])].filter((m) => typeof m === "string" && m);
+  const then = to.slice(1).map((m) => split(m).name);
+  const more = [rest, then.length ? fill(t.then, then.join(", ")) : ""].filter(Boolean).join(" ");
+  const kind = !said ? "always" : intent ? "intent" : "when";
+  return {
+    always: !said,
+    html: `<li data-k="${kind}" data-turn="${esc(said || t.otherwise)}" data-m="${esc(to.length ? split(to[0]).name : "")}"><i class="no">${n}</i><b>${esc(said || t.otherwise)}</b><em>${to.length ? chip(to[0], typeof r.useEffort === "string" ? r.useEffort : "") : ""}</em>${more ? `<small>${esc(more)}</small>` : ""}<span class="tag"></span></li>`,
+  };
+}
+
+// AGENT is the agent's card's mark: a terminal, in the ink's colour
+const AGENT = `<svg class="ag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/></svg>`;
+
+// STAGE plays the group as magpie's Routing page plays a request: a magpie
+// carries each turn from the agent to magpie, which checks the rules top
+// first and sends it on to the first that matches; another brings the
+// answer back. A tool round of the same turn stays on its model. A group
+// with no rules sends requests as its routing does, and one rate limited
+// passes the request on. It rests while out of sight; a row clicked opens
+// and is played next. (A string in a template: no backslashes and no
+// dollar-brace in it.)
+const STAGE = `(()=>{const S=document.getElementById("demo");if(!S)return;
+const q=s=>S.querySelector(s),T=JSON.parse(S.dataset.t),NS="http://www.w3.org/2000/svg";
+const stage=q(".rt-stage"),svg=q(".rt-wires"),sky=q(".rt-sky"),src=q(".rt-src"),hub=q(".rt-hub"),pill=hub.querySelector("i"),who=src.querySelector("small"),cap=q(".rt-cap"),rows=[...S.querySelectorAll(".rt-accts>li")];
+if(!rows.length)return;
+const sim=S.classList.contains("sim"),mode=S.dataset.routing||"",still=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const f=(s,o)=>Object.keys(o).reduce((a,k)=>a.split("{"+k+"}").join(o[k]),s);
+const who0=who.textContent,pill0=pill.textContent;
+let t=0,trips=[],seen=false,cue=-1;
+const path=()=>{const p=document.createElementNS(NS,"path");svg.appendChild(p);return p};
+const wSrc=path();rows.forEach(r=>{r.wire=path()});
+const again=(el,c)=>{el.classList.remove(c);void el.offsetWidth;el.classList.add(c)};
+const wait=ms=>new Promise(res=>trips.push({t0:t,dur:ms,res}));
+const fly=(c,p,rev,ms)=>new Promise(res=>trips.push({c,p,rev,t0:t,dur:still?0:ms,res}));
+function layout(){const r=stage.getBoundingClientRect(),box=el=>{const b=el.getBoundingClientRect();return{l:b.left-r.left,r:b.right-r.left,t:b.top-r.top,b:b.bottom-r.top,cx:(b.left+b.right)/2-r.left,cy:(b.top+b.bottom)/2-r.top}};
+svg.setAttribute("viewBox","0 0 "+r.width+" "+r.height);sky.setAttribute("viewBox","0 0 "+r.width+" "+r.height);
+const s=box(src),h=box(hub);wSrc.setAttribute("d",h.l>s.r?"M"+s.r+" "+s.cy+" L"+h.l+" "+h.cy:"M"+s.cx+" "+s.b+" L"+h.cx+" "+h.t);
+for(const x of rows){const b=box(x);if(b.l>h.r){const m=(h.r+b.l)/2;x.wire.setAttribute("d","M"+h.r+" "+h.cy+" C"+m+" "+h.cy+" "+m+" "+b.cy+" "+b.l+" "+b.cy)}
+else{const l=b.l-14;x.wire.setAttribute("d","M"+h.cx+" "+h.b+" C"+h.cx+" "+(h.b+26)+" "+l+" "+(h.b+2)+" "+l+" "+(h.b+28)+" L"+l+" "+(b.cy-10)+" Q"+l+" "+b.cy+" "+b.l+" "+b.cy)}}}
+const FL='<g class="rt-lift"><g transform="scale(1.2) translate(-6.5 3.2)"><path class="wing far" d="M-14.5 -3.4C-16.5 -9.5 -14.2 -15 -8.6 -18.6C-9.4 -12.6 -9.6 -7.4 -9.2 -3.2Z"/><path class="tail" d="M-31.5 3.1L-18.6 -1.8L-17.4 1.2L-30.8 4.6Z"/><ellipse class="body" cx="-12.2" cy="-1.4" rx="7.6" ry="3.9"/><ellipse class="belly" cx="-12.8" cy="0.4" rx="4.3" ry="1.6"/><circle class="body" cx="-4.9" cy="-3.7" r="3.1"/><path class="body" d="M-2.3 -4.8L1.4 -3.3L-2.3 -2.2Z"/><g class="wing near"><path d="M-15.6 -3.2C-17.8 -10.2 -15.2 -16.4 -8.4 -20.4C-9.3 -13.6 -9.4 -7.8 -8.8 -2.8Z"/><path class="bar" d="M-14.6 -5.6C-15.4 -10.4 -13.8 -14.4 -10.4 -17.2"/></g></g></g>';
+function carrier(dot){if(!dot){dot=document.createElementNS(NS,"circle");dot.setAttribute("r",4.5);dot.setAttribute("class","pkt");dot.setAttribute("visibility","hidden");sky.appendChild(dot)}
+const b=document.createElementNS(NS,"g");b.setAttribute("class","rt-flier"+(still?" calm":""));b.setAttribute("visibility","hidden");b.innerHTML=FL;sky.appendChild(b);return{dot,b}}
+function away(c){const b=c.b;if(!b)return;c.b=null;const w=still?500:0;setTimeout(()=>b.classList.add("away"),w);setTimeout(()=>b.remove(),w+450)}
+function pose(tr,e){const p=tr.p,L=p.getTotalLength();if(!L)return;const d=(tr.rev?1-e:e)*L,pt=p.getPointAtLength(d),c=tr.c;
+c.dot.setAttribute("cx",pt.x.toFixed(1));c.dot.setAttribute("cy",pt.y.toFixed(1));c.dot.removeAttribute("visibility");
+const b=c.b;if(!b)return;const a=p.getPointAtLength(Math.max(0,d-3)),z=p.getPointAtLength(Math.min(L,d+3)),sg=tr.rev?-1:1;
+let vx=(z.x-a.x)*sg,vy=(z.y-a.y)*sg;if(Math.abs(vx)+Math.abs(vy)<.01){vx=b._vx||sg;vy=0}b._vx=vx;
+const aim=Math.max(-24,Math.min(24,Math.atan2(vy,Math.abs(vx))*180/Math.PI)),flip=vx<0;
+b._a=b._a===undefined||b._flip!==flip?aim:b._a+(aim-b._a)*.2;b._flip=flip;b.removeAttribute("visibility");
+b.setAttribute("transform","translate("+pt.x.toFixed(1)+" "+pt.y.toFixed(1)+") scale("+(flip?-1:1)+" 1) rotate("+b._a.toFixed(1)+")")}
+function show(s){cap.textContent=s;again(cap,"in")}
+function lit(r){rows.forEach(x=>{x.classList.toggle("on",x===r);x.wire.classList.toggle("live",x===r)});wSrc.classList.toggle("live",!!r)}
+function tag(r,s){r.querySelector(".tag").textContent=s;r.classList.add("tagged");setTimeout(()=>r.classList.remove("tagged"),1600)}
+async function home(c,r){away(c);again(r,"land");await wait(450);const d=carrier(c.dot);d.dot.classList.add("back");d.dot.setAttribute("r",4);await fly(d,r.wire,true,380);await fly(d,wSrc,true,340);away(d);d.dot.remove()}
+async function trip(r,at){const c=carrier();again(src,"tick");await fly(c,wSrc,false,420);again(hub,"tick");if(at)await at();lit(r);await fly(c,r.wire,false,460);await home(c,r)}
+const last=rows.findIndex(r=>r.dataset.k==="always");
+async function turn(i){const r=rows[i],k=r.dataset.k,m=r.dataset.m;who.textContent=who0;pill.textContent=pill0;lit(null);
+show(f(T.newTurn,{s:r.dataset.turn}));await wait(900);
+await trip(r,async()=>{if(k==="intent"&&S.hasAttribute("data-cls")){pill.textContent=T.classifying;await wait(900)}
+for(let j=0;j<i&&!still;j++){rows[j].classList.add("scan");await wait(110);rows[j].classList.remove("scan")}
+const n=String(i+1);pill.textContent=k==="rest"?m:f(T.rule,{n});tag(r,k==="rest"?m:"✓ "+f(T.rule,{n}));show(k==="rest"?T.rest:f(T.matched,{n,m}))});
+if(k!=="rest"&&S.hasAttribute("data-stays")){await wait(1100);who.textContent=T.tool;pill.textContent=T.same;show(f(T.stay,{m}));await trip(r)}
+await wait(1900)}
+async function rules(){show(T.intro);await wait(2600);let i=0;for(;;){if(cue>=0){i=cue;cue=-1}await turn(i);i=last>=0&&i>=last?0:(i+1)%rows.length}}
+const n=rows.length,U=[.5,.2,.35,.1,.42,.28],left=rows.map((_,j)=>1-j*.15),used=rows.map((_,j)=>U[j%6]),down=rows.map(()=>0),hits=rows.map(()=>0),w=rows.map(r=>Math.max(1,+r.dataset.w||1)),cw=rows.map(()=>0);
+const bars=["","drain","pace","pace-drain","usage"].includes(mode);if(sim&&bars)S.dataset.bars="";
+function bar(j){const b=rows[j].querySelector(".bar>i");if(b)b.style.transform="scaleX("+Math.max(0,Math.min(1,mode==="usage"?used[j]:left[j])).toFixed(3)+")"}
+function st(j,s){rows[j].querySelector("em").textContent=s||""}
+function most(a){let x=-1;a.forEach((v,j)=>{if(!down[j]&&(x<0||v>a[x]))x=j});return x<0?0:x}
+function target(){let x;if(mode==="rotate"){for(let j=0;j<n;j++){x=(k+j)%n;if(!down[x])return x}return k%n}
+if(mode==="usage")return most(used.map(u=>-u));
+if(mode==="weight"){const tot=w.reduce((a,b)=>a+b,0);cw.forEach((_,j)=>cw[j]+=w[j]);x=most(cw);cw[x]-=tot;return x}
+if(mode==="manual")return Math.max(0,rows.findIndex(r=>r.hasAttribute("data-pick")));
+if(mode==="pace")return most(left);
+const lim=mode==="drain"||mode==="pace-drain"?.05:mode?-1:.3;x=left.findIndex((v,j)=>!down[j]&&v>lim);return x<0?most(left):x}
+let k=0;
+async function req(){k++;down.forEach((d,j)=>{if(d&&!--down[j]){rows[j].classList.remove("rest");rows[j].wire.classList.remove("rest");st(j,"")}});
+if(bars&&mode!=="usage"&&Math.max(...left)<.2)left.forEach((_,j)=>{left[j]=1-j*.15;bar(j);st(j,"")});
+if(mode==="usage"&&Math.min(...used)>.85)used.forEach((_,j)=>{used[j]=U[j%6];bar(j)});
+let x=target();const c=carrier();who.textContent=f(T.req,{k});again(src,"tick");await fly(c,wSrc,false,380);again(hub,"tick");
+for(let tries=0;tries<n;tries++){const r=rows[x],m=r.dataset.m;lit(r);if(!tries)show(f(T.goes,{k,m}));await fly(c,r.wire,false,420);
+if(mode==="order"&&n>1&&++hits[x]%3===0){again(r,"hit");tag(r,T.tag429);down[x]=3;r.classList.add("rest");r.wire.classList.add("rest");st(x,T.limited);show(f(T.limitedCap,{m}));
+c.dot.classList.add("back");await fly(c,r.wire,true,320);c.dot.classList.remove("back");lit(null);await wait(700);x=target();continue}
+if(mode==="usage")used[x]+=.14;else left[x]=Math.max(0,left[x]-.16);bar(x);
+if(left[x]<=.05&&(mode==="drain"||mode==="pace-drain")){st(x,T.usedUp);show(f(T.usedUpCap,{m}))}
+await home(c,r);return}}
+async function play(){show(T.intro);await wait(2200);for(;;){await req();await wait(still?900:600)}}
+rows.forEach((_,j)=>bar(j));
+function step(){const now=trips;trips=[];for(const tr of now){const e=tr.dur?Math.min(1,(t-tr.t0)/tr.dur):1;if(tr.c)pose(tr,e<.5?2*e*e:1-Math.pow(-2*e+2,2)/2);if(e>=1)tr.res();else trips.push(tr)}}
+let prev=0;function frame(now){const dt=Math.min(now-(prev||now),50);prev=now;if(seen&&!document.hidden){t+=dt;step()}requestAnimationFrame(frame)}
+if(!sim)rows.forEach((r,j)=>r.addEventListener("click",()=>{r.classList.toggle("open");cue=j}));
+new IntersectionObserver(es=>{seen=es.some(e=>e.isIntersecting)}).observe(stage);
+new ResizeObserver(layout).observe(stage);layout();
+(sim?play:rules)();requestAnimationFrame(frame)})();`;
+
+// MORE shows every model when the reader asks
+const MORE = `(()=>{const b=document.getElementById("more"),m=document.getElementById("models");if(!b||!m)return;b.addEventListener("click",()=>{m.classList.add("all");b.remove()})})();`;
 
 // THEME is the site's theme pick, as its pages run it, before the page
 // draws
@@ -538,9 +719,94 @@ dt { color: var(--ink3); }
 dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .m { display: inline-block; font-size: 12.5px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 2px 0; color: var(--ink2); overflow-wrap: anywhere; }
 .arr { color: var(--ink3); margin: 0 5px; font-size: 12.5px; }
-.rule { padding: 2px 0; }
-.rule .when { color: var(--ink2); }
-.eff { color: var(--ink3); font-size: 12.5px; }
+.card.gp { max-width: 820px; }
+.gp > :not(.flow):not(.mark) { max-width: 600px; margin-left: auto; margin-right: auto; }
+.sec { margin: 26px 0 0; }
+.sec h2 { font-size: 12.5px; font-weight: 600; color: var(--ink3); margin: 0 0 10px; display: flex; gap: 6px; }
+.sec h2 span { font-weight: 400; }
+.flow { margin-top: 30px; }
+.rt-stage { position: relative; display: grid; grid-template-columns: 112px 112px minmax(0, 1fr); column-gap: 52px; align-items: center; padding: 6px 0; }
+.rt-wires, .rt-sky { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.rt-sky { z-index: 2; }
+.rt-wires path { fill: none; stroke: var(--line); stroke-width: 1.5; transition: opacity .3s ease; }
+.rt-wires path.live { stroke: var(--ink3); stroke-dasharray: 3 5; animation: rtflow .7s linear infinite; }
+.rt-wires path.rest { stroke-dasharray: 2 6; opacity: .45; }
+@keyframes rtflow { to { stroke-dashoffset: -8; } }
+.rt-sky .pkt { fill: var(--ink); filter: drop-shadow(0 0 3px var(--ink3)); }
+.rt-sky .pkt.back { fill: var(--card); stroke: var(--ink); stroke-width: 2.25; }
+.rt-flier { color: var(--ink); }
+.rt-flier .body, .rt-flier .tail, .rt-flier .wing path:first-child, .rt-flier .wing.far { fill: currentColor; }
+.rt-flier .wing.far { opacity: .45; }
+.rt-flier .belly { fill: var(--card); }
+.rt-flier .wing .bar { fill: none; stroke: var(--card); stroke-width: 1.3; stroke-linecap: round; }
+.rt-flier .wing { transform-box: fill-box; transform-origin: 50% 100%; animation: rtflap .42s cubic-bezier(.45, 0, .3, 1) infinite; }
+.rt-flier .wing.far { animation-delay: -.03s; }
+@keyframes rtflap { 0%, 100% { transform: scaleY(1); } 55% { transform: scaleY(-.62) skewX(-8deg); } }
+.rt-flier .rt-lift { animation: rtcome .3s cubic-bezier(.23, 1, .32, 1); transition: transform .45s cubic-bezier(.23, 1, .32, 1), opacity .3s ease; }
+.rt-flier.away .rt-lift { transform: translate(14px, -16px) scale(.8); opacity: 0; }
+@keyframes rtcome { from { transform: translate(-6px, -10px) scale(.85); opacity: 0; } }
+.rt-flier.calm .wing { animation: none; }
+.rt-flier.calm .rt-lift { animation: rtfade .2s ease; transition: opacity .25s ease; }
+.rt-flier.calm.away .rt-lift { transform: none; opacity: 0; }
+@keyframes rtfade { from { opacity: 0; } }
+.rt-node { position: relative; z-index: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 14px 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; text-align: center; }
+.rt-node .ag, .rt-node img { width: 28px; height: 28px; margin-bottom: 4px; color: var(--ink); }
+.rt-node b { font-size: 13.5px; font-weight: 600; }
+.rt-node small { min-height: 18px; max-width: 100%; font-size: 12px; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-hub { border-color: var(--ink); box-shadow: 0 0 0 4px var(--bg2); }
+.rt-hub i { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-size: 11.5px; font-weight: 560; margin-top: 6px; padding: 2px 9px; border-radius: 999px; background: var(--ink); color: var(--card); }
+.rt-hub.tick, .rt-src.tick { animation: rttick .4s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rttick { 40% { transform: scale(1.04); } }
+.rt-accts { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rt-accts li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: 13.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
+.flow:not(.sim) .rt-accts li { cursor: pointer; }
+.rt-accts .no { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 560; color: var(--ink3); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
+.rt-accts li > b { min-width: 0; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-accts li > em { min-width: 0; max-width: 210px; display: flex; justify-content: flex-end; font-style: normal; font-size: 12px; color: var(--ink3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rt-accts li > small { grid-column: 2 / 4; display: none; font-size: 12.5px; line-height: 1.5; color: var(--ink3); overflow-wrap: anywhere; }
+.rt-accts li.open > small { display: block; }
+.rt-accts li.open > b { white-space: normal; overflow-wrap: anywhere; }
+.rt-accts li.scan { background: var(--bg2); }
+.rt-accts li.on { border-color: var(--ink); }
+.rt-accts li.on .no { background: var(--ink); border-color: var(--ink); color: var(--card); }
+.rt-accts li.on .mc { border-color: var(--ink3); color: var(--ink); }
+.rt-accts li.land .mc { animation: land .26s cubic-bezier(.23, 1, .32, 1); }
+@keyframes land { from { transform: scale(.94); } }
+.rt-accts li.rest { border-style: dashed; }
+.rt-accts li.rest > :not(.tag) { opacity: .5; }
+.rt-accts li.hit { animation: rthit .45s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rthit { 20% { transform: translateX(-5px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(1px); } }
+.rt-accts .tag { position: absolute; right: 10px; top: -10px; padding: 1px 8px; border-radius: 6px; background: var(--ink); color: var(--card); font: 600 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0; transform: translateY(4px) scale(.95); transition: opacity .2s ease, transform .2s cubic-bezier(.23, 1, .32, 1); pointer-events: none; }
+.rt-accts li.tagged .tag { opacity: 1; transform: none; }
+.rt-accts .bar { grid-column: 2 / 4; display: none; height: 4px; border-radius: 2px; background: var(--bg2); overflow: hidden; }
+.flow[data-bars] .bar { display: block; }
+.rt-accts .bar > i { display: block; height: 100%; background: var(--ink3); transform-origin: left; transition: transform .3s cubic-bezier(.23, 1, .32, 1), background-color .2s ease; }
+.rt-accts li.on .bar > i { background: var(--ink); }
+.rt-cap { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); min-height: 3.2em; font-size: 14px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.rt-cap.in { animation: rtin .3s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rtin { from { opacity: 0; transform: translateY(4px); } }
+.mc { display: inline-flex; align-items: center; gap: 6px; height: 22px; max-width: 100%; padding: 0 9px 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 12.5px; color: var(--ink2); white-space: nowrap; transition: border-color .2s ease, color .2s ease; }
+.mc .ic { width: 14px; height: 14px; flex: none; }
+.mc .ic.t { display: grid; place-items: center; border-radius: 4px; background: var(--bg2); font-size: 9px; font-weight: 600; }
+.mc .mn { overflow: hidden; text-overflow: ellipsis; }
+.mc .eff, .mc .ix { color: var(--ink3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.models { display: flex; flex-wrap: wrap; gap: 6px; }
+.models:not(.all) > :nth-child(n+9) { display: none; }
+.more { margin: 10px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; color: var(--ink2); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .more:hover { color: var(--ink); } .flow:not(.sim) .rt-accts li:not(.on):hover { background: var(--bg2); } }
+.gp dl { margin: 26px 0 24px; }
+.gp dd .mc { margin: 0 4px 2px 0; }
+@media (prefers-reduced-motion: reduce) {
+  .rt-wires path.live, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-accts li.land .mc { animation: none; }
+  .rt-cap.in { animation: rtfade .2s ease; }
+  .rt-accts .tag { transform: none; }
+  .rt-accts .bar > i { transition: background-color .2s ease; }
+}
+@media (max-width: 700px) {
+  .rt-stage { grid-template-columns: 1fr 1fr; column-gap: 32px; row-gap: 26px; }
+  .rt-accts { grid-column: 1 / -1; padding-left: 26px; }
+}
+@media (max-width: 520px) { .rt-accts li { grid-template-columns: 18px minmax(0, 1fr); } .rt-accts li > em { grid-column: 2; justify-content: flex-start; max-width: none; } .rt-accts li > small, .rt-accts .bar { grid-column: 2; } }
 .actions { display: grid; gap: 10px; }
 .actions .btn { width: 100%; height: 44px; }
 .counts { color: var(--ink3); font-size: 13px; text-align: center; margin: 14px 0 0; }
@@ -680,22 +946,54 @@ ${got.more ? `<a class="next" href="${esc(link({ page: qy.page + 1 }))}">${esc(t
   const shortChain = members.slice(0, 6).join(" → ") + (members.length > 6 ? " …" : "");
   const description = esc(fill(t.desc, shortChain || match.join(", ")));
   const report = `mailto:${REPORT_TO}?subject=${encodeURIComponent("Report a shared routing group: " + id)}&body=${encodeURIComponent(groupURL(id) + "\n\nWhat's wrong with it:\n")}`;
+  const how = ROUTING[lang][routing] || routing;
+  const numbered = ["", "order", "drain", "pace-drain"].includes(routing);
+  // the stage: the agent, magpie and the rules, each turn carried to the
+  // one it matches, or the first few models as the routing spreads
+  // requests over them
+  let flow = "";
+  const shownSim = rules.length ? 0 : Math.min(members.length, 5);
+  const say = SAY[lang];
+  const stage = (cls, attrs, h2, pill, rows, said) =>
+    `<section class="sec flow${cls}" id="demo"${attrs} data-t="${esc(JSON.stringify(said))}"><h2>${esc(t.how)}${h2 ? `<span>${esc(h2)}</span>` : ""}</h2><div class="rt-stage"><svg class="rt-wires" aria-hidden="true"></svg><div class="rt-node rt-src">${AGENT}<b>${esc(say.agent)}</b><small>${esc(match.length ? match[0] + (match.length > 1 ? " …" : "") : "")}</small></div><div class="rt-node rt-hub"><img class="bird" src="/img/magpie-small.svg" alt=""><b>magpie</b><i>${esc(pill)}</i></div><ol class="rt-accts">${rows.join("")}</ol><svg class="rt-sky" aria-hidden="true"></svg></div><p class="rt-cap" aria-live="polite">${esc(said.intro)}</p></section>`;
+  if (rules.length) {
+    const made = rules.map((x, i) => row(x, i + 1, t));
+    const rows = made.map((x) => x.html);
+    if (!made.some((x) => x.always))
+      rows.push(`<li data-k="rest" data-turn="${esc(t.rest)}" data-m="${esc(how)}"><i class="no">·</i><b>${esc(t.rest)}</b><em><span class="mc"><span class="mn">${esc(how)}</span><span class="eff">${esc(fill(t.nModels, members.length))}</span></span></em><span class="tag"></span></li>`);
+    const cls = typeof g.classifier === "string" && g.classifier && rules.some((x) => typeof x.intent === "string" && x.intent) ? " data-cls" : "";
+    const stays = g.affinity !== "off" ? " data-stays" : "";
+    const said = { ...say, rest: say.rest.replace("{mode}", how).replace("{count}", String(members.length)) };
+    flow = stage("", cls + stays, "", t.rules, rows, said);
+  } else if (shownSim > 1) {
+    const weights = g.weights && typeof g.weights === "object" ? g.weights : {};
+    const rows = members.slice(0, shownSim).map((m, i) => {
+      const w = Number.isInteger(weights[m]) && weights[m] > 0 ? ` data-w="${weights[m]}"` : "";
+      const pick = g.pick === m ? " data-pick" : "";
+      return `<li${w}${pick} data-m="${esc(split(m).name)}"><i class="no">${i + 1}</i><b>${chip(m)}</b><em></em><i class="bar"><i></i></i><span class="tag"></span></li>`;
+    });
+    const said = { ...say, intro: [say.introSim, MODES[lang][routing] || ""].filter(Boolean).join(" ") };
+    flow = stage(" sim", ` data-routing="${esc(routing)}"`, how, how, rows, said);
+  }
+  const models = members.length > shownSim
+    ? `<section class="sec"><h2>${esc(t.models)}<span>${members.length}</span></h2><div class="models${members.length > 8 ? "" : " all"}" id="models">${members.map((m, i) => chip(m, "", numbered ? i + 1 : 0)).join("")}</div>${members.length > 8 ? `<button class="more" id="more" type="button">${esc(fill(t.all, members.length))}</button>` : ""}</section>`
+    : "";
   const rows = [];
-  if (members.length) rows.push(`<div><dt>${esc(t.models)}</dt><dd>${chain(members, routing)}</dd></div>`);
   if (match.length) rows.push(`<div><dt>${esc(t.matches)}</dt><dd>${match.map((p) => `<span class="m">${esc(p)}</span>`).join(" ")}</dd></div>`);
-  rows.push(`<div><dt>${esc(t.routing)}</dt><dd>${esc(ROUTING[lang][routing] || routing)}</dd></div>`);
-  if (rules.length) rows.push(`<div><dt>${esc(t.rules)}</dt><dd>${rules.map((x) => ruleLine(x, t)).join("")}</dd></div>`);
+  rows.push(`<div><dt>${esc(t.routing)}</dt><dd>${esc(how)}</dd></div>`);
+  if (typeof g.affinity === "string" && g.affinity) rows.push(`<div><dt>${esc(t.stays)}</dt><dd>${esc(STAYS[lang][g.affinity] || g.affinity)}</dd></div>`);
+  if (typeof g.classifier === "string" && g.classifier && rules.some((x) => typeof x.intent === "string" && x.intent)) rows.push(`<div><dt>${esc(t.classifier)}</dt><dd>${chip(g.classifier)}</dd></div>`);
   const counts = [fill(t.uses, r.uses), fill(t.likes, r.likes)].map(esc).join(" · ");
-  const body = `<div class="stage"><div class="card">
+  const body = `<div class="stage"><div class="card gp">
 <div class="mark"><div class="tile"><img class="bird" src="/img/magpie-small.svg" alt="magpie"></div></div>
 <h1>${esc(r.title)}</h1>
-${r.author ? `<p class="sub">${esc(fill(t.by, r.author))}</p>\n` : ""}${r.description ? `<p class="desc">${esc(r.description)}</p>\n` : ""}<dl>${rows.join("")}</dl>
+${r.author ? `<p class="sub">${esc(fill(t.by, r.author))}</p>\n` : ""}${r.description ? `<p class="desc">${esc(r.description)}</p>\n` : ""}${flow}${models}<dl>${rows.join("")}</dl>
 <div class="actions"><a class="btn" href="magpie://group?id=${id}"><img class="bird-inv" src="/img/magpie-small.svg" alt="">${esc(t.open)}</a><a class="btn ghost" href="/#get">${esc(t.download)}</a></div>
 <p class="counts">${counts}</p>
 <details><summary>${esc(t.text)}</summary><pre id="text">${esc(JSON.stringify(shared, null, 2))}</pre><button class="btn ghost" id="copy" type="button" data-done="${esc(t.copied)}">${esc(t.copy)}</button></details>
 <p class="fine">${esc(t.fine)} <a href="${esc(report)}">${esc(t.report)}</a></p>
 </div></div>
 <div class="foot"><a href="/groups${keep ? "?" + keep : ""}">${esc(t.more)}</a> · <a href="/">usemagpie.ai</a></div>`;
-  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, robots: !r.public, og: { title: esc(r.title), url: groupURL(id) }, body, script: COPY });
+  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, robots: !r.public, og: { title: esc(r.title), url: groupURL(id) }, body, script: COPY + STAGE + MORE });
   return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=60, no-transform") });
 }

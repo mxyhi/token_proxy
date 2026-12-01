@@ -21,7 +21,7 @@ import (
 func init() {
 	movers["kiro"] = &mover{
 		pkg:    "@magpie-community/opencode-kiro-auth",
-		min:    "0.1.46", // 0.1.46: Claude Code's billing line, whose cch changes every turn, no longer goes at the head of the first message, so Kiro's prompt cache is read again (plugins#1774); the reasons for earlier mins are in this line's git history
+		min:    "0.1.49", // 0.1.49: the input is estimated from the prompt sent, not Kiro's context percentage, which came out at about twice it (plugins#1774); the reasons for earlier mins are in this line's git history
 		agents: []string{"kiro"},
 		out: func() ([]Moving, error) {
 			var out []Moving

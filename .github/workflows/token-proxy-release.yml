@@ -57,7 +57,29 @@ jobs:
           sh -n install.sh
           node --test build/token-proxy-install.test.mjs
 
+  test-reuse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node build/token-proxy-test-reuse.mjs
+
   test:
+    needs: test-reuse
+    # A failed lookup job also runs the full suite.
+    if: ${{ !cancelled() && (needs.test-reuse.result != 'success' || needs.test-reuse.outputs.reuse != 'true') }}
     uses: ./.github/workflows/test.yml
 
   build:
@@ -98,9 +120,15 @@ jobs:
           retention-days: 14
 
   publish:
-    # 构建可与测试并行；只有同一提交的全部检查通过才对外发布。
-    needs: [version, test, build, installer]
-    if: github.ref == 'refs/heads/main' && github.repository == 'mxyhi/token_proxy'
+    # 复用只接受完整 Git tree 一致的 PR 测试；构建和安装器仍须成功。
+    needs: [version, test-reuse, test, build, installer]
+    if: >-
+      ${{ !cancelled() &&
+          github.ref == 'refs/heads/main' && github.repository == 'mxyhi/token_proxy' &&
+          needs.version.result == 'success' && needs.version.outputs.version != '' &&
+          needs.build.result == 'success' && needs.installer.result == 'success' &&
+          (needs.test.result == 'success' ||
+           (needs.test.result == 'skipped' && needs.test-reuse.result == 'success' && needs.test-reuse.outputs.reuse == 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -5,11 +5,13 @@ event = "SessionStart"
 matcher = "startup|resume"
 command = "'/Users/x/.local/bin/moshi-hook' kimi-hook"
 timeout = 300
+
 # moshi-hook: managed Kimi hook - do not edit
 [[hooks]]
 event = "UserPromptSubmit"
 command = "'/Users/x/.local/bin/moshi-hook' kimi-hook"
 timeout = 300
+
 # moshi-hook: managed Kimi hook - do not edit
 [[hooks]]
 event = "Stop"
@@ -88,3 +90,4 @@ event = "SessionEnd"
 matcher = "exit"
 command = "'/Users/x/.local/bin/moshi-hook' kimi-hook"
 timeout = 300
+

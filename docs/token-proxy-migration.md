@@ -9,7 +9,9 @@
 
 ## 正式版发布
 
-推送 `main` 后 `.github/workflows/token-proxy-release.yml` 对同一提交测试和构建，全部通过后发布 `v0.2.0` 起的正式版并标记 Latest，后续递增补丁号。每个正式版另带旧 Tauri 的 `latest.json`，其中版本和签名包地址固定在 `v0.1.231`，旧用户可选择手动迁移。
+推送 `main` 后 `.github/workflows/token-proxy-release.yml` 构建该提交并检查安装器。如果该提交来自已合并的 PR，且 PR 最新一次 Test 全部成功、实际测试源码和工作流的完整 Git tree 都与 `main` 相同，则复用该结果，省去合并后的重复测试。源码记录缺失、内容不同、测试未通过或 GitHub API 查询失败时自动执行完整测试。判定结果和被复用的运行编号写入发布工作流摘要。
+
+所有检查通过后发布 `v0.2.0` 起的正式版并标记 Latest，后续递增补丁号。每个正式版另带旧 Tauri 的 `latest.json`，其中版本和签名包地址固定在 `v0.1.231`，旧用户可选择手动迁移。
 
 产物包括 macOS arm64/amd64 的 DMG 和 ZIP、Linux amd64/arm64 的 tar.gz、Windows amd64/arm64 的 ZIP，以及 SHA256SUMS。macOS 仅 ad-hoc 签名，未经 Apple 开发者签名/公证。所有发布仅使用当前仓库的 GITHUB_TOKEN，不需要上游的 RELEASES_REPO_TOKEN。
 
@@ -33,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh |
 仓库 `site/` 保留上游站点源码，未作为 Token Proxy 官网发布；其中官方安装器、Docker/Nix/Termux 下载与自动更新说明不适用于本发行版。模块路径、插件源、`magpie://` 协议和上游在线服务未在本次安装入口修正中重命名。
 
 
-验证：`node --test build/token-proxy-install.test.mjs`、`sh -n install.sh`、`go test ./internal/appdir ./internal/update`、`sh -n build/token-proxy-release.sh`、`actionlint`；完整多平台测试由 CI 执行。实际构建可运行 `sh build/token-proxy-release.sh darwin-arm64 0.2.0`。
+验证可运行 `node --test build/token-proxy-install.test.mjs build/token-proxy-test-reuse.test.mjs`、`sh -n install.sh`、`go test ./internal/appdir ./internal/update`、`sh -n build/token-proxy-release.sh` 和 `actionlint`。完整多平台测试由 CI 执行。实际构建可运行 `sh build/token-proxy-release.sh darwin-arm64 0.2.0`。
 
 ## 迁移旧版 Tauri
 

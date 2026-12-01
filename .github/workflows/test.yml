@@ -1,7 +1,7 @@
 name: Test
 
-# A push to main runs this through token-proxy-release.yml (workflow_call) alone, whose
-# publish waits for it: a push trigger of its own ran every job twice, and
+# A push to main runs this through token-proxy-release.yml (workflow_call) when
+# no successful PR Test matches its tree. A push trigger ran every job twice, and
 # the second set of macOS jobs queued behind the first's. token-proxy-release.yml
 # cancels its run, these tests with it, when a newer push to main comes.
 on:
@@ -20,6 +20,17 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    if: github.event_name == 'pull_request'
+    # The jobs API retains both immutable identities even after the PR ref goes away.
+    name: test-source (${{ github.sha }}, ${{ github.workflow_sha }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
   test:
     name: test (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }})
     # actions: write is for deleting the part's older Go cache on main
@@ -47,6 +58,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-go@v6
         with:
@@ -267,6 +280,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -283,6 +298,9 @@ jobs:
         run: |
           sh -n site/public/install.sh
           node --test site/*.test.mjs
+      - name: Test release test reuse
+        if: matrix.goos == 'linux'
+        run: node --test build/token-proxy-test-reuse.test.mjs
       - name: GUI guards that need no browser
         if: matrix.goos == 'linux'
         # the rest of internal/gui/tests needs Playwright and isn't run here;

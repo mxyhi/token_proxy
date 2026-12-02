@@ -1462,6 +1462,21 @@ See `TestWhatsNewSinceLastUpdateSurvivesRestart`,
 
 ### When an update downloads
 
+Token Proxy enables the same download/install/restart state machine through
+`update.TokenProxy` in `configureDistribution`. Its release metadata, package
+names, notes and URLs stay on its own GitHub repository
+([`token_proxy.go`](../../internal/update/token_proxy.go)). Its assets require
+a verified Sigstore proof from its main-branch release workflow before any
+download; a missing or unreadable proof refuses installation. The official
+Magpie feed and its ed25519 policy are unchanged. The fork's settings expose
+`tokenProxyUpdates` so About names the fixed source and hides the upstream
+channel picker. See [the distribution contract](../token-proxy-migration.md)
+and [the trust decision](../adr/0003-token-proxy-updates.md).
+Tests: `TestDistributionSupportsAutomaticUpdates`,
+`TestTokenProxyUpdaterHasAnInstallTarget`, `TestTokenProxyProofIsRequiredBeforeDownload`,
+`TestTokenProxyPackagesStageAndInstall`, `TestStageUnpacksNoApp` and
+`settings-update-source.test.cjs`.
+
 With downloads automatic (`NoAutoDownload` off, the default), a version
 magpie finds is downloaded at once, in the background, by whichever check
 found it: the clock's (`checkByClock`, 5 s after start, then every

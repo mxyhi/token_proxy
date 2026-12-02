@@ -4,7 +4,7 @@
 - `origin` 为 `https://github.com/mxyhi/token_proxy.git`，`upstream` 为 `https://github.com/yetone/magpie.git`。同步时使用 `git fetch upstream`，在迁移分支审查合并。
 - 主要应用标题、平台应用标识、安装包及项目反馈链接使用 Token Proxy。Go 模块路径、内部 `magpie` 命令、协议、插件接口和上游版权保留，避免本轮同时改动所有集成边界。
 - 启动入口把配置/缓存命名空间设为 `token-proxy-magpie`。默认配置为 `~/.config/token-proxy-magpie`（支持 XDG 及上游便携模式），不读取或自动迁移旧版 Tauri / 官方 Magpie 配置。发行默认网关端口为 9208，用户保存的端口和 MAGPIE_ADDR 仍优先；旧格式通过显式迁移命令转换。
-- 应用和 `token-proxy update check` 从 Token Proxy 的 GitHub Latest 读取正式版号；有更新时提供本仓库下载页，安装由用户发起。软件包通过安装脚本校验 SHA-256。
+- 应用和 `token-proxy update check` 从 Token Proxy 的 GitHub Latest 读取正式版号。应用支持自动下载和重启安装；CLI 用 `token-proxy update` 安装。下载先验证本仓库发布工作流的 GitHub 构建证明，再校验 SHA-256，复用 Magpie 的安装与回滚流程。证明无法验证时保留旧版本。
 - `magpie://`、内部可执行文件名和部分上游文案暂时保留；Windows 包内仍为 `magpie.exe`，供上游 CLI launcher 使用。当前阶段不保证与官方 Magpie 同时运行时的协议注册互不冲突。
 
 ## 正式版发布
@@ -13,7 +13,9 @@
 
 所有检查通过后发布 `v0.2.0` 起的正式版并标记 Latest，后续递增补丁号。每个正式版另带旧 Tauri 的 `latest.json`，其中版本和签名包地址固定在 `v0.1.231`，旧用户可选择手动迁移。
 
-产物包括 macOS arm64/amd64 的 DMG 和 ZIP、Linux amd64/arm64 的 tar.gz、Windows amd64/arm64 的 ZIP，以及 SHA256SUMS。macOS 仅 ad-hoc 签名，未经 Apple 开发者签名/公证。所有发布仅使用当前仓库的 GITHUB_TOKEN，不需要上游的 RELEASES_REPO_TOKEN。
+产物包括 macOS arm64/amd64 的 DMG 和 ZIP、Linux amd64/arm64 的 tar.gz、Windows amd64/arm64 的 ZIP、六个平台的独立 CLI 二进制，以及 SHA256SUMS。发布前用 GitHub Actions OIDC 生成 Sigstore 构建证明；不需要长期签名私钥或上游的 RELEASES_REPO_TOKEN。macOS 仍为 ad-hoc 签名，未经 Apple 开发者签名/公证。
+
+更新源固定为本仓库 GitHub 正式版，不使用上游官网及尝鲜/每日/每周频道。原有频道设置保留在磁盘，但不决定 fork 的更新；设置页隐藏这些无效选项。代理、下载镜像、检查间隔、自动下载与空闲重启设置仍然生效。构建证明必须直接从 GitHub API 读取，网络错误或限流会停止本次更新，可稍后重试。
 
 ## 安装与升级
 
@@ -23,10 +25,10 @@ macOS/Linux 需要 `curl` 和 `jq`（macOS 可用 `brew install jq`，Debian/Ubu
 curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh | sh
 ```
 
-脚本默认读取本仓库的 GitHub Latest。也可用 `TOKEN_PROXY_TAG` 指定正式版或旧 `prelease-*` 标签（变量放在管道右侧 `sh` 前）。脚本先核对标签和资产，再下载对应架构的包并校验 `SHA256SUMS`，失败时保留原安装。已安装的 `.16`、`.18` 等预发布需先手动升级一次才具备新版检查功能。
+脚本默认读取本仓库的 GitHub Latest。也可用 `TOKEN_PROXY_TAG` 指定正式版或旧 `prelease-*` 标签（变量放在管道右侧 `sh` 前）。脚本先核对标签和资产，再下载对应架构的包并校验 `SHA256SUMS`，失败时保留原安装。0.2.3 及更早的 Magpie 基座版本内置仅手动更新限制，需先安装一次支持自更新的新版本；之后可在应用内更新。旧版本的发布包没有构建证明，不会被新的自动安装流程接受。
 
 - macOS：安装 `Token Proxy.app` 到 `/Applications`，不可写时使用 `~/Applications`；同名旧 Tauri 应用会被拒绝覆盖，可用 `TOKEN_PROXY_APP_DIR` 指定其他目录。替换失败恢复原应用。
-- Linux：安装 `token-proxy` 到 `~/.local/bin`，需要 glibc、GTK 3 和 WebKitGTK 4.1，Debian/Ubuntu 可安装 `libwebkit2gtk-4.1-0`。当前没有独立 nogui 或 Android/Termux 包；脚本不自动安装系统依赖或注册桌面菜单。
+- Linux：安装 `token-proxy` 到 `~/.local/bin`，需要 glibc、GTK 3 和 WebKitGTK 4.1，Debian/Ubuntu 可安装 `libwebkit2gtk-4.1-0`。无需桌面依赖时可自行下载 `token-proxy-cli-linux-<架构>`；没有 Android/Termux 包，脚本不自动安装系统依赖或注册桌面菜单。
 - Unix 命令为 `token-proxy`，可用 `TOKEN_PROXY_BIN_DIR` 指定绝对路径；不创建或覆盖官方 `magpie` 命令。旧版 CLI 与本发行版同名时请用独立目录。README 的 Unix 命令示例采用此名称；Windows 包内仍为 `magpie.exe`。
 - Windows：从 [Token Proxy Releases](https://github.com/mxyhi/token_proxy/releases) 下载对应 ZIP。
 

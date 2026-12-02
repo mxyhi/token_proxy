@@ -583,7 +583,7 @@ func (u *updater) run() {
 		lang = notesLang(trayLang(s.Lang, systemLang))
 	}
 	channel := s.UpdateChannel
-	if update.ManualOnly || (channel != settings.UpdateStable && channel != settings.UpdateDaily) {
+	if update.TokenProxy || update.ManualOnly || (channel != settings.UpdateStable && channel != settings.UpdateDaily) {
 		channel = ""
 	}
 	rel, err := update.LatestIn(cctx, lang)

@@ -89,6 +89,8 @@ type Asset struct {
 	// attest is set by Release.verify for a file of a release that carries
 	// GitHub build attestations (attest.go): download checks it.
 	attest bool
+	// tokenProxy requires the fork's build proof, including when GitHub is down.
+	tokenProxy bool
 }
 
 // client asks the feed and downloads a release through the proxy the rest
@@ -161,6 +163,9 @@ func LatestEvery(ctx context.Context, lang string) (*Release, error) {
 // it; GitHub keeps a copy of the pick (fallback.go), which GitHub only
 // reads and a failed feed goes on to.
 func LatestStable(ctx context.Context) (*Release, error) {
+	if TokenProxy {
+		return tokenProxyLatest(ctx, "")
+	}
 	if ManualOnly {
 		return manualLatest(ctx, "")
 	}
@@ -177,6 +182,9 @@ func LatestStable(ctx context.Context) (*Release, error) {
 // latestAt is channel's release ("" every version) from feed, which asks
 // for it, or from GitHub as Settings' update source says (fallback.go).
 func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error) {
+	if TokenProxy {
+		return tokenProxyLatest(ctx, lang)
+	}
 	if ManualOnly {
 		return manualLatest(ctx, lang)
 	}
@@ -389,8 +397,26 @@ func arch() string {
 }
 
 // AppAsset and BinaryAsset name the files this machine would install.
-func AppAsset() string { return "magpie-darwin-" + arch() + ".zip" }
+func AppAsset() string {
+	if TokenProxy {
+		return "token-proxy-darwin-" + arch() + ".zip"
+	}
+	return "magpie-darwin-" + arch() + ".zip"
+}
 func BinaryAsset() string {
+	if TokenProxy {
+		if GUI && goos == "windows" {
+			return "token-proxy-windows-" + arch() + ".zip"
+		}
+		if GUI && goos == "linux" {
+			return "token-proxy-linux-" + arch() + ".tar.gz"
+		}
+		name := "token-proxy-cli-" + goos + "-" + arch()
+		if goos == "windows" {
+			name += ".exe"
+		}
+		return name
+	}
 	name := "magpie-cli-" + goos + "-" + arch()
 	if GUI && goos != "darwin" {
 		name = "magpie-" + goos + "-" + arch()
@@ -486,6 +512,9 @@ func Stage(ctx context.Context, rel *Release, bundle string) (string, error) {
 	// ending in .app beside the installed one is taken by LaunchServices
 	// for a second magpie, and Spotlight lists it after it is gone (#3965)
 	unzipped := filepath.Join(out, "magpie.app")
+	if TokenProxy {
+		unzipped = filepath.Join(out, "Token Proxy.app")
+	}
 	app := filepath.Join(dir, stagedName)
 	if err := os.Rename(unzipped, app); err != nil {
 		os.RemoveAll(dir)
@@ -820,6 +849,14 @@ func stageBinaryFor(ctx context.Context, a Asset, exe string) (string, error) {
 	if err := download(ctx, a, tmp); err != nil {
 		dropStage(tmp)
 		return "", err
+	}
+	if TokenProxy && GUI && (goos == "linux" || goos == "windows") {
+		step(ctx, StepUnpack)
+		if err := unpackTokenProxyBinary(tmp, goos); err != nil {
+			os.Remove(tmp)
+			dropStage(tmp)
+			return "", err
+		}
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		os.Remove(tmp)
@@ -1657,7 +1694,11 @@ func fetch(ctx context.Context, a Asset, path string) error {
 	if !strings.EqualFold(fileHash(path), a.SHA256) {
 		err = fmt.Errorf("%s does not match its checksum", name)
 		if u != a.URL {
-			err = fmt.Errorf("%s from the mirror %s does not match its checksum from %s; not installed", name, mirror, Site)
+			from := Site
+			if a.tokenProxy {
+				from = "Token Proxy GitHub Releases"
+			}
+			err = fmt.Errorf("%s from the mirror %s does not match its checksum from %s; not installed", name, mirror, from)
 		}
 		return fail(err)
 	}

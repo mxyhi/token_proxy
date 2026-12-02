@@ -11,13 +11,14 @@ const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(__dirname, "../assets");
-function server(lang, posts) {
+function server(lang, posts, fork = false) {
   let cur = {
     theme: "light", lang, tray: "panel", currency: "usd", textSize: 100,
     proxy: "direct", proxyNow: "", proxySource: "off", pluginProxy: "", updateProxy: "",
     trayUsageEvery: 3, version: "test", dir: "/test", lanURLs: [],
     visionModels: [], imageGenModels: [], workbuddyCheckins: [],
     fx: { rate: 7.2, at: new Date().toISOString(), stale: false },
+    tokenProxyUpdates: fork,
   };
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
@@ -51,6 +52,31 @@ const labels = {
   ja: { row: "アップデート元", auto: "自動", site: "usemagpie.ai のみ", github: "GitHub のみ", saved: "保存しました" },
   de: { row: "Update-Quelle", auto: "Automatisch", site: "Nur usemagpie.ai", github: "Nur GitHub", saved: "Gespeichert" },
 };
+
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of Object.keys(labels)) {
+    test(`${engine} ${lang}: Token Proxy shows its own fixed update source`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+      await page.route("**/*", server(lang, [], true));
+      await page.goto("http://magpie.test/?view=settings&tab=about");
+      await page.waitForFunction(() => document.querySelector("#updateSourcePick")?.textContent === "Token Proxy · GitHub");
+      assert.equal(await page.locator("#updateSourcePick").isDisabled(), true);
+      assert.equal(await page.locator(".update-channel-row").count(), 0);
+      const mirror = page.locator(".update-mirror-row");
+      assert((await mirror.textContent()).includes("Token Proxy"));
+      assert.equal(await mirror.locator("code").textContent(), "github.com");
+      assert.equal(await page.locator(".update-download-row").count(), 1);
+      assert.equal(await page.locator(".update-restart-row").count(), 1);
+      await page.locator(".update-auto-row .update-trust").waitFor({ state: "attached" });
+      const trust = await page.locator(".update-auto-row .update-trust").allTextContents();
+      assert.equal(trust.length, 1);
+      assert(trust[0].includes("Token Proxy") && trust[0].includes("SHA-256"));
+      assert(!trust[0].includes("ed25519"));
+    });
+  }
+}
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of Object.keys(labels)) {

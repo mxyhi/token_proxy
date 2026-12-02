@@ -4,6 +4,7 @@
 // works. {name} slots are filled by t(str, vars).
 const I18N = {
   zh: {
+    "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy 更新从 GitHub 下载，安装前验证构建证明和 SHA-256 校验和。",
     // the update webhook of a magpie in a container (updatehook.js)
     "Asking {host} to update the container…": "正在请 {host} 更新容器…",
     "{host} took it and updates the container to {v}": "{host} 已收到，正在把容器更新到 {v}",
@@ -5913,6 +5914,7 @@ const I18N = {
     "taken out of this agent's model list": "已从这个 Agent 的模型列表中移除",
   },
   "zh-TW": {
+    "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy 更新從 GitHub 下載，安裝前驗證建置證明與 SHA-256 校驗和。",
     // the update webhook of a magpie in a container (updatehook.js)
     "Asking {host} to update the container…": "正在請 {host} 更新容器…",
     "{host} took it and updates the container to {v}": "{host} 已收到，正在把容器更新到 {v}",
@@ -11806,6 +11808,7 @@ const I18N = {
     "taken out of this agent's model list": "已從這個 Agent 的模型列表中移除",
   },
   ja: {
+    "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy は GitHub から更新を取得し、インストール前にビルド証明と SHA-256 を検証します。",
     // the update webhook of a magpie in a container (updatehook.js)
     "Asking {host} to update the container…": "{host} にコンテナの更新を依頼しています…",
     "{host} took it and updates the container to {v}": "{host} が受け付け、コンテナを {v} に更新します",
@@ -17701,6 +17704,7 @@ const I18N = {
     "taken out of this agent's model list": "このエージェントのモデル一覧から外されています",
   },
   de: {
+    "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy lädt Updates von GitHub und prüft vor der Installation den Build-Nachweis und die SHA-256-Prüfsumme.",
     // the update webhook of a magpie in a container (updatehook.js)
     "Asking {host} to update the container…": "{host} wird gebeten, den Container zu aktualisieren …",
     "{host} took it and updates the container to {v}": "{host} hat es angenommen und aktualisiert den Container auf {v}",

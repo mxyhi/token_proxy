@@ -42,6 +42,9 @@ var notesFeed = Site + "/api/notes"
 // ReleasePage is version's page on GitHub, where its notes are when the
 // site can't give them (#661).
 func ReleasePage(version string) string {
+	if TokenProxy {
+		return ManualReleases + "/tag/v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
+	}
 	return "https://github.com/yetone/magpie-releases/releases/tag/v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
 }
 
@@ -89,6 +92,9 @@ func NotesBack(ctx context.Context, upto string, n int, lang string) ([]Note, er
 // GitHub's (githubNotes) when the site's fails on Automatic; on Settings'
 // GitHub only, GitHub's, and the site isn't asked.
 func askNotes(ctx context.Context, q url.Values, lang string) ([]Note, error) {
+	if TokenProxy {
+		return tokenProxyNotes(ctx, lang)
+	}
 	if ManualOnly {
 		rel, err := manualLatest(ctx, lang)
 		if err != nil {
@@ -289,6 +295,9 @@ func MostNotes() int {
 // "The Daily channel"); a release is urgent when a line of its notes
 // starts with "**Urgent release:**".
 func Channel() string {
+	if TokenProxy {
+		return ""
+	}
 	switch c := settings.Shared().UpdateChannel; c {
 	case settings.UpdateStable, settings.UpdateDaily:
 		return c

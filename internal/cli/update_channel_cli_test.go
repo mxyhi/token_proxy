@@ -6,7 +6,26 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/update"
 )
+
+func TestTokenProxyChannelStaysOnItsStableReleases(t *testing.T) {
+	groupsHome(t)
+	old := update.TokenProxy
+	update.TokenProxy = true
+	t.Cleanup(func() { update.TokenProxy = old })
+	for _, arg := range []string{"daily", "every", "beta"} {
+		if err := updateChannelCmd([]string{arg}); err == nil {
+			t.Fatalf("fork accepted unsupported channel %q", arg)
+		}
+	}
+	if err := updateChannelCmd([]string{"stable"}); err != nil {
+		t.Fatal(err)
+	}
+	if settings.Load().UpdateChannel != "" {
+		t.Fatal("fork rewrote the saved upstream channel")
+	}
+}
 
 // magpie update channel stable|daily|every saves Settings' Update channel
 // (ssharpcc on X); with nothing after it, it only says which; anything

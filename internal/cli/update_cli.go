@@ -103,6 +103,13 @@ func updateMirrorCmd(args []string) error {
 		}
 	}
 	// Settings' update source decides where the mirror is used at all
+	if update.TokenProxy {
+		fmt.Println("Token Proxy 更新从本仓库的 GitHub Releases 下载，安装前验证 GitHub 构建证明和 SHA-256。")
+		if s.UpdateMirror != "" {
+			fmt.Println("下载镜像:", s.UpdateMirror)
+		}
+		return nil
+	}
 	switch s.UpdateSource {
 	case settings.UpdateSourceSite:
 		fmt.Println("updates are read and downloaded from usemagpie.ai alone (update source: usemagpie.ai only), so no mirror is used")
@@ -129,6 +136,13 @@ func updateMirrorCmd(args []string) error {
 // one a day that passed its tests and an urgent one at once; or every
 // version as it comes out. With none, it says which.
 func updateChannelCmd(args []string) error {
+	if update.TokenProxy {
+		if len(args) > 1 || len(args) == 1 && args[0] != "stable" {
+			return fmt.Errorf("Token Proxy 只提供本仓库的正式版更新通道")
+		}
+		fmt.Println("Token Proxy 更新通道：GitHub 最新正式版")
+		return nil
+	}
 	s := settings.Load()
 	if len(args) > 1 {
 		return fmt.Errorf("magpie update channel takes stable, daily or every")
@@ -272,8 +286,12 @@ func updateCmd(args []string) error {
 	if len(args) > 1 && args[1] == "check" {
 		return nil
 	}
+	downloadPage := update.Site
+	if update.TokenProxy {
+		downloadPage = update.ManualReleases
+	}
 	if !update.Released(version) {
-		return fmt.Errorf("this magpie was built from source; update it the way you built it, or get the release from %s", update.Site)
+		return fmt.Errorf("this magpie was built from source; update it the way you built it, or get the release from %s", downloadPage)
 	}
 	// a package manager's copy (Homebrew's, pacman's magpie-bin from the
 	// AUR, a .deb's, an app or a binary in Nix's store): replaced under
@@ -286,7 +304,7 @@ func updateCmd(args []string) error {
 	}
 	if app := update.Bundle(); app != "" {
 		if update.Stuck(app) != "" {
-			return fmt.Errorf("%s can't be replaced where it is; move magpie to Applications, or download the new version from %s", tilde(app), update.Site)
+			return fmt.Errorf("%s can't be replaced where it is; move magpie to Applications, or download the new version from %s", tilde(app), downloadPage)
 		}
 		fmt.Println(muted.Render("  downloading " + update.AppAsset() + via(ctx) + " …"))
 		pctx, ended := withDownloadProgress(ctx)

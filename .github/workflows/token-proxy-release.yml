@@ -139,6 +139,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: v${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         with:
           pattern: token-proxy-*
@@ -168,9 +169,21 @@ jobs:
           gh release download v0.1.231 --pattern latest.json
           echo 'bc53d499f0afb60973c8415fcd1b9808b69731201422d0b692bb0d8d2f8d1429  latest.json' | sha256sum -c -
       - name: Attest update packages
+        id: attest
         uses: actions/attest@v4
         with:
           subject-path: dist/token-proxy-*
+      - name: Verify provenance with the updater's trusted root
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          for file in dist/token-proxy-*; do
+            gh attestation verify "$file" --bundle "$BUNDLE" --repo "$GH_REPO" \
+              --custom-trusted-root internal/update/attest_root.json \
+              --cert-identity "https://github.com/$GH_REPO/.github/workflows/token-proxy-release.yml@refs/heads/main" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          done
       - name: Prepare release draft
         run: |
           set -euo pipefail

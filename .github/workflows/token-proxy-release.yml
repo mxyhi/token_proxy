@@ -132,6 +132,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -150,18 +152,25 @@ jobs:
           for target in darwin-arm64 darwin-amd64; do
             test -s "token-proxy-$target.dmg"
             test -s "token-proxy-$target.zip"
+            test -s "token-proxy-cli-$target"
           done
           for target in linux-amd64 linux-arm64; do
             test -s "token-proxy-$target.tar.gz"
+            test -s "token-proxy-cli-$target"
           done
           for target in windows-amd64 windows-arm64; do
             test -s "token-proxy-$target.zip"
+            test -s "token-proxy-cli-$target.exe"
           done
           sha256sum token-proxy-* > SHA256SUMS
           # Tauri clients still read /releases/latest/download/latest.json.
           # Its signed packages remain on their original tag.
           gh release download v0.1.231 --pattern latest.json
           echo 'bc53d499f0afb60973c8415fcd1b9808b69731201422d0b692bb0d8d2f8d1429  latest.json' | sha256sum -c -
+      - name: Attest update packages
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/token-proxy-*
       - name: Prepare release draft
         run: |
           set -euo pipefail
@@ -169,7 +178,7 @@ jobs:
           if gh release view "$TAG" --json isDraft,targetCommitish > existing.json; then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' existing.json
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Token Proxy $TAG" --notes "Token Proxy 正式版。提交：$GITHUB_SHA。应用可检查新版本；请从此页下载安装包或重新运行仓库的 install.sh（校验 SHA-256）。macOS 未做 Apple 开发者签名或公证。旧 Tauri 用户请按 docs/token-proxy-migration.md 手动迁移。"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Token Proxy $TAG" --notes "Token Proxy 正式版。提交：$GITHUB_SHA。支持应用内自动下载、校验 GitHub 构建证明和重启更新。首次从仅支持手动更新的旧版本迁入，请下载安装包或重新运行 install.sh。macOS 未做 Apple 开发者签名或公证。旧 Tauri 用户请按 docs/token-proxy-migration.md 手动迁移。"
           fi
       - name: Upload packages and publish stable release
         run: |

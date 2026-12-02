@@ -4,7 +4,7 @@
 下载：[Token Proxy 正式版](https://github.com/mxyhi/token_proxy/releases/latest)；源码与反馈：[mxyhi/token_proxy](https://github.com/mxyhi/token_proxy)。
 
 每次推送 `main` 自动测试并构建 macOS、Windows、Linux 安装包，全部成功后发布 GitHub 正式版。
-当前包未做 Apple 开发者签名/公证；可重新运行安装脚本升级，也可手动下载；配置保存在 `~/.config/token-proxy-magpie`，不自动导入旧版 Tauri 数据。
+支持应用内自动下载、校验构建证明和重启更新；旧的仅手动更新版本需先运行安装脚本或下载安装一次。当前包未做 Apple 开发者签名/公证；配置保存在 `~/.config/token-proxy-magpie`，不自动导入旧版 Tauri 数据。
 内部 Go 模块路径、可执行文件名和协议暂时保留；Unix 安装脚本提供 `token-proxy` 命令，Windows 包内仍为 `magpie.exe`，详见 [迁移说明](docs/token-proxy-migration.md)。
 
 以下保留上游功能文档，其中官方安装命令与官网链接属于上游 Magpie。本分支 macOS/Linux 安装 `curl` 和 `jq` 后可运行下面的 Token Proxy 安装命令；Windows 请从上面的 Releases 手动下载。

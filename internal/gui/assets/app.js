@@ -20557,7 +20557,7 @@ function renderSettings() {
   // the header's Update pill, kept away for good or for one version; the
   // version row above still says what is out and offers it
   const pill = row(t("Update button"), t("Shows in the header when a newer magpie is out"),
-    "", segs([["off", t("Off")], ["on", t("On")]], s.noUpdatePill ? "off" : "on", (v) => savePrefs({ ...keep, noUpdatePill: v === "off" }).then(renderUpdateBadge)));
+    "", segsOO(!s.noUpdatePill, (v) => savePrefs({ ...keep, noUpdatePill: !v }).then(renderUpdateBadge)));
   pill.classList.add("update-pill-row");
   // hidden by its × for 3 days: updatesource.js's pillQuiet says so
   // whether magpie asks for a newer version by itself, and how often;
@@ -20578,7 +20578,7 @@ function renderSettings() {
   const uc = ["stable", "daily"].includes(s.updateChannel) ? s.updateChannel : "every";
   // pointed at, each channel says its own words (coldin04 on X)
   const ucSay = [t("Every version as soon as it is out"), t("One version a day, the newest that passed its tests, and urgent fixes at once. What's new lists every change since yours"), t("One version a week, out for three days first, and urgent fixes at once. What's new lists every change since yours")];
-  row(t("Update channel"), ucSay[{ daily: 1, stable: 2 }[uc] | 0], "",
+  if (!s.tokenProxyUpdates) row(t("Update channel"), ucSay[{ daily: 1, stable: 2 }[uc] | 0], "",
     segsSay(segs([["every", t("Every version")], ["daily", t("Daily")], ["stable", t("Stable")]], uc,
       (v) => savePrefs({ ...keep, updateChannel: v === "every" ? "" : v })), ucSay)).classList.add("update-channel-row");
   // whether a newer version found is downloaded at once, or only said to

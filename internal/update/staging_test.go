@@ -139,15 +139,30 @@ func fakeApp(t *testing.T, path, v string) {
 // LaunchServices to forget the name it was unpacked under, and Install
 // puts it in place.
 func TestStageUnpacksNoApp(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		t.Run(map[bool]string{false: "magpie", true: "token-proxy"}[fork], func(t *testing.T) {
+			if fork {
+				tokenProxyForTest(t)
+			}
+			testStageUnpacksNoApp(t, fork)
+		})
+	}
+}
+
+func testStageUnpacksNoApp(t *testing.T, fork bool) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("ditto and codesign")
 	}
 	forgot := stubUnregister(t)
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
-	fakeApp(t, filepath.Join(src, "magpie.app"), "2.0")
+	name := "magpie.app"
+	if fork {
+		name = "Token Proxy.app"
+	}
+	fakeApp(t, filepath.Join(src, name), "2.0")
 	zip := filepath.Join(root, "a.zip")
-	cmd := exec.Command("ditto", "-c", "-k", "--keepParent", "magpie.app", zip)
+	cmd := exec.Command("ditto", "-c", "-k", "--keepParent", name, zip)
 	cmd.Dir = src
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ditto: %v: %s", err, b)
@@ -161,7 +176,7 @@ func TestStageUnpacksNoApp(t *testing.T) {
 	defer srv.Close()
 
 	apps := filepath.Join(root, "Applications")
-	bundle := filepath.Join(apps, "magpie.app")
+	bundle := filepath.Join(apps, name)
 	fakeApp(t, bundle, "1.0")
 	rel := &Release{Version: "2.0", Assets: map[string]Asset{AppAsset(): {URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}}
 	staged, err := Stage(context.Background(), rel, bundle)
@@ -173,7 +188,7 @@ func TestStageUnpacksNoApp(t *testing.T) {
 		t.Errorf("staged at %s", staged)
 	}
 	noApps(t, stage)
-	if want := filepath.Join(stage, "unzip", "magpie.app"); !slices.Contains(*forgot, want) {
+	if want := filepath.Join(stage, "unzip", name); !slices.Contains(*forgot, want) {
 		t.Errorf("LaunchServices was told to forget %q, want %s", *forgot, want)
 	}
 	if err := Install(staged, bundle); err != nil {

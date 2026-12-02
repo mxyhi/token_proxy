@@ -31,7 +31,7 @@ var thirdParty string
 func configureDistribution() {
 	// 新基座与官方 Magpie、旧版 Tauri 的配置及更新通道隔离。
 	appdir.Name = "token-proxy-magpie"
-	update.ManualOnly = true
+	update.TokenProxy = true
 	settings.DefaultPort = 9208
 }
 

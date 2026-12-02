@@ -4,7 +4,25 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/update"
 )
+
+func TestDistributionSupportsAutomaticUpdates(t *testing.T) {
+	oldName, oldPort, oldFork, oldManual := appdir.Name, settings.DefaultPort, update.TokenProxy, update.ManualOnly
+	t.Cleanup(func() {
+		appdir.Name, settings.DefaultPort, update.TokenProxy, update.ManualOnly = oldName, oldPort, oldFork, oldManual
+	})
+	configureDistribution()
+	if !update.Released("0.2.4") {
+		t.Fatal("Token Proxy 正式版仍被限制为网页手动安装")
+	}
+	if got := update.AppAsset(); !strings.HasPrefix(got, "token-proxy-darwin-") {
+		t.Fatalf("更新请求了其他发行版的安装包: %s", got)
+	}
+}
 
 // moejs compiles Intl's CLDR, Unicode, ICU and V8 material into every build
 // and asks a program that includes it to carry sections 1 to 4 of its

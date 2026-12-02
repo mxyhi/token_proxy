@@ -126,6 +126,24 @@ func (e errUnknown) Unwrap() error { return e.err }
 // a.SHA256. It returns nil when the file is attested, or when that is
 // unknown (said in the log), and an error that stops the install otherwise.
 func attestedFile(ctx context.Context, a Asset, name string) error {
+	if a.tokenProxy {
+		raws, err := fetchAttestationsFrom(ctx, a.SHA256, tokenProxyRepo)
+		if err != nil {
+			return fmt.Errorf("Token Proxy: %s: build provenance could not be verified: %w; not installed", name, err)
+		}
+		sum, err := hex.DecodeString(a.SHA256)
+		if err != nil || len(sum) != 32 {
+			return fmt.Errorf("Token Proxy: %s: invalid SHA-256; not installed", name)
+		}
+		san := `^https://github\.com/` + regexp.QuoteMeta(tokenProxyRepo) + `/\.github/workflows/token-proxy-release\.yml@refs/heads/main$`
+		for _, raw := range raws {
+			if err = verifyBundleFor(raw, sum, san, "https://github.com/"+tokenProxyRepo); err == nil {
+				log.Printf("update: build_verified repository=%s file=%q sha256=%s", tokenProxyRepo, name, a.SHA256)
+				return nil
+			}
+		}
+		return fmt.Errorf("Token Proxy: %s: %w; not installed", name, err)
+	}
 	if !a.attest {
 		return nil
 	}
@@ -246,7 +264,11 @@ func fetchSiteBundles(ctx context.Context, u string) []json.RawMessage {
 // bundles check themselves, so a mirror of the API (source.Do) can't make a
 // bad one pass.
 func fetchAttestations(ctx context.Context, digest string) ([]json.RawMessage, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", attestAPI+"/repos/"+attestRepo+"/attestations/sha256:"+digest, nil)
+	return fetchAttestationsFrom(ctx, digest, attestRepo)
+}
+
+func fetchAttestationsFrom(ctx context.Context, digest, repo string) ([]json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", attestAPI+"/repos/"+repo+"/attestations/sha256:"+digest, nil)
 	if err != nil {
 		return nil, errUnknown{err}
 	}
@@ -258,7 +280,7 @@ func fetchAttestations(ctx context.Context, digest string) ([]json.RawMessage, e
 	defer res.Body.Close()
 	switch {
 	case res.StatusCode == http.StatusNotFound:
-		return nil, fmt.Errorf("%w: GitHub has no build attestation for sha256:%s in %s", errUnattested, digest, attestRepo)
+		return nil, fmt.Errorf("%w: GitHub has no build attestation for sha256:%s in %s", errUnattested, digest, repo)
 	case res.StatusCode != http.StatusOK:
 		return nil, errUnknown{fmt.Errorf("GitHub's attestation API answered %s", res.Status)}
 	}
@@ -285,6 +307,10 @@ func fetchAttestations(ctx context.Context, digest string) ([]json.RawMessage, e
 // verifyBundle checks one Sigstore bundle against the embedded trusted root
 // and the identity above, for an artifact of digest sum.
 func verifyBundle(raw []byte, sum []byte) error {
+	return verifyBundleFor(raw, sum, attestID.SAN, attestID.Repo)
+}
+
+func verifyBundleFor(raw []byte, sum []byte, subject, repo string) error {
 	tr, err := root.NewTrustedRootFromJSON(attestRootJSON)
 	if err != nil {
 		return fmt.Errorf("the embedded Sigstore root: %w", err)
@@ -300,7 +326,7 @@ func verifyBundle(raw []byte, sum []byte) error {
 	if err != nil {
 		return err
 	}
-	san, err := verify.NewSANMatcher("", attestID.SAN)
+	san, err := verify.NewSANMatcher("", subject)
 	if err != nil {
 		return err
 	}
@@ -308,7 +334,7 @@ func verifyBundle(raw []byte, sum []byte) error {
 	if err != nil {
 		return err
 	}
-	id, err := verify.NewCertificateIdentity(san, iss, certificate.Extensions{SourceRepositoryURI: attestID.Repo})
+	id, err := verify.NewCertificateIdentity(san, iss, certificate.Extensions{SourceRepositoryURI: repo})
 	if err != nil {
 		return err
 	}

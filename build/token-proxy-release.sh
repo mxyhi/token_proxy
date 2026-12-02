@@ -33,6 +33,8 @@ case "$target" in
       try=$((try + 1))
       sleep 5
     done
+    make cli VERSION="$version"
+    cp magpie "dist/token-proxy-cli-$target"
     ;;
   linux-amd64|linux-arm64)
     make release-linux VERSION="$version"
@@ -40,6 +42,8 @@ case "$target" in
     cp "dist/magpie-$target" dist/package/token-proxy
     cp THIRD_PARTY_NOTICES LICENSE dist/package/
     tar -C dist/package -czf "dist/token-proxy-$target.tar.gz" token-proxy THIRD_PARTY_NOTICES LICENSE
+    make cli VERSION="$version"
+    cp magpie "dist/token-proxy-cli-$target"
     ;;
   windows)
     make release-windows VERSION="$version"
@@ -48,6 +52,8 @@ case "$target" in
       cp "dist/magpie-windows-$arch.exe" "dist/package-$arch/magpie.exe"
       cp THIRD_PARTY_NOTICES LICENSE "dist/package-$arch/"
       (cd "dist/package-$arch" && zip -q "../token-proxy-windows-$arch.zip" magpie.exe THIRD_PARTY_NOTICES LICENSE)
+      CGO_ENABLED=0 GOOS=windows GOARCH="$arch" make cli VERSION="$version"
+      cp magpie "dist/token-proxy-cli-windows-$arch.exe"
     done
     ;;
   *) echo "unsupported target: $target" >&2; exit 1 ;;

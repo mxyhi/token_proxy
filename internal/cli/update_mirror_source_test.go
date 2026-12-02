@@ -5,7 +5,24 @@ import (
 	"testing"
 
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/update"
 )
+
+func TestTokenProxyMirrorNamesItsReleaseSource(t *testing.T) {
+	groupsHome(t)
+	old := update.TokenProxy
+	update.TokenProxy = true
+	t.Cleanup(func() { update.TokenProxy = old })
+	s := settings.Load()
+	s.UpdateSource, s.UpdateMirror = settings.UpdateSourceSite, "https://mirror.example/"
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stdoutOf(t, func() error { return updateMirrorCmd(nil) })
+	if err != nil || !strings.Contains(out, "GitHub") || !strings.Contains(out, s.UpdateMirror) || strings.Contains(out, "usemagpie.ai") {
+		t.Fatalf("wrong source: %q, %v", out, err)
+	}
+}
 
 // magpie update mirror says where updates come from as Settings' update
 // source has it: on GitHub only it never names usemagpie.ai (coldin04 on

@@ -182,9 +182,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await reach(page, field);
         // too short: the gateway's word, in the page's language
         await field.fill("short");
+        await reach(page, row.locator("button", { hasText: w["Set"] }));
         await row.locator("button", { hasText: w["Set"] }).click();
         await page.waitForFunction((m) => document.querySelector("#lanList .join-row .sub.err")?.textContent === m, w["Use a password of at least 8 characters"]);
         await page.locator("#lanList .join-row input.join-pw").fill(PW);
+        await reach(page, page.locator("#lanList .join-row button", { hasText: w["Set"] }));
         await page.locator("#lanList .join-row button", { hasText: w["Set"] }).click();
         const link = page.locator("#lanList .join-link-row code");
         await link.waitFor();

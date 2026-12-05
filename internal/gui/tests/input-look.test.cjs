@@ -15,7 +15,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const relay = {
@@ -115,7 +115,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const page = await (await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: theme })).newPage();
           page.setDefaultTimeout(5000);
           page.setDefaultNavigationTimeout(60000);
-          page.on("pageerror", (e) => errors.push(e.message));
+          recordNavigationErrors(page, engine, errors);
           await page.route("**/*", serve(lang, theme));
           await watchSettingsReads(page);
           for (const tab of ["general", "usage", "network", "models", "privacy", "otel", "sync", "plugins", "about"]) {

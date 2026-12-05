@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const relay = () => ({
@@ -75,6 +76,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: "Relay" }).first().click();
       await page.locator(".editor .accts .acc.add").waitFor();
+      await settled(page);
       const scrolled = () => page.evaluate(() => [window.scrollY, ...[...document.querySelectorAll("*")].filter((e) => e.scrollTop > 0).map((e) => `${e.className}:${e.scrollTop}`)].join(" "));
       const chip = (id) => page.locator(`.acc[data-account-id="${id}"] .key-weight`);
 
@@ -83,7 +85,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // Routing is under Advanced
       { const adv = page.locator(".editor details.advanced"); await adv.waitFor({ state: "attached" }); if (!(await adv.evaluate((d) => d.open))) await adv.locator(":scope > summary").click(); }
       const by = page.locator(".editor").getByRole("button", { name: w.by, exact: true });
-      await by.scrollIntoViewIfNeeded();
+      await inEditor(page, by);
       const sc = await scrolled();
       await by.click();
       assert.equal(await scrolled(), sc, "a click scrolled");
@@ -93,11 +95,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await chip("cccccccccc").count(), 0, "a key that's off has no share");
 
       // a click edits it in place, Enter saves it
+      await inEditor(page, chip("bbbbbbbbbb"));
+      const chipScroll = await scrolled();
       await chip("bbbbbbbbbb").click();
       const box = page.locator('.acc[data-account-id="bbbbbbbbbb"] .key-weight-in');
       await box.waitFor();
       assert.equal(await box.getAttribute("aria-label"), lang === "zh" ? "密钥权重" : "Key weight");
-      assert.equal(await scrolled(), sc, "a click scrolled");
+      assert.equal(await scrolled(), chipScroll, "a click scrolled");
       await box.fill("2");
       await box.press("Enter");
       for (let i = 0; i < 60 && !posts.length; i++) await new Promise((r) => setTimeout(r, 50));

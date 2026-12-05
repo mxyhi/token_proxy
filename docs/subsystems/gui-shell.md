@@ -2394,6 +2394,32 @@ page header before scrolling. WebKit can run the first animation frame before
 sticky header. `agent-plugin-agents.test.cjs` measures the landing position
 against the page's scroll padding in both engines and every language.
 
+### Editor columns and long routing names
+
+`edAligned` observes the editor's label column as well as the fold itself.
+A late settings row or font can widen that column without resizing the
+full-width Advanced fold; its summary and inner fields then follow the new
+column width. Routing choices can wrap their own words when a single choice
+is wider than a phone's field column. `editor-advanced-align.test.cjs` and
+`editor-roomy.test.cjs` cover both engines and all five languages.
+Routing history's headings and coin labels follow the chosen font's
+`--ui-shift`, as the rest of the app does (`font-weight-follows.test.cjs`).
+The new solid Dim, Kettu and Orca logos use the tile inset, checked against
+every logo's actual ink coverage by `icon-tile.test.cjs`.
+
+Editor alignment and header fitting write their layout changes after
+ResizeObserver delivery. Dialog recentering is queued once per frame while
+untouched; after a press, mutation handling still holds the pressed control
+synchronously. This avoids WebKit observer loops without letting a key
+switch drift (`egress-ways-out`, `header-centre`, `modal-centred-late`,
+`modal-centred-resize` and `key-switch` tests).
+
+At the top of a page, a content shift up to the pressed control's height
+leaves the page at the top. A larger shift follows the control within the
+available scroll. The threshold uses the full content displacement, so a
+new Library failure card cannot make a clamped view alternate between zero
+and its foot. `group-template`, `library-all` and `click-scroll` cover this.
+
 ## Verification
 
 The session readers include Cursor CLI chat stores, Cursor editor project

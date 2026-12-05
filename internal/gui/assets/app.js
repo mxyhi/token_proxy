@@ -9189,7 +9189,14 @@ function holdModal(later) {
   if (y != null) modalHold.y = modalDepth(modalHold.at, d) ?? y;
 }
 {
-  const m = $("#modal"), d = m.firstElementChild, later = () => holdModal(true);
+  // Recentring can change maxHeight and resize the observed dialog.
+  // Apply it after observer delivery, including mutations made by peers.
+  let queued = false;
+  const m = $("#modal"), d = m.firstElementChild, later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; holdModal(true); });
+  };
   new ResizeObserver(later).observe(d);
   // the window resized: held or not, the dialog is centred again over what
   // it holds, until the next press (normalcoder_ on X: held at its first
@@ -9200,7 +9207,7 @@ function holdModal(later) {
     modalHold.box = box;
     later();
   }).observe(m);
-  new MutationObserver(() => holdModal()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
+  new MutationObserver(() => modalHold.touched ? holdModal() : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
   // the reader's own press or key: from here the dialog holds its place
   m.addEventListener("pointerdown", (e) => { modalHold.touched = true; modalMark(e.target); }, true);
   m.addEventListener("keydown", () => { modalHold.touched = true; }, true);
@@ -9299,17 +9306,25 @@ function openModal(content, quiet) {
   grow.finished.then(stop, stop);
 }
 // edAligned: a row across an editor starts where its fields do (--ed-at)
-const edAlign = new ResizeObserver((es) => es.forEach((e) => edAlignAt(e.target)));
+// Align in the next frame: changing a fold's inset can resize both it and
+// its containing dialog, which would re-enter this delivery in WebKit.
+const edAlign = new ResizeObserver((es) => requestAnimationFrame(() => es.forEach(({ target: n }) => {
+  if (!n.isConnected) return edAlign.unobserve(n);
+  if (n.matches("label")) [...n.parentElement.children].filter((x) => x.matches("details.more, .warnbox.soft")).forEach(edAlignAt);
+  else edAlignAt(n);
+})));
 function edAlignAt(n) {
   if (!n.isConnected) return edAlign.unobserve(n);
+  // A late settings row or font can widen the label column without
+  // resizing this full-width fold. Follow the column itself as well.
+  const label = [...n.parentElement.children].find((x) => x.tagName === "LABEL" && x.offsetWidth);
+  if (label) edAlign.observe(label);
   const cs = getComputedStyle(n.parentElement), cols = cs.gridTemplateColumns.split(" ");
   const lab = cols.length > 1 ? parseFloat(cols[0]) || 0 : 0;
-  // only when changed; an open fold's later change a frame later, or its
-  // own height change is reported as an observer loop (a page error)
+  // Only write a changed inset, after the observer's delivery has ended.
   const at = (lab && lab + parseFloat(cs.columnGap)) + "px";
   if (n.style.getPropertyValue("--ed-lab") === lab + "px" && n.style.getPropertyValue("--ed-at") === at) return;
-  const set = () => { n.style.setProperty("--ed-lab", lab + "px"); n.style.setProperty("--ed-at", at); };
-  if (n.open && n.style.getPropertyValue("--ed-at")) requestAnimationFrame(set); else set();
+  n.style.setProperty("--ed-lab", lab + "px"); n.style.setProperty("--ed-at", at);
 }
 const edAligned = (n) => (edAlign.observe(n), n);
 // frame holds an editor's head and its buttons still while the fields
@@ -22924,11 +22939,13 @@ function hold(h) {
     let want = v.scrollTop + d;
     const max = v.scrollHeight - v.clientHeight;
     // a view at its top when clicked stays there: a line come in above what
-    // was clicked (less than its height) moves it down, not the view (#2134,
+    // was clicked (up to its height) moves it down, not the view (#2134,
     // #961, 10-22)
     // The control can disappear (Unhide, #2276, yetone). A taller list
     // then held in its place must not enlarge what counts as a small move.
-    if (h.top && want > 0 && Math.abs(d) < h.height) want = 0;
+    // Use the content displacement, not the residual after a clamp:
+    // otherwise a tall warning alternates between the foot and zero.
+    if (h.top && want > 0 && want <= h.height) want = 0;
     // a view at its top when clicked stays there rather than be given room
     // to scroll down: a chip saved in the panel's Profiles came in above the
     // button held, and room made for the button slid the chip up under the
@@ -23504,7 +23521,8 @@ function fitTop() {
   top.classList.add("crowded");
   if (!fits()) top.classList.add("packed");
 }
-const topFit = new ResizeObserver(fitTop);
+// Fitting changes the observed actions' size; finish this delivery first.
+const topFit = new ResizeObserver(() => requestAnimationFrame(fitTop));
 for (const e of [".top", ".brand", ".actions"]) topFit.observe($(e));
 document.fonts?.ready.then(fitTop);
 // a font picked later (Settings' Font) can still be loading when it's applied

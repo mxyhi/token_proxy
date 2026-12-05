@@ -96,11 +96,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             assert.ok(got.cancel.h >= 28 && got.cancel.font >= 13, `${at}: Cancel matches it (${got.cancel.h}px, ${got.cancel.font}px)`);
             // scrolled to the foot, the bar is where it always was: after
             // the editor's last row
-            {
-              const b = await ed.boundingBox();
-              await page.mouse.wheel(0, Math.round(b.y + b.height - 700 + 40));
-            }
-            await page.waitForFunction(() => document.querySelector(".rt-gedit").getBoundingClientRect().bottom <= innerHeight);
+            // The phone's navigation occupies the window's foot. An
+            // editor inside innerHeight can still have its bar pinned.
+            const list = page.locator("#view-groups"), bounds = await list.boundingBox();
+            await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+            await page.mouse.wheel(0, await list.evaluate((v) => v.scrollHeight));
+            await page.waitForFunction(() => {
+              const v = document.querySelector("#view-groups");
+              return v.scrollHeight - v.clientHeight - v.scrollTop < 1;
+            });
             const foot = await page.evaluate(() => {
               const ed = document.querySelector(".rt-gedit"), bar = ed.querySelector(":scope > .bar");
               const last = bar.previousElementSibling;

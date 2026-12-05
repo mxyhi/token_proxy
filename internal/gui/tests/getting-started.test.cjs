@@ -19,6 +19,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const shots = process.env.ARTIFACT_DIR;
@@ -104,7 +105,7 @@ async function open(browser, layout, lang, w, posts) {
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
   page.errors = [];
-  page.on("pageerror", (e) => page.errors.push(e.message));
+  recordNavigationErrors(page, browser.browserType().name(), page.errors);
   await page.route("**/*", server(lang, w, posts));
   await page.goto("http://magpie.test" + layout.url);
   // folded under Get started, the rows are there but out of view

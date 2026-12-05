@@ -56,7 +56,7 @@ function count() {
   // moves one box 2.5px every 7ms, off the frame, for 60 frames, and says
   // where it stood each frame and how often the page wrote either box
   window.__swipe = (id) => new Promise((done) => {
-    const box = document.getElementById(id), seen = [];
+    const box = document.getElementById(id), seen = [], wanted = [];
     let x = 0;
     d.set.call(box, 0);
     const at = () => d.get.call(box);
@@ -65,9 +65,10 @@ function count() {
       const move = setInterval(() => { x += 2.5; d.set.call(box, x); }, 7);
       const frame = () => {
         seen.push(at());
+        wanted.push(x);
         if (seen.length < 60) return requestAnimationFrame(frame);
         clearInterval(move);
-        done({ seen, writes: { ...window.__writes } });
+        done({ seen, wanted, writes: { ...window.__writes } });
       };
       requestAnimationFrame(frame);
     });
@@ -103,7 +104,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the table swiped: it is never written back, and never stands still
         // a frame while the finger moves it
         const table = await p.evaluate(() => window.__swipe("ledWrap"));
-        const stood = table.seen.filter((x, i) => i && x <= table.seen[i - 1]).length;
+        // A busy browser can draw two frames between timer ticks. Only
+        // expect progress when the simulated finger has actually moved.
+        const stood = table.seen.filter((x, i) => i && table.wanted[i] > table.wanted[i - 1] && x <= table.seen[i - 1]).length;
         assert.equal(table.writes.ledWrap, 0, "the page wrote the swiped table back: " + JSON.stringify(table));
         assert.equal(stood, 0, "the table stood still or went back under the finger: " + JSON.stringify(table.seen));
         await p.waitForTimeout(100);

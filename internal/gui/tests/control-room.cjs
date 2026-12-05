@@ -39,6 +39,9 @@ function controlClashes(root) {
   };
   const live = [];
   for (const e of root.querySelectorAll(SEL)) {
+    // Closed details can retain their descendants' layout boxes. They
+    // aren't drawn or clickable; opacity-zero controls still count.
+    if (!e.checkVisibility()) continue;
     const r = e.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;
     if (e.closest("[inert], [aria-hidden=true]") || e.disabled) continue;

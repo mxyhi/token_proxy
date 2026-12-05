@@ -12,7 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const TOKEN = "7123456789:AAHguiTokenForTestsOnly_abcdefghij";
@@ -149,6 +149,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // A settings repaint between pressing and releasing Save must still
         // submit the draft once, restoring Telegram's own server.
         await api.fill("");
+        await settled(page);
         const go = page.locator("#telegramApiBox .bark-save");
         await reach(page, go);
         await go.hover();

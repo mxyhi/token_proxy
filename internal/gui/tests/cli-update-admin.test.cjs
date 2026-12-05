@@ -44,7 +44,7 @@ function server(lang, answer) {
 }
 
 const row = (id) => `.row.agent[data-id="${id}"]`;
-const base = { error: "Gemini CLI is installed in C:\\Program Files\\nodejs, which only an administrator can change, and …", code: "needs_admin", agent: "Gemini CLI", prefix: PF, command: CMD };
+const base = { error: "Gemini CLI is installed in C:\\Program Files\\nodejs, which only an administrator can change, and …", code: "needs_admin", agent: "Gemini CLI", prefix: PF, command: CMD, via: "npm" };
 
 const CASES = {
   en: {

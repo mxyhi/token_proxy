@@ -60,8 +60,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (c.shown) {
         assert.ok(await brand.locator(".logo svg").isVisible(), `${where}: logo`);
         // a header short of room keeps the logo only (fitTop's tight)
-        const tight = !side && await page.locator(".top.tight").count();
-        if (!tight) assert.ok(await brand.getByText("magpie", { exact: true }).isVisible(), `${where}: name`);
+        const tight = await page.locator(side ? ".side-top.tight" : ".top.tight").count();
+        if (!tight) assert.ok(await brand.getByText("Token Proxy", { exact: true }).isVisible(), `${where}: name`);
         // beside the tabs, not under them; above the sidebar's pages
         const [b, n] = [await brand.boundingBox(), await page.locator("#nav").boundingBox()];
         if (side) assert.ok(b.y + b.height <= n.y, `${where}: ${JSON.stringify(b)} overlaps the pages ${JSON.stringify(n)}`);

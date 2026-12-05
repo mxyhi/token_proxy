@@ -107,6 +107,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(posts.at(-1).body.key, "test-new");
       const backup = () => page.locator(".accts .acc", { hasText: "Backup" });
       await backup().locator(".dot.tick").click();
+      // Switch off asks how long; choose until switched on again.
+      await page.locator(".proto-menu.off-for .pm-item").first().click();
       await page.waitForFunction(() => [...document.querySelectorAll(".accts .acc.off")].some((r) => r.textContent.includes("Backup")));
       assert.equal(posts.at(-1).action, "off");
       await backup().locator(".dot.tick").click();
@@ -127,7 +129,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await confirmation.getByRole("button", { name: w.remove, exact: true }).click();
       await page.waitForFunction(() => ![...document.querySelectorAll(".accts .acc")].some((r) => r.textContent.includes("Backup")));
 
-      await page.locator("#modal").getByRole("button", { name: lang === "zh" ? "取消" : "Cancel", exact: true }).click();
+      // Account actions save immediately, so the clean editor offers Close.
+      await page.keyboard.press("Escape");
       await page.locator("#modal").waitFor({ state: "hidden" });
       await page.locator('nav [data-view="usage"]').click();
       await page.locator("#usageKeys .row").first().waitFor();

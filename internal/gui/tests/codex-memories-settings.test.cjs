@@ -178,8 +178,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     // Claude Code's own rows under it
     await page.locator('.row.agent[data-id="claude"] .ag-prefs .agent-compact').waitFor();
     assert.equal(await page.locator('.row.agent[data-id="claude"] .ag-prefs #fullContextRow').isHidden(), true, "every agent's row gives its place");
-    const shown = await page.locator(".ag-prefs .row.pref").evaluateAll((rs) => rs.filter((r) => r.checkVisibility()).map((r) => r.className.replace("row pref", "").trim()));
-    assert.deepEqual(shown.filter((c) => !/^(agent-compact|claude-cache|claude-attribution|agent-window)$/.test(c)), [], "Claude Code's settings are Long conversations and its own: " + shown);
+    const shown = await page.locator(".ag-prefs .row.pref").evaluateAll((rs) => rs.filter((r) => r.checkVisibility()).map((r) => r.className));
+    assert.deepEqual(shown.filter((c) => !c.split(/\s+/).some((name) => /^(agent-compact|claude-cache|claude-attribution|agent-window)$/.test(name))), [], "Claude Code's settings are Long conversations and its own: " + shown);
     assert.equal(await page.locator(".ag-prefs .row.pref.claude-cache").count(), 2);
     assert.equal(await page.locator("#codexMemoriesRow").isHidden(), true);
     assert.deepEqual(errors, []);

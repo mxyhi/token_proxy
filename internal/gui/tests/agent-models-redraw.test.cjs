@@ -11,7 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { reach } = require("./reader.cjs");
+const { reach, settled } = require("./reader.cjs");
 const { saved, currentState, redrawn, watchOpens, opensDone } = require("./agent-models-waits.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -106,6 +106,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await reach(page, more);
       await more.click();
       await page.locator('#agents .agent-more[aria-expanded="true"]').waitFor();
+      await settled(page);
       const pop = page.locator(".am-pop:not(.leaving)");
       const redraw = () => page.evaluate(() => renderAgents());
       // in WebKit a redraw takes the view to its top for a moment and the

@@ -2386,6 +2386,14 @@ v0.1.4166's release check waited on the dialog with no gateway
 [`install_test.go`](../../internal/update/install_test.go),
 `TestInstallWordsEveryLanguage` and `TestInstallDialogSaysTheDownloadCanGo`.
 
+### Plugin navigation under a sticky header
+
+When More in Plugins opens the Agents shelf, `plugins.js` measures the drawn
+page header before scrolling. WebKit can run the first animation frame before
+`headRoom` reports its size; using the current height keeps the shelf below the
+sticky header. `agent-plugin-agents.test.cjs` measures the landing position
+against the page's scroll padding in both engines and every language.
+
 ## Verification
 
 The session readers include Cursor CLI chat stores, Cursor editor project

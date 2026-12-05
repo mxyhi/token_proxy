@@ -1198,7 +1198,13 @@
         // after the view is put back where the reader was, as showing it
         // does; the section then is the one drawn last (npm's answers draw
         // it again)
-        if (window.scrollOnPurpose?.(agentsFor)) requestAnimationFrame(() => { body.querySelector(".pm-agents")?.scrollIntoView({ block: "start" }); window.arrived?.(page); });
+        if (window.scrollOnPurpose?.(agentsFor)) requestAnimationFrame(() => {
+          // The first frame can precede headRoom's ResizeObserver in
+          // WebKit. Use the drawn header's room before scrolling under it.
+          page.style.setProperty("--head-h", headBox.offsetHeight + "px");
+          body.querySelector(".pm-agents")?.scrollIntoView({ block: "start" });
+          window.arrived?.(page);
+        });
         agentsFor = null;
       }
       return;

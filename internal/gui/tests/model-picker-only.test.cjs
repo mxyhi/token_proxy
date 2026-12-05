@@ -22,11 +22,13 @@ const assets = path.resolve(__dirname, "../assets");
 const KEPT = [
   ["plugins/gateway/keys.js", '"Models this key may use"', "the models, providers' every model, accounts, groups and re: patterns a gateway key is held to: an access list, several at once; moving it onto the shared picker is #2496"],
   ["plugins/gateway/keys.js", '"Models this limit counts"', "the models a key's limit counts, All models and providers' wildcards among them: a scope, several at once"],
+  ["quotagroups.js", '"Models"', "the models a custom provider's quota group counts, All models and several at once: a scope, not a model to use"],
   ["app.js", 't("Compact at {n}"', "which of one provider's model ids a Compact at size applies to, in its editor: a scope, several at once"],
   ["app.js", '"Model name in replies"', "how magpie names a model in its replies, a naming style, not a model"],
   ["app.js", '"What this model makes"', "a model's kind (chat, images…), not a model"],
   ["modelorder.js", '"API this model is asked on"', "the API a model is asked on, not a model"],
   ["privacymodel.js", '"The local model"', "the on-device detector the privacy filter runs, downloaded files, not a model served to agents"],
+  ["pmfolder.js", '"Runs the model on"', "the GPU or the CPU the on-device detector runs on, a device, not a model"],
   ["plugins/usage/page.js", '"All models"', "a filter over the model ids usage records name, many no longer served, not a choice of a model to use"],
   ["modellimits.js", '"Pick from models.dev"', "the models.dev entry a model's context and prices are read from, catalog metadata, not a model to use"],
   ["plugins/gateway/settings.js", '"Every model"', "whether a context cap applies to every model or those without their own, not a model"],
@@ -122,15 +124,51 @@ test("every kept menu is still there, so KEPT names no list that is gone", () =>
   }
 });
 
+// the kept menus whose list runs long (every model served, a relay's
+// hundreds of them, models.dev's catalog): each is narrowed by typing, as
+// the model picker is. The limit's Models had none (Norharbor_ on X).
+const LONG = [
+  ["plugins/gateway/keys.js", '"Models this key may use"'],
+  ["plugins/gateway/keys.js", '"Models this limit counts"'],
+  ["quotagroups.js", '"Models"'],
+  ["app.js", 't("Compact at {n}"'],
+  ["plugins/usage/page.js", '"All models"'],
+  ["modellimits.js", '"Pick from models.dev"'],
+];
+
+test("every kept menu of a long list of models can be searched", () => {
+  const found = new Set(), bare = [];
+  for (const file of files(assets)) {
+    const rel = path.relative(assets, file).split(path.sep).join("/");
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/\b(openProtoMenu|sessPick)\(/g)) {
+      if (/function\s*$/.test(src.slice(Math.max(0, m.index - 9), m.index))) continue;
+      const call = callText(src, m.index + m[1].length);
+      const long = LONG.find(([f, s]) => f === rel && call.includes(s));
+      if (!long) continue;
+      found.add(long);
+      // sessPick's menu always has a search; openProtoMenu's is its last
+      // argument (a comment's apostrophe would read as a string: left out)
+      const strs = topStrings(call.replace(/^\s*\/\/.*$/gm, ""));
+      if (m[1] === "sessPick" || strs.some((s) => /^(search|find|filter)\b/i.test(s))) continue;
+      bare.push(`${rel}:${src.slice(0, m.index).split("\n").length}: ${long[1]}`);
+    }
+  }
+  assert.deepEqual(LONG.filter((l) => !found.has(l)), [], "LONG names a menu that is gone");
+  assert.deepEqual(bare, [], "a long menu of models with no search; give openProtoMenu its search:\n" + bare.join("\n"));
+});
+
 // a model search of a page's own is a picker of its own in the making:
 // each one is the model picker's or one KEEP_SEARCH says isn't a choice
 const MODEL_SEARCH = /^(search|find|filter)\b(,? (a|for|or type any))? models?\b/i;
 const KEEP_SEARCH = [
   ["app.js", "Filter, or type any model id…", "the model picker's own search"],
   ["app.js", "Search models", "an agent's model list, which models its picker shows, and Compact at's scope (KEPT)"],
+  ["quotagroups.js", "Search models", "a quota group's model scope (KEPT)"],
   ["modelfind.js", "Search models", "Model settings' search over a provider's models, to set them up"],
   ["plugins/gateway/client.js", "Find a model…", "the gateway's model list, to read and copy ids"],
   ["plugins/gateway/keys.js", "Search models, or type re: and a pattern", "a key's access list (KEPT)"],
+  ["plugins/gateway/keys.js", "Search models", "a key's limit's scope (KEPT)"],
   ["plugins/usage/client.js", "Search models, providers, sessions", "the usage ledger's search"],
 ];
 

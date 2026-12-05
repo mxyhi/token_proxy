@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
@@ -436,9 +435,10 @@ var rtkVersion = func() string {
 var semver = lazyre.New(`(?:^|[^\w.])v?(\d+\.\d+\.\d+\S*)`)
 
 // openCodeVersion is the version the opencode on this machine says it is,
-// "" when there's none or it doesn't say; a test sets it. OpenCode 2's
-// installer puts it in ~/.opencode/bin as opencode, with opencode2 beside
-// it running it.
+// else that of the one an OpenCode desktop app runs, which loads the same
+// plugins folder (agent.OpenCodeDesktopCLIVersion); "" when there's none or
+// it doesn't say; a test sets it. OpenCode 2's installer puts it in
+// ~/.opencode/bin as opencode, with opencode2 beside it running it.
 var openCodeVersion = func() string {
 	name := "opencode"
 	if runtime.GOOS == "windows" {
@@ -448,7 +448,7 @@ var openCodeVersion = func() string {
 	if err != nil {
 		bin = filepath.Join(home(), ".opencode", "bin", name)
 		if !exists(bin) {
-			return ""
+			return agent.OpenCodeDesktopCLIVersion()
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -828,6 +828,12 @@ func rtkAgents(agents []*agent.Agent) []*agent.Agent {
 // ReadRTK says whether rtk is installed, what it saved, and which agents
 // have it.
 func ReadRTK() *RTKView {
+	return readRTK("")
+}
+
+// readRTK is ReadRTK with version already known, as after installing a
+// release whose version was verified. It doesn't ask the binary again.
+func readRTK(version string) *RTKView {
 	v := &RTKView{Agents: []RTKAgent{}, URL: RTKURL, Path: rtkPath()}
 	if v.Path == "" {
 		if c := rtkInstaller(); c != nil {
@@ -864,7 +870,9 @@ func ReadRTK() *RTKView {
 		v.OffPath = true
 		v.PathDir, v.PathLink = rtkPathDir(v.Path)
 	}
-	if out, err := rtkRun(v.Path, "--version"); err == nil {
+	if version != "" {
+		v.Version = version
+	} else if out, err := rtkRun(v.Path, "--version"); err == nil {
 		v.Version = strings.TrimSpace(strings.TrimPrefix(out, "rtk"))
 	}
 	if c := upgraderOf(v.Path); c != nil {
@@ -970,7 +978,7 @@ func codexSandboxIn(raw []byte) string {
 		} `toml:"windows"`
 		Features map[string]any `toml:"features"`
 	}
-	if toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &c) != nil || c.SandboxMode == "danger-full-access" {
+	if edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &c) != nil || c.SandboxMode == "danger-full-access" {
 		return ""
 	}
 	switch {
@@ -1021,7 +1029,7 @@ func SetRTK(id string, on bool) (*RTKView, error) {
 		return nil, fmt.Errorf("rtk has no hook for %s", id)
 	case a == nil:
 		return nil, fmt.Errorf("%s isn't installed", id)
-	case a.WSL != "" && !rtkWSLLive(a):
+	case a.WSL != "" && (a.Home == "" || !agent.WSLRunsAsked(a.WSL)):
 		// nothing in it is read or run: that would start it (#3896)
 		return nil, fmt.Errorf("WSL %s isn't running, and magpie doesn't start it to change RTK for %s: start the distro (open its terminal), then switch it again", a.WSL, a.Name)
 	case sp.has(a) == on:

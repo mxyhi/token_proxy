@@ -84,7 +84,9 @@ a stream as it comes. So Ark's task list is `GET
 provider added with an API key, not a subscription or sign-in. Ark's
 short paths (`images/generations`, `contents/generations/tasks[/<id>]`)
 still work under the key's base. It takes the same gateway key as every
-route, and a key held to models, accounts or a budget is refused it.
+route, and a key held to models, accounts or a budget is refused it. A
+provider set to Select none serves no chat model here; its Ark media
+paths still work for a key picked for images and video.
 
 **Optional.** Send `X-Magpie-Session: <id>` with a conversation's requests
 and `GET /v1/magpie/route?session=<id>` says which model a routing group
@@ -93,10 +95,13 @@ picked for the turn and the fallbacks it tried, before the first token
 user's subscription allowances, and `GET /v1/magpie/usage` and
 `/v1/magpie/usage/requests` the Usage page's numbers and its requests
 (with `session`, and `subagent`/`parent_agent` for a Claude Code
-subagent's call). They answer only this machine, or another with a gateway
-key; a key held to a budget, models or accounts sees its own calls and
-routes alone, and is refused the quotas unless its owner lets it see
-those of what it may use (`magpie gateway-key quotas <id> on`, #2216;
+subagent's call). `/v1/magpie/usage` is the gateway summary alone.
+`/v1/magpie/usage/requests?period=<period>&limit=1` returns the complete
+totals and agent split, including calls read from the agents' own session
+files, while returning one row. They answer only this machine, or another
+with a gateway key; a key held to a budget, models or accounts sees its own
+calls and routes alone, and is refused the quotas unless its owner lets it
+see those of what it may use (`magpie gateway-key quotas <id> on`, #2216;
 its own limit, and what holds it, is `GET /v1/magpie/limit`).
 To keep a ledger of your own, read the requests as changes with `GET
 /v1/magpie/usage/requests?cursor=start` (stable `id`s, the vendors' ids

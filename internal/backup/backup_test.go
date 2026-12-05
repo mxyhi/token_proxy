@@ -72,8 +72,10 @@ func setUp(t *testing.T) {
 	for _, p := range []provider.Provider{
 		{ID: "acme", Name: "Acme", Chat: "https://acme.example.com/v1", Key: "sk-acme", Icon: icon,
 			BalanceToken: "balance-acme", AccessKeyID: "AK-acme", SecretAccessKey: "SK-acme", SessionToken: "ST-acme",
-			Keys:    []provider.KeyAccount{{Name: "second", Key: "sk-acme-2"}},
-			Headers: map[string]string{"X-Team": "a", "X-Api-Key": "hdr-secret"}},
+			Keys: []provider.KeyAccount{{Name: "second", Key: "sk-acme-2"}},
+			// the second key's own account's access key (KeyAccessKeys)
+			KeyAccessKeys: map[string]provider.KeyAccessKey{provider.KeyID("sk-acme-2"): {ID: "AK-acme-2", Secret: "SK-acme-2"}},
+			Headers:       map[string]string{"X-Team": "a", "X-Api-Key": "hdr-secret"}},
 		// one of the user's whose certificate isn't checked (#2383)
 		{ID: "beta", Name: "Beta", Chat: "https://beta.example.com/v1", Key: "sk-beta", BalanceToken: "balance-beta", InsecureTLS: true},
 	} {
@@ -100,7 +102,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"sk-acme", "balance-acme", "SK-acme", "hdr-secret", "acme.example.com", "work"} {
+	for _, secret := range []string{"sk-acme", "balance-acme", "SK-acme", "SK-acme-2", "hdr-secret", "acme.example.com", "work"} {
 		if strings.Contains(string(data), secret) {
 			t.Fatalf("%q readable in the file", secret)
 		}
@@ -123,7 +125,8 @@ func TestRoundTrip(t *testing.T) {
 	}
 	p, err := provider.Find("acme")
 	if err != nil || p.Key != "sk-acme" || len(p.Keys) != 1 || p.BalanceToken != "balance-acme" || p.Headers["X-Api-Key"] != "hdr-secret" ||
-		p.AccessKeyID != "AK-acme" || p.SecretAccessKey != "SK-acme" || p.SessionToken != "ST-acme" {
+		p.AccessKeyID != "AK-acme" || p.SecretAccessKey != "SK-acme" || p.SessionToken != "ST-acme" ||
+		p.KeyAccessKeys[provider.KeyID("sk-acme-2")] != (provider.KeyAccessKey{ID: "AK-acme-2", Secret: "SK-acme-2"}) {
 		t.Fatalf("acme: %+v %v", p, err)
 	}
 	if b, err := provider.Find("beta"); err != nil || !b.InsecureTLS {
@@ -151,7 +154,7 @@ func TestNoKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range b.Providers {
-		if p.Key != "" || len(p.Keys) != 0 || p.BalanceToken != "" || p.AccessKeyID != "" || p.SecretAccessKey != "" || p.SessionToken != "" {
+		if p.Key != "" || len(p.Keys) != 0 || p.BalanceToken != "" || p.AccessKeyID != "" || p.SecretAccessKey != "" || p.SessionToken != "" || p.KeyAccessKeys != nil {
 			t.Fatalf("key in a keyless backup: %+v", p)
 		}
 		if _, ok := p.Headers["X-Api-Key"]; ok {
@@ -272,10 +275,12 @@ func TestBarkKeyBackup(t *testing.T) {
 	home(t)
 	// and so are a Telegram bot's token and a Discord webhook (gandli on X);
 	// the chat a bot writes to goes and stays with its token; and Pushover's
-	// token and user key (VersunPan on X)
+	// token and user key (VersunPan on X); and a DingTalk robot's webhook and
+	// secret and a ServerChan SendKey (yingxianyu on X)
 	local := settings.Settings{BarkKey: "bark_local_key", BarkServer: "https://bark.example.com", Theme: "dark",
 		TelegramToken: "1:tg_local_token", TelegramChat: "12345", DiscordWebhook: "https://discord.com/api/webhooks/1/dc_local_hook",
-		PushoverToken: "aPoLocalTokenForTests000000001", PushoverUser: "uPoLocalUserKeyForTests0000001"}
+		PushoverToken: "aPoLocalTokenForTests000000001", PushoverUser: "uPoLocalUserKeyForTests0000001",
+		DingTalkWebhook: "https://oapi.dingtalk.com/robot/send?access_token=dtLocalToken", DingTalkSecret: "SECdtLocalSecret", ServerChanKey: "SCT1TscLocalKey"}
 	if err := settings.Save(local); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +291,7 @@ func TestBarkKeyBackup(t *testing.T) {
 		}
 		data, _ := Seal(b, "pw")
 		got := string(mustOpen(t, data))
-		for _, secret := range []string{"bark_local_key", "tg_local_token", "dc_local_hook", "aPoLocalToken", "uPoLocalUserKey"} {
+		for _, secret := range []string{"bark_local_key", "tg_local_token", "dc_local_hook", "aPoLocalToken", "uPoLocalUserKey", "dtLocalToken", "SECdtLocalSecret", "SCT1TscLocalKey"} {
 			if strings.Contains(got, secret) != keys {
 				t.Fatalf("keys %v: %s is in the backup: %v", keys, secret, !keys)
 			}
@@ -300,6 +305,7 @@ func TestBarkKeyBackup(t *testing.T) {
 		if keys {
 			incoming.BarkKey, incoming.TelegramToken, incoming.TelegramChat, incoming.DiscordWebhook = "bark_incoming_key", "2:tg_incoming", "678", "https://discord.com/api/webhooks/2/dc_incoming"
 			incoming.PushoverToken, incoming.PushoverUser = "aPoIncomingTokenForTests000001", "uPoIncomingUserKeyForTests0001"
+			incoming.DingTalkWebhook, incoming.DingTalkSecret, incoming.ServerChanKey = "https://oapi.dingtalk.com/robot/send?access_token=dtIncoming", "SECdtIncoming", "SCT2TscIncoming"
 		}
 		if err := settings.Save(local); err != nil {
 			t.Fatal(err)
@@ -307,10 +313,11 @@ func TestBarkKeyBackup(t *testing.T) {
 		if _, err := Restore(Bundle{Version: 1, Keys: keys, Settings: &incoming}, Parts{Settings: true}); err != nil {
 			t.Fatal(err)
 		}
-		want := map[bool][6]string{false: {"bark_local_key", local.TelegramToken, local.TelegramChat, local.DiscordWebhook, local.PushoverToken, local.PushoverUser},
-			true: {"bark_incoming_key", "2:tg_incoming", "678", "https://discord.com/api/webhooks/2/dc_incoming", incoming.PushoverToken, incoming.PushoverUser}}[keys]
-		if got := settings.Load(); [6]string{got.BarkKey, got.TelegramToken, got.TelegramChat, got.DiscordWebhook, got.PushoverToken, got.PushoverUser} != want {
-			t.Errorf("keys %v: restored %q, want %q", keys, [6]string{got.BarkKey, got.TelegramToken, got.TelegramChat, got.DiscordWebhook, got.PushoverToken, got.PushoverUser}, want)
+		want := map[bool][9]string{false: {"bark_local_key", local.TelegramToken, local.TelegramChat, local.DiscordWebhook, local.PushoverToken, local.PushoverUser, local.DingTalkWebhook, local.DingTalkSecret, local.ServerChanKey},
+			true: {"bark_incoming_key", "2:tg_incoming", "678", "https://discord.com/api/webhooks/2/dc_incoming", incoming.PushoverToken, incoming.PushoverUser, incoming.DingTalkWebhook, incoming.DingTalkSecret, incoming.ServerChanKey}}[keys]
+		got := settings.Load()
+		if have := [9]string{got.BarkKey, got.TelegramToken, got.TelegramChat, got.DiscordWebhook, got.PushoverToken, got.PushoverUser, got.DingTalkWebhook, got.DingTalkSecret, got.ServerChanKey}; have != want {
+			t.Errorf("keys %v: restored %q, want %q", keys, have, want)
 		}
 	}
 }

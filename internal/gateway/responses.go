@@ -152,19 +152,7 @@ const toolSearch = "tool_search"
 // searchFound is what a model reads of a tool search's result: the tools it
 // may call now, by the names it is offered them under.
 func searchFound(tools []rTool) string {
-	var names []string
-	for _, t := range tools {
-		switch t.Type {
-		case "function":
-			names = append(names, t.Name)
-		case "namespace":
-			for _, nt := range t.Tools {
-				if nt.Type == "function" {
-					names = append(names, flatName(t.Name, nt.Name))
-				}
-			}
-		}
-	}
+	names := foundNames(tools)
 	if len(names) == 0 {
 		return "No tools matched the search."
 	}
@@ -1677,6 +1665,12 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 		out["include"] = include
 	}
 	b, _ := marshalBody(out, "input")
+	// an item a steer or a notice put inside a run of calls and results
+	// goes after the run, as a relayed request's does (joinToolRuns):
+	// a strict upstream reads the run as ended there and refuses the
+	// call's own answer "No tool output found for tool call <id>", every
+	// turn of the conversation after (#7975)
+	b = joinToolRuns(b)
 	// a call the client left unanswered (a turn it interrupted) gets its
 	// synthetic result, as buildChat's pairToolMessages and
 	// buildAnthropic's pairToolBlocks give one: the Responses API refuses
@@ -1709,6 +1703,8 @@ type rUsage struct {
 	OutputTokensDetails struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"output_tokens_details"`
+	// Quota: as cUsage's, read and never told
+	Quota json.RawMessage `json:"quota,omitempty"`
 }
 
 // usage: input_tokens is the whole prompt, what was read from the cache and
@@ -1716,7 +1712,7 @@ type rUsage struct {
 func (u rUsage) usage() Usage {
 	d := u.InputTokensDetails
 	return Usage{Input: max(u.InputTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: u.OutputTokens,
-		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens}
+		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens, Counted: quotaModel(u.Quota)}
 }
 
 func (u Usage) responses() map[string]any {

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/steady"
 	"github.com/yetone/magpie/internal/update"
@@ -48,9 +48,10 @@ type bunState struct {
 // moved from Debian to Alpine, or back) never runs the other one's build,
 // nor takes its state, whose Bad may list versions only the wrong build
 // failed (#1877). Everywhere else they stay in bun itself, where a Bun
-// downloaded before is.
+// downloaded before is. bun is appdir.Runtime's: on an installed Linux in
+// magpie's config folder, out of the cache a cleaner empties (#8376).
 func bunRoot() string {
-	root := filepath.Join(filepath.Dir(catalog.CachePath()), "bun")
+	root := appdir.Runtime("bun")
 	if t, err := bunTarget(); err == nil && strings.Contains(t, "-musl") {
 		root = filepath.Join(root, "musl")
 	}
@@ -192,7 +193,8 @@ var tryBun = func(ctx context.Context, exe, v string) error {
 
 // CheckBun takes Bun's newest release when it is newer than the one in
 // use, out two days and not set aside: downloaded, checked, tried, then
-// switched to, the host restarted gracefully. It says the version taken,
+// switched to, the host restarted gracefully unless it is answering
+// requests (pluginsInUse). It says the version taken,
 // "" when none was.
 func CheckBun(ctx context.Context) (string, error) {
 	if os.Getenv("MAGPIE_BUN") != "" {
@@ -242,7 +244,10 @@ func CheckBun(ctx context.Context) (string, error) {
 		return "", err
 	}
 	log.Printf("plugins: Bun %s → %s", use, latest)
-	if Running() {
+	// a host answering requests goes on with the Bun it has, which stays
+	// (Previous): restarting it would end every plugin's sessions
+	// (updatewait.go). The next host starts on the new one.
+	if Running() && !pluginsInUse() {
 		Restart()
 	}
 	return latest, nil

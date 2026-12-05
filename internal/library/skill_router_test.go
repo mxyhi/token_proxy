@@ -370,6 +370,116 @@ func TestSkillRouterSlashDsh(t *testing.T) {
 	}
 }
 
+// The router on, a dsh, Codex or Pi given its first skill has no skills
+// folder yet (xiall on X, 0.1.5626: "/neat-freak" not in dsh's picker,
+// only "/magpie-skills"). Every stub's link failed there, so the folder
+// held the router alone until the next sync; the stubs come with the
+// first install.
+func TestSkillRouterStubsInANewFolder(t *testing.T) {
+	h := sandbox(t)
+	holdCLI(t, h, "dsh")
+	ok(t)(SetSkillRouter(true))
+	src := filepath.Join(h, "src")
+	skill(t, filepath.Join(src, "neat-freak"), "neat-freak", "Tidy docs and memory")
+	for _, id := range []string{"dsh", "codex", "pi"} {
+		if tg := targetByID(id); tg == nil || tg.Skills == "" {
+			t.Fatalf("no %s target", id)
+		} else if _, err := os.Lstat(tg.Skills); err == nil {
+			t.Fatalf("the fixture already has %s", tg.Skills)
+		}
+	}
+	r, err := InstallSkills(src, []string{"neat-freak"}, []string{"dsh", "codex", "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Problems) != 0 {
+		t.Fatalf("the first install: problems %+v", r.Problems)
+	}
+	for _, id := range []string{"dsh", "codex", "pi"} {
+		tg := targetByID(id)
+		if tg == nil {
+			t.Fatalf("no %s target", id)
+		}
+		if !routerOurs(filepath.Join(tg.Skills, RouterSkill)) {
+			t.Fatalf("%s isn't given the router", id)
+		}
+		if !stubOf(filepath.Join(tg.Skills, "neat-freak")) {
+			t.Fatalf("%s: the first install left no stub of neat-freak to type it by", id)
+		}
+	}
+	if r := ok(t)(Sync()); len(r.Changed) != 0 || len(r.Problems) != 0 {
+		t.Fatalf("a second sync: changed %v, problems %+v", r.Changed, r.Problems)
+	}
+}
+
+// dsh whose ~/.dsh/skills is Claude Code's skills folder (xiall on X:
+// "/neat-freak" not in dsh's picker, only "/magpie-skills 洁癖"). Claude
+// Code reading the folder too kept every stub out of it, so dsh saw the
+// router alone. Claude Code keeps a stub out of its prompt as dsh does,
+// so the folder gets the stubs; Claude Code's /name stays (a skill there
+// is taken over its command). An agent that reads Claude Code's folder
+// and not the flag (Crush) still keeps them out.
+func TestSkillRouterSlashDshInClaudeFolder(t *testing.T) {
+	h := sandbox(t)
+	// the fixture's readers of Claude Code's folder that read no
+	// disable-model-invocation, gone. Their folders go too: off a Mac,
+	// OpenCode's and DevEco Code's left alone is never taken for an
+	// uninstall (cliHeld can't tell their desktop apps), so on Linux CI
+	// they still read Claude Code's folder (#8993).
+	for _, b := range []string{"opencode", "deveco", "crush"} {
+		os.Remove(filepath.Join(h, "bin", b))
+		os.Remove(filepath.Join(h, "bin", b+".exe"))
+	}
+	for _, d := range []string{"opencode", "deveco"} {
+		if err := os.RemoveAll(filepath.Join(h, ".config", d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claudeDir := filepath.Join(h, ".claude", "skills")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(h, ".dsh", "skills")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(claudeDir, dir); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	src := filepath.Join(h, "src")
+	skill(t, filepath.Join(src, "neat-freak"), "neat-freak", "Tidy docs and memory")
+	ok(t)(InstallSkills(src, []string{"neat-freak"}, []string{"claude", "dsh"}))
+	ok(t)(SetSkillRouter(true))
+	if !routerOurs(filepath.Join(dir, RouterSkill)) {
+		t.Fatal("dsh isn't given the router")
+	}
+	p := filepath.Join(dir, "neat-freak")
+	if !stubOf(p) {
+		t.Fatal("dsh reading Claude Code's folder: no stub of neat-freak to type it by")
+	}
+	md := read(t, filepath.Join(p, "SKILL.md"))
+	if m := parseMeta([]byte(md)); m.Name != "neat-freak" || !m.Manual || m.Description != "Tidy docs and memory" {
+		t.Fatalf("neat-freak's stub front matter: %+v\n%s", m, md)
+	}
+	if read(t, filepath.Join(h, ".claude", "commands", "neat-freak.md")) == "" {
+		t.Fatal("Claude Code lost its command of neat-freak")
+	}
+	// each agent's sync asks the same, so neither undoes the other's
+	if r := ok(t)(Sync()); len(r.Changed) != 0 || len(r.Problems) != 0 {
+		t.Fatalf("a second sync: changed %v, problems %+v", r.Changed, r.Problems)
+	}
+	// Crush reads Claude Code's folder and puts every description it finds
+	// in its prompt: no stubs
+	holdCLI(t, h, "crush")
+	ok(t)(Sync())
+	if targetByID("crush") == nil {
+		t.Fatal("no crush target")
+	}
+	if _, err := os.Lstat(p); err == nil && stubOf(p) {
+		t.Fatal("with Crush reading Claude Code's folder, the stub stays")
+	}
+}
+
 // Unticked from every skill the router listed, the agent's entry goes.
 func TestSkillRouterLastSkillUnticked(t *testing.T) {
 	h := sandbox(t)

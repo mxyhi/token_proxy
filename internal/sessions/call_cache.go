@@ -129,16 +129,14 @@ func resetCalls() {
 	callSwept = time.Time{}
 	callGeneration++
 	resetOCCalls()
-	// ZCode's listing and WorkBuddy's gateway ids name another HOME's files
-	// and models.json: a read after a Reset() would otherwise hand back
-	// sources that are not here. Both are stamped, so the stale stamp alone
-	// would miss; clearing them makes a new HOME read its own
+	// ZCode's listing names another HOME's files: a read after a Reset()
+	// would otherwise hand back sources that are not here. It is stamped,
+	// so the stale stamp alone would miss; clearing it makes a new HOME read
+	// its own. WorkBuddy's gateway ids are kept by models.json's path
+	// (filememo), which a new HOME changes.
 	zcCallList.Lock()
 	zcCallList.stamp, zcCallList.files = "", nil
 	zcCallList.Unlock()
-	wbGateway.Lock()
-	wbGateway.byPath = nil
-	wbGateway.Unlock()
 }
 
 func pruneCalls(files []file) {
@@ -317,6 +315,7 @@ var lineCallReaders = map[string]lineCallReader{
 	"pi":           {piCallsBegin, readPiCallLine, piCallsKept}, // #1951
 	"raft":         {piCallsBegin, readPiCallLine, piCallsKept},
 	"cindy":        {piCallsBegin, readPiCallLine, piCallsKept},
+	"stepcode":     {piCallsBegin, readPiCallLine, stepcodeCallsKept},
 	"omp":          {piCallsBegin, readPiCallLine, piCallsKept},
 	"grok":         {grokCallsBegin, grokCallLine, grokCallsKept}, // #4423
 	"workbuddy":    {buddyCallsBegin, buddyCallLine, buddyCallsKept},
@@ -616,6 +615,7 @@ type callDiskState struct {
 	PiCwd               string
 	PiSince             time.Time
 	PiProvider, PiModel string
+	PiStepTimes         bool
 	// Grok Build's carry (grokCallCarry), flat: GrokOn when there is one
 	GrokOn    bool
 	GrokSince time.Time
@@ -635,7 +635,7 @@ func diskCallState(s *callFile) callDiskState {
 		d.Dsh, _ = json.Marshal(s.Dsh)
 	}
 	if p := s.Pi; p != nil {
-		d.PiOn, d.PiHeader, d.PiCwd, d.PiSince, d.PiProvider, d.PiModel = true, p.Header, p.Cwd, p.Since, p.Provider, p.Model
+		d.PiOn, d.PiHeader, d.PiCwd, d.PiSince, d.PiProvider, d.PiModel, d.PiStepTimes = true, p.Header, p.Cwd, p.Since, p.Provider, p.Model, p.StepTimes
 	}
 	if g := s.Grok; g != nil {
 		d.GrokOn, d.GrokSince, d.GrokModel, d.GrokAsked = true, g.Since, g.Model, g.Asked
@@ -656,7 +656,7 @@ func (s callDiskState) restore() *callFile {
 		}
 	}
 	if s.PiOn {
-		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel}
+		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel, s.PiStepTimes}
 	}
 	if s.GrokOn {
 		st.Grok = &grokCallCarry{Since: s.GrokSince, Model: s.GrokModel, Asked: s.GrokAsked}

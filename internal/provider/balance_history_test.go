@@ -2,6 +2,7 @@ package provider
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -108,6 +109,56 @@ func TestBalanceTrendRunsOut(t *testing.T) {
 	old := []BalancePoint{{now.Add(-20 * 24 * time.Hour), 10}, {h(0), 9}}
 	if tr := balanceTrend(old, now); tr != nil {
 		t.Fatalf("one point within the span shown: %+v", tr)
+	}
+}
+
+// TestBalanceTrendUsedUpSaysNoRunsOut (nb5p on Discord): a DeepSeek
+// balance read at ¥-0.03, spent about ¥0.43 a day, was said to run out
+// in about a day as the line fitted through the readings before still
+// met zero ahead. Used up already, it has no runs-out; its pace and fit
+// are still told, and a balance above zero keeps its runs-out.
+func TestBalanceTrendUsedUpSaysNoRunsOut(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	day := func(n float64) time.Time { return now.Add(time.Duration(-n * 24 * float64(time.Hour))) }
+	// readings every six hours for four days, ¥0.43 a day from ¥3, then
+	// a day later ¥-0.03
+	var pts []BalancePoint
+	for x := 0.0; x <= 4; x += 0.25 {
+		pts = append(pts, BalancePoint{day(5 - x), math.Round((3-0.43*x)*100) / 100})
+	}
+	for _, last := range []float64{-0.03, 0} {
+		used := append(slices.Clone(pts), BalancePoint{now, last})
+		tr := balanceTrend(used, now)
+		if tr == nil || tr.FitFrom == nil || tr.PerDay <= 0 {
+			t.Fatalf("¥%v: trend = %+v, want its fit and pace", last, tr)
+		}
+		if tr.RunsOut != nil {
+			t.Fatalf("¥%v left: runs out %v, want none (used up)", last, tr.RunsOut)
+		}
+	}
+	tr := balanceTrend(append(slices.Clone(pts), BalancePoint{now, 0.01}), now)
+	if tr == nil || tr.RunsOut == nil {
+		t.Fatalf("¥0.01 left: trend = %+v, want a runs-out", tr)
+	}
+}
+
+// TestBalanceTrendNotFromAMorning: a balance spent through a working
+// morning, $5 of $100 in five hours, isn't said to run out in four days, the
+// morning's pace carried through the night; its points are drawn, and a day
+// of readings, the night's rest in it, is fitted (as plugins#1845's window
+// pace, skytechfyh).
+func TestBalanceTrendNotFromAMorning(t *testing.T) {
+	now := time.Date(2026, 12, 2, 5, 45, 0, 0, time.UTC)
+	h := func(n float64) time.Time { return now.Add(time.Duration(-n * float64(time.Hour))) }
+	morning := []BalancePoint{{h(5), 100}, {h(3.5), 98.6}, {h(2), 97.1}, {h(0), 95}}
+	tr := balanceTrend(morning, now)
+	if tr == nil || len(tr.Points) != 4 || tr.RunsOut != nil || tr.FitFrom != nil {
+		t.Fatalf("a morning's trend = %+v, want its points and no runs-out", tr)
+	}
+	day := append([]BalancePoint{{h(29), 102}, {h(24), 100.5}, {h(17), 100}}, morning...)
+	tr = balanceTrend(day, now)
+	if tr == nil || tr.RunsOut == nil || tr.RunsOut.Sub(now) < 10*24*time.Hour {
+		t.Fatalf("a day's trend = %+v, want a runs-out more than ten days off", tr)
 	}
 }
 

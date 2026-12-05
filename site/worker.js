@@ -35,6 +35,8 @@
 //                          wall, at each deploy)
 //   /c/<id>                a contributor's card (cards.js), from
 //                          public/contributors/c/<id>.json
+//   /cards                 every card at once, a deck in WebGL (cards.js
+//                          deckPage, public/deck.js)
 //   /c/<id>/og.jpg         its link preview's picture, drawn by headless
 //                          Chrome (BROWSER) and kept in R2 (CARDS)
 //   /download              the Apple Silicon dmg
@@ -69,6 +71,13 @@
 //   /api/groups/like       shared routing groups: a group's page and the
 //                          gallery, and sharing, listing, counting and
 //                          liking them (groups.js)
+//   /r/<id>, /i/<id>, /rules, /instructions, /api/library/<kind>,
+//   /api/library/<kind>/<id>, /api/library/report, /api/library/like
+//                          shared rules and instructions: an item's page and
+//                          the markets, and sharing, listing, counting and
+//                          liking them (libshares.js); /r/<id> is a rule's
+//                          page only for a 12-letter id, so the PostHog
+//                          relay's /r/ paths below are not reached
 //
 // Everything else is the static site in public/.
 
@@ -79,8 +88,9 @@ import { serve as serveFile, held, onR2, mirror, githubFile } from "./files.js";
 import { handle as pluginStats, prune as prunePlugins } from "./pluginstats.js";
 import { api as shareAPI, page as sharePage, content as shareContent, prune as pruneShares, CONTENT as SHARE_HOST } from "./shares.js";
 import { api as groupAPI, page as groupPage, prune as pruneGroups } from "./groups.js";
+import { api as libraryAPI, page as libraryPage, prune as pruneLibrary } from "./libshares.js";
 import { api as liveAPI, ShareLive } from "./live.js";
-import { page as cardPage, ogImage as cardPicture } from "./cards.js";
+import { page as cardPage, ogImage as cardPicture, deckPage } from "./cards.js";
 
 // each shared page's data and room (live.js)
 export { ShareLive };
@@ -133,6 +143,15 @@ export default {
     if (url.pathname === "/api/groups" || url.pathname.startsWith("/api/groups/")) return groupAPI(req, env, ctx);
     if (url.pathname.startsWith("/g/") || url.pathname === "/groups" || url.pathname === "/groups/") {
       const got = await groupPage(req, env);
+      if (got) return got;
+    }
+    if (url.pathname === "/api/library" || url.pathname.startsWith("/api/library/")) return libraryAPI(req, env, ctx);
+    if (/^\/(r|i)\/[a-z2-7]{12}\/?$/.test(url.pathname) || /^\/(rules|instructions)\/?$/.test(url.pathname)) {
+      const got = await libraryPage(req, env);
+      if (got) return got;
+    }
+    if (url.pathname === "/cards" || url.pathname === "/cards/") {
+      const got = await deckPage(req);
       if (got) return got;
     }
     if (url.pathname.startsWith("/c/")) {
@@ -260,8 +279,9 @@ export default {
   },
   // the crons (wrangler.jsonc's triggers): every quarter hour the ledger
   // the Stable channel is chosen from, then the day's Daily pick, and
-  // Discover's and shared groups' old counts pruned; every five minutes
-  // the newest, the Stable and the Daily release's files into R2
+  // Discover's, shared groups' and the library's old counts pruned; every
+  // five minutes the newest, the Stable and the Daily release's files into
+  // R2
   async scheduled(event, env, ctx) {
     if (event.cron === MIRROR_CRON) ctx.waitUntil(keepFiles(ctx, env));
     else {
@@ -269,6 +289,7 @@ export default {
       ctx.waitUntil(prunePlugins(env));
       ctx.waitUntil(pruneShares(env).catch((e) => console.log("shares", String(e))));
       ctx.waitUntil(pruneGroups(env).catch((e) => console.log("groups", String(e))));
+      ctx.waitUntil(pruneLibrary(env).catch((e) => console.log("library", String(e))));
     }
   },
 };
@@ -1099,11 +1120,41 @@ export async function keepLedger(env, now) {
     return rels;
   };
   const first = await page(1);
-  if (!first) for (const r of (await fromFeed()) || []) got.set(r.version, r);
+  const feed = first ? null : await fromFeed();
+  for (const r of feed || []) got.set(r.version, r);
   // a hole (the cron stopped for a day): the pages after the first until
   // one meets what the ledger had
-  let n = 1;
-  for (let last = first; last && last.length === 100 && had.size && !last.some((r) => had.has(r.version)) && asks < LEDGER_PAGES; ) last = await page(++n);
+  let n = 1, last = first, read = first;
+  while (last && last.length === 100 && had.size && !last.some((r) => had.has(r.version)) && asks < LEDGER_PAGES) if ((last = await page(++n))) read = last;
+  // one LEDGER_PAGES asks (or a page that couldn't be read) don't get
+  // across, or the feed's ten over a ledger they don't meet, stays a hole
+  // (#8864): {v: the oldest release read above it, n: the page to go on
+  // from}, and the runs after go on there until a page meets a release
+  // the ledger had from under v. A release the ledger has from over v is
+  // one these runs read, not the other side of the hole, so v moves down
+  // to the oldest each run reads. A second hole over one still open keeps
+  // the first's v: going on from the new one reads down through both.
+  const under = (rels, v) => rels.some((r) => had.has(r.version) && newer(v, r.version));
+  const gone = (rels) => rels.length > 0 && Date.parse(rels[rels.length - 1].published) < now - LEDGER_DAYS * DAY;
+  let hole = ix.hole && typeof ix.hole.v === "string" && Number.isInteger(ix.hole.n) && ix.hole.n > 0 ? { v: ix.hole.v, n: ix.hole.n } : null;
+  const above = first ? (read.length === 100 ? read : null) : feed && feed.length >= 10 ? feed : null;
+  if (above && had.size && !above.some((r) => had.has(r.version))) hole = { v: hole ? hole.v : above[above.length - 1].version, n: !first ? 1 : last ? n + 1 : n };
+  else if (hole && first) {
+    // the pages this run read may reach under it already; past
+    // LEDGER_DAYS there is nothing left to mend; a page that couldn't be
+    // read is asked again next run
+    let k = Math.max(hole.n, n + 1), v = hole.v, done = under([...got.values()], v);
+    while (!done && asks < LEDGER_PAGES) {
+      const rels = await page(k);
+      if (!rels) break;
+      done = rels.length < 100 || under(rels, v) || gone(rels);
+      // what this walk read under v is had from the next run on
+      const low = rels.length ? rels[rels.length - 1].version : v;
+      if (newer(v, low)) v = low;
+      n = k++;
+    }
+    hole = done ? null : { v, n: k };
+  }
   // reaching back: the page where the ledger's oldest is, then on
   const oldest = () => {
     let o = null;
@@ -1130,8 +1181,8 @@ export async function keepLedger(env, now) {
   const list = [...merged.values()]
     .filter((r) => r.v && Date.parse(r.p) >= keep)
     .sort((a, b) => (newer(a.v, b.v) ? -1 : newer(b.v, a.v) ? 1 : 0));
-  const next = { list, bottom };
-  if (JSON.stringify(next) !== JSON.stringify({ list: ix.list, bottom: !!ix.bottom })) await kv.put("index", JSON.stringify(next));
+  const next = { list, bottom, ...(hole ? { hole } : {}) };
+  if (JSON.stringify(next) !== JSON.stringify({ list: ix.list, bottom: !!ix.bottom, ...(ix.hole ? { hole: ix.hole } : {}) })) await kv.put("index", JSON.stringify(next));
   // each day's notes, written where they changed
   const days = new Map();
   for (const r of got.values()) {

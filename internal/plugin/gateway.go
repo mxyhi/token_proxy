@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ import (
 // I/O and observe the completed exchange; the names never overlap, so one
 // file is never loaded as both.
 func Gateway(target string) string {
-	st, err := os.Stat(target)
+	st, err := statAt(target, target)
 	if err != nil {
 		return ""
 	}
@@ -41,7 +40,7 @@ func Gateway(target string) string {
 			Hooks string `json:"hooks"`
 		} `json:"magpie"`
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(target, filepath.Join(target, "package.json"))
 	if err != nil || json.Unmarshal(b, &pkg) != nil || strings.TrimSpace(pkg.Magpie.Hooks) == "" {
 		return ""
 	}
@@ -54,7 +53,7 @@ func GatewayOnly(target string) bool {
 	if Gateway(target) == "" {
 		return false
 	}
-	st, err := os.Stat(target)
+	st, err := statAt(target, target)
 	if err != nil {
 		return false
 	}
@@ -65,7 +64,7 @@ func GatewayOnly(target string) bool {
 		Main    string
 		Exports json.RawMessage
 	}
-	b, err := os.ReadFile(filepath.Join(target, "package.json"))
+	b, err := readAt(target, filepath.Join(target, "package.json"))
 	if err != nil || json.Unmarshal(b, &pkg) != nil || pkg.Main != "" || len(pkg.Exports) != 0 {
 		return false
 	}
@@ -73,7 +72,7 @@ func GatewayOnly(target string) bool {
 		return false
 	}
 	for _, name := range []string{"index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"} {
-		if _, err := os.Stat(filepath.Join(target, name)); err == nil {
+		if _, err := statAt(target, filepath.Join(target, name)); err == nil {
 			return false
 		}
 	}
@@ -101,6 +100,18 @@ type GatewayContext struct {
 	// passed it on (gwmw.Caller, chat.headers' input.caller); nil, and
 	// absent from ctx, when no agent is known. Agent stays agentOf's.
 	Caller *gwmw.Caller `json:"caller,omitempty"`
+	// Key is the gateway key the request authenticated with, as Gateway
+	// keys lists it: its id and its name, never its secret. nil, and
+	// absent from ctx, for a request with no key (plugins#1772: a plugin
+	// that leaves one key's requests alone).
+	Key *GatewayKey `json:"key,omitempty"`
+}
+
+// GatewayKey names a gateway key to a hook: its id and its name, never its
+// secret.
+type GatewayKey struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // GatewayState is aggregate diagnostics for this host's lifetime. Outcomes

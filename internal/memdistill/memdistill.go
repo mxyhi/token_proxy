@@ -2,7 +2,9 @@
 // model what in them is worth remembering: a preference the user stated,
 // a rule learned from a correction, a fact of the project the code
 // doesn't say. What it finds waits in memory as a candidate (To review)
-// until the user keeps it; nothing it proposes reaches an agent before.
+// until the user keeps it or a second conversation proposes it again
+// (memory.Save); nothing it proposes reaches an agent before. With Keep
+// switched on, what it finds is in use at once.
 //
 // It runs when switched on (State.On), on sessions quiet for Quiet, each
 // once for what it held when read: a session that goes on is read again
@@ -85,6 +87,9 @@ type State struct {
 	// Effort is the reasoning level the model is asked at, reading and
 	// tidying, fitted to its own levels as it is sent; "" its default
 	Effort string `json:"effort,omitempty"`
+	// Keep saves what is found in use (active) at once, not To review;
+	// still inferred, so the tidy and retention treat it as before (#8712)
+	Keep bool `json:"keep,omitempty"`
 	// Since is when it was switched on or the range picked, less the
 	// range: older sessions aren't read. Zero with All
 	Since time.Time `json:"since,omitzero"`
@@ -97,7 +102,10 @@ type State struct {
 	LastModel string    `json:"lastModel,omitempty"`
 	Read      int       `json:"read,omitempty"`
 	Added     int       `json:"added,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	// Kept is the last run's Added saved in use (Keep was on), not To
+	// review, so the row says which they were
+	Kept  bool   `json:"kept,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Left is how many were due and not read when the last run ended:
 	// stopped, failed or past PerRun
 	Left int `json:"left,omitempty"`
@@ -114,6 +122,17 @@ type State struct {
 	DreamError string          `json:"dreamError,omitempty"`
 	Changes    []memory.Change `json:"changes,omitempty"`
 	Undone     bool            `json:"undone,omitempty"`
+	// Tidied is when the model was last shown each group of memories
+	// that may say the same thing (dream.go's groupKey), kept for the
+	// groups there are now: a group is shown again when it changes or
+	// is older than again (#8815)
+	Tidied map[string]time.Time `json:"tidied,omitempty"`
+	// SweepChunks caps the requests a tidy makes a night; 0 is nightAsks
+	// (20). What is left is shown the next night
+	SweepChunks int `json:"sweepChunks,omitempty"`
+	// Marked is the pass over memories found before a program's words
+	// were told from the user's (marks, mark.go) that ran last
+	Marked int `json:"marked,omitempty"`
 }
 
 // Path is distill.json; a variable for tests.
@@ -266,6 +285,13 @@ func SetEffort(effort string) (State, error) {
 	return change(func(s *State) { s.Effort = effort })
 }
 
+// SetKeep picks whether what is found is in use at once (on) or waits
+// To review until kept or proposed again from another conversation (off,
+// the default). What waits already stays where it is.
+func SetKeep(on bool) (State, error) {
+	return change(func(s *State) { s.Keep = on })
+}
+
 // efforts are the levels SetEffort takes (gateway's effortRank).
 var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
@@ -334,6 +360,7 @@ func runUpTo(ctx context.Context, auto string, complete Complete, limit int) (Re
 	}
 	_, err = change(func(s *State) {
 		s.Last, s.LastModel, s.Read, s.Added, s.Error, s.Left = now().UTC(), model, res.Read, res.Added, "", res.left
+		s.Kept = st.Keep
 		if runErr != nil {
 			s.Error = runErr.Error()
 		}
@@ -487,14 +514,16 @@ func run(ctx context.Context, st State, model, effort string, complete Complete,
 		}
 		r.Read++
 		r.done[key(s)] = s.Last
-		r.Added += keep(parse(reply), s, proj, said(tr))
+		r.Added += keep(parse(reply), s, proj, said(tr), st.Keep)
 	}
 	return r, nil
 }
 
 // transcript is what was said, user and assistant text alone (no tool
 // calls, results or thinking), each turn named, within budget: the start
-// and the end kept when it is longer. turns counts the user's.
+// and the end kept when it is longer. A user turn a program wrote
+// (sessions.Part.By) is the Operator's, never the User's (#9006). turns
+// counts the user turns, either's.
 func transcript(t sessions.Transcript) (string, int) {
 	var lines []string
 	turns := 0
@@ -503,9 +532,13 @@ func transcript(t sessions.Transcript) (string, int) {
 			continue
 		}
 		who, max := "User", 4000
-		if p.Role == "assistant" {
+		switch {
+		case p.Role == "assistant":
 			who, max = "Assistant", 1200
-		} else {
+		case p.By != "":
+			who = "Operator"
+			turns++
+		default:
 			turns++
 		}
 		lines = append(lines, who+": "+cut(p.Text, max))
@@ -528,7 +561,9 @@ func cut(s string, max int) string {
 func cutBytes(s string) string { return strings.ToValidUTF8(s, "") }
 
 // known are the memories the model is shown, so it proposes none of them
-// again: the active and waiting ones everyone has, and the project's.
+// again: the ones in use everyone has, and the project's. The ones waiting
+// To review aren't shown: one proposed again from another conversation is
+// what confirms it (memory.Save, #8712), and shown, it never was.
 func known(proj *memory.Project) []string {
 	ms, _, err := memory.All()
 	if err != nil {
@@ -536,7 +571,7 @@ func known(proj *memory.Project) []string {
 	}
 	var out []string
 	for _, m := range ms {
-		if m.Status != memory.Active && m.Status != memory.Candidate {
+		if m.Status != memory.Active {
 			continue
 		}
 		if m.Scope == memory.Global || proj != nil && m.Scope == "project:"+proj.Key {
@@ -549,17 +584,52 @@ func known(proj *memory.Project) []string {
 	return out
 }
 
-// said is everything the user wrote, as letters and digits alone, for
-// telling a quote of theirs from words they never wrote.
-func said(t sessions.Transcript) string {
-	var b strings.Builder
-	for _, p := range t.Parts {
-		if p.Kind == "text" && p.Role == "user" {
-			b.WriteString(bare(p.Text))
+// words are what was written in a session's user turns, as letters and
+// digits alone (bare), for telling whose a quote is: the user's, the
+// program's that drove it (by, its sessions.Part.By), or no one's.
+type words struct {
+	user, program, by string
+}
+
+// said is what the user wrote in t, and apart, what a program did.
+func said(t sessions.Transcript) words {
+	var u, p strings.Builder
+	var w words
+	for _, x := range t.Parts {
+		if x.Kind != "text" || x.Role != "user" {
+			continue
+		}
+		if x.By == "" {
+			u.WriteString(bare(x.Text))
+			continue
+		}
+		p.WriteString(bare(x.Text))
+		if w.by == "" {
+			w.by = x.By
 		}
 	}
-	return b.String()
+	w.user, w.program = u.String(), p.String()
+	return w
 }
+
+// whose is who wrote quote q (bare), "" the user; ok is false when no
+// one in the session did. The user's words win where both wrote them.
+func (w words) whose(q string) (by string, ok bool) {
+	switch {
+	case q == "":
+		return "", false
+	case strings.Contains(w.user, q):
+		return "", true
+	case strings.Contains(w.program, q):
+		return w.by, true
+	}
+	return "", false
+}
+
+// programKinds are what a program's words may give: what was learned or
+// decided about the project. Who the user is, what they prefer and the
+// rules they set come from the user alone (#9006).
+var programKinds = []string{memory.Fact, memory.Reference, memory.Procedure, memory.Episode}
 
 // bare is s lower-cased with everything but letters and digits taken out.
 func bare(s string) string {
@@ -587,6 +657,10 @@ Keep only what stays true beyond this conversation and that a later assistant co
 - episode: a decision that was made, and why
 
 Each item rests on words the user wrote in this conversation: quote them exactly. Leave out what only the assistant said, such as rules it follows from its own instructions or notes.
+
+Turns marked "Operator:" were written by a program that runs the assistant (a scheduler, an orchestrator, a script), not by the user. They never show who the user is, what the user prefers or the user's rules. From them keep only a fact, reference, procedure or episode of this project, with scope "project", quoting the operator's words.
+
+Keep the user's hedging in the text ("for now", "maybe", "I think") rather than turning a tentative remark into a firm rule.
 
 A rule or convention of one project belongs in the project's own instruction files and docs, which the user keeps up to date, not here: leave it out unless it is about how this user works everywhere. Never keep an item that disagrees with what the project's files say in the conversation.
 
@@ -636,12 +710,20 @@ func parse(reply string) []found {
 	return out
 }
 
-// keep saves what was found as candidates, each from s, and counts the
-// new ones. Each rests on words the user wrote (in their, as bare gives
-// it): one without is the assistant's own instructions or notes said back,
-// or made up, and is dropped. A kind not known is a fact; a project scope
-// without a project is everyone's.
-func keep(fs []found, s sessions.Session, proj *memory.Project, their string) int {
+// keep saves what was found as candidates, or in use at once with active
+// (State.Keep), each from s, and counts the new ones. Each rests on words
+// written in a user turn (their, as bare gives them): one without is the
+// assistant's own instructions or notes said back, or made up, and is
+// dropped. A kind not known is a fact; a project scope
+// without a project is everyone's, and a scope not said is the kind's
+// (memory.DefaultScope).
+//
+// One whose words a program wrote, not the user (#9006), is one of
+// programKinds or dropped, and its project's whatever the model said, or
+// dropped without one: a program's prompt is never the user's profile or
+// rule, nor everyone's. It says what wrote it (Source.By), and memory
+// tags it Automated while a program wrote every source of it.
+func keep(fs []found, s sessions.Session, proj *memory.Project, their words, active bool) int {
 	n := 0
 	for i, f := range fs {
 		if i >= MaxPerSession {
@@ -651,19 +733,39 @@ func keep(fs []found, s sessions.Session, proj *memory.Project, their string) in
 		if text == "" || utf8.RuneCountInString(text) > 400 {
 			continue
 		}
-		if q := bare(f.Quote); q == "" || !strings.Contains(their, q) {
+		by, ok := their.whose(bare(f.Quote))
+		if !ok {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(f.Kind))
 		if !slices.Contains(memory.Kinds, kind) {
 			kind = memory.Fact
 		}
+		if by != "" {
+			if !slices.Contains(programKinds, kind) || proj == nil {
+				continue
+			}
+			f.Scope = "project"
+		}
 		scope, p := memory.Global, (*memory.Project)(nil)
-		if strings.EqualFold(strings.TrimSpace(f.Scope), "project") && proj != nil {
-			scope, p = "project:"+proj.Key, proj
+		switch strings.ToLower(strings.TrimSpace(f.Scope)) {
+		case "global":
+		case "project":
+			if proj != nil {
+				scope = "project:" + proj.Key
+			}
+		default:
+			// none said: by kind, as memory_save keeps it
+			scope = memory.DefaultScope(kind, proj)
+		}
+		if scope != memory.Global {
+			p = proj
 		}
 		why, status := cut(strings.TrimSpace(f.Why), 300), memory.Candidate
-		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300)}
+		if active {
+			status = memory.Active
+		}
+		src := &memory.Source{Agent: s.Agent, Session: s.ID, Dir: s.Cwd, Quote: cut(strings.TrimSpace(f.Quote), 300), By: by}
 		_, added, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Why: &why, Status: &status}, memory.FromInferred, src, p)
 		if err == nil && added {
 			n++
@@ -698,6 +800,15 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 		if serves != nil && !serves() {
 			continue
 		}
+		// once, distilling on or off: what was found before is marked
+		// for the user to look over (mark.go)
+		if st, err := Load(); err == nil && st.Marked < marks {
+			if n, err := Mark(); err != nil {
+				log.Println("memory: marking what programs wrote:", err)
+			} else if n > 0 {
+				log.Printf("memory: %d memories found in what a program wrote, tagged %q", n, memory.Automated)
+			}
+		}
 		// switched off (the default): nothing to read, nor a model to
 		// ask. auto picks one from every provider's models, and that
 		// loaded the whole catalog (3.6 MB) for a run that read nothing
@@ -713,4 +824,12 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 			}
 		}
 	}
+}
+
+// asksCap is how many requests a tidy makes at most.
+func (s State) asksCap() int {
+	if s.SweepChunks > 0 {
+		return s.SweepChunks
+	}
+	return nightAsks
 }

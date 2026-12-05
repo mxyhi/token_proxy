@@ -21,25 +21,37 @@ import (
 
 // A nightly tidy with no picked effort must leave an answer after thinking
 // (#6731). The loopback Chat consumer spends 4142 tokens on default
-// reasoning, as in the report, before it can return the tidy plan.
+// reasoning, as in the report, before it can return the tidy plan, and
+// thinks with no reasoning field sent. The tidy asks with thinking off
+// first (#8874): none where the model has it, no field where it hasn't;
+// a reply cut then is asked again at the model's least level with room.
 func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantEffort string
 		levels           []string
 		wantLimit        int64
+		wantAttempts     int
 	}{
-		{"can disable", "none", []string{"none", "low", "high"}, 4096},
-		{"cannot disable", "low", []string{"low", "high"}, 8192},
-		{"high only", "high", []string{"high"}, 28096},
+		{"can disable", "none", []string{"none", "low", "high"}, 4096, 1},
+		{"cannot disable", "low", []string{"low", "high"}, 8192, 2},
+		{"high only", "high", []string{"high"}, 28096, 2},
+		{"levels unknown", "", nil, 8192, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			// the catalog is the process's, loaded once: one an earlier
+			// test left loaded (a DeepSeek list) gave deepseek-v4.1-flash
+			// its line's levels, so "levels unknown" asked low (#8705)
+			catalog.Reset()
+			t.Cleanup(catalog.Reset)
 			var mu sync.Mutex
 			var sent []byte
+			attempts := 0
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				mu.Lock()
+				attempts++
 				sent = append([]byte(nil), body...)
 				mu.Unlock()
 				q := gjson.ParseBytes(body)
@@ -80,9 +92,11 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 			}
 			prev := served.Swap(gateway.New())
 			t.Cleanup(func() { served.Store(prev) })
+			// from one conversation, so the tidy shows them together
 			for _, text := range []string{"An old inferred fact", "Another inferred fact"} {
 				kind, scope, status := memory.Fact, memory.Global, memory.Candidate
-				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, nil, nil); err != nil {
+				src := &memory.Source{Agent: "codex", Session: "s1"}
+				if _, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &status}, memory.FromInferred, src, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -96,10 +110,14 @@ func TestDreamDefaultReasoningThroughGateway(t *testing.T) {
 			}
 			mu.Lock()
 			got := append([]byte(nil), sent...)
+			gotAttempts := attempts
 			mu.Unlock()
 			q := gjson.ParseBytes(got)
 			if q.Get("reasoning_effort").String() != tc.wantEffort || q.Get("max_tokens").Int() != tc.wantLimit {
 				t.Fatalf("memory did not fit default reasoning and leave answer room: %s", got)
+			}
+			if gotAttempts != tc.wantAttempts {
+				t.Fatalf("memory made %d attempts, want %d", gotAttempts, tc.wantAttempts)
 			}
 		})
 	}

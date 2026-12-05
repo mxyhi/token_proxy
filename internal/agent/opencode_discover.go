@@ -150,8 +150,13 @@ func openCodeModelList(block any) []gateway.OpenCodeModel {
 }
 
 func init() {
-	gateway.OpenCodeModels = func(two bool) []gateway.OpenCodeModel {
-		block := magpieProviderJSONAt("opencode", "opencode", gateway.URL())
+	gateway.OpenCodeModels = func(two bool, api string) []gateway.OpenCodeModel {
+		// each model's own is OpenCode 2's alone (opencode_protocol.go):
+		// OpenCode 1's list stays on Chat
+		if _, ok := openCodePackages[api]; !ok || api == openCodeEach && !two {
+			api = ""
+		}
+		block := magpieProviderJSONOn("opencode", "opencode", gateway.URL(), api)
 		if two {
 			block = openCodeNative(block)
 		}
@@ -165,8 +170,24 @@ func init() {
 func openCodePluginFor(block any) string {
 	b, _ := block.(map[string]any)
 	o, _ := b["options"].(map[string]any)
+	// the protocol the models' variants are for, which the plugin asks
+	// them on (opencode_protocol.go): each model's own where one names a
+	// package of its own. With none, each model's own lists what Chat's
+	// does, and a sync writes the plugin again when the list changes
+	api := ""
+	for k, npm := range openCodePackages {
+		if npm == b["npm"] && k != openCodeEach {
+			api = k
+		}
+	}
+	ms, _ := b["models"].(orderedJSON)
+	for _, p := range ms {
+		if e, _ := p.v.(map[string]any); e != nil && e["provider"] != nil {
+			api = openCodeEach
+		}
+	}
 	data, _ := json.Marshal(map[string]any{
-		"baseURL": o["baseURL"], "apiKey": o["apiKey"],
+		"baseURL": o["baseURL"], "apiKey": o["apiKey"], "api": api,
 		"v1": openCodeModelList(block), "v2": openCodeModelList(openCodeNative(block)),
 	})
 	return strings.Replace(openCodePluginSource, "__MAGPIE__", string(data), 1)

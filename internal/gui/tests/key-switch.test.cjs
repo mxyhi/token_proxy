@@ -6,9 +6,8 @@
 // off, beside Remove: the first key too, while another key is on. Switch
 // off is always shown, as Remove is, and so is an off key's Switch
 // on. The last key on has none (the provider's own switch is for that). The click posts
-// keys/off or keys/on for that row's key, never keys/remove, and keeps the
-// pressed control in place even when the first key moves after its
-// replacement. The button fits a phone's width. In every language,
+// keys/off (after its menu's how long) or keys/on for that row's key, never keys/remove, and doesn't
+// scroll the page; the button fits a phone's width. In every language,
 // Chromium and WebKit.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -108,6 +107,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const sc = await scrolled();
           const n = posted.length;
           await b.click();
+          // off asks for how long (key-offfor.test.cjs); until turned on again
+          // picked as a person does, without Playwright scrolling it into view
+          if (label === off) await page.locator(".proto-menu.off-for .pm-item").first().evaluate((e) => e.click());
           // the post is counted, not waited for by time
           while (posted.length === n) await page.waitForTimeout(20);
           await sw(id).filter({ hasText: label === off ? on : off }).waitFor();

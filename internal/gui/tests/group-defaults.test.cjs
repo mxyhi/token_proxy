@@ -45,6 +45,15 @@ function serve(lang, posts, st) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    // The shared-group update check reads state; it changes no defaults.
+    if (url.pathname === "/api/groups/updates") {
+      assert.deepEqual(r.request().postDataJSON(), {});
+      return json({ updates: {} });
+    }
+    if (url.pathname === "/api/groups/saved") {
+      assert.equal(r.request().method(), "GET");
+      return json({ groups: [] });
+    }
     if (url.pathname.startsWith("/api/groups/")) {
       const body = JSON.parse(r.request().postData() || "{}");
       posts.push({ path: url.pathname, body });
@@ -177,7 +186,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await says(route, await tr("Free, then cheapest"), freeCheap, (await route.locator("small").textContent()).trim());
       await page.mouse.move(2, 2);
       await page.locator(".set-hint").waitFor({ state: "hidden" });
-      assert.equal(posts.length, sent, "pointing at an option posted it");
+      assert.equal(posts.length, sent, "pointing at an option posted it: " + JSON.stringify(posts.slice(sent)));
 
       // a group that sets none opens on Default, its hint saying what it follows
       await (await reach(card.locator("button", { hasText: await tr("Edit") }))).click();

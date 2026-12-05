@@ -179,30 +179,67 @@ const settingsDrawn = (page) => page.waitForFunction(() => load.done && __settin
 // over two animation frames, and on a loaded machine WebKit draws no frames
 // for seconds while the page itself runs on, so the click can sit out the
 // test's whole timeout over a tab that isn't moving (#2150). Enter on the
-// focused button clicks it with no frame to wait for.
+// focused button clicks it with no frame to wait for. In magpie web on a
+// phone the tabs are one menu at the page's top (phonetabs.js, efdc4c158),
+// and the part is picked there, from the keyboard too.
 async function openPart(page, id) {
-  await page.locator(`:is(#setTab-${id}, .nav-s[data-of=setTab-${id}]):visible, #view-settings .sub-menu:visible`).first().press("Enter");
-  const menu = page.locator(".sub-menu-pop");
-  if (await menu.isVisible()) {
-    // phonetabs.js keeps the strip hidden and uses each tab's own words.
-    const name = (await page.locator(`#setTab-${id}`).textContent()).trim();
-    await menu.getByRole("menuitemradio", { name, exact: true }).press("Enter");
-    await menu.waitFor({ state: "detached" });
-  }
+  const name = await subName(page, "#setTabs", { id: "setTab-" + id });
+  if (name === null) return page.locator(`:is(#setTab-${id}, .nav-s[data-of=setTab-${id}]):visible`).press("Enter");
+  await subPick(page, page.locator("#view-settings .sub-menu"), name);
 }
-
-// Library's tabs live in the strip, the wide sidebar, or the phone menu.
-// Match their words so a section or a count doesn't change which is picked.
-async function openLibraryPart(page, name) {
-  const tabs = page.locator(':is(#view-library .lib-tabs .opt, .nav-sub[data-view="library"] .nav-s):visible');
-  const menu = page.locator("#view-library .sub-menu");
-  await tabs.or(menu).first().waitFor();
-  if (await menu.isVisible()) {
-    await menu.click();
-    const pop = page.locator(".sub-menu-pop");
-    await pop.getByRole("menuitemradio", { name }).click();
-    await pop.waitFor({ state: "detached" });
-  } else await tabs.filter({ hasText: name }).click();
+// openLibTab opens a tab of the Library by its words (its count after
+// " · " left out): its strip's tab, the sidebar's at a wide window, or, in
+// magpie web on a phone, the pick in the tab menu the strip is past five
+// tabs (phonetabs.js). It presses Enter, as openPart does. The strip is
+// drawn again as the Library's lists come in, so it waits for the tab or
+// the menu first, and then for the strip to have the tab: the menu can
+// show before the Library's list is in, and so before a tab the list
+// brings (Pi's, with a Pi).
+async function openLibTab(page, name) {
+  const words = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // the strip's "MCP servers · 3"; the sidebar's name in a span, its count beside it
+  const strip = new RegExp(`^\\s*${words}( · .*)?\\s*$`);
+  const tab = page.locator("#view-library .lib-tabs > button:visible").filter({ hasText: strip })
+    .or(page.locator(".nav-s:visible").filter({ has: page.locator("span").filter({ hasText: new RegExp(`^\\s*${words}\\s*$`) }) })).first();
+  const menu = page.locator("#view-library .sub-menu:visible");
+  await tab.or(menu).first().waitFor();
+  await page.locator("#view-library .lib-tabs > button").filter({ hasText: strip }).first().waitFor({ state: "attached" });
+  const said = await subName(page, "#view-library .lib-tabs", { name });
+  if (said === null) return tab.press("Enter");
+  await subPick(page, menu, said);
+}
+// subName says whether a page's tab strip is a menu on a phone, as
+// phonetabs.js decides it: null when it isn't (not a phone, or five shown
+// tabs or fewer). When it is, it gives the words of the tab (by its id, or
+// its words, with any count after " · ") that the menu lists it by, the
+// count left out.
+async function subName(page, strip, by) {
+  await page.locator(strip).waitFor({ state: "attached" });
+  return page.locator(strip).evaluate((s, by) => {
+    const tabs = [...s.querySelectorAll(":scope > button")].filter((b) => !b.hidden);
+    if (!(typeof phoneWeb === "function" && phoneWeb() && !document.body.classList.contains("panel") && tabs.length > 5)) return null;
+    const said = (b) => b.textContent.trim().replace(/ · .*$/, "");
+    const tab = tabs.find((b) => by.id ? b.id === by.id : said(b) === by.name);
+    if (!tab) throw new Error("no such tab: " + JSON.stringify(by));
+    return said(tab);
+  }, by);
+}
+// subPick opens a page's tab menu on a phone and picks a tab there by its
+// words and any count, never by its place: the menu lists the strip's
+// tabs as they are when it opens, so a tab drawn in before it would put
+// another tab at a place read earlier (7c06821d8 picks a tab the same
+// way). It presses Enter on both, as openPart presses a tab, and waits for
+// the list to close.
+async function subPick(page, menu, name) {
+  await menu.press("Enter");
+  const pop = page.locator(".sub-menu-pop");
+  await pop.waitFor();
+  const words = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const item = pop.locator(".pm-item", { has: page.locator(".pm-name", { hasText: new RegExp(`^\\s*${words}( · .*)?\\s*$`) }) });
+  const n = await item.count();
+  if (n !== 1) throw new Error(`the tab menu has ${n} of ${JSON.stringify(name)}: ` + (await pop.locator(".pm-name").allTextContents()).join(" | "));
+  await item.press("Enter");
+  await pop.waitFor({ state: "detached" });
 }
 
 // agentRow is a connected agent as /api/state lists it, opened by its
@@ -365,4 +402,15 @@ async function openPage(page, view) {
   await page.locator(`#view-${view}`).waitFor();
 }
 
-module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, openLibraryPart, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem };
+// WebKit reports a fixture's /api read that a navigation or reload cut off
+// as an access-control page error. Which reads are still out when it does
+// depends on timing (autobackup and datafolder, passkeys, update?lang=…),
+// so any /api read is let off, in WebKit only.
+function recordNavigationErrors(page, engine, errors) {
+  page.on("pageerror", (e) => {
+    if (engine === "webkit" && /\/magpie\.test\/api\/\S* due to access control checks\.?$/.test(e.message)) return;
+    errors.push(e.message);
+  });
+}
+
+module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, openLibTab, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem, recordNavigationErrors };

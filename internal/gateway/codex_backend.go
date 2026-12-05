@@ -891,8 +891,9 @@ func compactHeldError(who access.Identity, model string) string {
 // sealedCompactHeldError is compactHeldError for a compact sealed by
 // writer, another of Codex's accounts, which only it can read (#2727).
 func sealedCompactHeldError(who access.Identity, model string, writer *provider.Provider) string {
+	shown := writer.AccountShown(writer.Account.User) // as the user named it
 	return fmt.Sprintf("This conversation's native compaction for %s was sealed by %s, and only that account can read it; the gateway key %q may not use it; it may use %s. Add %s to the key in magpie's Gateway page, or start a new conversation.",
-		model, writer.Account.User, who.KeyName, keyAccountNames(who), writer.Account.User)
+		model, shown, who.KeyName, keyAccountNames(who), shown)
 }
 
 // compactOn is the account a native compaction of one of Codex's own
@@ -1290,6 +1291,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	if rest != "/responses" {
 		// no route of its own (a compaction, a memory): recorded alone
 		noteMasked(r, "chat", maskedHits, sentOf(maskedHits, body), 0, "openai", modelOf(body))
+		noteRulesAlone(r, maskedHits)
 	}
 	if rest == "/responses" {
 		imageProvider := ""
@@ -1308,6 +1310,11 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// page's row tells a /fast turn (priority) apart (Anotiaww on X)
 		tier := bodyTier(provider.Responses, body)
 		seat := Weighed{ID: "codex", Provider: "openai", Name: "OpenAI", Icon: "openai", Who: who, Kind: "account", Agent: "codex", Model: model}
+		// whose sign-in it is, for the Routing page to find the account's
+		// card on the Usage page by: what is left of it
+		if p, ok := codexRelayedAccount(base, r.Header, on); ok {
+			seat.User = p.Account.User
+		}
 		link := s.titlePrompts.observe(r, body, metadata, kind, start)
 		captureTitle = link != nil && isTitleKind(kind)
 		turn, scan := agentTurnOf(r, kind)
@@ -1472,9 +1479,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// dropped one, an item taken out) is its Before
 			var asking, asked, wrote atomic.Int64
 			traced := httptrace.WithClientTrace(attempt, nt.hooks(&asking, &asked, &wrote))
-			ctx := provider.ViaSignedIn(traced, "codex")
+			// through the model's own proxy, when the user gave it one
+			ctx := provider.ViaSignedInFor(traced, "codex", modelOf(body))
 			if on != nil {
-				ctx = on.Via(traced)
+				ctx = on.Via(provider.WithModel(traced, on.ID, modelOf(body)))
 			}
 			req, err := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))
 			if err != nil {
@@ -1488,7 +1496,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				// what Codex said it takes back stays as it said it
 				accept := req.Header.Values("Accept")
 				if err := on.Sign(ctx, req, provider.Responses, body); err != nil {
-					msg := "OpenAI (" + on.Account.User + "): " + err.Error()
+					msg := codexWho("", on) + ": " + err.Error()
 					writeError(w, provider.Responses, 502, msg)
 					end(502, msg, 0, 0)
 					return
@@ -1504,6 +1512,18 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					req.Header.Add("Accept", v)
 				}
 			}
+			if rest == "/responses" && base == provider.CodexBase {
+				// the model and tier the turn goes at, which magpie may
+				// have changed from Codex's (codexTiered,
+				// codexTierTakenOut), as Codex says them
+				provider.CodexRoutingHint(req.Header, body)
+			}
+			// the cookies the account's replies set (codex_cookies.go)
+			cookieAcct := ""
+			if acct, ok := codexRelayedAccount(base, r.Header, on); ok {
+				cookieAcct = codexTurnAccount(acct, req.Header)
+			}
+			sendCodexCookies(req, cookieAcct)
 			// left to the transport, the reply comes back plain for the usage in it
 			req.Header.Del("Accept-Encoding")
 			// a turn to ChatGPT goes zstd-compressed again, as Codex sent it
@@ -1513,6 +1533,9 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			sentUp(r.Context(), sent, len(body))
 			res, err = s.client.Do(req)
 			res = gotDown(r.Context(), res)
+			if err == nil {
+				heardCodexCookies(cookieAcct, req, res)
+			}
 			if err != nil {
 				msg := "OpenAI: " + err.Error()
 				if overload && busyAgain < lastRetries && droppedUnanswered(r.Context(), err) {
@@ -2366,7 +2389,7 @@ func codexFailedEmpty(model, status string) string {
 func codexWho(base string, on *provider.Provider) string {
 	switch {
 	case on != nil && on.Account != nil && on.Account.User != "":
-		return "OpenAI (" + on.Account.User + ")"
+		return "OpenAI (" + on.AccountShown(on.Account.User) + ")"
 	case base == codexAPIBase:
 		return "OpenAI's API"
 	}
@@ -2521,7 +2544,8 @@ func codexHeader(k string) bool {
 // makes on a hidden thread of its own goes without x-openai-subagent: its
 // x-codex-turn-metadata names the thread's source instead — "thread_title"
 // for the title of a new chat (#314), "guardian_review". A web search
-// magpie runs for a model that can't search is "web_search". DSH marks its
+// magpie runs for a model that can't search is "web_search", and an advisor
+// call magpie runs for Claude Code's advisor tool "advisor". DSH marks its
 // compaction with x-deepseek-harness-compact: "compact" too.
 func callKind(h http.Header) string {
 	v := strings.TrimSpace(h.Get("x-openai-subagent"))
@@ -2542,6 +2566,9 @@ func callKind(h http.Header) string {
 	}
 	if v == "" && h.Get("User-Agent") == RouterAgent {
 		v = "routing" // a group's classifier, asked before the turn (#1839)
+	}
+	if v == "" && h.Get("User-Agent") == AdvisorAgent {
+		v = usage.KindAdvisor // Claude Code's advisor, run by magpie (advise)
 	}
 	if v == "" && h.Get("x-openai-codex-luna-reserve") != "" {
 		v = "luna_reserve"
@@ -2850,7 +2877,8 @@ func codexMerged(own []any, cached bool) []any {
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
-			if n, most, ok := window(slug); ok {
+			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
+			if n, most, ok := window(slug, int(base)); ok {
 				codexcat.Window(o, n, most)
 			} else {
 				// none the user set: the longest context for every model

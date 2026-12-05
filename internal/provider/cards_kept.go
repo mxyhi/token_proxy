@@ -228,6 +228,15 @@ type cardKey struct {
 	key  string
 }
 
+// id is the fingerprint the key's card carries (SubscriptionQuota.Key):
+// the key's, on a card that names it; "" for a provider's one card.
+func (ck cardKey) id() string {
+	if ck.user == "" {
+		return ""
+	}
+	return keyID(ck.key)
+}
+
 // cardKeys are the keys p's plan and balance cards are read with, in the
 // order requests try them: the key in use first, then each other one on.
 // One entry per key, even two of one name: each card is read and kept by
@@ -240,20 +249,14 @@ func cardKeys(p Provider) []cardKey {
 			others++
 		}
 	}
-	name := func(n, key string) string {
-		if n == "" {
-			return Mask(key)
-		}
-		return n
-	}
 	first := cardKey{key: p.Key}
 	if others > 0 {
-		first.user = name(p.KeyName, p.Key)
+		first.user = KeyShown(p.KeyName, p.Key)
 	}
 	out := []cardKey{first}
 	for _, k := range p.Keys {
 		if !k.Off && k.Key != "" && k.Key != p.Key {
-			out = append(out, cardKey{user: name(k.Name, k.Key), key: k.Key})
+			out = append(out, cardKey{user: KeyShown(k.Name, k.Key), key: k.Key})
 		}
 	}
 	return out
@@ -280,10 +283,13 @@ func keptKeyCards(ps []Provider) (plans, balances []SubscriptionQuota) {
 		for _, ck := range cardKeys(p) {
 			for _, kind := range []string{"plan", "balance"} {
 				q, ok := lastReading(p.ID + "/" + keyTag(kind, ck.key))
-				if !ok || !strings.EqualFold(q.User, ck.user) {
-					continue // kept under the name it had then
+				// kept by the key (keyTag), so a key renamed since is
+				// still its card, named as it is now; one kept as a
+				// provider's one card is not a card of several, nor back
+				if !ok || (q.User == "") != (ck.user == "") {
+					continue
 				}
-				q.Provider, q.Name, q.Icon = p.ID, p.Name, p.Icon
+				q.Provider, q.Name, q.Icon, q.Key, q.User = p.ID, p.Name, p.Icon, ck.id(), ck.user
 				if kind == "plan" {
 					plans = append(plans, q)
 				} else {
@@ -335,6 +341,7 @@ func withKeyReadings(cards []SubscriptionQuota, ps []Provider, kind string) []Su
 			default:
 				q = SubscriptionQuota{Provider: p.ID, Name: p.Name, Icon: p.Icon, User: ck.user}
 			}
+			q.Key = ck.id()
 			at := r.at
 			q.Windows, q.ReadAt, q.AsOf, q.Error, q.readSeq = slices.Clone(r.ws), &at, nil, "", r.seq
 			if q.Windows == nil {
@@ -378,4 +385,37 @@ type keyReading struct {
 	split   []BalancePart
 	at      time.Time
 	seq     uint64 // quotaReading's, begun as it was asked
+}
+
+// PeerCards are the cards another magpie is told to weigh
+// (/v1/magpie/quotas/cards): CachedCards without the accounts here the
+// user left off (cardsToldPeers).
+func PeerCards(now time.Time) []SubscriptionQuota { return cardsToldPeers(CachedCards(now)) }
+
+// cardsToldPeers is cards without the accounts here the user left off. Routing
+// here never picks such an account, and a peer's RemoteSeat picks the
+// card with the most left, so its card would draw traffic to it (#8353).
+// A login merged under one user counts as on when any of them is; a card
+// with no login here (a key's, or one a chained magpie told) stays. The
+// Usage page and the status line keep every card.
+func cardsToldPeers(cards []SubscriptionQuota) []SubscriptionQuota {
+	ls := cardLogins()
+	if len(ls) == 0 {
+		return cards
+	}
+	on := make(map[string]bool, len(ls))
+	for _, l := range ls {
+		k := loginProvider(l) + "/" + strings.ToLower(l.User)
+		on[k] = on[k] || l.On
+	}
+	out := make([]SubscriptionQuota, 0, len(cards))
+	for _, q := range cards {
+		if q.From == "" && q.User != "" {
+			if enabled, found := on[q.Provider+"/"+strings.ToLower(q.User)]; found && !enabled {
+				continue
+			}
+		}
+		out = append(out, q)
+	}
+	return out
 }

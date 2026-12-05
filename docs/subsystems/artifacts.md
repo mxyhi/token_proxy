@@ -816,6 +816,39 @@ them. The
 Library's settings stay on its first page (`builtinsState` takes the first
 `nav.page`).
 
+The tray panel's Artifacts tab, beside Agents, shows the five newest
+(`#panelArt`, [plugins/library/panelart.js](../../internal/gui/assets/plugins/library/panelart.js);
+asked on X by @WJaunita45604, and moved out of the Agents tab's list for
+Phoen1xCode on Discord): each row is the page's glyph, its title cut to
+the panel's width and when it was last updated, and a click or Enter
+opens it in the browser as a row of the page does. *Open Artifacts* in
+its head opens the window on the page (`window/main?view=artifacts`).
+With none, or with the Library off (`data-feature="library"`, and then
+nothing is read), the tab isn't there, and a panel on it goes to Agents,
+as the Allowances tab does with no plan; until the first read says none
+the tab is there, so a panel left on it opens on it again. It reads
+`GET /api/artifacts?recent=5` each time the panel is shown, at most once
+in two seconds: `recent` (held to 20) keeps the newest that many and
+leaves out an empty list's `agents`, so a show reads no Library
+(`TestArtifactsRecent`). What it shows is what the page shows, read from
+this computer. The section is its tab's alone: `fit` counts it for that
+tab only (`art`), and app.css hides it on the others
+(`panel-artifacts.test.cjs`).
+
+It is there by default, and a user who would rather not have it
+(Phoen1xCode on Discord) turns it off: a right-click on the tab, or on
+the list's head, opens the app's menu (`openRowMenu`) with *Hide in
+panel*, which saves `panelArtHidden` (`POST /api/settings/panel-art`,
+kept through a save of the Settings page by `settingsapi.Merge`,
+`TestPanelArtHidden`). While it is set the tab isn't there and nothing is
+read. The first read waits for the settings: `load()` calls
+`window.panelArt` once the kept state is drawn and again with the fresh
+one, so a panel opened with it hidden reads nothing, and a show after the
+window brought it back reads again. Settings › General has a row beside
+the tray's options, `#panelArtRow`, with *Show*, there only while it is
+hidden (`panelArtBack`, drawn with Get started's row by navpages.js;
+`panel-artifacts-hide.test.cjs`).
+
 `magpie artifacts` does the same in a terminal
 ([internal/cli/artifacts_cli.go](../../internal/cli/artifacts_cli.go)):
 the list (`--json` with every version's address, and `shared`),
@@ -828,12 +861,17 @@ answers to agents do (below), so `docker exec magpie magpie artifacts`
 lists the addresses a browser away opens (`artifactLink`, #8014); `open`
 opens this computer's browser at this computer's address.
 
-Work › Artifacts' addresses are this computer's (127.0.0.1). A viewer of `magpie web`
-from another computer (`remotePage` in app.js) opens, copies and installs
-them at the page's own address instead (`at` in artifacts.js), which its
-port hands to the gateway: the page reads there as a shared copy, while
-magpie is on the network (above), and through the page's sign-in off it
-(below). An agent away is given its own address, above.
+Work › Artifacts' addresses are this computer's (127.0.0.1). A viewer of
+`magpie web` from another computer (`remotePage` in app.js), or whose
+browser origin matches the explicitly configured `ArtifactsAt` address
+(given to the Web page in `boot.js`), opens, copies and installs them at
+the page's own address instead (`at` in artifacts.js). For an SSH tunnel
+that forwards only the Web port, set `MAGPIE_WEB_URL` to the browser's
+forwarded address, even when it is localhost (#7913). Other local browsers
+keep the gateway's address and full runtime. At the Web address the page
+reads as a shared copy, while magpie is on the network (above), and
+through the page's sign-in off it (below). An agent away is given its own
+address, above.
 
 ## In magpie web, signed in
 
@@ -855,9 +893,9 @@ magpie itself listens on loopback (#7665,
   address takes the sign-in or, on the network, no key.
   `open_artifact` opens this computer's browser, so it keeps this
   computer's address (`ArtifactLocalURL`), as Work › Artifacts' list does
-  (artifacts.js moves it to the page's address away). It holds only when
-  the gateway runs in `magpie web`'s process (`magpie serve`, the Docker
-  image); a gateway another magpie serves gives this computer's
+  (artifacts.js chooses the page's address as described above). It holds
+  only when the gateway runs in `magpie web`'s process (`magpie serve`, the
+  Docker image); a gateway another magpie serves gives this computer's
   addresses. `magpie artifacts` lists them at `ArtifactsAt` itself
   (above).
 - **Sign-in.** Off the network, `onePort` leaves `/a/` to the page, behind
@@ -974,7 +1012,10 @@ usemagpie.ai, so its visitors use it together
   remembers that it held data (`Share.Data`).
 - While shared, the data lives on the site: visitors read and write it
   there, under the page's rules. Visitors sign in on the link's page
-  (level `interact`, `guest: true`); one not signed in views (`view`).
+  (level `interact`); one not signed in views (`view`). A visitor who
+  gives only a name is a guest (`guest: true`), known by the key their
+  browser keeps. One who signs in by an emailed code is not
+  (`guest: false`) and has one id on every device (see below).
   The wrapper hands the frame a session (`hello`, then the token and
   the viewer), and the frame's store calls and room go to
   `/api/shares/<id>/rt/…`. The wrapper opens the frame with a random
@@ -990,6 +1031,27 @@ usemagpie.ai, so its visitors use it together
   a message is 64 KiB of UTF-8. Sign-ins and shares are counted apart,
   30 an hour from one address each. Taking a share down ends its
   object's data and the owners' keys and codes.
+- Email sign-in (`/api/visitors/email`, then `/email/verify`) is on
+  when the worker has the `EMAIL` binding (Cloudflare Email Service,
+  sent from noreply@usemagpie.ai); the session says it (`mail`), and
+  the wrapper shows the address field only then. An account is a
+  `visitors` row; `identities` maps (provider, subject) to it, so
+  another provider (GitHub, WeChat) is another row on the same
+  account. Email's subject is a hash of the lowercased address, which
+  is never kept, nor shown to the page (it sees id and name). A code
+  is six digits, kept as an HMAC under `LIVE_KEY` with a random
+  challenge the browser holds; it ends after ten minutes, five wrong
+  tries, a newer code for the address, or its use. Each device gets
+  its own key (`visitor_keys`); `DELETE /api/visitors/me` ends that
+  one. A guest who signs in to an address with no account yet carries
+  their id over, so what they wrote stays theirs; an address that has
+  an account gets that one. Whether an address has an account is
+  never said before its code is right: a new account's missing name is
+  answered only then, and the code is kept for the try with one.
+  Codes are held to 5 an hour per address
+  and 20 an hour per network address, checks to 60 an hour.
+  site/live.test.mjs covers it; site/signin.browser.mjs drives the
+  sheet in Chromium and WebKit, in each language, by hand.
 - `Unshare` takes the data back first, when a version declared `db`:
   `GET /api/shares/<id>/data` (the share's token, `{held, docs}`) and
   `RestoreDocs`, which replaces the store whole,
@@ -1010,7 +1072,7 @@ usemagpie.ai, so its visitors use it together
 go test -tags nogui ./internal/artifact
 go test -tags nogui ./internal/gateway -run 'TestArtifact|TestAssets|TestSample|TestSendAgentOf|TestHubTellsArtifacts'   # TestArtifactPage* hold the page runtime's API, TestArtifactComment* comments, TestArtifactLive* the room, TestArtifactApp installing
 go test -tags nogui ./internal/library -run 'TestArtifacts|TestHubTellsMagpieArtifacts'
-go test -tags nogui ./internal/gui -run 'TestArtifactsAPI|TestArtifactsShareAPI|TestBuiltin'
+go test -tags nogui ./internal/gui -run 'TestArtifactsAPI|TestArtifactsShareAPI|TestBuiltin|TestBootArtifactWebBase'
 go test -tags nogui ./internal/cli -run 'TestArtifacts|TestEveryRouteHasACommandOrIsNamed'
 node --test internal/gui/tests/artifacts-page.test.cjs
 node --test internal/gui/tests/artifact-runtime.test.cjs

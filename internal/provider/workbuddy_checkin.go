@@ -101,7 +101,10 @@ func wbCheckinDay(t time.Time) string { return t.In(beijing).Format("2006-01-02"
 // WorkBuddyCheckin is what came of a WorkBuddy account's check-in on Day
 // (Beijing): the credits it gave and the streak it made, or why none.
 type WorkBuddyCheckin struct {
-	User    string    `json:"user,omitempty"` // as listed now; never kept
+	User string `json:"user,omitempty"` // as listed now; never kept
+	// Name is User by the name the user gave it (checkinName), "" for
+	// none; never kept.
+	Name    string    `json:"name,omitempty"`
 	Day     string    `json:"day"`
 	At      time.Time `json:"at"`
 	Outcome string    `json:"outcome"`
@@ -346,6 +349,8 @@ func (c wbCheckiner) checkinNow(ctx context.Context, soon bool) []WorkBuddyCheck
 
 func (c wbCheckiner) clock() time.Time { return c.now() }
 
+func (wbCheckiner) checkinBys() []string { return []string{""} }
+
 func (c wbCheckiner) checkiner() checkiner {
 	return checkiner{path: c.path, now: c.now, mu: &wbCheckinMu, label: "workbuddy", accounts: func() []checkinAcct {
 		var out []checkinAcct
@@ -447,8 +452,10 @@ func wbCheckinFailed(err error) WorkBuddyCheckin {
 }
 
 // unanswered is Bun's and Node's words for a fetch that got no reply: no
-// name lookup, no connection, or one closed before the answer.
-var unanswered = lazyre.New(`\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ConnectionRefused|ConnectionClosed|FailedToOpenSocket)\b|Unable to connect|socket connection was closed unexpectedly`)
+// name lookup, no connection, or one closed or mangled before the answer
+// (EPROTO: Bun 1.4.4's word for a TLS stream broken under it, which 1.4.3
+// said as ECONNRESET).
+var unanswered = lazyre.New(`\b(ECONNRESET|EPROTO|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ConnectionRefused|ConnectionClosed|FailedToOpenSocket)\b|Unable to connect|socket connection was closed unexpectedly`)
 
 // CheckInWorkBuddy checks each WorkBuddy (China) account in use in for
 // today now, those not in yet, and says how each stands.
@@ -466,7 +473,7 @@ func WorkBuddyCheckins() []WorkBuddyCheckin {
 		key := wbCheckinKey(a)
 		if r, ok := st[key]; ok && a.On && !listed[key] {
 			listed[key] = true
-			r.User = a.User
+			r.User, r.Name = a.User, checkinName(cmp.Or(a.card, a.site.id), a.User)
 			out = append(out, r)
 		}
 	}
@@ -485,7 +492,7 @@ func WithCheckins(qs []SubscriptionQuota) []SubscriptionQuota {
 	qs = markCheckins(qs, traeCards(traeCheckinAccounts()), shownCheckins(traeCheckinPath()), "trae")
 	qs = markCheckins(qs, miniMaxCards(miniMaxCheckinAccounts()), shownCheckins(miniMaxCheckinPath()), "minimax")
 	qs = markCheckins(qs, qoderCards(qoderCheckinAccounts()), shownCheckins(qoderCheckinPath()), "qoder")
-	return pluginCheckinMarks(qs)
+	return relayCheckinMarks(pluginCheckinMarks(qs))
 }
 
 // LoginCheckins is m, agent's accounts' readings by user (LoginUsage),
@@ -563,7 +570,7 @@ func markCheckins(qs []SubscriptionQuota, on []checkinCard, st map[string]WorkBu
 		}
 		out[i].Checkins, out[i].CheckinBy, out[i].CheckinOff, out[i].CheckinKey = true, by, off[a.key], a.key
 		if r, ok := st[a.key]; ok {
-			r.User, r.By = a.User, by
+			r.User, r.By, r.Name = a.User, by, checkinName(a.card, a.User)
 			out[i].Checkin = &r
 		}
 	}
@@ -670,7 +677,7 @@ func (l *wbCheckinLoop) tick(ctx context.Context, c checkinRunner) []WorkBuddyCh
 	}
 	rs := c.checkinNow(cx, false)
 	// and at the user's time of day, when the day's first ask waits for it
-	if g := checkinGate(now); g.After(now) && (l.again.IsZero() || g.Before(l.again)) {
+	if g := nextCheckinGate(c, now); !g.IsZero() && (l.again.IsZero() || g.Before(l.again)) {
 		l.again = g
 	}
 	for _, r := range rs {

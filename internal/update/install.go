@@ -215,17 +215,69 @@ func installed() (to string, ok bool) {
 	var chosen string
 	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
 		chosen = filepath.Join(d, exeName)
-		if exists(chosen) {
+		if exists(chosen) || restoreAside(chosen) {
 			return chosen, true
 		}
 	}
-	if exists(def) {
+	if exists(def) || restoreAside(def) {
 		return def, true
 	}
 	if chosen != "" {
 		return chosen, false
 	}
 	return def, false
+}
+
+// InstalledApp is the Windows app Settle installed, where it is: in the
+// folder the user chose, else the default; "" when neither has it, and off
+// Windows. Unlike installed, it only looks: nothing kept aside is put back.
+func InstalledApp() string {
+	def := installTarget()
+	if def == "" {
+		return ""
+	}
+	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
+		if p := filepath.Join(d, exeName); exists(p) {
+			return p
+		}
+	}
+	if exists(def) {
+		return def
+	}
+	return ""
+}
+
+// restoreAside puts back the copy an update kept aside of exe when exe is
+// gone, and says whether it did: what an update ended between moving the
+// running exe aside and moving the new version in left (moveAside, which
+// keepAside falls back to and which every update did before it), with
+// nothing at the login item's path to start. Of several, the newest.
+func restoreAside(exe string) bool {
+	if _, err := os.Lstat(exe); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	olds, _ := filepath.Glob(exe + ".old-*")
+	olds = append([]string{exe + ".old"}, olds...)
+	var best string
+	var bestV uint64
+	for _, o := range olds {
+		fi, err := os.Stat(o)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			continue
+		}
+		if v := fileVersion(o); best == "" || v > bestV {
+			best, bestV = o, v
+		}
+	}
+	if best == "" {
+		return false
+	}
+	if err := moveIn(best, exe); err != nil {
+		log.Printf("install: putting %s back from %s: %v", exe, filepath.Base(best), err)
+		return false
+	}
+	log.Printf("install: %s was missing; put back from %s", exe, filepath.Base(best))
+	return true
 }
 
 // Settle installs the desktop app run from a download folder (see
@@ -368,6 +420,9 @@ func copyBeside(exe, to string) (string, error) {
 		return "", err
 	}
 	_, err = io.Copy(f, src)
+	if err == nil {
+		err = f.Sync() // on disk before it is renamed in
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

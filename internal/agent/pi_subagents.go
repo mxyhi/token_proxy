@@ -90,15 +90,21 @@ func piOnMagpie(v string) bool {
 // ("Same as model"), or by Disconnect. Reset with nothing kept, the key
 // goes, and the subagents object with it when magpie made it.
 //
-// writeMagpie writes providers.magpie; dropMagpie takes it out when the
-// main model isn't on it; models lists what the field offers.
-func piSubagentField(at place, id, dir, path string, writeMagpie, dropMagpie func() error, models func(cur string) []Option) Field {
+// writeMagpie writes providers.magpie; models lists what the field offers.
+// The provider stays when the last field leaves magpie: Pi sessions started
+// with --model magpie/... still need its catalog, as they do when the main
+// model is cleared (#8392). Disconnect takes it out (Unwire).
+func piSubagentField(at place, id, dir, path string, writeMagpie func() error, models func(cur string) []Option) Field {
 	was := at.key(id + ".subagent.was")
 	made := at.key(id + ".subagent.made")
 	get := func() string { v, _ := edit.GetJSON(path, piSubagentKey); return v }
 	return Field{
 		Key: "subagent", Label: "subagents", Quiet: true, Follows: "model",
 		Get: get,
+		// one of Pi's own models is the user's, Disconnect leaves it
+		// (#8551); anything under magpie's provider is magpie's, a group
+		// since deleted too
+		OwnValue: func(v string) bool { return v != "" && !strings.HasPrefix(v, magpieID+"/") },
 		Set: func(v string) error {
 			cur := get()
 			if v == "" {
@@ -116,9 +122,6 @@ func piSubagentField(at place, id, dir, path string, writeMagpie, dropMagpie fun
 				} else if err := edit.SetJSON(path, edit.KV{Path: piSubagentKey, Value: v}); err != nil {
 					return err
 				}
-				if piOnMagpie(cur) {
-					return dropMagpie()
-				}
 				return nil
 			}
 			if piOnMagpie(v) {
@@ -133,14 +136,13 @@ func piSubagentField(at place, id, dir, path string, writeMagpie, dropMagpie fun
 					return err
 				}
 			} else {
-				// a model of the user's own is theirs from now on
-				forget(was, made)
+				// a model of the user's own is theirs from now on; the
+				// subagents object magpie made stays magpie's, so a reset
+				// to the model's own takes it out again (#8551)
+				forget(was)
 			}
 			if err := edit.SetJSON(path, edit.KV{Path: piSubagentKey, Value: v}); err != nil {
 				return err
-			}
-			if piOnMagpie(cur) && !piOnMagpie(v) {
-				return dropMagpie()
 			}
 			return nil
 		},

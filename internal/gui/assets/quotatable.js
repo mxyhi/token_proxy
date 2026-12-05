@@ -97,11 +97,13 @@ function windowCell(w, name) {
     const track = el("div", "quota-track"), fill = el("i");
     fill.style.width = quotaFill(w) + "%";
     track.append(fill);
+    // how much of the window's time has gone by (fysly on X)
+    elapsedMark(track, w);
     box.append(track);
   }
   const at = w.resetsAt ? new Date(w.resetsAt) : null;
   if (at) box.append(el("div", "qt-reset", at > Date.now() ? resetClock(at) : t("Reset time passed")));
-  box.title = tipLines(t(w.name) + " · " + text, at && resetTip(at), w.tiers && tiersText(w));
+  box.title = tipLines(winName(w) + " · " + text, at && resetTip(at), elapsedTip(w), w.tiers && tiersText(w));
   return box;
 }
 
@@ -131,7 +133,7 @@ function quotaTable(subs) {
   const bare = (r) => (r.sub.balance || r.sub.spend) && !r.ws.length && !r.sub.error;
   const more = rows.some((r) => extra(r).length || (r.sub.balance && r.ws.length)) || (!names.length && rows.some(bare));
   const value = (r, key) => key === "sub" ? quotaName(r.sub).toLowerCase()
-    : key === "acct" ? (r.sub.alias || r.sub.user || "").toLowerCase() || null
+    : key === "acct" ? quotaShown(r.sub).text.toLowerCase() || null
     : Math.max(-1, ...inCol(r.ws, key).map(share));
   if (sorted && sorted.key !== "sub" && sorted.key !== "acct" && !names.includes(sorted.key)) sorted = null;
   const by = (val) => (a, b) => {

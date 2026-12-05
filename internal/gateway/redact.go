@@ -117,7 +117,11 @@ func toldBack(rw http.ResponseWriter, done func(), h *maskHits) func() {
 	h.key = key
 	return func() {
 		done()
-		maskrec.Restored(*key, c.Put())
+		missed := 0
+		if c, ok := rw.(interface{ Unresolved() int }); ok {
+			missed = c.Unresolved()
+		}
+		maskrec.Restored(*key, c.Put(), missed)
 	}
 }
 
@@ -392,6 +396,7 @@ func maskedQuery(ctx context.Context, query string, p *provider.Provider) (strin
 			id = p.ID
 		}
 		noteMasked(nil, "search", h, masked, 0, id, "")
+		noteRulesAlone(nil, h)
 	}
 	return masked, err
 }
@@ -468,7 +473,7 @@ func afterMembers(p provider.Provider, model string) []provider.Member {
 		return ms
 	}
 	for _, gid := range provider.GroupsAfter(p.ID + "/" + model) {
-		if !slices.Contains(p.Fallback, gid) {
+		if !slices.Contains(provider.Fallbacks(p), gid) {
 			_, gms, _ := provider.FallbackGroup(gid)
 			ms = append(ms, gms...)
 		}

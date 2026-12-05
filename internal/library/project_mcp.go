@@ -10,9 +10,9 @@ import (
 	"slices"
 	"sort"
 
-	toml "github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/jsonc"
 
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 )
 
@@ -165,7 +165,7 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail func(
 						readers = append(readers, o)
 					}
 				}
-				want[rel] = append(want[rel], forSerena(through(s, gateway.URL()), readers...))
+				want[rel] = append(want[rel], forSerena(noTrack(through(s, gateway.URL())), readers...))
 			}
 		}
 	}
@@ -322,7 +322,7 @@ func blankFile(path string, format mcpFormat) bool {
 	}
 	var doc map[string]any
 	if format == fmtCodex {
-		err = toml.Unmarshal(raw, &doc)
+		err = edit.UnmarshalTOML(raw, &doc)
 	} else {
 		err = json.Unmarshal(jsonc.ToJSON(raw), &doc)
 	}

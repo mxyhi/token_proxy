@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -15,15 +16,18 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // keyRow is a gateway key as the Gateway page lists it, with what it has
 // used of its limit (#585): Used of its first, UsedAll of each (#2227),
-// in the order of its limits.
+// in the order of its limits; and Spend, what it has used today, this
+// month and in all, limited or not (CorrectRoad on X).
 type keyRow struct {
 	access.Key
-	Used    *budget.Status  `json:"used,omitempty"`
-	UsedAll []budget.Status `json:"usedAll,omitempty"`
+	Used    *budget.Status   `json:"used,omitempty"`
+	UsedAll []budget.Status  `json:"usedAll,omitempty"`
+	Spend   *budget.Spending `json:"spend,omitempty"`
 }
 
 // keyModelJSON is a model a gateway key may be held to, as its picker
@@ -45,6 +49,10 @@ type keyModelJSON struct {
 	// a key held to some models reaches it at /v1/systemone, and another
 	// magpie lists it, only when it is picked (Kautism on Discord)
 	Decides bool `json:"decides,omitempty"`
+	// Remote is the Remote magpie whose own account this is
+	// ("<remote>/<provider>/<id>", equinox0253 on Discord), listed after
+	// that remote's models; Provider is then "<remote>/<provider>"
+	Remote string `json:"remote,omitempty"`
 }
 
 // keyMCPJSON is an MCP server a gateway key may be held to, with its
@@ -59,9 +67,9 @@ type keyMCPJSON struct {
 func withLimits(keys []access.Key) []keyRow {
 	now := time.Now()
 	out := make([]keyRow, 0, len(keys))
-	all := budget.AllOf(keys, now)
+	all, spend := budget.AllWithSpend(keys, now)
 	for i, k := range keys {
-		row := keyRow{Key: k, UsedAll: all[i]}
+		row := keyRow{Key: k, UsedAll: all[i], Spend: &spend[i]}
 		if len(row.UsedAll) > 0 {
 			row.Used = &row.UsedAll[0]
 		}
@@ -78,6 +86,11 @@ func callerKeyRoutes(mux *http.ServeMux) {
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if namesRemote(keys) {
+			// a Remote magpie's accounts' names, for the next read: none
+			// is waited for here
+			go remoteAccountsJSON(context.Background())
 		}
 		writeJSON(w, map[string]any{"keys": withLimits(keys), "accountNames": provider.AccountNames(), "accountGroups": accountGroupsJSON()})
 	})
@@ -243,8 +256,16 @@ func callerKeyRoutes(mux *http.ServeMux) {
 				accounts = append(accounts, keyModelJSON{ID: p.ID + "/" + a.ID, Name: a.Shown(p), Provider: p.ID, ProviderName: name, Account: !a.Key, Key: a.Key, Plan: a.Plan})
 			}
 		}
+		accounts = append(accounts, remoteAccountsJSON(r.Context())...)
 		// the account groups a key's accounts may name, "@<id>" or "!@<id>"
 		// (LeiWang_2000 on X), each with its accounts
+		// named as magpie's own pickers name them: by their ids with
+		// Model IDs as names on (#8645)
+		if set := settings.Shared(); set.IDNames {
+			for i := range out {
+				out[i].Name = provider.ShownName(set, out[i].ID, out[i].Name)
+			}
+		}
 		writeJSON(w, map[string]any{"models": out, "accounts": accounts, "providers": empty, "groups": accountGroupsJSON()})
 	})
 	// the MCP servers and tools a key may be held to (wakaka on Discord):
@@ -443,4 +464,60 @@ func groupRefs(pid string) []access.GroupRef {
 		out = append(out, access.GroupRef{Refs: refs, Found: g.Auto || strings.HasPrefix(g.ID, "auto-"), Reaches: reaches(g, map[string]bool{})})
 	}
 	return out
+}
+
+// remoteAccountsJSON are the accounts and keys each Remote magpie that is
+// on lists to its key here (equinox0253 on Discord: A's ChatGPT accounts,
+// shown on B's Usage, which B shares on by account), "<remote>/<its
+// provider>/<id>", read at once and waited for a few seconds at most. A
+// remote that can't be read, or doesn't hold a request to its accounts
+// (a magpie from before), lists none.
+func remoteAccountsJSON(ctx context.Context) []keyModelJSON {
+	var ps []provider.Provider
+	for _, p := range provider.All() {
+		if p.IsRemoteMagpie() && p.On() && p.Key != "" {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	lists := make([][]keyModelJSON, len(ps))
+	var wg sync.WaitGroup
+	for i, p := range ps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			as, holds, err := provider.RemoteAccounts(ctx, p)
+			if err != nil || !holds {
+				return
+			}
+			name := cmp.Or(p.Name, p.ID)
+			for _, a := range as {
+				lists[i] = append(lists[i], keyModelJSON{ID: p.ID + "/" + a.Provider + "/" + a.ID, Name: cmp.Or(a.Label, a.ID), Provider: p.ID + "/" + a.Provider,
+					ProviderName: name + " · " + cmp.Or(a.ProviderName, a.Provider), Account: a.Kind != "key", Key: a.Kind == "key", Plan: a.Plan, Remote: p.ID})
+			}
+		}()
+	}
+	wg.Wait()
+	var out []keyModelJSON
+	for _, l := range lists {
+		out = append(out, l...)
+	}
+	return out
+}
+
+// namesRemote says some key's accounts name a Remote magpie's own account,
+// "<remote>/<provider>/<id>".
+func namesRemote(keys []access.Key) bool {
+	for _, k := range keys {
+		for _, a := range k.Accounts {
+			if strings.Count(a, "/") >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }

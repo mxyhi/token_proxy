@@ -31,6 +31,15 @@
 //     was set or reset): never fewer calls than the real window, so the
 //     key is never let through or reset on a guess. A key refused then
 //     is told to try again in five minutes (unknownRetry).
+//   - An "account" limit can stop at a share of the account's window
+//     (access.Limit.UsedPct, pppuuu on Discord): the key is refused once
+//     the vendor's last reading says the window is that much used,
+//     whatever the key spent itself, so the rest is the owner's. The
+//     share is the cached reading (provider.AccountWindowUsed), never
+//     asked on the request's path. While it isn't known (no reading, the
+//     window over with no reading since) the key is refused too, a key
+//     limit failing closed, and told to try again in a minute
+//     (unknownUsedRetry), as the accounts are read again meanwhile.
 //   - A key can have several limits, each in its own window (#2227: 5
 //     hours and a week, as a subscription's): a request is let in only
 //     while every one has something left, and its reservation is held
@@ -60,7 +69,6 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/gwbudget"
 	"github.com/yetone/magpie/internal/provider"
-	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -301,11 +309,47 @@ type Status struct {
 	Account       string `json:"account,omitempty"`
 	AccountWindow string `json:"accountWindow,omitempty"`
 	ResetUnknown  bool   `json:"resetUnknown,omitempty"`
+	// UsedPct is an "account" limit's stop (access.Limit.UsedPct);
+	// AccountUsed is how much of the account's window is used, in
+	// percent, as last read, and AccountUsedUnknown says there is no such
+	// reading now. Stopped: the key is refused for the stop, its share
+	// reached or not known.
+	UsedPct            int     `json:"usedPct,omitempty"`
+	AccountUsed        float64 `json:"accountUsed,omitempty"`
+	AccountUsedUnknown bool    `json:"accountUsedUnknown,omitempty"`
+	Stopped            bool    `json:"stopped,omitempty"`
 }
 
 // unknownRetry is how long a client refused by a limit whose reset isn't
 // known is told to wait: the accounts are read again meanwhile.
 const unknownRetry = 5 * time.Minute
+
+// unknownUsedRetry is how long a client refused by a stop whose share
+// isn't known is told to wait: the accounts are read again at once, and
+// at most once a minute (provider.AccountWindowUsed).
+const unknownUsedRetry = time.Minute
+
+// share is an account window's used share as a limit with a stop reads it.
+type share struct {
+	used  float64
+	known bool
+}
+
+// stopped: l's stop holds the key at u, its share reached or not known.
+func stopped(l *access.Limit, u share) bool {
+	return l.UsedPct > 0 && (!u.known || u.used >= float64(l.UsedPct))
+}
+
+// shareOf is the share l's stop reads at now; none for a limit without
+// one. It reads the account's last reading, so it is asked before state
+// is held.
+func shareOf(l *access.Limit, now time.Time) share {
+	if l.UsedPct <= 0 {
+		return share{}
+	}
+	used, _, known := provider.AccountWindowUsed(l.Account, l.AccountWindow, float64(l.UsedPct), now)
+	return share{used: used, known: known}
+}
 
 // resetsLater: a reset of a resets after b's; an unknown one (zero)
 // after every known one.
@@ -316,27 +360,35 @@ func resetsLater(a, b time.Time) bool {
 	return a.After(b)
 }
 
-// windowsAt is each of ls's window at now. An account's window reads the
-// account's last reading, so it is asked before state is held.
-func windowsAt(ls []*access.Limit, now time.Time) (starts, resets []time.Time) {
+// windowsAt is each of ls's window at now, and the share its stop reads.
+// An account's window reads the account's last reading, so it is asked
+// before state is held.
+func windowsAt(ls []*access.Limit, now time.Time) (starts, resets []time.Time, shares []share) {
 	starts = make([]time.Time, len(ls))
 	resets = make([]time.Time, len(ls))
+	shares = make([]share, len(ls))
 	for i, l := range ls {
 		starts[i], resets[i] = l.Window(now)
+		shares[i] = shareOf(l, now)
 	}
-	return starts, resets
+	return starts, resets, shares
 }
 
-func status(keyID string, l *access.Limit, s *sums, h *held, reset time.Time) Status {
+func status(keyID string, l *access.Limit, s *sums, h *held, reset time.Time, u share) Status {
 	st := Status{Period: l.Period, Days: l.Days, Hours: l.Hours, Start: s.start, Reset: reset, Calls: s.calls, Tokens: s.tokens(l), Cost: s.cost, Unpriced: s.unpriced,
 		TokenLimit: l.Tokens, CostLimit: l.Cost, CacheReads: l.CacheReads, Models: l.Models,
 		Account: l.Account, AccountWindow: l.AccountWindow, ResetUnknown: reset.IsZero()}
+	if l.UsedPct > 0 {
+		st.UsedPct, st.AccountUsed, st.AccountUsedUnknown = l.UsedPct, u.used, !u.known
+		st.Stopped = stopped(l, u)
+		st.Spent = st.Stopped
+	}
 	if h != nil {
 		st.InFlight, st.Reserved, st.ReservedCost = h.n, h.tokens, h.cost
 	}
 	if l.Tokens > 0 {
 		st.TokensLeft = max(l.Tokens-st.Tokens, 0)
-		st.Spent = st.Tokens >= l.Tokens
+		st.Spent = st.Spent || st.Tokens >= l.Tokens
 	}
 	if l.Cost > 0 {
 		st.CostLeft = max(l.Cost-st.Cost, 0)
@@ -372,6 +424,67 @@ func All(k access.Key, now time.Time) []Status {
 // after them. The gateway's own count (sumsFor) is the one a limit is
 // held by, and still reads the file on its own.
 func AllOf(keys []access.Key, now time.Time) [][]Status {
+	lists := make([][]*access.Limit, len(keys))
+	for i, k := range keys {
+		lists[i] = k.Limits()
+	}
+	return statusesOf(keys, lists, now)
+}
+
+// Spend is what a key has used in a window, its limits or none: its
+// calls, their tokens as a limit counts them (uncached input, output and
+// cache writes) and their estimated cost at the Usage page's prices, with
+// how many calls had no known price and aren't in it.
+type Spend struct {
+	Calls    int     `json:"calls"`
+	Tokens   int64   `json:"tokens"`
+	Cost     float64 `json:"cost"`
+	Unpriced int     `json:"unpriced,omitempty"`
+}
+
+// Spending is what a key has used today, this month and in all, as the
+// Gateway page shows it under every key (CorrectRoad on X: each key's
+// spend in dollars, as sub2api shows it, with no limit set). The calls
+// are those a limit counts: the key's own, and those of keys issued
+// under it.
+type Spending struct {
+	Today Spend `json:"today"`
+	Month Spend `json:"month"`
+	Total Spend `json:"total"`
+}
+
+// spendWindows are Spending's windows as limits with no cap: today and
+// this month in the Usage page's days (Settings' time zone and day
+// start), and from the first call on.
+var spendWindows = []*access.Limit{{Period: "day"}, {Period: "month"}, {Period: "total"}}
+
+// AllWithSpend is AllOf, and each key's Spending, from the same pass
+// over the ledger; a window a limit shares with one of Spending's (a day
+// limit never reset) is counted once.
+func AllWithSpend(keys []access.Key, now time.Time) ([][]Status, []Spending) {
+	lists := make([][]*access.Limit, len(keys))
+	for i, k := range keys {
+		lists[i] = append(k.Limits(), spendWindows...)
+	}
+	all := statusesOf(keys, lists, now)
+	spend := make([]Spending, len(keys))
+	of := func(st Status) Spend {
+		return Spend{Calls: st.Calls, Tokens: st.Tokens, Cost: st.Cost, Unpriced: st.Unpriced}
+	}
+	for i := range all {
+		n := len(all[i]) - len(spendWindows)
+		w := all[i][n:]
+		spend[i] = Spending{Today: of(w[0]), Month: of(w[1]), Total: of(w[2])}
+		if all[i] = all[i][:n:n]; n == 0 {
+			all[i] = nil // as AllOf has none
+		}
+	}
+	return all, spend
+}
+
+// statusesOf is each key's status of each of lists' limits, lists[i]
+// being keys[i]'s, from one pass over the ledger (AllOf).
+func statusesOf(keys []access.Key, lists [][]*access.Limit, now time.Time) [][]Status {
 	type want struct {
 		w      window
 		prefix sums // the full blocks' rows
@@ -381,13 +494,15 @@ func AllOf(keys []access.Key, now time.Time) [][]Status {
 	out := make([][]Status, len(keys))
 	wants := make([][]*want, len(keys))
 	resets := make([][]time.Time, len(keys))
+	shares := make([][]share, len(keys))
 	byKey := map[string][]*want{} // by the key a call is recorded under, or issued under
 	var all []*want
 	for i, k := range keys {
 		seen := map[window]*want{}
-		for _, l := range k.Limits() {
+		for _, l := range lists[i] {
 			start, reset := l.Window(now)
 			resets[i] = append(resets[i], reset)
+			shares[i] = append(shares[i], shareOf(l, now))
 			w := window{slot(k.ID), start.Unix(), l.Scope()}
 			x := seen[w]
 			if x == nil {
@@ -411,6 +526,11 @@ func AllOf(keys []access.Key, now time.Time) [][]Status {
 			wants[i] = append(wants[i], x)
 		}
 	}
+	// what is kept is let go past a bound, but never below this pass's
+	// own windows: three a key for its Spending, and a list of hundreds
+	// of keys would let go each pass and read the log from its first call
+	// on every poll
+	keep := max(1024, 2*len(all))
 	if len(all) > 0 {
 		cost := usage.NewCoster()
 		// the windows that stopped at the same place read together
@@ -431,10 +551,14 @@ func AllOf(keys []access.Key, now time.Time) [][]Status {
 					since = x.prefix.start
 				}
 			}
-			ofGroup := map[string][]*want{}
+			inGroup := make(map[*want]bool, len(group))
 			for _, x := range group {
-				for id, ws := range byKey {
-					if slices.Contains(ws, x) {
+				inGroup[x] = true
+			}
+			ofGroup := map[string][]*want{}
+			for id, ws := range byKey {
+				for _, x := range ws {
+					if inGroup[x] {
 						ofGroup[id] = append(ofGroup[id], x)
 					}
 				}
@@ -483,7 +607,7 @@ func AllOf(keys []access.Key, now time.Time) [][]Status {
 					x.total = &c
 				}
 				kept.Lock()
-				if len(kept.of) > 1024 {
+				if len(kept.of) > keep {
 					clear(kept.of)
 				}
 				kept.of[x.w] = keptSums{prefix: x.prefix, cur: next}
@@ -494,9 +618,9 @@ func AllOf(keys []access.Key, now time.Time) [][]Status {
 	state.Lock()
 	defer state.Unlock()
 	for i, k := range keys {
-		for j, l := range k.Limits() {
+		for j, l := range lists[i] {
 			x := wants[i][j]
-			out[i] = append(out[i], status(k.ID, l, x.total, state.held[x.w], resets[i][j]))
+			out[i] = append(out[i], status(k.ID, l, x.total, state.held[x.w], resets[i][j], shares[i][j]))
 		}
 	}
 	return out
@@ -552,6 +676,9 @@ func (st *Status) share() float64 {
 	if st.CostLimit > 0 {
 		f = max(f, st.Cost/st.CostLimit)
 	}
+	if st.UsedPct > 0 {
+		f = max(f, st.AccountUsed/float64(st.UsedPct))
+	}
 	return f
 }
 
@@ -564,6 +691,23 @@ type Refusal struct {
 // Error says it as a client is told: the key, what it used of which
 // cap, and when it resets.
 func (r *Refusal) Error() string {
+	capped := (r.TokenLimit > 0 && r.Tokens+r.Reserved >= r.TokenLimit) || (r.CostLimit > 0 && r.Cost+r.ReservedCost >= r.CostLimit)
+	if r.Stopped && !capped {
+		on := ""
+		if len(r.Models) > 0 {
+			on = " on " + strings.Join(r.Models, ", ")
+		}
+		if r.AccountUsedUnknown {
+			return fmt.Sprintf("magpie gateway key %q stops%s at %d%% used of the %s window of %s, and magpie can't read how much of that window is used now; it is read again, try again in a minute",
+				r.Key, on, r.UsedPct, r.AccountWindow, r.Account)
+		}
+		when := "it resets when that window does"
+		if !r.Reset.IsZero() {
+			when = "it resets at " + r.Reset.Format("2006-01-02 15:04 MST")
+		}
+		return fmt.Sprintf("magpie gateway key %q stops%s at %d%% used of the %s window of %s, which is %.0f%% used; %s",
+			r.Key, on, r.UsedPct, r.AccountWindow, r.Account, r.AccountUsed, when)
+	}
 	what := ""
 	if r.TokenLimit > 0 && r.Tokens+r.Reserved >= r.TokenLimit {
 		counted := "input, output and cache-write tokens"
@@ -599,6 +743,9 @@ func (r *Refusal) Error() string {
 // RetryAfter is how long until the window resets, in whole seconds;
 // five minutes when that isn't known (unknownRetry).
 func (r *Refusal) RetryAfter(now time.Time) int {
+	if r.unknownShare() {
+		return int(unknownUsedRetry / time.Second)
+	}
 	if r.Reset.IsZero() {
 		return int(unknownRetry / time.Second)
 	}
@@ -608,10 +755,20 @@ func (r *Refusal) RetryAfter(now time.Time) int {
 // ResetAt is when the window resets; when that isn't known, when to ask
 // again (unknownRetry from now).
 func (r *Refusal) ResetAt() time.Time {
+	if r.unknownShare() {
+		return time.Now().Add(unknownUsedRetry)
+	}
 	if r.Reset.IsZero() {
 		return time.Now().Add(unknownRetry)
 	}
 	return r.Reset
+}
+
+// unknownShare: r is a stop's whose share isn't known, and no cap of its
+// limit is spent besides.
+func (r *Refusal) unknownShare() bool {
+	capped := (r.TokenLimit > 0 && r.Tokens >= r.TokenLimit) || (r.CostLimit > 0 && r.Cost >= r.CostLimit)
+	return r.Stopped && r.AccountUsedUnknown && !capped
 }
 
 // Limiter is Reserve as the gateway's budget point asks it
@@ -659,10 +816,17 @@ func reserve(who access.Identity, body int64, model string, now time.Time) (rele
 		return func() {}, nil
 	}
 	all := who.Limits()
-	allStarts, allResets := windowsAt(all, now)
+	allStarts, allResets, allShares := windowsAt(all, now)
+	// what a token of it is held at against a cost cap before the window
+	// has a price of its own, looked up before the lock: it reads the
+	// settings and the providers' lists
+	var perToken float64
+	if slices.ContainsFunc(all, func(l *access.Limit) bool { return l.Cost > 0 }) {
+		perToken = holdPrice(model, max(body, 0)/4, now)
+	}
 	state.Lock()
 	defer state.Unlock()
-	ls, starts, resets, ss := windowsOf(who.KeyID, all, allStarts, allResets, func(l *access.Limit) bool { return !l.Scoped() || scopeHas(l, served) })
+	ls, starts, resets, shares, ss := windowsOf(who.KeyID, all, allStarts, allResets, allShares, func(l *access.Limit) bool { return !l.Scoped() || scopeHas(l, served) })
 	if len(ls) == 0 {
 		return func() {}, nil
 	}
@@ -676,9 +840,9 @@ func reserve(who access.Identity, body int64, model string, now time.Time) (rele
 		if h != nil {
 			ht, hc = h.tokens, h.cost
 		}
-		if (l.Tokens > 0 && s.tokens(l)+ht >= l.Tokens) || (l.Cost > 0 && s.cost+hc >= l.Cost) {
+		if (l.Tokens > 0 && s.tokens(l)+ht >= l.Tokens) || (l.Cost > 0 && s.cost+hc >= l.Cost) || stopped(l, shares[i]) {
 			if refused == nil || resetsLater(resets[i], refused.Reset) {
-				refused = &Refusal{Status: status(who.KeyID, l, s, h, resets[i]), Key: who.KeyName}
+				refused = &Refusal{Status: status(who.KeyID, l, s, h, resets[i], shares[i]), Key: who.KeyName}
 			}
 		}
 	}
@@ -711,8 +875,8 @@ func reserve(who access.Identity, body int64, model string, now time.Time) (rele
 			s, used := ss[i], ss[i].allTokens()
 			if used > 0 && s.cost > 0 {
 				x.cost = float64(x.est) * s.cost / float64(used)
-			} else if p, ok := priceOf(model); ok {
-				x.cost = float64(x.est) * p
+			} else {
+				x.cost = float64(x.est) * perToken
 			}
 		}
 	}
@@ -798,10 +962,10 @@ func spentOf(who access.Identity, now time.Time) []access.SpentScope {
 		return nil
 	}
 	all := who.Limits()
-	allStarts, allResets := windowsAt(all, now)
+	allStarts, allResets, allShares := windowsAt(all, now)
 	state.Lock()
 	defer state.Unlock()
-	ls, starts, resets, ss := windowsOf(who.KeyID, all, allStarts, allResets, (*access.Limit).Scoped)
+	ls, starts, resets, shares, ss := windowsOf(who.KeyID, all, allStarts, allResets, allShares, (*access.Limit).Scoped)
 	var out []access.SpentScope
 	for i, l := range ls {
 		s, h := ss[i], state.held[window{slot(who.KeyID), starts[i].Unix(), l.Scope()}]
@@ -810,8 +974,8 @@ func spentOf(who access.Identity, now time.Time) []access.SpentScope {
 		if h != nil {
 			ht, hc = h.tokens, h.cost
 		}
-		if (l.Tokens > 0 && s.tokens(l)+ht >= l.Tokens) || (l.Cost > 0 && s.cost+hc >= l.Cost) {
-			r := &Refusal{Status: status(who.KeyID, l, s, h, resets[i]), Key: who.KeyName}
+		if (l.Tokens > 0 && s.tokens(l)+ht >= l.Tokens) || (l.Cost > 0 && s.cost+hc >= l.Cost) || stopped(l, shares[i]) {
+			r := &Refusal{Status: status(who.KeyID, l, s, h, resets[i], shares[i]), Key: who.KeyName}
 			out = append(out, access.SpentScope{Models: s.models, Reset: r.ResetAt(), Why: r.Error()})
 		}
 	}
@@ -819,37 +983,23 @@ func spentOf(who access.Identity, now time.Time) []access.SpentScope {
 }
 
 // windowsOf is the limits all of keyID's that keep holds, each with its
-// window's start and reset (windowsAt) and its sums. The sums of every
+// window's start and reset and its stop's share (windowsAt) and its sums. The sums of every
 // limit are asked for, the ones left out too: sumsFor lets go of a window
 // no limit asked for counts in, and a request of one model would read
 // another's limit's again from the ledger on the next. Called with state
 // held.
-func windowsOf(keyID string, all []*access.Limit, allStarts, allResets []time.Time, keep func(*access.Limit) bool) (ls []*access.Limit, starts, resets []time.Time, ss []*sums) {
+func windowsOf(keyID string, all []*access.Limit, allStarts, allResets []time.Time, allShares []share, keep func(*access.Limit) bool) (ls []*access.Limit, starts, resets []time.Time, shares []share, ss []*sums) {
 	allSums := sumsFor(keyID, all, allStarts)
 	for i, l := range all {
 		if keep(l) {
 			ls = append(ls, l)
 			starts = append(starts, allStarts[i])
 			resets = append(resets, allResets[i])
+			shares = append(shares, allShares[i])
 			ss = append(ss, allSums[i])
 		}
 	}
-	return ls, starts, resets, ss
-}
-
-// priceOf is the input price per token of model when it names its
-// provider ("provider/model").
-func priceOf(model string) (float64, bool) {
-	p, m, ok := strings.Cut(model, "/")
-	if !ok || p == "" || m == "" {
-		return 0, false
-	}
-	pr, ok := provider.EffectivePriceIn(settings.Load(), p, m)
-	if !ok {
-		return 0, false
-	}
-	// the call is made now, at this hour's price (Price.In)
-	return pr.In(time.Now()).Input / 1e6, true
+	return ls, starts, resets, shares, ss
 }
 
 // ModelOf is the model a JSON request body names, "" for none.

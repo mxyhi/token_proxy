@@ -447,9 +447,12 @@ var failedAsText = map[string]bool{"devin": true, "qoder": true, "qoder-cn": tru
 // (#388), the model named as the provider names it (OpenCode Go's
 // deepseek-v4.1-flash, whose host doesn't say so), Command Code's
 // plugin, which replays it for a Go key as the built-in did to
-// /alpha/generate, and Qoder's, which sends it on as Qoder's own client
-// does (uk.jent on Discord; plugin 0.2.42). Each of these is sent
-// noReasoning on a tool turn that has none (chatWantsReasoning).
+// /alpha/generate, Qoder's, which sends it on as Qoder's own client
+// does (uk.jent on Discord; plugin 0.2.42), and an official Moonshot or
+// Kimi API host (kimiOfficialHost): its thinking models keep a turn's
+// reasoning_content on the turns after (Preserved Thinking). Each of
+// these is sent noReasoning on a tool turn that has none
+// (chatWantsReasoning).
 //
 // Devin's plugin reads it too (0.1.36, plugins#703) and gives it to a
 // model that isn't Claude as the turn's thinking: swe-2 thinks on a tool
@@ -467,10 +470,35 @@ func chatReplaysReasoning(host, model string) bool {
 // chatWantsReasoning is whether a Chat upstream that has a turn's
 // reasoning back (chatReplaysReasoning) wants some on every tool turn,
 // noReasoning when the client kept none: DeepSeek refuses a request
-// without it (#1462), and Command Code's and Qoder's plugins read the
-// space as none.
+// without it (#1462), Command Code's and Qoder's plugins read the space
+// as none, and an official Moonshot or Kimi host asks for the field
+// back in the same words (thinkingBackRefusal).
 func chatWantsReasoning(host, model string) bool {
-	return strings.Contains(host, "deepseek") || strings.Contains(strings.ToLower(model), "deepseek") || host == provider.CommandCodePlanID || host == "qoder" || host == "qoder-cn"
+	return strings.Contains(host, "deepseek") || strings.Contains(strings.ToLower(model), "deepseek") || host == provider.CommandCodePlanID || host == "qoder" || host == "qoder-cn" || kimiOfficialHost(host)
+}
+
+// kimiOfficialHost is one of the four official Moonshot or Kimi API
+// hosts, whatever its case or port. A hostname with one of their names
+// as a label or suffix, and a model whose name contains kimi served from
+// there, is not one.
+func kimiOfficialHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if name, port, err := net.SplitHostPort(h); err == nil {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+		h = name
+	} else if strings.Contains(h, ":") {
+		return false
+	}
+	h = strings.Trim(h, "[]")
+	switch h {
+	case "api.moonshot.ai", "api.moonshot.cn", "api.kimi.com", "api.kimi.ai":
+		return true
+	default:
+		return false
+	}
 }
 
 // joinTexts joins text parts once, at their joined size: a long turn
@@ -772,6 +800,9 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 		out["plugins"] = []map[string]any{{"id": "web"}}
 	}
 	b, _ := marshalBody(out, "messages")
+	if r.openCodeOut > 0 {
+		b = openCodeChatBody(b, r.openCodeOut)
+	}
 	return b
 }
 
@@ -1297,6 +1328,10 @@ type cUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	// Credit is what WorkBuddy says the request cost in its plan's credits
 	Credit *float64 `json:"credit"`
+	// Quota is the quota WorkBuddy says it counted the request against;
+	// its model is Usage.Counted (quotaModel). Raw, so a quota of another
+	// shape spoils none of the counts above. It is read, never told.
+	Quota json.RawMessage `json:"quota,omitempty"`
 	// what a plugin's step collected of its conversation's earlier steps,
 	// which their own replies couldn't count (the Cursor plugin's usage
 	// events that showed late, yetone/magpie#1053): billed with the step,
@@ -1362,6 +1397,7 @@ func (u cUsage) counted() (Usage, bool) {
 	if c := u.Credit; c != nil && *c >= 0 {
 		out.Credits = c
 	}
+	out.Counted = quotaModel(u.Quota)
 	if d := u.MagpieDeferred; d != nil && d.PromptTokens+d.CompletionTokens > 0 {
 		out.Deferred = &Usage{Input: max(d.PromptTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: d.CompletionTokens,
 			CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens}

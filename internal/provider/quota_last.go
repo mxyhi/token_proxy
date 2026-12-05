@@ -158,7 +158,7 @@ func hadReading(provider, user string) bool {
 // vendor's HTTP call, so its error carries errNotAsked wrapped: "Get
 // \"https://…\": not read yet: …".
 func readDeferred(err string) bool {
-	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone} {
+	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone, errAgyNotAsked} {
 		if strings.Contains(err, e.Error()) {
 			return true
 		}
@@ -186,7 +186,7 @@ func (c *lastQuotasT) reading(key string) (SubscriptionQuota, bool) {
 		if holdEnded(out, time.Time{}, now) {
 			out.Held = false
 		}
-		out.Windows = elapsed(out.Windows, now)
+		out.Windows = elapsed(out.Windows, *out.AsOf, now)
 	}
 	return out, ok
 }

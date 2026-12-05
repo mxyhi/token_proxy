@@ -108,6 +108,65 @@ func TestChatPageMenuClasses(t *testing.T) {
 	}
 }
 
+// magpie.js gives the sidebar's head a line tall enough for its
+// descenders by the release's own class name: the release's head is that
+// class, in a 22px line that clips (chat-page-heading.test.cjs measures it).
+func TestChatPageHeadClass(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var css []byte
+	for name, b := range files {
+		if strings.HasPrefix(name, "static/css/") && strings.HasSuffix(name, ".css") {
+			css = append(css, b...)
+		}
+	}
+	if want := `.appName-ac14ac{white-space:nowrap;text-overflow:ellipsis;min-width:0;color:var(--dsw-alias-brand-primary);padding-left:4px;font-size:20px;font-weight:600;line-height:22px;overflow:hidden}`; !bytes.Contains(css, []byte(want)) {
+		t.Errorf("the release's CSS has no %s", want)
+	}
+	if main := string(files[chatDemoMain]); !strings.Contains(main, `JB:"appName-ac14ac"`) || !strings.Contains(main, `className:so.JB,children:n("appName")`) {
+		t.Error("the sidebar's head isn't the release's appName-ac14ac")
+	}
+	if !strings.Contains(string(chatPageJS), `.appName-ac14ac{line-height:28px}`) {
+		t.Error("magpie.js doesn't give .appName-ac14ac a 28px line")
+	}
+}
+
+// On this computer magpie.js hides Settings › Data's API key cell
+// (canlee886 on X): the cell is a .cell-_85c1b whose child is the
+// .apiKey-_85c1b block, and the cell after it draws the line between
+// them. A release that names them otherwise shows the cell again.
+func TestChatPageKeyClasses(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var css []byte
+	for name, b := range files {
+		if strings.HasPrefix(name, "static/css/") && strings.HasSuffix(name, ".css") {
+			css = append(css, b...)
+		}
+	}
+	for _, want := range []string{`.cell-_85c1b{`, `.cell-_85c1b+.cell-_85c1b{box-shadow:`, `.apiKey-_85c1b{`} {
+		if !bytes.Contains(css, []byte(want)) {
+			t.Errorf("the release's CSS has no %s", want)
+		}
+	}
+	main := string(files[chatDemoMain])
+	for _, want := range []string{`Hn:"cell-_85c1b"`, `Kz:"apiKey-_85c1b"`, `className:lX.Hn,children:(0,a.jsxs)("div",{className:lX.Kz`} {
+		if !strings.Contains(main, want) {
+			t.Errorf("the page's script has no %s", want)
+		}
+	}
+	js := string(chatPageJS)
+	for _, name := range []string{`"cell-_85c1b"`, `"apiKey-_85c1b"`, `store.set(KEY, "magpie-deepseek-chat")`} {
+		if !strings.Contains(js, name) {
+			t.Errorf("magpie.js doesn't name %s", name)
+		}
+	}
+}
+
 // The page's files are the same bytes for everyone, so another computer
 // opens them with no key while magpie is shared; every call they make,
 // the model list included, needs one. The page can load nothing from
@@ -444,6 +503,30 @@ func TestChatPageSearchesAndReadsLinks(t *testing.T) {
 	first := asked[0]
 	if strings.Contains(first, "DeepSeek") || strings.Contains(first, "深度求索") || !strings.Contains(first, "The user is in Beijing") || !strings.Contains(first, `"read_url"`) {
 		t.Errorf("the model was asked %s", first)
+	}
+}
+
+// A file the page can't send (a Word document) is answered 415, and the
+// page says what it takes and what to save the file as, where it said
+// "upload failed"; its own check of a file's name says the same, no longer
+// that DOC, XLSX and PPT are taken (#8544).
+func TestChatPageUnsupportedFileExplainsFormats(t *testing.T) {
+	files, err := chatPageFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(files[chatDemoMain])
+	for _, want := range []string{
+		`S=e=>415===e?.status?{key:"uploadUnsupportedFormat"}:"serverBusy"`,
+		`uploadUnsupportedFormat:"` + chatUnsupportedZh + `"`,
+		`uploadUnsupportedFormat:"` + chatUnsupportedEn + `"`,
+	} {
+		if strings.Count(main, want) != 1 {
+			t.Errorf("the page's upload error doesn't say %q once", want)
+		}
+	}
+	if strings.Contains(main, "DOC, XLSX, PPT") || strings.Contains(main, "DOC、XLSX、PPT") {
+		t.Error("the page still says DOC, XLSX and PPT are taken")
 	}
 }
 

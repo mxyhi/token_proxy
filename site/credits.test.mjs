@@ -2,12 +2,14 @@
 // one from yetone/magpie's own history, word for word.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { role, parse, parseBody, bodyRefs, commitRefs, credit, everyone, thanks, what, wall, renderWall, logins, slug, anchors, PAGE_IDS, checkedX, avatar, replay, cards } from "./credits.mjs";
+import { role, parse, parseBody, bodyRefs, commitRefs, credit, everyone, thanks, what, wall, renderWall, logins, slug, anchors, PAGE_IDS, checkedX, avatar, replay, cards, deck } from "./credits.mjs";
+import { titleOf } from "./cards.js";
 import { authors, excluded, same, xAccounts, profiles, aliases, toLookUp, honoured, discordJoins, xOfLink, discordOfLink } from "./credits-cli.mjs";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const names = (subject, opts) => credit([{ subject, author: "yetone", email: "yetoneful@gmail.com" }], opts)[0].map((p) => p.name);
@@ -105,6 +107,15 @@ test("a lone bracketed handle is credited when shaped like one or named elsewher
   assert.deepEqual(credit([lone])[0], []);
   const both = credit([lone, { subject: "search: searchers picked to follow the one named, tried in their order when it fails (axelburks on Discord)" }]);
   assert.deepEqual(both[0].map((p) => p.name), ["axelburks"]);
+  // a body that opens with the name, as written, names it (00d8aac59, wowbbs
+  // on Discord asked why the wall left them out)
+  const opener = { subject: "routing: Free quota by expiry spends the soonest-lapsing free quota first (wowbbs)", body: "wowbbs (and shamen_xiaohong) keep check-in free accounts in one group:\nWorkBuddy CN x2, MiniMax Code" };
+  assert.deepEqual(credit([opener])[0].map((p) => p.name), ["wowbbs"]);
+  assert.deepEqual(credit([{ ...opener, body: "Wowbbs keeps" }])[0], []);
+  assert.deepEqual(credit([{ ...opener, body: "The group keeps wowbbs's accounts" }])[0], []);
+  // a commit's hash or a sponsor opening the body is no person
+  assert.deepEqual(credit([{ subject: "gui: app.js's budget holds the Add sheet's partner taglines (7d369c217)", body: "7d369c217 put each partner's tagline under its name" }])[0], []);
+  assert.deepEqual(credit([{ subject: "gui: Kimi Code's region picker says to pick by the account's region (Kimi)", body: "Kimi (a sponsor) asked for two things on 10-27" }])[0], []);
 });
 
 test("a quote after the name is not part of it", () => {
@@ -294,7 +305,9 @@ test("the exclusion list leaves a person out everywhere", () => {
   assert.deepEqual(names(s, { exclude: ["PackingGoodsLLC_07668"] }), []);
   const commits = [{ subject: s, v: "0.1.2569" }];
   assert.deepEqual(wall(commits, { exclude: ["packinggoodsllc_07668"] }), []);
-  assert.deepEqual(excluded(), []); // the checked-in list has comments only
+  // the checked-in list reads as names, one a line (not pinned: adding
+  // one must not turn this red, #8535)
+  for (const n of excluded()) assert.match(n, /^[^\s#]+$/);
   const dir = mkdtempSync(join(tmpdir(), "credits-"));
   try {
     writeFileSync(join(dir, "x.txt"), "# comment\nPackingGoodsLLC_07668  # asked on Discord\n\n");
@@ -373,7 +386,7 @@ test("the page shows what each person's reports led to, newest first", () => {
   assert.match(html, /releases\/tag\/v0\.1\.1/);
   assert.match(html, /新的在前/);
   // each row has its card's title under the name, in the page's language
-  assert.match(html, /<b><a [^>]+>&lt;b&gt;x&lt;\/b&gt;<\/a><\/b><br><span class="cw-t">[^<]+<\/span><br><span class="cw-via">/);
+  assert.match(html, /<b><a [^>]+>&lt;b&gt;x&lt;\/b&gt;<\/a><\/b> <span class="cw-count" title="1 项改动">1<\/span><br><span class="cw-t">[^<]+<\/span><br><span class="cw-via">/);
   const gw = { people: [{ name: "g", github: "g", releases: Array.from({ length: 12 }, (_, i) => ({ v: `0.1.${i}`, what: [`gateway: fix ${i}`] })) }] };
   const t = (lang) => renderWall(gw, lang).match(/<span class="cw-t">([^<]+)<\/span>/)[1];
   assert.match(t("en"), /^Chief Gateway /);
@@ -382,6 +395,32 @@ test("the page shows what each person's reports led to, newest first", () => {
   assert.match(renderWall({}, "ja"), /一覧/);
   const many = renderWall({ people: [{ name: "n", releases: [1, 2, 3, 4, 5].map((i) => ({ v: `0.1.${i}`, what: ["w"] })) }] }, "en");
   assert.match(many, /<summary>2 more<\/summary>/);
+});
+
+test("a row shows how many changes it lists, and the rows go most first", () => {
+  const rel = (n, v) => ({ v, what: Array.from({ length: n }, (_, i) => `w${i}`) });
+  // contributors.json's order: the most recently credited first
+  const people = [
+    { name: "late", releases: [rel(1, "0.1.9")] },
+    { name: "many", releases: [rel(2, "0.1.8"), rel(3, "0.1.2")] },
+    { name: "tie", releases: [rel(1, "0.1.7")] },
+    { name: "two", releases: [rel(2, "0.1.6")] },
+  ];
+  const ids = anchors(people);
+  for (const [lang, one, five] of [["en", "1 change", "5 changes"], ["zh", "1 项改动", "5 项改动"], ["ja", "1 件の変更", "5 件の変更"]]) {
+    const html = renderWall({ people }, lang);
+    const rows = [...html.matchAll(/<tr id="([^"]+)"><td><div class="cw-who">.*?<b>([^<]+)<\/b> <span class="cw-count" title="([^"]+)">(\d+)<\/span>/g)].map((m) => [m[1], m[2], m[3], m[4]]);
+    // most first; as many keep the given order; a row keeps its id
+    assert.deepEqual(rows.map((r) => r[1]), ["many", "two", "late", "tie"], lang);
+    assert.deepEqual(rows.map((r) => r[3]), ["5", "2", "1", "1"], lang);
+    for (const [id, name] of rows) assert.equal(id, ids[people.findIndex((p) => p.name === name)], lang);
+    assert.equal(rows[0][2], five, lang);
+    assert.equal(rows[2][2], one, lang);
+  }
+  // the number counts what the row lists: three shown and "2 more"
+  assert.match(renderWall({ people }, "en"), /<summary>2 more<\/summary>/);
+  // a person with no line has no number
+  assert.doesNotMatch(renderWall({ people: [{ name: "none", releases: [{ v: "0.1.1", what: [] }] }] }, "en"), /cw-count/);
 });
 
 test("an X name links to its account only when contributors-x.txt has it", () => {
@@ -589,8 +628,19 @@ test("an alias line joins an X account to a login only while that login's profil
     process.stderr.write = err;
     rmSync(dir, { recursive: true, force: true });
   }
-  // the checked-in list: each line is an X handle and a GitHub login
-  assert.deepEqual(aliases(), [{ x: "ZhouYimingsjtu", login: "dreamfarer-space" }, { x: "elis_pina", login: "LoveEcho1145" }, { x: "zysicyj", login: "zysicyj" }]);
+  // the checked-in list: every line reads as an alias, none warned about
+  // or left out. Not a copy of the file: a line added there never turns
+  // this red (85cdb3bb7, #8535)
+  const file = join(dirname(fileURLToPath(import.meta.url)), "contributors-aliases.txt");
+  const lines = readFileSync(file, "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
+  let warnedReal = "";
+  process.stderr.write = (m) => { warnedReal += m; return true; };
+  let real;
+  try { real = aliases(); } finally { process.stderr.write = err; }
+  assert.equal(warnedReal, "");
+  assert.equal(real.length, lines.length);
+  assert(lines.length > 0);
+  for (const a of real) assert(a.login && (a.x || (a.discord && a.names.length)), JSON.stringify(a));
 });
 
 // nb5p on Discord and nb5p_hQ on X asked to be one card (11-30): the first
@@ -820,6 +870,34 @@ test("each card is numbered by the person's first credited release, and lists ev
   assert.equal(by.early.role, "builder");
 });
 
+test("the deck: every card in numbered order, with what its two sides draw and no more", () => {
+  const people = [
+    { name: "Late", github: "Late", releases: [{ v: "0.1.3", what: ["c1", "c2", "c3", "c4", "c5", "c6"] }] },
+    { name: "early", x: "early_x", xpic: "1/a_normal.jpg", releases: [{ v: "0.1.2", what: ["codex: b"] }] },
+    { name: "Bee", releases: [{ v: "0.1.3", what: ["d"] }] },
+  ];
+  const all = cards(people, { "0.1.2": 2000, "0.1.3": 3000 }, {});
+  const got = deck(all);
+  assert.deepEqual(got.map((c) => c.no), [1, 2, 3]);
+  const by = Object.fromEntries(got.map((c) => [c.name, c]));
+  // four lines are what a back shows; count says how many there are
+  assert.equal(by.Late.lines.length, 4);
+  assert.equal(by.Late.count, 6);
+  assert.equal(by.Bee.count, undefined);
+  assert.deepEqual(Object.keys(by.Late.lines[0]).sort(), ["t", "v"]);
+  // a picture the size a card in the hand shows, from where the card has it
+  assert.equal(by.Late.pic, "https://avatars.githubusercontent.com/Late?s=160");
+  assert.match(by.early.pic, /^https:\/\/pbs\.twimg\.com\/profile_images\/1\/a_bigger\.jpg$/);
+  assert.equal(by.Bee.pic, undefined);
+  assert.equal(by.early.x, "early_x");
+  assert.equal(by.Late.github, "Late");
+  // the title in each language the site has, as the card page says it
+  const card = all.find((c) => c.name === "early");
+  assert.deepEqual(by.early.t, ["en", "zh", "ja"].map((l) => titleOf(card, l)));
+  // nothing the deck doesn't draw: no role, focus, of or link fields
+  for (const c of got) for (const k of Object.keys(c)) assert.ok(["id", "name", "no", "n", "github", "x", "pic", "since", "lines", "count", "t"].includes(k), k);
+});
+
 test("role: the part of magpie most of a person's lines are about", () => {
   const L = (...t) => t.map((t) => ({ t }));
   assert.deepEqual(role(L("gateway: a", "gateway: b", "gui: c")), { role: "gateway" });
@@ -836,6 +914,34 @@ test("role: the part of magpie most of a person's lines are about", () => {
   // spread over four parts or more, none near half: a polymath, at five lines or more
   assert.deepEqual(role(L("gateway: a", "gui: b", "usage: c", "routing: d", "library: e")), { role: "polymath" });
   assert.deepEqual(role(L("gateway: a", "gui: b", "usage: c", "routing: d")), { role: "routing" });
+});
+
+test("role: a part's lines about how its page is laid out are interface work (gandli on X)", () => {
+  const L = (...t) => t.map((t) => ({ t }));
+  // gandli's card, line for line: three "plugins:" lines about the Plugins
+  // page's buttons, rows and phone layout made them a Plugin Tailor
+  const gandli = L(
+    "plugins: every drawn button on the page is the plugin pill",
+    "plugins: a narrow row puts its buttons under its words, never a one-character column",
+    "library: Magpie Settings, an MCP server that reads how magpie is set up and changes an agent's model or a model setting",
+    "plugins: Install stays beside its field in Discover's install box on a phone",
+    "gui: an alert's number field stands as tall as the Off/On beside it, in magpie web too",
+    "alerts: Telegram and Discord beside Bark, each alert to every one set",
+    "library: a skill change reads each agent's folder once, not once a skill",
+    "gui: the Skills tab draws the rows about the view before its first frame",
+    "gui: on a phone, the Library's and Settings' many tabs are one menu at the top, not a second bar",
+  );
+  assert.deepEqual(role(gandli), { role: "interface" });
+  for (const l of [gandli[0], gandli[1], gandli[3]]) assert.deepEqual(role([l]), { role: "interface" }, l.t);
+  // a part's own words, or words a request log, an image model or a quota
+  // use too, keep the line its part's
+  assert.deepEqual(role(L("plugins: a plugin's button opens its npm page")), { role: "plugins" });
+  assert.deepEqual(role(L("usage: a request's row says what went up to the vendor")), { role: "usage" });
+  assert.deepEqual(role(L("gateway: Z-Image draws on DashScope's native image API")), { role: "gateway" });
+  assert.deepEqual(role(L("provider: levels kept of a model's own narrow only what is offered again")), { role: "providers" });
+  assert.deepEqual(role(L("provider: Qoder's mover min is 0.2.50, which names a phone account by its phone")), { role: "providers" });
+  // for agents and providers, the product comes from the lines that stay
+  assert.deepEqual(role(L("codex: a", "codex: b", "codex: a narrow window keeps its buttons in sight")), { role: "agents", focus: "Codex" });
 });
 
 // a git repository shaped like magpie-community/plugins, each commit at a

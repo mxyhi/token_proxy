@@ -145,11 +145,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal((await p.locator('[data-ptab="stats"]').textContent()).trim(), w.tab);
       assert.equal((await p.locator('[data-ptab="usage"]').textContent()).trim(), w.quota, "the allowances keep their tab");
       await p.locator('[data-ptab="usage"][hidden]').waitFor({state:"attached"});
+      // nor artifacts, an Artifacts tab (plugins/library/panelart.js)
+      await p.locator('[data-ptab="art"][hidden]').waitFor({state:"attached"});
       assert.equal(await p.locator("#ptabs button:not([hidden])").count(), 3, "no allowances means no allowances tab");
       await p.locator('[data-ptab="stats"]').click();
       await p.locator("#panelUsage .pu-tot").waitFor();
       assert(await p.locator("#panelUsage").isVisible());
-      assert.equal(await p.locator("#panelUsage > .usage-note").textContent(), lang === "zh" ? "统计网关调用与会话日志调用；本地拒绝的请求不计入汇总。" : "Gateway and session-log calls; local rejections excluded from totals.");
+      assert.equal(await p.locator("#panelUsage > .usage-note").textContent(), lang === "zh" ? "统计经过与不经过 magpie 的调用；本地拒绝的请求不计入汇总。" : "Calls through magpie or not; local rejections excluded from totals.");
       // read again on asking (#546), and as the panel is opened again
       const refresh = p.locator("#panelUsage .pu-again");
       assert.equal(await refresh.getAttribute("aria-label"), lang === "zh" ? "立即刷新" : "Refresh now");
@@ -419,6 +421,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the Allowances tab stays until the allowances are read and none
         // are there (an answer not come yet isn't none)
         await x.locator('#ptabs [data-ptab="usage"][hidden]').waitFor({ state: "attached" });
+        await x.locator('#ptabs [data-ptab="art"][hidden]').waitFor({ state: "attached" });
         await x.waitForTimeout(400);
         assert.deepEqual(failed, [], `the panel failed to load on the ${tab} tab`);
         assert.equal(await x.locator("#ptabs button:not([hidden])").count(), 3, `the tabs are there on ${tab}`);

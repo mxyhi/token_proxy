@@ -125,6 +125,26 @@ func TestAgentOf(t *testing.T) {
 		{"", TokenFor("alma"), "ai-sdk/anthropic/2.0.1", "alma"},
 		{"Bearer " + TokenFor("qoder"), "", "Bun/1.4.2", "qoder"},
 		{"Bearer " + TokenFor("hanako"), "", "OpenAI/JS 6.0.0", "hanako"},
+		// Infinitary's Custom API (customApiTransport.ts): node:http with
+		// no User-Agent, the key as a bearer token, and on its Anthropic
+		// protocol in x-api-key, with the bearer token beside it or not
+		// (#8465)
+		{"Bearer " + TokenFor("infinitary"), "", "", "infinitary"},
+		{"", TokenFor("infinitary"), "", "infinitary"},
+		{"Bearer " + TokenFor("infinitary"), TokenFor("infinitary"), "", "infinitary"},
+		// Proval (apps/api/src/agent/llm/sender.ts): its model calls say
+		// "Proval", on the OpenAI SDK as a bearer token and on the Anthropic
+		// SDK in x-api-key, under the gateway's plain key or its own; its
+		// model list goes out as the OpenAI SDK's, which the key names.
+		// Under the plain key it is its User-Agent's name, which this
+		// package, knowing no clients, keeps as written; usage.AgentOf
+		// gives it the id proval (TestProvalIsAClient)
+		{"Bearer " + Token, "", "Proval", "Proval"},
+		{"", Token, "Proval", "Proval"},
+		{"Bearer " + TokenFor("proval"), "", "Proval", "proval"},
+		{"", TokenFor("proval"), "Proval", "proval"},
+		{"Bearer " + TokenFor("proval"), "", "OpenAI/JS 4.104.0", "proval"},
+		{"Bearer " + Token, "", "OpenAI/JS 4.104.0", "OpenAI"},
 		{"Bearer " + Token, "", "claude-cli/2.1.0 (external, cli)", "claude-cli"},
 		{"Bearer " + Token, "", "ai-sdk/openai/2.0.52", "ai-sdk"},
 		{"Bearer " + Token + "-", "", "codex_cli_rs/0.40.0", "codex_cli_rs"},
@@ -136,7 +156,9 @@ func TestAgentOf(t *testing.T) {
 		if c.key != "" {
 			r.Header.Set("x-api-key", c.key)
 		}
-		r.Header.Set("User-Agent", c.ua)
+		if c.ua != "" {
+			r.Header.Set("User-Agent", c.ua)
+		}
 		if got := agentOf(r); got != c.want {
 			t.Errorf("%q %q %q: %q, want %q", c.auth, c.key, c.ua, got, c.want)
 		}

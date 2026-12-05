@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
@@ -423,3 +424,49 @@ func TestToolDrawsThroughTheGateway(t *testing.T) {
 		t.Fatalf("vendor was sent %v", sent)
 	}
 }
+
+// magpie tool asks the gateway with the key an agent at that address
+// sends: the sharing key when MAGPIE_ADDR pins it beyond loopback, where
+// the loopback token is refused with 401 (#8879), and the token on
+// loopback.
+func TestToolSendsTheSharingKeyBeyondLoopback(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MAGPIE_ADDR", "192.0.2.1:3425") // the gateway pinned to that address
+	if err := access.ConfigureLAN(true, false); err != nil {
+		t.Fatal(err)
+	}
+	key := access.LANSecret()
+	if key == "" {
+		t.Fatal("no sharing key made")
+	}
+	var got string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		io.WriteString(w, `{}`)
+	}))
+	defer up.Close()
+	to := strings.TrimPrefix(up.URL, "http://")
+	client := &http.Client{Transport: toolTrip(func(r *http.Request) (*http.Response, error) {
+		r.URL.Host = to
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	for base, want := range map[string]string{
+		"http://192.0.2.1:3425": "Bearer " + key, "http://127.0.0.1:3425": "Bearer " + gateway.Token,
+		// MAGPIE_GATEWAY naming another computer: never this magpie's key
+		"http://198.51.100.7:3425": "Bearer " + gateway.Token, "http://friend.example:3425": "Bearer " + gateway.Token,
+	} {
+		got = ""
+		res, err := (&toolGateway{base: base, client: client}).do(http.MethodPost, gateway.ImageMCPPath, []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got != want {
+			t.Errorf("%s: sent %q, want %q", base, got, want)
+		}
+	}
+}
+
+type toolTrip func(*http.Request) (*http.Response, error)
+
+func (f toolTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

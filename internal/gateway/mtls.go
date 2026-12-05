@@ -110,7 +110,7 @@ func refuseWithoutClientCert(w http.ResponseWriter, r *http.Request) bool {
 	if why == "" {
 		return false
 	}
-	log.Printf("refused %s %s from %s: no good client certificate", r.Method, r.URL.Path, r.RemoteAddr)
+	log.Printf("refused %s %s from %s: no good client certificate", r.Method, r.URL.Path, PeerText(r))
 	http.Error(w, why, http.StatusForbidden)
 	return true
 }
@@ -150,9 +150,9 @@ func (t *tlsServer) config(strict bool) *tls.Config {
 		NextProtos: []string{"http/1.1"},
 	}
 	if t.files != nil {
-		cfg.GetCertificate = t.files.get
+		cfg.GetCertificate = localFirst(t.files.get)
 	} else {
-		cfg.GetCertificate = settingsCert
+		cfg.GetCertificate = localFirst(settingsCert)
 	}
 	if !on {
 		return cfg

@@ -238,7 +238,7 @@ func unforbid(f forbidden) {
 // a provider rest or after a model-specific rest.
 func clearRest(key string) {
 	restingUntil.Lock()
-	kept := ladderRest(restingUntil.note[key])
+	kept := keptRest(restingUntil.note[key])
 	delete(restingUntil.m, key)
 	delete(restingUntil.note, key)
 	delete(restingUntil.askedResting, key) // back, it is handed requests again
@@ -294,6 +294,15 @@ const (
 	// afternoon without anyone acting; the Routing page lifts it at once
 	// (Unrest) for a user whose appeal went through
 	restrictedRest = 2 * time.Hour
+	// disabledRest: an account its vendor disabled for its terms, pending
+	// an appeal (Google's "disabled in this account for violation of
+	// Terms of Service", googleSuspended), is out until the user acts:
+	// Check again on its row (Unrest), or removes it. An appeal takes
+	// days, and two hours had it asked again, and refused, all day, with
+	// nothing left on its row between (canlee886 on X, 12-05: two agy-cli
+	// accounts, one banned, and no row said which). A month, kept over a
+	// restart (rest_store.go), bounds a misread
+	disabledRest = 30 * 24 * time.Hour
 	// slowRests is how many slow starts in a row (restSlow) rest a model
 	// on an account or key, and slowForget how long after the last one
 	// the next starts a new run
@@ -351,6 +360,12 @@ func creditBackoff(id string, header http.Header, body []byte, now time.Time) (d
 	return creditLadder[min(n, len(creditLadder))-1], "credit", n, true
 }
 
+// allowanceSpent: words saying an allowance is used up, in either order
+// ("You've used this period's free allowance", "allowance exhausted"),
+// for usedUpWords and plannedWords. "Allowance" alone is no refusal: a
+// reply's word for what a plan includes.
+const allowanceSpent = `(?:used|exhausted|exceeded|reached|spent|run out of)\b[^.]{0,40}\ballowance|\ballowance\b[^.]{0,24}\b(?:used|exhausted|exceeded|reached|spent|run out|depleted)`
+
 var (
 	// creditWords: the account or key has no money left.
 	creditWords = lazyre.New(`(?i)insufficient.?(balance|credit|fund)|balance|credit|billing|payment|arrear|overdue|suspended|余额|欠费|充值|账户.*(不足|停)`)
@@ -370,7 +385,7 @@ var (
 	// …" (#5111, wuxiaoqiang12) — its "has been" broke the pair, and read
 	// as a plain rate limit the key was asked again every half an hour, the
 	// user's quota-rest never read
-	usedUpWords = lazyre.New(`(?i)quota|usage.?limit|out of budget|budget.{0,32}(exceeded|exhausted)|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|exceeded.*(plan|limit)|额度|用量|套餐|上限`)
+	usedUpWords = lazyre.New(`(?i)quota|usage.?limit|out of budget|budget.{0,32}(exceeded|exhausted)|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|exceeded.*(plan|limit)|` + allowanceSpent + `|额度|用量|套餐|上限`)
 	// rateWords: a 429 that is a short rate limit — requests or tokens per
 	// minute — which usedUpWords took for a used-up plan ("Rate limit
 	// exceeded", "reached"): as magpie words an upstream error, with
@@ -384,7 +399,12 @@ var (
 	// rate_limit_exceeded). 使用上限 is "usage limit" in Chinese: Zhipu's
 	// 1308 and 1310 say "已达到 5 小时的使用上限", "已达到每周/每月使用上限"
 	// under rate_limit_error (#3013).
-	plannedWords = lazyre.New(`(?i)quota|usage.?limit|(?:hit|reached) your .*limit|limit.{0,24}resets|per.?(day|week|month)|daily|weekly|monthly|额度|用量|使用上限|套餐|限额已用完`)
+	// An allowance said used up is one too (allowanceSpent): Token
+	// Harbor's free model answers 429 "You've used this period's free
+	// allowance. Your next rolling 7-day period starts on 8 Dec 2026 at
+	// 12:56 UTC." (Boss_Xiaoyin on X), which named no quota and read as a
+	// minute's rate limit, the key asked again every minute for a week.
+	plannedWords = lazyre.New(`(?i)quota|usage.?limit|(?:hit|reached) your .*limit|limit.{0,24}resets|per.?(day|week|month)|daily|weekly|monthly|` + allowanceSpent + `|额度|用量|使用上限|套餐|限额已用完`)
 	// minuteWords: a 429 that names a window of a minute or less, or the
 	// rate itself — tokens or requests per minute, TPM, RPM — which some
 	// vendors call a quota all the same: Gemini's "You exceeded your
@@ -421,6 +441,19 @@ var (
 	// 2026-11-06 17:13:04 (UTC+8) 重置"): unread, the refusal rested the
 	// whole account a quarter of an hour as out of quota.
 	resetsWhen = lazyre.New(`(?i)(?:\bresets? at|将在|将于)\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})\s*[(（]?\s*(?:(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?|([+-])(\d{2})(\d{2}) (?-i:[A-Z]{2,5}))\s*[)）]?(?:\s*(?:重置|[,.;，。；]))`)
+	// resetsDated: a refusal that writes when it is back as a date and a
+	// time of day in UTC, the date in words or as digits: Token Harbor's
+	// "Your next rolling 7-day period starts on 8 Dec 2026 at 12:56 UTC"
+	// (Boss_Xiaoyin on X), "resets on December 8, 2026 at 12:56 UTC",
+	// "renews on 2026-12-08 12:56 UTC". Only beside a word for coming
+	// back (resets, renews, refreshes, or a period, window, allowance,
+	// quota, limit or cycle that starts or begins), and only with UTC,
+	// GMT or Z after the time, with or without an offset after it: a date
+	// in passing, or a time with no zone, is no reset (resetsWhen). Like
+	// resetsWhen, the zone must be followed by something (a full stop, a
+	// quote), so a refusal cut short after "UTC" or in "UTC+8" is not read
+	// as UTC.
+	resetsDated = lazyre.New(`(?i)\b(?:resets?|renews?|refresh(?:es)?|(?:period|window|allowance|quota|limit|cycle)\s+(?:starts?|begins?))\s+(?:on|at)\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:(\d{1,2})\s+([a-z]{3,9})\.?,?\s+(\d{4})|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})|(\d{4})-(\d{1,2})-(\d{1,2}))(?:\s*,?\s*at\s+|\s*,\s*|\s+|T)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:UTC|GMT|Z)\b(?:\s*([+-])(\d{1,2})(?::?(\d{2}))?)?[^\w+\-:]`)
 	// monthlyWords: a refusal that says the allowance it used up is a
 	// month's, as Ark's does ("You have exceeded the monthly usage quota")
 	// and Zhipu's 1310 ("Weekly/Monthly Limit Exhausted"): the reset time
@@ -431,6 +464,11 @@ var (
 	// the model's, and the model alone rests
 	claudeFamilyWords = lazyre.New(`(?:hit|reached) your ([a-z][a-z0-9.]*) limit`)
 	otherModels       = lazyre.New(`(?i)switch(?:ing)? to (?:the )?other models?|切换(?:到)?其他模型`)
+	// paidModelOffered: a refusal of a free model's allowance that points
+	// to the paid one on the same key: Token Harbor's "Use the paid model
+	// 'deepseek-v4.1-flash' to keep going" (Boss_Xiaoyin on X). The free
+	// model's allowance is spent, not the key: the free model alone rests.
+	paidModelOffered = lazyre.New(`(?i)\b(?:use|switch to|try) (?:the|a) paid model\b`)
 	// words of a window that counts every model of a Claude account
 	claudeWindowWords = lazyre.New(`5.?hour|five.?hour|session|weekly|7.?day|seven.?day|usage limit|your limit|organization|overage|extra usage`)
 	// modelCooling is a relay that pools credentials per model saying
@@ -517,6 +555,11 @@ const (
 	// failOffline: this computer had no network (offline.go) — nothing
 	// reached the vendor, so the next one is asked, and nobody rests
 	failOffline = "offline"
+	// failUnreached: a subscription account's request got no reply, its
+	// connection to the vendor's host broken or never made (unreached.go)
+	// — the way there failed, not the account, so nobody rests; the same
+	// one is asked again once, then those that go another way
+	failUnreached = "unreached"
 	// failOverflow: the conversation is too long for the member's model
 	// (#700) — another member, with room for it, is asked, and nobody rests
 	failOverflow = "overflow"
@@ -562,7 +605,15 @@ var proxyDown = lazyre.New(`proxyconnect |socks connect `)
 // is dead, and the vendor never read a request it could answer. netproxy's
 // recordError reads the same words from an error to speak HTTP/1.1 to the
 // host after one.
-var recordWords = lazyre.New(`bad record MAC|received record with version|oversized record received`)
+//
+// A plugin's fetch says the same in Bun's words: from Bun 1.4.4 any TLS
+// error on a connection, a record mangled mid-reply as much as a server
+// that doesn't speak TLS, is "EPROTO: The TLS handshake failed. Does the
+// server speak TLS on this port?", where 1.4.3 said ECONNRESET. A Devin
+// reply broken off so (buaoye on Discord) rested the account as its own
+// failure. Node says EPROTO for a TLS record error too; Go never does, so
+// recordError needs no such word.
+var recordWords = lazyre.New(`bad record MAC|received record with version|oversized record received|\bEPROTO\b`)
 
 // wordsOf is catalog.Words: an error body as its words are matched, with
 // the strings of a JSON body that escapes what isn't ASCII decoded (#1669).
@@ -642,7 +693,7 @@ func failure(status int, body []byte) string {
 	case status == 402, creditWords.Match(body) && (status != 429 || brokeWords.Match(body)),
 		bodyHas(body, "insufficient_quota") && !minuteRate(body):
 		return failCredit
-	case status == 429 && (resetsWhen.Match(body) || zhipuResets.Match(body)):
+	case status == 429 && (resetsWhen.Match(body) || zhipuResets.Match(body) || resetsDated.Match(body)):
 		// out until the time it names, in whichever language it said so:
 		// WorkBuddy's Chinese refusal read as out of quota (用量), its
 		// English one as a rate limit, and each rested its own fallback
@@ -651,7 +702,9 @@ func failure(status int, body []byte) string {
 		// rate_limit_error, "[1308][已达到 5 小时的使用上限。您的限额将在 …
 		// 重置。]" read as a rate limit, so no reading of the key's windows
 		// lifted it, and a window reset on Zhipu's side was refused here
-		// till the old time (#3013, ColinWOoOOooo on X)
+		// till the old time (#3013, ColinWOoOOooo on X). A date written
+		// in words too (resetsDated): Token Harbor's "period starts on 8 Dec
+		// 2026 at 12:56 UTC" read as a minute's rate limit (Boss_Xiaoyin)
 		return failQuota
 	case status == 429 && minuteRate(body):
 		// a limit per minute, whatever it calls itself: back in a
@@ -740,7 +793,13 @@ func failureOf(c candidate, status int, body []byte) string {
 	if grokBalanceOut(c.p, status, body) {
 		return failQuota
 	}
-	return failure(status, body)
+	f := failure(status, body)
+	if f == failOther && unreached(c, status, body) {
+		// no reply from the account's host: the way there, not the
+		// account (unreached.go)
+		return failUnreached
+	}
+	return f
 }
 
 // Grok Build's 402 for a plan's allowance spent says "Grok Build usage
@@ -954,8 +1013,12 @@ type Rest struct {
 	// "cooldown" (a minute), "backoff" (longer each time it fails again,
 	// or is rate limited again as soon as it is back), "restricted" (the
 	// vendor restricted the account: two hours, or until lifted by hand),
+	// "disabled" (the vendor disabled the account for its terms, Vendor
+	// names it: until the user acts, disabledRest),
 	// "off" (no rest: its provider is set not to rest after an unknown
-	// failure, provider.RestCapOff), "suspended" (an Azure key that
+	// failure, provider.RestCapOff), "once" (no rest: an account a
+	// provider keeps at once failed a 5xx the first time in a row, its
+	// failure counted; keepAtOnce), "suspended" (an Azure key that
 	// answered before refused 401: a day, or until its probe answers).
 	By       string `json:"by"`
 	Failures int    `json:"failures,omitempty"` // in a row, for a backoff
@@ -969,6 +1032,9 @@ type Rest struct {
 	Model string `json:"model,omitempty"`
 	// Link: where the vendor said to verify the account, for failVerify
 	Link string `json:"link,omitempty"`
+	// Vendor: who disabled the account, for a "disabled" rest ("Google"),
+	// for its row to say so
+	Vendor string `json:"vendor,omitempty"`
 	// Probed: a key resting after an outage that names no time (a 5xx, its
 	// vendor unreachable) is asked again in the background, and its rest
 	// lifted as soon as it answers (rest_probe.go)
@@ -1045,6 +1111,33 @@ func renewed(agent, user string) {
 	liftRests(agent, user, false)
 }
 
+// eased has the rests out of quota (or a ChatGPT account's credit, as
+// liftRests) that a vendor gave the time of asked once again
+// (askOnRenewalLocked) when a reading finds room for the rest's model
+// that the reading before didn't show: the account's window clearly
+// roomier, though not renewed by renewed's rule (a plan upgraded, or a
+// reset moved sooner, with no reading having found the window full
+// first), or a reading the user asked for of an account routing reads
+// nothing of (agy-cli's). mayne_wong on X: an agy-cli account refused
+// till a reset 115h on, its plan upgraded, answered that refusal locally
+// till magpie restarted. A rest of a model the reading still finds full
+// is not asked; nothing is lifted: refused again, the new rest holds as
+// the vendor says.
+func eased(agent, user string, room func(model string) bool) {
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	now := time.Now()
+	for k, r := range restingUntil.note {
+		if r.agent != agent || !strings.EqualFold(r.user, user) || !(r.Why == failQuota || r.Why == failCredit && agent == "codex") || r.By != "resets" && r.By != "retry-after" {
+			continue
+		}
+		if !room(r.Model) {
+			continue
+		}
+		askOnRenewalLocked(k, r, now)
+	}
+}
+
 // restarted lifts what a reading's word alone may not: the rests the
 // vendor itself gave the time of. Told as renewed is, when a window
 // stands started again in fact, or a reset was spent.
@@ -1115,9 +1208,12 @@ func askOnRenewalLocked(k string, r Rest, now time.Time) {
 // rested the account until its window renewed, days on, while Codex by
 // itself goes on on them (@123xtv03k on X). A rate limit's rest, or one
 // out of the credits themselves, stands; so does Codex's own hold of a
-// relayed turn for them.
+// relayed turn for them. A plugin's account is lifted the same way, once
+// its plugin says it goes on past a used-up window on credits (a Kiro
+// month used up while a bonus has credits left): rested until the month
+// renewed, it sat out the bonus Kiro would have spent.
 func creditsKnown(agent, user string) {
-	if agent != "codex" {
+	if agent != "codex" && !strings.HasPrefix(agent, "plugin:") {
 		return
 	}
 	restingUntil.Lock()
@@ -1142,6 +1238,7 @@ func creditsKnown(agent, user string) {
 func init() {
 	provider.OnRenewed(renewed)
 	provider.OnStarted(restarted)
+	provider.OnEased(eased)
 	provider.OnCredits(creditsKnown)
 }
 
@@ -1167,12 +1264,15 @@ var narrowing sync.WaitGroup
 // Ziqi-Cui): Factory's Standard pool used up leaves Droid Core's models
 // in. A reading that says nothing of pools, or none in time, leaves the
 // account's rest as it is, and so does a rest lifted or made again since.
-// It waits off the request, which has failed over already.
-func narrowWhenRead(c candidate, r Rest) {
+// It waits off the request, which has failed over already. await and
+// read are awaitAllowance and allowances as they were when the rest was
+// made: a test swaps them, and a goroutine an earlier test left reading
+// the package vars raced the next test's swap (#8873).
+func narrowWhenRead(c candidate, r Rest, await func(context.Context, string, string) bool, read func(string) map[string]provider.Allowance) {
 	defer narrowing.Done()
 	ctx, done := context.WithTimeout(context.Background(), allowanceWait)
 	defer done()
-	if !awaitAllowance(ctx, r.agent, r.user) || !c.pooled(time.Now()) {
+	if !await(ctx, r.agent, r.user) || !c.pooledIn(read, time.Now()) {
 		return
 	}
 	id, rid := c.restKey(), c.restID()
@@ -1237,7 +1337,7 @@ func RestsUnder(prefix string) []Rest {
 func (s *Server) Unrest(key string) bool {
 	restingUntil.Lock()
 	_, ok := restingUntil.m[key]
-	kept := ladderRest(restingUntil.note[key])
+	kept := keptRest(restingUntil.note[key])
 	delete(restingUntil.m, key)
 	delete(restingUntil.note, key)
 	liftedLocked(key, time.Now())
@@ -1260,7 +1360,7 @@ func (s *Server) UnrestAll(key string) int {
 	n, now, kept := 0, time.Now(), false
 	for k := range restingUntil.m {
 		if k == key || strings.HasPrefix(k, key+"/") {
-			kept = kept || ladderRest(restingUntil.note[k])
+			kept = kept || keptRest(restingUntil.note[k])
 			delete(restingUntil.m, k)
 			delete(restingUntil.note, k)
 			liftedLocked(k, now)
@@ -1600,7 +1700,7 @@ func longestSaid(body []byte) time.Duration {
 func resetsWritten(body []byte, now time.Time) time.Duration {
 	m := resetsWhen.FindSubmatch(wordsOf(body))
 	if m == nil {
-		return 0
+		return resetsOnDate(body, now)
 	}
 	// the offset after UTC or GMT, else as Go prints it (Ark's +0800 CST)
 	sign, oh, om := m[7], m[8], m[9]
@@ -1628,6 +1728,67 @@ func resetsWritten(body []byte, now time.Time) time.Duration {
 	}
 	if w := t.Sub(now); w > 0 && w <= longestSaid(body) {
 		return w
+	}
+	return 0
+}
+
+// resetsOnDate is how long until the date and time a refusal writes
+// (resetsDated), in UTC and the offset after it, if any. Zero when there is
+// none, its month isn't one, it isn't a real date, it has passed, or it is
+// further off than longestSaid: the rest is then what it would have been
+// without it, never "forever".
+func resetsOnDate(body []byte, now time.Time) time.Duration {
+	m := resetsDated.FindSubmatch(wordsOf(body))
+	if m == nil {
+		return 0
+	}
+	num := func(g []byte) int {
+		n, _ := strconv.Atoi(string(g))
+		return n
+	}
+	var y, mo, d int
+	switch {
+	case len(m[3]) > 0: // 8 Dec 2026
+		y, mo, d = num(m[3]), monthNamed(m[2]), num(m[1])
+	case len(m[6]) > 0: // Dec 8, 2026
+		y, mo, d = num(m[6]), monthNamed(m[4]), num(m[5])
+	default: // 2026-12-08
+		y, mo, d = num(m[7]), num(m[8]), num(m[9])
+	}
+	h, mi, sec := num(m[10]), num(m[11]), num(m[12])
+	offH, offM := num(m[14]), num(m[15])
+	if mo == 0 || offH > 14 || offM > 59 {
+		return 0
+	}
+	off := offH*3600 + offM*60
+	if string(m[13]) == "-" {
+		off = -off
+	}
+	t := time.Date(y, time.Month(mo), d, h, mi, sec, 0, time.FixedZone("", off))
+	// a date time.Date had to carry over (31 Feb, 24:61) isn't one
+	if t.Year() != y || int(t.Month()) != mo || t.Day() != d || t.Hour() != h || t.Minute() != mi || t.Second() != sec {
+		return 0
+	}
+	if w := t.Sub(now); w > 0 && w <= longestSaid(body) {
+		return w
+	}
+	return 0
+}
+
+// monthNamed is the month an English name or its abbreviation of three
+// letters or more names ("Dec", "Sept", "December"), else 0.
+func monthNamed(w []byte) int {
+	name := strings.ToLower(strings.TrimSuffix(string(w), "."))
+	if len(name) < 3 {
+		return 0
+	}
+	if name == "sept" {
+		return 9
+	}
+	for mo := time.January; mo <= time.December; mo++ {
+		if strings.HasPrefix(strings.ToLower(mo.String()), name) {
+			return int(mo)
+		}
 	}
 	return 0
 }
@@ -1693,6 +1854,14 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// this computer had no network: the provider is as good as it
 		// was, and is asked again once the network is back (offline.go)
 		return Rest{Why: failOffline, Status: status, By: "off", Until: now}
+	}
+	if why == failUnreached {
+		// a subscription account's request got no reply from its
+		// vendor's host (unreached.go): every account of it goes the same
+		// way and would have failed the same. Rested, each one asked in
+		// turn sat out a minute and more for the network's doing (Conan
+		// on Discord: six ChatGPT Team accounts "502 · failed" on EOF)
+		return Rest{Why: failUnreached, Status: status, By: "off", Until: now}
 	}
 	if lanUnreached(c, status, body) {
 		// a Remote magpie on a network this computer isn't on now: it
@@ -1781,10 +1950,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// account's fault (vendorOverloaded)
 	overloaded := why == failOther && !unserved && c.model != "" && vendorOverloaded(status, body)
 	r := Rest{Why: why, Status: status, By: "cooldown", Error: restError(status, body)}
-	if hint := c.p.NoCreditHint(status, body); hint != "" {
+	if hint := c.p.RefusalHint(status, body); hint != "" {
 		// a key at Anthropic's own API out of its organization's
-		// credit: the key's row says what that means, after the
-		// vendor's words (provider.NoCreditHint)
+		// credit, or a ClinePass key Cline doesn't take: the key's row
+		// says what that means, after the vendor's words
+		// (provider.RefusalHint)
 		r.Error += " — " + hint
 	}
 	// out of allowance or credit for as long as magpie guessed: the vendor
@@ -1928,6 +2098,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// out until the vendor lifts it: an appeal, not a wait (#1849).
 		// Its words, for restrictedHeld to give again while it rests
 		d, r.By = restrictedRest, "restricted"
+		if googleSuspended(c.p, status, body) {
+			// disabled for Google's terms: out until the user checks it
+			// again or removes it, its row saying so (disabledRest)
+			d, r.By, r.Vendor = disabledRest, "disabled", "Google"
+		}
 		r.said = provider.APIError(body, http.StatusText(status))
 	case failSuspended:
 		// until it answers again: asked in the background (probeable)
@@ -2025,6 +2200,26 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// rests the account, as before
 			windowModel = c.pooled(now)
 		}
+		if r.By == "backoff" && status >= http.StatusInternalServerError && c.reserve == 0 && c.p.AtOnce() > 0 {
+			// one of the accounts a provider keeps at once (keepAtOnce)
+			// failed with a 5xx that says nothing of it, as a gateway
+			// page between the vendor and its servers does: once is
+			// counted and not rested. A rest hands its seat to a reserve
+			// for the whole rest, and every request, the conversations
+			// on it, new ones and its subagents went to the reserve and
+			// spent its allowance (NiroD721 on X: one 502 on a Codex
+			// subagent's request, accounts at once 1). The request goes
+			// on to the reserve all the same; the next one asks it
+			// first, and a second failure in a row rests it from a
+			// minute, as the ladder does
+			if n == 1 {
+				// Key, for unforbid to take the count back when an alike
+				// failure on a mate says the request was at fault
+				r.By, r.Until, r.Failures, r.Key = "once", now, n, c.restKey()
+				return r
+			}
+			d = min(fallbackCooldown<<min(n-2, 10), c.p.RestCapOr(longestRetry))
+		}
 	}
 	// an account is kept by the agent its usage is asked of: a plugin's
 	// by the plugin's provider ("plugin:grok"), not by "plugin"
@@ -2057,6 +2252,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// models is the model's limit: the others still answer (WorkBuddy's
 	// "您也可以切换其他模型继续使用", #1669)
 	if pooled || unserved || modelBackoff || windowModel || overloaded || why == failQuota && resetsWhen.Match(wordsOf(body)) && otherModels.Match(wordsOf(body)) {
+		id = c.restID()
+	}
+	// a free model's allowance spent, the key's paid model offered, is the
+	// free model's (Token Harbor, Boss_Xiaoyin on X)
+	if why == failQuota && paidModelOffered.Match(wordsOf(body)) {
 		id = c.restID()
 	}
 	// Cline's daily limit of one free model is that model's: its others,
@@ -2118,7 +2318,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			r.askAt = now.Add(fallbackCooldown)
 		}
 	}
-	kept := ladderRest(r) || ladderRest(restingUntil.note[id])
+	kept := keptRest(r) || keptRest(restingUntil.note[id])
 	// a failure answering while a longer rest still stands doesn't shorten
 	// it (#3289, wjq990112): a 429 resting for the minute it starts at used
 	// to replace the half-hour rest a 402 out of credit had taken a moment
@@ -2165,7 +2365,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	noteLimit(r, header, body, now)
 	if unread && id == c.restKey() && id != c.restID() {
 		narrowing.Add(1)
-		go narrowWhenRead(c, r)
+		go narrowWhenRead(c, r, awaitAllowance, allowances)
 	}
 	return r
 }
@@ -2227,9 +2427,32 @@ var antigravityPoolQuota = lazyre.New(`(?i)\b(?:individual|third-party) quota re
 // the rest by, and the refusal's own words are what tell it. Only a
 // Google sign-in's (googleSignIn): another vendor's "individual quota
 // reached" says nothing of pools, and rests what it always did.
+//
+// A relay that serves an agy-cli account behind a key (an OpenAI-compatible
+// provider of its own name, another magpie behind a relay that drops
+// magpie's headers) passes the same refusal on in the plugin's own framing,
+// "agy bridge: Antigravity quota reached: …" (agyBridgeQuota), or Code
+// Assist's "exhausted your capacity on this model". That is the model's
+// pool upstream too, not the key's allowance at the relay, so it rests the
+// model on that key (mayne_wong on X, magpie 0.1.5515: a relay's "agy
+// bridge … out of its allowance" 429 rested the whole key for 115h, and
+// every other model on it was answered the kept 429). Antigravity's bare
+// words from any other provider still rest what they always did.
 func antigravityPoolSpent(c candidate, why string, body []byte) bool {
-	return c.model != "" && (why == failQuota || why == failRate) && googleSignIn(c.p) && antigravityPoolQuota.Match(wordsOf(body))
+	if c.model == "" || why != failQuota && why != failRate {
+		return false
+	}
+	words := wordsOf(body)
+	if googleSignIn(c.p) {
+		return antigravityPoolQuota.Match(words)
+	}
+	return agyBridgeQuota.Match(words)
 }
+
+// agyBridgeQuota is the agy-cli plugin's quota refusal as a relay passes it
+// on ("agy bridge: Antigravity quota reached: Individual quota reached. …
+// Resets in 115h…"), or Code Assist's, which names the model itself.
+var agyBridgeQuota = lazyre.New(`(?i)\bagy bridge: antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
 
 // modelLimitedBy is modelLimited, and a Claude account's plain rate limit
 // (claudeModelRate) too, which the reply's headers help tell.
@@ -2414,7 +2637,7 @@ func restSlow(c candidate, now time.Time) (Rest, bool) {
 		restingUntil.Unlock()
 		return kept, true
 	}
-	ladder := ladderRest(restingUntil.note[id])
+	ladder := keptRest(restingUntil.note[id])
 	restingUntil.m[id] = r.Until
 	restingUntil.note[id] = r
 	restingUntil.Unlock()
@@ -2631,7 +2854,9 @@ func (c candidate) allowance() (provider.Allowance, bool) {
 func keepRetry(dst, src http.Header, body []byte) {
 	for k, vs := range src {
 		l := strings.ToLower(k)
-		if l == "retry-after" || strings.Contains(l, "ratelimit") && strings.Contains(l, "reset") {
+		// retry-after-ms too, which OpenCode's gateway can send and
+		// OpenCode reads first (retryAfterSaid)
+		if l == "retry-after" || l == "retry-after-ms" || strings.Contains(l, "ratelimit") && strings.Contains(l, "reset") {
 			dst[k] = vs
 		}
 	}
@@ -2670,6 +2895,11 @@ func keepRetry(dst, src http.Header, body []byte) {
 		// was its Zero Data Retention setting goes on beside it
 		dst.Set(zdrHeader, "1")
 	}
+	if src.Get(shapeToldHeader) != "" {
+		// a plugin said another member may take the request
+		// (notePluginShape): noted for the routing loop
+		dst.Set(shapeToldHeader, "1")
+	}
 }
 
 // keepRetryOut is keepRetry onto a reply that goes to the client as it
@@ -2677,6 +2907,7 @@ func keepRetry(dst, src http.Header, body []byte) {
 func keepRetryOut(dst, src http.Header, body []byte) {
 	keepRetry(dst, src, body)
 	dst.Del(answeredThereHeader)
+	dst.Del(shapeToldHeader)
 	dst.Del(keyLimitThereHeader)
 }
 
@@ -2747,7 +2978,16 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 // longest wait: the time a limit's notice is shown till (limitEnd).
 func retryAfterSaid(h http.Header, now time.Time) time.Duration {
 	var d time.Duration
-	if v := h.Get("Retry-After"); v != "" {
+	// retry-after-ms first, as OpenCode's client reads its gateway's
+	// refusals (packages/ai/src/route/executor.ts, retryAfterMs, v2.4.4)
+	// and OpenAI's and Anthropic's SDKs read theirs: a free model Zen
+	// refused for 90 seconds rested 15 minutes (CorrectRoad on X)
+	if v := h.Get("Retry-After-Ms"); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil && n > 0 && !math.IsInf(n, 0) {
+			d = time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond))
+		}
+	}
+	if v := h.Get("Retry-After"); v != "" && d <= 0 {
 		if n, err := strconv.ParseFloat(v, 64); err == nil {
 			d = time.Duration(n * float64(time.Second))
 		} else if t, err := http.ParseTime(v); err == nil {
@@ -2757,6 +2997,16 @@ func retryAfterSaid(h http.Header, now time.Time) time.Duration {
 	for k, vs := range h {
 		k = strings.ToLower(k)
 		if d > 0 || len(vs) == 0 || !strings.Contains(k, "reset") || !strings.Contains(k, "ratelimit") {
+			continue
+		}
+		if base, ok := strings.CutSuffix(k, "-reset"); ok && strings.Contains(base, "ratelimit-unified") && h.Get(base+"-status") != "rejected" {
+			// an allowance window that didn't refuse (allowed,
+			// allowed_warning, or no status said) only says when it
+			// renews, not when to try again: magpie says a Claude
+			// account's kept 5-hour window on every reply of its own
+			// (limitHeaders), and a passing 502 beside it was taken to
+			// say "hours", so it was never asked again after a moment
+			// (#8824). A window Anthropic rejected says when it is back
 			continue
 		}
 		v := vs[0]

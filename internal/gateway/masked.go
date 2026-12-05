@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/maskrec"
 )
@@ -119,17 +120,43 @@ func noteMaskedUntil(r *http.Request, what string, h maskHits, sent string, rout
 // noteChecked counts r's turn (a chat turn, or a native API call) for
 // the Masking page while masking is on for it (maskrec.Checked): looked
 // over, and whether it changed something (h, which noteMasked records),
-// or sent as written (whole) to a model the user set to go unmasked. A turn with nothing to mask has no
-// record, and without the count an agent's page read the same as one
-// never masked (eiyuuzaki2333 on X).
+// or sent as written (whole) to a model, key or group the user set to go
+// unmasked. A turn with nothing to mask has no record, and without the
+// count an agent's page read the same as one never masked (eiyuuzaki2333
+// on X). A key set off counts only while Settings masks: with masking
+// off everywhere, nothing is counted (#8213).
 func noteChecked(r *http.Request, whole bool, h maskHits) {
-	if !redactionWantedFor(r.Context()) {
+	keyOff := access.Caller(r.Context()).Redact == access.RedactOff && redactionWanted()
+	if !redactionWantedFor(r.Context()) && !keyOff {
 		return
 	}
+	whole = whole || keyOff
 	maskrec.Checked(callerOf(r).agent, !whole, h.n > 0 || len(h.hits) > 0)
-	if !whole && h.unread > 0 {
-		maskrec.RulesAlone(callerOf(r).agent)
+	if !whole {
+		noteRulesAlone(r, h)
 	}
+}
+
+// noteRulesAlone counts r's request for its agent (nil: Other) as masked
+// by the rules alone where the local model hadn't read some of its texts
+// when its wait ran out (h.unread). noteChecked calls it for a chat turn
+// and a native call; every other request masking reads (a search's
+// query, Jev's view of a turn, an image's or a video's prompt, an
+// embeddings, speech or transcription input, a Codex compaction) calls it
+// beside its noteMasked, once a request. Only chat turns were counted,
+// so a one-text request such as these ran out its 2s with the log alone
+// saying so (AlanWu-lab, plugins#1749, on 0.1.5223).
+// TestEveryMaskedRequestCountsRulesAlone holds every caller of noteMasked
+// to it.
+func noteRulesAlone(r *http.Request, h maskHits) {
+	if h.unread == 0 {
+		return
+	}
+	agent := ""
+	if r != nil {
+		agent = callerOf(r).agent
+	}
+	maskrec.RulesAlone(agent)
 }
 
 // noteBlocked records a request held back for a value the user set to

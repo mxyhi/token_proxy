@@ -137,15 +137,15 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 		if h, ok := here[p.ID]; ok {
 			p = KeepSecrets(p, h, p.Key == "" && len(p.Keys) == 0)
 			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.RestartApp = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.RestartApp
-			p.KeepSelf, p.AutoSwitch = h.KeepSelf, h.AutoSwitch
+			p.KeepSelf, p.AutoSwitch, p.AutoSwitchSet = h.KeepSelf, h.AutoSwitch, h.AutoSwitchSet
 			if settingsHere {
 				p = WithSettingsOf(p, h)
 			}
 		} else {
 			p.KeepLoginAs = "" // an account signed in on the other computer
 			p.KeepSelf = false // kept on the other computer, of a magpie that isn't this one
-			// agy's sign-in here is switched by itself only on a word given here
-			p.AutoSwitch = false
+			// automatic switching is turned on here only by a word given here
+			p.AutoSwitch, p.AutoSwitchSet = false, false
 		}
 		out = append(out, p)
 	}
@@ -251,6 +251,10 @@ func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed 
 		}
 		if err == nil && len(e.Options) > 0 {
 			err = plugin.SetOptions(got.Spec, e.Options)
+		}
+		// whether it updates by itself, as the user set it there
+		if err == nil && e.AutoUpdate != "" && !plugin.Pinned(got.Spec) {
+			err = plugin.SetAutoUpdate(got.Spec, e.AutoUpdate)
 		}
 		if err != nil {
 			if failed == nil {

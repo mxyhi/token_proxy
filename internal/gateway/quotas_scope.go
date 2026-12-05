@@ -39,7 +39,9 @@ type quotaScope struct {
 // scopeQuotas is the request's quota scope. It answers a held key that
 // may not be told quotas 403 (refuseHeld) and says so with ok false.
 func scopeQuotas(w http.ResponseWriter, r *http.Request) (*quotaScope, bool) {
-	who := access.Caller(r.Context())
+	// the accounts the key may use, not those its agent was set to use
+	// (#8635): the agent's choice says which serves it, not what it is told
+	who := access.Caller(r.Context()).BeforeAgent()
 	if !heldKey(who) {
 		return nil, true
 	}
@@ -137,7 +139,9 @@ func (s *quotaScope) cards(cs []provider.SubscriptionQuota) []provider.Subscript
 // shows the key's own limit, not that nothing was read here, which a
 // refresh wouldn't change.
 func writeCards(w http.ResponseWriter, r *http.Request, s *quotaScope) {
-	all := provider.CachedCards(time.Now())
+	// without the accounts left off here, which routing here never picks
+	// (#8353)
+	all := provider.PeerCards(time.Now())
 	cs := s.cards(all)
 	if len(cs) == 0 && len(all) > 0 {
 		refuseHeld(w, r, heldRefused)

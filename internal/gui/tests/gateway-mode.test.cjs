@@ -37,9 +37,10 @@ function settingsPayload(over) {
 // agents says whether magpie found agents here: Automatic is on without
 // notice is the warning on Codex's subagents row, when the answer
 // carries one
-function server(lang, posts, { web = true, gateway = true, agents = false, notice } = {}) {
-  const why = (mode) => (mode === "on" || mode === "off" ? mode : agents ? "" : "no-agents");
-  const on = (mode) => web && (mode === "on" || (mode !== "off" && !agents));
+// box: magpie runs in a container, in gateway mode with agents found too
+function server(lang, posts, { web = true, gateway = true, agents = false, notice, box = false } = {}) {
+  const why = (mode) => (mode === "on" || mode === "off" ? mode : box ? "container" : agents ? "" : "no-agents");
+  const on = (mode) => web && (mode === "on" || (mode !== "off" && (box || !agents)));
   let cur = settingsPayload({ lang, web, gatewayMode: "", gatewayOn: web && gateway, gatewayWhy: web && gateway ? why("") : "", ...(notice ? { notice, codexAgentsV1: true } : {}) });
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
@@ -85,7 +86,7 @@ const L = {
 // the Library stays, its MCP servers alone, for the router (treeman_26897)
 const HIDDEN = ["agents"];
 // in the order the pages are grouped in (work, models, insights, extend)
-const KEPT = ["sessions", "library", "artifacts", "providers", "routing", "groups", "gallery", "gateway", "usage", "masking", "plugins"];
+const KEPT = ["sessions", "library", "artifacts", "providers", "routing", "groups", "gateway", "usage", "masking", "plugins"];
 
 // the tabs shown, the page shown
 const tabs = (page) => page.evaluate(() => [...document.querySelectorAll("#nav button[data-view]")].filter((b) => !b.hidden && b.offsetParent).map((b) => b.dataset.view));
@@ -152,15 +153,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.ok(await page.locator("#gatewayModeRow").isVisible(), `${where}: the switch`);
       assert.equal((await page.locator("#gatewayModeRow .name").textContent()).trim(), L[lang].mode, where);
       assert.match(await page.locator("#gatewayModeSub").textContent(), new RegExp(L[lang].noAgents), where);
+      // Off before On, On on the right, as every Settings switch (LeiCheng42 on X)
+      assert.deepEqual(await page.locator("#gatewayModeSegs .opt").evaluateAll((bs) => bs.map((b) => b.dataset.seg)), ["auto", "off", "on"], `${where}: the order`);
       assert.equal(await page.locator("#gatewayModeSegs .opt.on").evaluate((b) => [...b.parentElement.children].filter((x) => x.matches(".opt")).indexOf(b)), 0, `${where}: Automatic picked`);
       assert.deepEqual(await agentRows(page), [false, false, false, false, false], `${where}: agents' rows in gateway mode`);
       await noSelectNoBorder(page, where);
 
       // Off: the tabs and the rows are back, Settings stays open
-      await clickStill(page, "#gatewayModeSegs .opt:nth-child(4)", `${where}: Off`);
+      await clickStill(page, '#gatewayModeSegs .opt[data-seg="off"]', `${where}: Off`);
       await page.waitForFunction(() => !document.querySelector('#nav button[data-view="agents"]').hidden);
       assert.deepEqual(posts.filter((p) => p[0] === "gateway-mode"), [["gateway-mode", "off"]], where);
-      assert.deepEqual(await tabs(page), ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gallery", "gateway", "usage", "masking", "plugins"], `${where}: off`);
+      assert.deepEqual(await tabs(page), ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gateway", "usage", "masking", "plugins"], `${where}: off`);
       assert.deepEqual(await viewShown(page), ["view-settings"], `${where}: Settings stays`);
       assert.deepEqual(await agentRows(page), [true, true, true, true, true], `${where}: rows back`);
       assert.doesNotMatch(await page.locator("#gatewayModeSub").textContent(), new RegExp(L[lang].noAgents), where);
@@ -169,7 +172,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // Automatic again: gone again
       await clickStill(page, "#prefs", `${where}: Settings again`);
-      await clickStill(page, "#gatewayModeSegs .opt:nth-child(2)", `${where}: Automatic`);
+      await clickStill(page, '#gatewayModeSegs .opt[data-seg="auto"]', `${where}: Automatic`);
       await page.waitForFunction(() => document.querySelector('#nav button[data-view="agents"]').hidden);
       assert.deepEqual(posts.filter((p) => p[0] === "gateway-mode").at(-1), ["gateway-mode", ""], where);
       assert.deepEqual(await tabs(page), KEPT, `${where}: automatic`);
@@ -194,7 +197,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.route("**/*", server(lang, [], { web, gateway: false, agents: true }));
         await page.goto("http://magpie.test/");
         await page.waitForSelector("#nav button.on");
-        assert.deepEqual(await tabs(page), ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gallery", "gateway", "usage", "masking", "plugins"], where);
+        assert.deepEqual(await tabs(page), ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gateway", "usage", "masking", "plugins"], where);
         assert.deepEqual(await viewShown(page), ["view-agents"], where);
         await page.locator("#prefs").click();
         await page.waitForSelector("#langPick span");
@@ -203,6 +206,43 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, [], where);
         await context.close();
       }
+    }
+  });
+}
+
+// meili145 on X: the Docker image's page showed Agents, as a CLI a
+// subscription's sign-in installed in the container was found as an agent.
+// A container is in gateway mode by itself (gatewaymode.go): no Agents tab
+// with an agent found, an address kept for it opening Providers, and
+// Settings saying why in every language, at a narrow window too. Sessions
+// and Artifacts stay: other computers' agents fill them through the
+// gateway.
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: a container's page`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const said = { en: "Now on: magpie runs in a container", zh: "当前开启：magpie 运行在容器中", "zh-TW": "目前開啟：magpie 執行於容器中", ja: "現在オン：magpie はコンテナで動いています", de: "Jetzt an: magpie läuft in einem Container" };
+    for (const lang of Object.keys(said)) for (const width of [1100, 420]) {
+      const where = `${engine} ${lang} ${width}`;
+      const context = await browser.newContext({ viewport: { width, height: 720 }, reducedMotion: "reduce" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      page.setDefaultNavigationTimeout(60000);
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.route("**/*", server(lang, [], { agents: true, box: true }));
+      await page.goto("http://magpie.test/?view=agents");
+      await page.waitForSelector("#nav button.on");
+      assert.deepEqual(await viewShown(page), ["view-providers"], `${where}: ?view=agents`);
+      const left = await page.evaluate(() => [...document.querySelectorAll("#nav button[data-view]")].filter((b) => !b.hidden).map((b) => b.dataset.view));
+      assert.deepEqual(left, KEPT, `${where}: the tabs`);
+      await page.locator("#prefs").click();
+      await page.waitForSelector("#gatewayModeSegs .opt");
+      const sub = await page.locator("#gatewayModeSub").textContent();
+      assert.ok(sub.includes(said[lang]), `${where}: why: ${sub}`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${where}: the page scrolls sideways`);
+      assert.deepEqual(errors, [], where);
+      await context.close();
     }
   });
 }

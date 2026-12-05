@@ -47,6 +47,21 @@ magpie.plugin("sessions", (ctx) => {
   let typed = null;
   let typeT = 0;
   const needleOf = (q) => q.trim().split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  // termsOf are what a needle asks one part to hold, each anywhere in it,
+  // as the server's needleTerms: its words, and words in quotes side by side
+  const termsOf = (needle) => {
+    const segs = needle.split('"'), out = [];
+    segs.forEach((seg, i) => {
+      const phrase = i % 2 === 1 && (segs.length % 2 === 1 || i < segs.length - 1);
+      for (const w of phrase ? [seg.trim()] : seg.split(" ")) if (w && !out.includes(w)) out.push(w);
+    });
+    return out;
+  };
+  // and in text with its URL escapes undone, as the server's matchText:
+  // a run that makes no character is left as it is
+  const unescaped = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
+  const holdsAll = (text, terms) => { const low = needleOf(text); return terms.every((w) => low.includes(w)); };
+  const holds = (text, terms) => terms.length > 0 && (holdsAll(text || "", terms) || (/%[0-9a-f]{2}/i.test(text || "") && holdsAll(unescaped(text), terms)));
   let trashOn = false;
   // Picking sessions to delete is a mode of its own, as in Finder and Mail:
   // off, no row carries a checkbox and there is no bar over the list
@@ -544,17 +559,22 @@ magpie.plugin("sessions", (ctx) => {
 
   function consentCard() {
     const found = data.reads.found || [];
-    const card = el("div", "sm-consent");
+    // a card as wide as the gateway conversations one under it, its agents
+    // a wrapping row of chips, each with its own switch, the buttons beside
+    // them (under them in a narrow window), as laterCard's
+    const card = el("div", "list sm-consent");
     const title = el("b", "sm-consent-title", t("Show your agents' sessions?"));
     title.id = "smConsentTitle";
     card.setAttribute("role", "group");
     card.setAttribute("aria-labelledby", title.id);
-    card.append(title, el("p", "sm-consent-sub", t("magpie reads no agent's session history until you allow it. Pick the agents whose sessions this page may show; what magpie's gateway served is counted either way. You can change this in Settings › Privacy.")));
+    const words = el("div", "sm-consent-words");
+    words.append(title, el("p", "sm-consent-sub", t("magpie reads no agent's session history until you allow it. Pick the agents whose sessions this page may show; what magpie's gateway served is counted either way. You can change this in Settings › Privacy.")));
+    card.append(words);
     if (found.length) {
-      const list = el("div", "list sm-consent-list");
+      const list = el("div", "sm-consent-list");
       for (const x of found) {
         const on = consentPicked.has(x.agent);
-        const row = el("div", "row sm-consent-row");
+        const row = el("div", "sm-consent-row");
         const name = el("span", "sm-consent-name", x.name);
         name.id = "smConsent-" + x.agent;
         const sw = el("button", "lib-switch" + (on ? " on" : ""));
@@ -577,9 +597,9 @@ magpie.plugin("sessions", (ctx) => {
         row.append(icon(x.icon), name, sw);
         list.append(row);
       }
-      card.append(list);
+      words.append(list);
     } else {
-      card.append(el("p", "sm-consent-none", t("No agent's sessions were found on this computer yet.")));
+      words.append(el("p", "sm-consent-none", t("No agent's sessions were found on this computer yet.")));
     }
     const acts = el("div", "sm-consent-acts");
     const save = async (all) => {
@@ -620,19 +640,23 @@ magpie.plugin("sessions", (ctx) => {
   let laterBusy = false;
 
   function laterCard(found) {
-    const card = el("div", "sm-consent sm-later");
+    const card = el("div", "list sm-consent sm-later");
     const title = el("b", "sm-consent-title", t("Show these agents' sessions too?"));
     title.id = "smLaterTitle";
     card.setAttribute("role", "group");
     card.setAttribute("aria-labelledby", title.id);
-    card.append(title);
-    const list = el("div", "list sm-consent-list");
+    // the agents are a row of chips beside the buttons, as wide as the
+    // cards under it (an X user at 1860px: a narrow column in the middle
+    // of the page); in a narrow window the buttons go under them
+    const words = el("div", "sm-consent-words");
+    const list = el("div", "sm-consent-list");
     for (const x of found) {
-      const row = el("div", "row sm-consent-row");
+      const row = el("div", "sm-consent-row");
       row.append(icon(x.icon), el("span", "sm-consent-name", x.name));
       list.append(row);
     }
-    card.append(list);
+    words.append(title, list);
+    card.append(words);
     const acts = el("div", "sm-consent-acts");
     const save = async (on) => {
       laterBusy = true;
@@ -963,7 +987,9 @@ magpie.plugin("sessions", (ctx) => {
       for (const s of list) all.checked ? picked.add(s.id) : picked.delete(s.id);
       redrawList();
     };
-    const n = el("span", "note sm-count", picked.size ? t("{n} selected", { n: picked.size }) : t(list.length === 1 ? "{n} session" : "{n} sessions", { n: list.length }));
+    // conversations, as the folders and the agent count them (convs)
+    const ones = convs(list).length, chosen = picked.size && convs((data.sessions || []).filter((s) => picked.has(s.id))).length;
+    const n = el("span", "note sm-count", picked.size ? t("{n} selected", { n: chosen || picked.size }) : t(ones === 1 ? "{n} session" : "{n} sessions", { n: ones }));
     const del = el("button", "text danger sm-delete");
     del.type = "button";
     del.disabled = !picked.size;
@@ -1012,6 +1038,28 @@ magpie.plugin("sessions", (ctx) => {
     if (cwds.size !== 1) return undefined;
     const [cwd] = cwds;
     return all.filter((s) => groupOf(s) === cwd).every((s) => set.has(s.id)) ? cwd : undefined;
+  }
+
+  // convs is the conversations among list: a subagent that is a session of
+  // its own (Codex's threads), drawn under the one over it, is part of that
+  // one when it is in list too, as a Claude Code subagent is part of its
+  // session and as the agent's count has it (shangyuan0818 on X: a
+  // conversation with 86 subagents counted 87). A chain that loops, or is
+  // deeper than is drawn, is on top as nest() leaves it.
+  function convs(list) {
+    const byId = new Map(list.map((s) => [s.id, s]));
+    return list.filter((s) => {
+      const seen = new Set([s.id]);
+      let p = s;
+      while (p.role === "subagent" && p.parent_session) {
+        const up = byId.get(p.parent_session);
+        if (!up || up === p) break;
+        if (seen.has(up.id) || seen.size > MAX_DEPTH) return true;
+        seen.add(up.id);
+        p = up;
+      }
+      return p === s;
+    });
   }
 
   function redrawList() {
@@ -1202,7 +1250,9 @@ magpie.plugin("sessions", (ctx) => {
     };
     const when = el("span", "sm-when");
     if (latest?.last) when.append(el("span", "sm-ago", ago(latest.last)));
-    when.append(el("span", "note", t(members.length === 1 ? "{n} session" : "{n} sessions", { n: members.length })));
+    // conversations: a subagent's thread is part of the one it is under
+    const ones = convs(members).length;
+    when.append(el("span", "note", t(ones === 1 ? "{n} session" : "{n} sessions", { n: ones })));
     r.append(fold, when);
     const acts = [];
     const allInFolder = (data.sessions || []).filter((s) => groupOf(s) === cwd);
@@ -1426,7 +1476,7 @@ magpie.plugin("sessions", (ctx) => {
       const fold = el("button", "fold sm-subs-fold");
       fold.type = "button";
       fold.setAttribute("aria-expanded", String(open));
-      fold.append(svg(CHEV_R, 10, 1.6), el("span", "", words.join(" · ")));
+      fold.append(el("span", "", words.join(" · ")), svg(CHEV_R, 10, 1.6));
       fold.onclick = (e) => {
         e.stopPropagation();
         if (subsOpen.has(k)) subsOpen.delete(k); else subsOpen.add(k);
@@ -1583,8 +1633,8 @@ magpie.plugin("sessions", (ctx) => {
 
   // carryPick is the other agents that can carry a session on (#845):
   // from its file as it is (oh-my-pi forks a Pi session), or from a new
-  // session of theirs converted from it (Claude Code and Codex), in the
-  // app's menu: copy the command, or open it in the session terminal.
+  // session of theirs converted from it (Claude Code, Codex, OpenCode, Grok
+  // Build, Pi and omp, each into the others), in the app's menu: copy the command, or open it in the session terminal.
   function carryPick(s) {
     const b = el("button", "sess-pick sess-carry");
     b.type = "button";
@@ -1617,7 +1667,7 @@ magpie.plugin("sessions", (ctx) => {
   }
 
   // carryOver converts a session for another agent (Claude Code's for
-  // Codex, Codex's for Claude Code) when the user picks it, then copies the
+  // Codex, OpenCode's for Grok Build...) when the user picks it, then copies the
   // line that opens the new one, or opens it in the session terminal
   function carryOver(s, to, open, btn) {
     const agent = agentOf(to).name;
@@ -1737,7 +1787,11 @@ magpie.plugin("sessions", (ctx) => {
     }
     // the first part a search found is known before anything is drawn, so
     // the fold that holds it is drawn with its steps
-    const hit = find ? parts.find((p) => (!p.kind || p.kind === "text" || p.kind === "context") && needleOf(p.text || "").includes(find)) : null;
+    // every word in one part, a said one first, else a tool's call or
+    // answer, as the server's search finds it
+    const terms = find ? termsOf(find) : [];
+    const hit = find ? parts.find((p) => (!p.kind || p.kind === "text" || p.kind === "context") && holds(p.text, terms))
+      || parts.find((p) => (p.kind === "tool_use" || p.kind === "tool_result") && holds(p.text, terms)) || null : null;
     let found = null;
     const node = (it, n) => {
       if (it.words) n.dataset.turn = "1";
@@ -1879,7 +1933,7 @@ magpie.plugin("sessions", (ctx) => {
   // browser can (CSS Custom Highlight API), never changing what is drawn
   function markFound(n, find) {
     if (typeof Highlight === "undefined" || !CSS.highlights) return;
-    const words = find.split(" ").filter(Boolean);
+    const words = termsOf(find);
     const ranges = [];
     const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
     for (let tn = walk.nextNode(); tn && ranges.length < 50; tn = walk.nextNode()) {
@@ -1967,22 +2021,25 @@ magpie.plugin("sessions", (ctx) => {
     const a = current();
     const ed = el("div", "editor sm-ask");
     const h = el("div", "ehead");
-    const whole = folder !== undefined && list.length > 1;
+    // said in conversations, as the folders count them: a subagent's
+    // thread goes with the one it is under (convs)
+    const ones = convs(list), n = ones.length;
+    const whole = folder !== undefined && n > 1;
     // picked folders each whole: how many folders, as well as sessions
     const cwds = new Set(list.map((s) => groupOf(s)));
     const folders = !whole && cwds.size > 1 && (data?.sessions || []).every((s) => !cwds.has(groupOf(s)) || ids.includes(s.id)) ? cwds.size : 0;
-    h.append(icon(a.icon), el("b", "", list.length === 1 ? t("Delete this session?")
-      : whole ? t("Delete all {n} sessions in {folder}?", { n: list.length, folder: groupName(folder) })
-      : folders ? t("Delete all {n} sessions in {k} folders?", { n: list.length, k: folders })
-      : t("Delete {n} sessions?", { n: list.length })));
+    h.append(icon(a.icon), el("b", "", n === 1 ? t("Delete this session?")
+      : whole ? t("Delete all {n} sessions in {folder}?", { n, folder: groupName(folder) })
+      : folders ? t("Delete all {n} sessions in {k} folders?", { n, k: folders })
+      : t("Delete {n} sessions?", { n })));
     ed.append(h);
     if (folder && folder !== GW && folder !== DRAFTS) ed.append(el("p", "sub sm-ask-path", folder));
     // picked by size: the dialog says by which
     const under = smallUnder(ids);
     if (under) ed.append(el("p", "sm-ask-small", t("Each used fewer than {n} tokens", { n: small(under) })));
     const names = el("ul", "sm-ask-list");
-    for (const s of list.slice(0, 5)) names.append(el("li", "", s.title || s.id));
-    if (list.length > 5) names.append(el("li", "more", t("+{n} more", { n: list.length - 5 })));
+    for (const s of ones.slice(0, 5)) names.append(el("li", "", s.title || s.id));
+    if (n > 5) names.append(el("li", "more", t("+{n} more", { n: n - 5 })));
     ed.append(names);
     // a gateway session has no files of its agent's here: say what goes
     if (list.some((s) => !s.gateway && !s.forget)) ed.append(el("p", "lib-confirm", t("Their files are moved to magpie's trash ({dir}), not erased: Trash puts them back. A session written to in the last minute is left alone, as {agent} may still be running it.", { dir: data.trashDir, agent: a.name })));
@@ -2012,7 +2069,8 @@ magpie.plugin("sessions", (ctx) => {
         status(active.length ? t(active.length === 1 ? "{title} is still being written to; close it in {agent} and try again in a minute" : "{n} sessions are still being written to; close them in {agent} and try again in a minute", { title: s?.title || first.id, n: active.length, agent: a.name })
           : (s?.title || first.id) + ": " + first.error, "err");
       } else {
-        status(t(out.deleted.length === 1 ? "Moved to magpie's trash" : "{n} sessions moved to magpie's trash", { n: out.deleted.length }), "ok");
+        const gone = convs(out.deleted.map((id) => byID.get(id) || { id })).length;
+        status(t(gone === 1 ? "Moved to magpie's trash" : "{n} sessions moved to magpie's trash", { n: gone }), "ok");
       }
       await load();
     };

@@ -21,6 +21,7 @@ import (
 	"github.com/tidwall/jsonc"
 
 	"github.com/yetone/magpie/internal/agentenv"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -73,6 +74,12 @@ func sandbox(t *testing.T) string {
 		".cursor/cli-config.json", ".copilot/settings.json", ".config/crush/crush.json", ".dsh/profiles/web/cordis.patch.yml",
 	} {
 		write(t, filepath.Join(h, f), "")
+	}
+	// each server is written as the library has it: the telemetry
+	// opt-outs, on by default, are turned on by the tests about them
+	// (mcp_notrack_test.go, TestServerEveryFormat)
+	if err := settings.SetMCPTelemetry(true); err != nil {
+		t.Fatal(err)
 	}
 	return h
 }
@@ -294,6 +301,8 @@ func TestServerEveryFormat(t *testing.T) {
 	all := ids(Targets())
 	stdio := Server{Name: "fs", Transport: "stdio", Command: "npx", Args: []string{"-y", "@mcp/fs", "/tmp/a b"},
 		Env: map[string]string{"TOKEN": "t\"q"}, Agents: all}
+	// with the telemetry opt-outs, as by default: every format writes them
+	ok(t)(SetMCPNoTrack(true))
 	ok(t)(SaveServer("", stdio))
 	remote := Server{Name: "web", Transport: "http", URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "Bearer x"}, Agents: all}
 	ok(t)(SaveServer("", remote))
@@ -306,7 +315,7 @@ func TestServerEveryFormat(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tg.Agent.ID, err)
 		}
-		for _, want := range []Server{stdio, remote} {
+		for _, want := range []Server{*withOptOuts(&stdio), remote} {
 			s := got[want.Name]
 			if s == nil || !s.same(&want) {
 				t.Errorf("%s: %s read back as %+v\n%s", tg.Agent.ID, want.Name, s, read(t, tg.MCP.Path))
@@ -1248,8 +1257,9 @@ command = "/Applications/Codex.app/Contents/Resources/SkyComputerUseClient"
 	}
 }
 
-// TestInstructionSets: several sets are kept, one is on, and the agents
-// read that one; switching rewrites their files (#106).
+// TestInstructionSets: several sets are kept, Activate switches one on
+// alone, and the agents read that one; switching rewrites their files
+// (#106).
 func TestInstructionSets(t *testing.T) {
 	h := sandbox(t)
 	cx := filepath.Join(h, ".codex/AGENTS.md")
@@ -1265,11 +1275,8 @@ func TestInstructionSets(t *testing.T) {
 		t.Errorf("after switching:\n%s", s)
 	}
 	iv, _ := ReadInstructions()
-	if iv.Shared != work || len(iv.Sets) != 2 || iv.Sets[0].Text != first || !iv.Sets[1].Active || iv.Sets[1].Name != "Work" {
+	if iv.Shared != work || len(iv.Sets) != 2 || iv.Sets[0].Text != first || !iv.Sets[1].On || iv.Sets[1].Name != "Work" {
 		t.Errorf("view: %+v", iv)
-	}
-	if _, err := SaveInstructions(InstructionsChange{Remove: "work"}); err == nil {
-		t.Error("the set on was removed")
 	}
 	// the page's text is the set on's; a profile taken now switches back to it
 	snap, _ := Snapshot()
@@ -1284,7 +1291,7 @@ func TestInstructionSets(t *testing.T) {
 	ok(t)(SaveInstructions(InstructionsChange{Activate: "default"}))
 	ok(t)(SaveInstructions(InstructionsChange{Remove: "work"}))
 	iv, _ = ReadInstructions()
-	if len(iv.Sets) != 1 || iv.Sets[0].Name != "Home" || !iv.Sets[0].Active {
+	if len(iv.Sets) != 1 || iv.Sets[0].Name != "Home" || !iv.Sets[0].On {
 		t.Errorf("after removing: %+v", iv.Sets)
 	}
 	if _, err := os.Stat(setPath("work")); !os.IsNotExist(err) {

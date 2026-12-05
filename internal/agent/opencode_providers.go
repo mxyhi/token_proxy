@@ -64,6 +64,13 @@ func openCodeNative(block any) any {
 	for _, p := range in {
 		m, _ := p.v.(map[string]any)
 		e := map[string]any{"name": m["name"]}
+		// a model asked on an API of its own (openCodeEach) has its
+		// package, as migrate.ts's migrateModel moves provider.npm
+		if p, ok := m["provider"].(map[string]any); ok {
+			if npm, _ := p["npm"].(string); npm != "" {
+				e["package"] = "aisdk:" + npm
+			}
+		}
 		if mod, ok := m["modalities"].(map[string]any); ok {
 			e["capabilities"] = map[string]any{"tools": true, "input": mod["input"], "output": mod["output"]}
 		}
@@ -178,8 +185,8 @@ func openCodeNativeKept(path string, block func() any) func() any {
 }
 
 // openCodeOwnVariant is the id of a variant under providers, and whether
-// it is magpie's: it says what magpie's of that name says (openCodeVariant)
-// and nothing else, its options split as OpenCode 2 splits them or all in
+// it is magpie's: it says what magpie's of that name says (openCodeVariant,
+// or on Messages openCodeMessagesOwn) and nothing else, its options split as OpenCode 2 splits them or all in
 // settings, as OpenChamber writes a variant it carries over from provider
 // (config-v2.js, toModelVariants).
 func openCodeOwnVariant(raw json.RawMessage) (string, bool) {
@@ -209,7 +216,7 @@ func openCodeOwnVariant(raw json.RawMessage) (string, bool) {
 		}
 	}
 	b, err := json.Marshal(opts)
-	return id, err == nil && id != "" && sameJSON(string(b), openCodeVariant(id))
+	return id, err == nil && id != "" && (sameJSON(string(b), openCodeVariant(id)) || openCodeMessagesOwn(id, opts))
 }
 
 // syncOpenCodeNative brings magpie's provider under providers in the

@@ -163,3 +163,33 @@ func TestSessionsShowFullFlag(t *testing.T) {
 		t.Error("the usage doesn't name --full")
 	}
 }
+
+// A caller can include its find term and still request an exact offset
+// of zero, just as it can request any positive offset.
+func TestSessionsShowExplicitFromZero(t *testing.T) {
+	sessionsHome(t)
+	longShowSession(t)
+	args := []string{fixLong, "--find", "message five", "--max-chars", "1000"}
+	assertFirst := func(out string, err error, label string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "[0] user:\nmessage zero") {
+			t.Errorf("%s: message zero missing:\n%.250s", label, out)
+		}
+	}
+	text, err := runSearch(t, true, append(args, "--from", "0")...)
+	assertFirst(text, err, "text --from 0")
+	j := runShowJSON(t, append(args, "--from=0")...)
+	if j.Transcript.From != 0 || len(j.Transcript.Parts) == 0 || j.Transcript.Parts[0].Text != "message zero" {
+		t.Errorf("JSON --from=0 starts at %d, want 0 and message zero", j.Transcript.From)
+	}
+	// without --from, find leads in with the messages before the words
+	// that fit --max-chars: message four, not the 20,000-character message
+	// three, which a read from 2 stopped at before the words (cryingLiu)
+	j = runShowJSON(t, args...)
+	if j.Transcript.From != 4 || len(j.Transcript.Parts) != 2 || j.Transcript.Parts[1].Text != "message five" {
+		t.Errorf("omitted --from starts at %d with %d parts, want 4 for the find lead-in, then message five", j.Transcript.From, len(j.Transcript.Parts))
+	}
+}

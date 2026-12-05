@@ -13,6 +13,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { sheetIn, sheetDone } = require("./model-sheet.cjs");
+const { recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const said = {
@@ -67,7 +69,7 @@ async function launch(t, engine, lang, agents, width = 900, late = 0) {
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
+  recordNavigationErrors(page, engine, errors);
   await page.route("**/*", serve(lang, agents, late));
   return { page, errors };
 }
@@ -106,8 +108,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     test(`${engine} ${lang}: a provider's Model settings says it too`, async (t) => {
       const { page, errors } = await launch(t, engine, lang, agents);
       await page.goto("http://magpie.test/?view=providers");
-      await page.locator(".row.provider").click();
+      await page.locator('.row.provider[data-id="relay"]').click();
       if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: names[lang], exact: true }).click();
+      await sheetIn(page);
       const note = page.locator(".mnames:not([hidden]) .msuffix .no-names");
       await note.waitFor();
       assert.equal(await note.textContent(), said[lang]);
@@ -118,8 +121,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   test(`${engine}: read after the page is drawn, the agents are named all the same`, async (t) => {
     const { page, errors } = await launch(t, engine, "en", agents, 900, 1500);
     await page.goto("http://magpie.test/?view=providers");
-    await page.locator(".row.provider").click();
+    await page.locator('.row.provider[data-id="relay"]').click();
     if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: names.en, exact: true }).click();
+    await sheetIn(page);
     const note = page.locator(".mnames:not([hidden]) .msuffix .no-names");
     await note.waitFor();
     assert.equal(await note.textContent(), said.en);

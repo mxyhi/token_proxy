@@ -51,6 +51,13 @@ func (p Provider) Available() []catalog.Model {
 }
 
 func (p Provider) available() []catalog.Model {
+	// an OpenCode Go key's list with Zen's free models, which OpenCode
+	// shows beside it (opencode_go_zen.go)
+	return p.withZenFree(p.withoutOpenCodeDeprecated(p.listed()))
+}
+
+// listed is available's list before what OpenCode retired leaves it.
+func (p Provider) listed() []catalog.Model {
 	if p.ListsOff() {
 		// the ids added by hand alone (Exposed)
 		return nil
@@ -62,7 +69,7 @@ func (p Provider) available() []catalog.Model {
 	} else {
 		// read only below: every way out of here returns a new list
 		// (Decorate's, or the one without previews) or none of known
-		known = catalogsOf(p.Catalogs())
+		known = knownCatalogModels(p.Catalogs())
 	}
 	if live, _, ok := p.live(); ok && (p.Account == nil || !p.Account.magpieList) {
 		if p.Account != nil && p.Account.unusable != nil {
@@ -176,6 +183,46 @@ func catalogsOf(ids []string) []catalog.Model {
 		}
 	}
 	return known
+}
+
+// tencentPlanCatalogAliases map models.dev's alternate China Token Plan ids
+// to the first vendor ids Tencent documents.
+var tencentPlanCatalogAliases = map[string]string{
+	"glm-5-3":                  "glm-5.3",
+	"glm-5-2":                  "glm-5.2",
+	"minimax-m-3-0":            "minimax-m3",
+	"hy3-202608":               "hy3",
+	"deepseek/deepseek-flash":  "deepseek-v4.1-flash-1017",
+	"deepseek/deepseek-v4-pro": "deepseek-v4-pro",
+}
+
+// knownCatalogModels are catalogsOf with Tencent's China plan aliases also
+// exposed under the documented ids. Catalogs stay in first-match order, so
+// the plan's alias precedes the paid API's spelling of the same model.
+func knownCatalogModels(ids []string) []catalog.Model {
+	if !slices.Contains(ids, "tencent-token-plan") {
+		return catalogsOf(ids)
+	}
+	var out []catalog.Model
+	seen := map[string]bool{}
+	add := func(m catalog.Model) {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	for _, id := range ids {
+		for _, m := range catalog.ProviderShared(id) {
+			add(m)
+			if id == "tencent-token-plan" {
+				if documented := tencentPlanCatalogAliases[m.ID]; documented != "" {
+					m.ID = documented
+					add(m)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (p Provider) firstCatalog() string {
@@ -312,10 +359,12 @@ func (p Provider) liveAll() ([]catalog.Model, bool) {
 	return l.ms, l.ok
 }
 
-// Listed is a provider RefreshLists asked, and how many models it listed.
+// Listed is a provider RefreshLists asked, how many models it listed,
+// and how its list differs from the one before (nil on a first fetch).
 type Listed struct {
 	ID     string
 	Models int
+	Change *ListChange
 }
 
 // refreshEach is how long RefreshLists waits for each provider's list.
@@ -325,18 +374,22 @@ var refreshEach = 8 * time.Second
 // for its model list, each for at most refreshEach, and answers those that
 // answered, in order: the Refresh of every list (the GUI's, `magpie
 // sync`). One switched off is asked nothing and keeps the list it had
-// (ChangQiu on Discord: Off means no request goes to it).
+// (ChangQiu on Discord: Off means no request goes to it). It is the
+// user's own refresh, so a plugin that keeps its list is told to ask its
+// vendor again (plugin.UserRefresh).
 func RefreshLists(ctx context.Context) []Listed {
+	ctx = plugin.UserRefresh(ctx)
 	var out []Listed
 	for _, p := range All() {
 		if !p.Ready() || p.Off || p.ListsOff() {
 			continue
 		}
+		before, had := p.ListedIDs()
 		c, cancel := context.WithTimeout(ctx, refreshEach)
 		ms, err := p.Fetch(c)
 		cancel()
 		if err == nil {
-			out = append(out, Listed{p.ID, len(ms)})
+			out = append(out, Listed{p.ID, len(ms), p.ListChangeSince(before, had)})
 		}
 	}
 	return out
@@ -745,15 +798,20 @@ func fetchNewGo(timeout time.Duration) {
 		run(func() { FetchNew(timeout) })
 		return
 	}
-	due, _ := newDue(All())
-	if len(due) == 0 {
+	ps := All()
+	due, _ := newDue(ps)
+	relist := pluginListDue(ps)
+	if len(due) == 0 && !relist {
 		newFetches.Unlock()
 		fetchingNew.Store(false)
 		return
 	}
 	run(func() {
-		defer newFetches.Unlock()
 		fetchDue(context.Background(), due, timeout)
+		newFetches.Unlock()
+		if relist {
+			waitPluginLists(context.Background(), timeout)
+		}
 	})
 }
 
@@ -781,8 +839,15 @@ func FetchNew(timeout time.Duration) (missing bool) {
 	newRunning.Add(1)
 	defer newRunning.Add(-1)
 	newFetches.Lock()
-	defer newFetches.Unlock()
-	return fetchNewHeld(context.Background(), timeout)
+	missing = fetchNewHeld(context.Background(), timeout)
+	newFetches.Unlock()
+	// the plugins' listing, one every caller shares, is waited for
+	// outside the lock: a page's read after a sign-in isn't held behind
+	// start-up's wait, nor start-up's fetches behind the page's
+	if pluginListDue(All()) && !waitPluginLists(context.Background(), timeout) {
+		missing = true
+	}
+	return missing
 }
 
 // fetchNewHeld is FetchNew with newFetches held.
@@ -798,6 +863,42 @@ func fetchNewHeld(ctx context.Context, timeout time.Duration) (missing bool) {
 		}
 	}
 	return missing
+}
+
+// pluginListDue is whether a plugin's account offers the models listed
+// before the plugins or their sign-ins last changed: a sign-in just made
+// is listed with its vendor's models only once the plugins answer again,
+// and its provider offered the plugin's defaults until then (#8562).
+// plugin-providers.json being there (Listed) says nothing of it.
+func pluginListDue(ps []Provider) bool {
+	if plugin.Answered() {
+		return false
+	}
+	for _, p := range ps {
+		if p.IsPlugin() && !p.Off {
+			return true
+		}
+	}
+	return false
+}
+
+// waitPluginLists waits, up to timeout, for the plugins' listing under
+// way (or the one it begins), the one every caller shares, and says
+// whether the list kept is their answer now.
+func waitPluginLists(ctx context.Context, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	plugin.WaitListed(ctx)
+	return plugin.Answered()
+}
+
+// PluginListsComing is whether a plugin's account offers the models
+// listed before its sign-in or the plugins changed, while the plugins are
+// asked again: a page reads again until they are in (#8562).
+func PluginListsComing() bool {
+	// first: All may ask Cached, which begins the listing when none is
+	// under way
+	return pluginListDue(All()) && plugin.Relisting()
 }
 
 // newFetch is a provider FetchNew asks for its list, and whether for its
@@ -824,6 +925,11 @@ func newDue(ps []Provider) (due, skipped []newFetch) {
 		}
 		// a plugin's accounts were listed with the plugin's providers
 		if _, ok := p.Listed(); ok && !decide {
+			continue
+		}
+		// one that acts only when asked lists its models on its sign-in
+		// and the user's Fetch, never on magpie's start (AskedOnly)
+		if p.IsPlugin() && AskedOnly(p.PluginProvider()) && !decide {
 			continue
 		}
 		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchRetry {
@@ -1357,7 +1463,7 @@ func (p Provider) planModels(ms []catalog.Model) []catalog.Model {
 		if p.defaultPlanCatalog() != "" {
 			// A plan's own limits precede the all-provider defaults below;
 			// the region's explicit image input still has the last word
-			out = catalog.Decorate(out, catalogsOf(p.Catalogs()))
+			out = catalog.Decorate(out, knownCatalogModels(p.Catalogs()))
 		}
 	}
 	if len(free) == 0 && p.IsCline() {
@@ -2695,6 +2801,13 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 // priceNames are the ids ListPrice looks model up by in a catalog,
 // appended to dst.
 func (c priceCats) priceNames(dst []string, model string) []string {
+	if slices.Contains(c.raw, "tencent-token-plan") {
+		for alias, documented := range tencentPlanCatalogAliases {
+			if strings.EqualFold(model, documented) {
+				dst = append(dst, alias)
+			}
+		}
+	}
 	names := pricedNamesTo(dst, model)
 	if c.kimi {
 		if id, ok := kimiCodeAPI[strings.ToLower(strings.TrimSpace(model))]; ok {
@@ -3444,6 +3557,31 @@ func entryPricerAt(st settings.Settings, find func(string) (Group, []Member, boo
 	}
 }
 
+// ServedPricesAt are the prices of the models the providers serve, at at,
+// one for each model that has a price at all (a routing group is its
+// members): what a request whose model can't be priced may cost at most.
+// A gateway key's cost cap holds such a request at the highest of them
+// (budget.holdPrice, #8933). Kept across requests that hold the catalog
+// (keptOf), for up to keptFor: a rate window that opens meanwhile is seen
+// by the next build.
+func ServedPricesAt(at time.Time) []catalog.Price {
+	return heldOf("served prices", func() []catalog.Price {
+		return keptOf("served prices", func() []catalog.Price {
+			s, all := settings.Load(), sharedAll() // priceIn only reads them
+			var out []catalog.Price
+			for _, e := range providerEntries() {
+				if e.Group != "" || e.Provider == nil {
+					continue
+				}
+				if pr, ok := priceIn(s, all, e.Provider.ID, e.Model, at); ok {
+					out = append(out, pr)
+				}
+			}
+			return slices.Clip(out)
+		})
+	})
+}
+
 // AgentPricer is EntryPricer for the model list magpie writes into an
 // agent's own config (Pi's, omp's, OpenCode's cost): a group whose
 // members cost the same is priced as EntryPricer prices it, and one whose
@@ -3826,7 +3964,16 @@ type Entry struct {
 	Plain string `json:"-"`
 	// By is the provider a remote magpie's list names as serving the
 	// model there, the first in a chain of magpies (catalog.Model's)
-	By         string    `json:"-"`
+	By string `json:"-"`
+	// Local is the logo of the server on one of the user's computers
+	// that runs a remote magpie's model there, as its list said
+	// (catalog.Model's; LocalServer)
+	Local string `json:"-"`
+	// Cards and CardsTold are, for one of a remote magpie's routing
+	// groups, the provider paths there of its members' quota cards, as
+	// its list said them (catalog.Model's)
+	Cards      []string  `json:"-"`
+	CardsTold  bool      `json:"-"`
 	Efforts    []string  `json:"efforts,omitempty"`
 	Provider   *Provider `json:"-"`                // a group's: its first member's; shared, read only
 	Group      string    `json:"group,omitempty"`  // set on a routing group (group.go)
@@ -4101,6 +4248,67 @@ func Unlisted() []Entry {
 	return out
 }
 
+// KeptToAgent are the models of the providers kept to their agent's own
+// sign-in (Provider.KeptToAgent), which Served leaves out: a model picker
+// whose filter finds one says why it isn't offered (Zaneyunlive on X:
+// Antigravity CLI's models were missing from a routing group's picker
+// without a word).
+func KeptToAgent() []Entry {
+	var out []Entry
+	for _, e := range heldOffEntries() {
+		if e.Provider.KeptToAgent() {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// ShownNames are the names the Providers page shows models by, keyed
+// "provider/model": the name the provider's list gives one, or the one the
+// user gave it (SetModelName), for the models of every provider ready to
+// serve, switched off ones too. A model called by its id alone isn't in
+// it. The usage log keeps ids, and the Usage page names them by this when
+// it is read (lcy257 on X: Qoder's jmodel is Step-5 on the Providers
+// page). Under Model IDs as names the Providers page names a model by its
+// id, so only the names the user gave are in it (ShownName, #8645).
+// Shared, only for reading.
+func ShownNames() map[string]string {
+	names := listedNames()
+	s := HeldSettings()
+	if !s.IDNames {
+		return names
+	}
+	out := map[string]string{}
+	for ref := range names {
+		if pid, model, ok := strings.Cut(ref, "/"); ok {
+			if n, ok := modelNameIn(s.ModelNames, pid, model); ok {
+				out[ref] = n
+			}
+		}
+	}
+	return out
+}
+
+// listedNames is ShownNames with Model IDs as names off.
+func listedNames() map[string]string {
+	return heldOf("shown names", func() map[string]string {
+		return keptOf("shown names", func() map[string]string {
+			out := map[string]string{}
+			for _, es := range [][]Entry{Served(), heldOffEntries()} {
+				for _, e := range es {
+					if e.Group != "" || e.Provider == nil {
+						continue
+					}
+					if name := cmp.Or(e.Plain, e.Name); name != "" && name != e.Model {
+						out[e.ID] = name
+					}
+				}
+			}
+			return out
+		})
+	})
+}
+
 // providerEntries is the catalog without its groups.
 func providerEntries() []Entry {
 	return heldEntries(buildEntries)
@@ -4218,7 +4426,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 		e.Plain = m.Plain
 	}
 	if p.IsRemoteMagpie() {
-		e.By = m.By
+		e.By, e.Local, e.Cards, e.CardsTold = m.By, m.Local, m.Cards, m.CardsTold
 	}
 	// a model that thinks still does with the levels the user kept or
 	// none at all; one its source says nothing of thinks as most of the
@@ -4337,7 +4545,9 @@ func entryIn(entries []Entry, id string) (Entry, bool) {
 // gateway asks GroupFor first, so with found groups on a bare id several
 // providers serve is that group, its members in the same order (MOMO on
 // Discord: glm-5.3 under opencode-go and a6api). magpie writes only
-// provider/model ids into agents' configs, so a bare one is the user's.
+// provider/model ids into agents' configs, so a bare one is the user's,
+// and one whose first part names a provider of the user's is that
+// provider's, served by none while it takes no request (resolveIn).
 // A group's id resolves to its first member.
 func Resolve(id string) (Provider, string, bool) {
 	// Claude Code's mark for a model with a 1M window; it drops it before
@@ -4378,8 +4588,20 @@ func resolveIn(entries []Entry, id string) (Provider, string, bool) {
 	if pid, model, ok := strings.Cut(id, "/"); ok {
 		// the providers a request holds (All): an agent's value of a
 		// model not listed lands here
-		if p := lookIn(sharedAll(), pid); p != nil && p.On() && !p.ServesNone() {
-			return p.clone(), model, true
+		if p := lookIn(sharedAll(), pid); p != nil {
+			if p.On() && !p.ServesNone() {
+				return p.clone(), model, true
+			}
+			// it names one of the user's providers, which takes no
+			// request now: that provider's model, served by none. Read
+			// again as a bare id, "openai/gpt-6.2-sol" with OpenAI off
+			// was OpenRouter's model of that id, and a group's member
+			// went to OpenRouter, switched off in the group (GokoShiki
+			// on Discord). With the provider on it is the provider's,
+			// so off it is no other vendor's either; an id whose first
+			// part names no provider of the user's is still looked up
+			// whole below.
+			return Provider{}, "", false
 		}
 	}
 	for i := range entries {
@@ -4413,9 +4635,26 @@ func listedBy() map[string][]*Provider {
 			continue
 		}
 		pp := &p
-		for _, m := range p.Available() {
+		avail := p.Available()
+		for _, m := range avail {
 			if l := out[m.ID]; len(l) == 0 || l[len(l)-1] != pp { // each once
 				out[m.ID] = append(l, pp)
+			}
+		}
+		// an id a plugin's model was listed by before, as that model's
+		// (plugin_former.go): an agent's bare value of it is still served
+		if !p.IsPlugin() {
+			continue
+		}
+		plug, ok := PluginOf(p.ID)
+		if !ok {
+			continue
+		}
+		for id, now := range pluginFormer(plug) {
+			if slices.ContainsFunc(avail, func(m catalog.Model) bool { return m.ID == now }) {
+				if l := out[id]; len(l) == 0 || l[len(l)-1] != pp {
+					out[id] = append(l, pp)
+				}
 			}
 		}
 	}

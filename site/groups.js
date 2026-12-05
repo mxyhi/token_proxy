@@ -24,8 +24,10 @@
 //     the shared groups it has imported and still has, under its random
 //     install id, as Discover's (pluginstats.js): a group's users are the
 //     ids that reported it in the last seven days.
-//   - POST /api/groups/like {id, group, on} likes one, once an id, or
-//     takes the like back.
+//   - POST /api/groups/like {id, group, on, web} likes one, once an id, or
+//     takes the like back. The app's like counts it as a user too; a like
+//     from the group's page (web: true, under a random id the browser
+//     keeps) is only a like.
 //   - usemagpie.ai/g/<id> is a group's page, with Open in magpie
 //     (magpie://group?id=<id>), and /groups the gallery.
 //
@@ -86,34 +88,34 @@ function schema(db) {
   return made.get(db);
 }
 
-function json(body, status = 200, cache = "no-store") {
+export function json(body, status = 200, cache = "no-store") {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": cache },
   });
 }
-const refuse = (status, error) => json({ error }, status);
+export const refuse = (status, error) => json({ error }, status);
 
 function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function sha256(s) {
+export async function sha256(s) {
   return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 }
-function randomID() {
+export function randomID() {
   const a = "abcdefghijklmnopqrstuvwxyz234567";
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => a[b & 31]).join("");
 }
-function randomToken() {
+export function randomToken() {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-function randomNonce() {
+export function randomNonce() {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
 }
 
 // same is a and b compared in a time that doesn't depend on where they
 // differ
-function same(a, b) {
+export function same(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
   let d = 0;
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -122,7 +124,7 @@ function same(a, b) {
 
 // held counts the caller's ask, under kind, and reports whether it has
 // made rate of them this hour already
-async function held(db, req, now, kind, rate) {
+export async function held(db, req, now, kind, rate) {
   const who = (await sha256(kind + (req.headers.get("CF-Connecting-IP") || ""))).slice(0, 24);
   const row = await db
     .prepare("INSERT INTO asks (who, hour, n) VALUES (?1, ?2, 1) ON CONFLICT (who, hour) DO UPDATE SET n = n + 1 RETURNING n")
@@ -133,7 +135,7 @@ async function held(db, req, now, kind, rate) {
 const heldShare = (db, req, now) => held(db, req, now, "magpie-groups:", RATE);
 const heldAsk = (db, req, now) => held(db, req, now, "magpie-group-asks:", ASK_RATE);
 
-const day = (t) => new Date(t).toISOString().slice(0, 10);
+export const day = (t) => new Date(t).toISOString().slice(0, 10);
 export const groupURL = (id) => `${SITE}/g/${id}`;
 
 async function authorized(req, env, row) {
@@ -262,9 +264,9 @@ function query(url) {
   return { sort, q, page };
 }
 
-const edge = () => globalThis.caches?.default;
+export const edge = () => globalThis.caches?.default;
 
-async function bodyOf(req, most = 16 << 10) {
+export async function bodyOf(req, most = 16 << 10) {
   if (+(req.headers.get("Content-Length") || 0) > most) return null;
   const text = await req.text();
   if (text.length > most) return null;
@@ -405,8 +407,8 @@ async function report(req, db, now) {
   return json({ ok: true });
 }
 
-// like likes a group for an app, or takes its like back; a like counts
-// the app as using the group too
+// like likes a group for an app or a page's reader, or takes the like
+// back; an app's like counts it as using the group too
 async function like(req, db, now) {
   const b = await bodyOf(req);
   if (!b || typeof b.id !== "string" || !DEVICE.test(b.id)) return refuse(400, "id is the app's install id, 32 hex digits");
@@ -419,7 +421,9 @@ async function like(req, db, now) {
       ? [db.prepare("DELETE FROM group_likes WHERE device = ?1 AND gid = ?2").bind(b.id, b.group)]
       : [
           db.prepare("INSERT OR IGNORE INTO group_likes (device, gid) VALUES (?1, ?2)").bind(b.id, b.group),
-          db.prepare("INSERT INTO group_uses (device, gid, day) VALUES (?1, ?2, ?3) ON CONFLICT (device, gid) DO UPDATE SET day = ?3").bind(b.id, b.group, day(now)),
+          ...(b.web === true
+            ? []
+            : [db.prepare("INSERT INTO group_uses (device, gid, day) VALUES (?1, ?2, ?3) ON CONFLICT (device, gid) DO UPDATE SET day = ?3").bind(b.id, b.group, day(now))]),
         ],
   );
   const row = await db.prepare("SELECT COUNT(*) AS n FROM group_likes WHERE gid = ?1").bind(b.group).first();
@@ -450,7 +454,7 @@ const T = {
   en: {
     open: "Open in magpie", download: "Don’t have magpie? Download it", by: "by {}", models: "Models", matches: "Matches", routing: "Routing", rules: "Rules",
     when: "When", otherwise: "Always", tokens: "≥ {} tokens", images: "with images", effort: "reasoning ≥ {}", anyEffort: "any reasoning", compact: "compacting",
-    uses: "{} using it", likes: "{} likes", text: "Copy as text", copy: "Copy", copied: "Copied", report: "Report",
+    uses: "{} using it", likes: "{} likes", text: "Copy as text", copy: "Copy", copied: "Copied", report: "Report", like: "Like",
     fine: "magpie shows what it adds, and which of these models you have, before it adds anything.",
     more: "More routing groups", gone: "This routing group isn’t shared any more.",
     gallery: "Routing groups", gallerySub: "Routing groups magpie users shared. Open one in magpie to add it.", search: "Search by name or model", go: "Search",
@@ -460,7 +464,7 @@ const T = {
   zh: {
     open: "在 magpie 中打开", download: "还没有 magpie？下载", by: "作者 {}", models: "模型", matches: "匹配", routing: "路由", rules: "规则",
     when: "当", otherwise: "总是", tokens: "≥ {} tokens", images: "带图片", effort: "推理 ≥ {}", anyEffort: "任意推理", compact: "压缩对话时",
-    uses: "{} 人在用", likes: "{} 赞", text: "复制为文字", copy: "复制", copied: "已复制", report: "举报",
+    uses: "{} 人在用", likes: "{} 赞", text: "复制为文字", copy: "复制", copied: "已复制", report: "举报", like: "赞",
     fine: "magpie 会先列出要添加的内容，以及其中哪些模型你已经有了，再添加。",
     more: "更多路由组", gone: "这个路由组已不再分享。",
     gallery: "路由组", gallerySub: "magpie 用户分享的路由组。在 magpie 中打开即可添加。", search: "按名称或模型搜索", go: "搜索",
@@ -470,7 +474,7 @@ const T = {
   ja: {
     open: "magpie で開く", download: "magpie をお持ちでない方はダウンロード", by: "作成者 {}", models: "モデル", matches: "マッチ", routing: "ルーティング", rules: "ルール",
     when: "条件", otherwise: "常に", tokens: "≥ {} トークン", images: "画像あり", effort: "推論 ≥ {}", anyEffort: "推論あり", compact: "会話の圧縮時",
-    uses: "{} 人が使用中", likes: "{} いいね", text: "テキストとしてコピー", copy: "コピー", copied: "コピーしました", report: "報告",
+    uses: "{} 人が使用中", likes: "{} いいね", text: "テキストとしてコピー", copy: "コピー", copied: "コピーしました", report: "報告", like: "いいね",
     fine: "magpie は追加する前に、内容とお持ちのモデルを表示します。",
     more: "他のルーティンググループ", gone: "このルーティンググループは共有されていません。",
     gallery: "ルーティンググループ", gallerySub: "magpie ユーザーが共有したルーティンググループ。magpie で開くと追加できます。", search: "名前またはモデルで検索", go: "検索",
@@ -612,6 +616,7 @@ function row(r, n, t) {
 }
 
 // AGENT is the agent's card's mark: a terminal, in the ink's colour
+export const HEART = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 6.9 4.5c2.1 0 3.6 1.2 5.1 3 1.5-1.8 3-3 5.1-3 3.5 0 5.5 3.5 4.2 6.8-1.8 4.6-9.3 9.2-9.3 9.2z"/></svg>`;
 const AGENT = `<svg class="ag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/></svg>`;
 
 // STAGE plays the group as magpie's Routing page plays a request: a magpie
@@ -652,6 +657,8 @@ const aim=Math.max(-24,Math.min(24,Math.atan2(vy,Math.abs(vx))*180/Math.PI)),fli
 b._a=b._a===undefined||b._flip!==flip?aim:b._a+(aim-b._a)*.2;b._flip=flip;b.removeAttribute("visibility");
 b.setAttribute("transform","translate("+pt.x.toFixed(1)+" "+pt.y.toFixed(1)+") scale("+(flip?-1:1)+" 1) rotate("+b._a.toFixed(1)+")")}
 function show(s){cap.textContent=s;again(cap,"in")}
+const said=sim?[T.intro].concat(...rows.map(r=>{const m=r.dataset.m;return[f(T.goes,{k:"999",m}),f(T.limitedCap,{m}),f(T.usedUpCap,{m})]})):[T.intro,T.rest].concat(...rows.map((r,i)=>{const m=r.dataset.m;return[f(T.newTurn,{s:r.dataset.turn}),f(T.matched,{n:String(i+1),m}),f(T.stay,{m})]}));
+let fitW=-1;function fit(){const w=cap.offsetWidth;if(!w||w===fitW)return;fitW=w;const z=cap.cloneNode();z.removeAttribute("aria-live");z.style.cssText="position:absolute;visibility:hidden;left:0;top:0;min-height:0;width:"+w+"px";S.appendChild(z);let h=0;for(const s of said){z.textContent=s;h=Math.max(h,z.getBoundingClientRect().height)}z.remove();cap.style.minHeight=Math.ceil(h)+"px"}
 function lit(r){rows.forEach(x=>{x.classList.toggle("on",x===r);x.wire.classList.toggle("live",x===r)});wSrc.classList.toggle("live",!!r)}
 function tag(r,s){r.querySelector(".tag").textContent=s;r.classList.add("tagged");setTimeout(()=>r.classList.remove("tagged"),1600)}
 async function home(c,r){away(c);again(r,"land");await wait(450);const d=carrier(c.dot);d.dot.classList.add("back");d.dot.setAttribute("r",4);await fly(d,r.wire,true,380);await fly(d,wSrc,true,340);away(d);d.dot.remove()}
@@ -693,7 +700,7 @@ function step(){const now=trips;trips=[];for(const tr of now){const e=tr.dur?Mat
 let prev=0;function frame(now){const dt=Math.min(now-(prev||now),50);prev=now;if(seen&&!document.hidden){t+=dt;step()}requestAnimationFrame(frame)}
 if(!sim)rows.forEach((r,j)=>r.addEventListener("click",()=>{r.classList.toggle("open");cue=j}));
 new IntersectionObserver(es=>{seen=es.some(e=>e.isIntersecting)}).observe(stage);
-new ResizeObserver(layout).observe(stage);layout();
+new ResizeObserver(()=>{layout();fit()}).observe(stage);layout();fit();if(document.fonts)document.fonts.ready.then(()=>{fitW=-1;fit()});
 (sim?play:rules)();requestAnimationFrame(frame)})();`;
 
 // MORE shows every model when the reader asks
@@ -701,7 +708,7 @@ const MORE = `(()=>{const b=document.getElementById("more"),m=document.getElemen
 
 // THEME is the site's theme pick, as its pages run it, before the page
 // draws
-const THEME = `(()=>{let m="system";try{m=localStorage.getItem("theme")||"system"}catch{}const q=matchMedia("(prefers-color-scheme: dark)");const a=()=>{const t=m==="system"?(q.matches?"dark":"light"):m;document.documentElement.dataset.theme=t;document.querySelector('meta[name="theme-color"]').content=t==="dark"?"#0b0b0c":"#fafafa"};q.addEventListener("change",()=>m==="system"&&a());a()})();`;
+export const THEME = `(()=>{let m="system";try{m=localStorage.getItem("theme")||"system"}catch{}const q=matchMedia("(prefers-color-scheme: dark)");const a=()=>{const t=m==="system"?(q.matches?"dark":"light"):m;document.documentElement.dataset.theme=t;document.querySelector('meta[name="theme-color"]').content=t==="dark"?"#0b0b0c":"#fafafa"};q.addEventListener("change",()=>m==="system"&&a());a()})();`;
 
 const STYLE = `
 body { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
@@ -720,7 +727,6 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .m { display: inline-block; font-size: 12.5px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 2px 0; color: var(--ink2); overflow-wrap: anywhere; }
 .arr { color: var(--ink3); margin: 0 5px; font-size: 12.5px; }
 .card.gp { max-width: 820px; }
-.gp > :not(.flow):not(.mark) { max-width: 600px; margin-left: auto; margin-right: auto; }
 .sec { margin: 26px 0 0; }
 .sec h2 { font-size: 12.5px; font-weight: 600; color: var(--ink3); margin: 0 0 10px; display: flex; gap: 6px; }
 .sec h2 span { font-weight: 400; }
@@ -782,11 +788,12 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 .flow[data-bars] .bar { display: block; }
 .rt-accts .bar > i { display: block; height: 100%; background: var(--ink3); transform-origin: left; transition: transform .3s cubic-bezier(.23, 1, .32, 1), background-color .2s ease; }
 .rt-accts li.on .bar > i { background: var(--ink); }
-.rt-cap { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); min-height: 3.2em; font-size: 14px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.rt-cap { box-sizing: border-box; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); min-height: calc(3.2em + 13px); font-size: 14px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
 .rt-cap.in { animation: rtin .3s cubic-bezier(.23, 1, .32, 1); }
 @keyframes rtin { from { opacity: 0; transform: translateY(4px); } }
-.mc { display: inline-flex; align-items: center; gap: 6px; height: 22px; max-width: 100%; padding: 0 9px 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 12.5px; color: var(--ink2); white-space: nowrap; transition: border-color .2s ease, color .2s ease; }
+.mc { display: inline-flex; align-items: center; gap: 6px; height: 22px; max-width: 100%; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 12.5px; color: var(--ink2); white-space: nowrap; transition: border-color .2s ease, color .2s ease; }
 .mc .ic { width: 14px; height: 14px; flex: none; }
+.mc > .ic:first-child { margin-left: -3px; }
 .mc .ic.t { display: grid; place-items: center; border-radius: 4px; background: var(--bg2); font-size: 9px; font-weight: 600; }
 .mc .mn { overflow: hidden; text-overflow: ellipsis; }
 .mc .eff, .mc .ix { color: var(--ink3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
@@ -806,10 +813,20 @@ dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
   .rt-stage { grid-template-columns: 1fr 1fr; column-gap: 32px; row-gap: 26px; }
   .rt-accts { grid-column: 1 / -1; padding-left: 26px; }
 }
-@media (max-width: 520px) { .rt-accts li { grid-template-columns: 18px minmax(0, 1fr); } .rt-accts li > em { grid-column: 2; justify-content: flex-start; max-width: none; } .rt-accts li > small, .rt-accts .bar { grid-column: 2; } }
+@media (max-width: 520px) { .flow:not(.sim) .rt-accts li { grid-template-columns: 18px minmax(0, 1fr); } .flow:not(.sim) .rt-accts li > em { grid-column: 2; justify-content: flex-start; max-width: none; } .flow:not(.sim) .rt-accts li > small, .flow:not(.sim) .rt-accts .bar { grid-column: 2; } }
 .actions { display: grid; gap: 10px; }
 .actions .btn { width: 100%; height: 44px; }
-.counts { color: var(--ink3); font-size: 13px; text-align: center; margin: 14px 0 0; }
+@media (min-width: 640px) { .gp .actions { grid-template-columns: 1fr 1fr; } }
+.counts { display: flex; justify-content: center; align-items: center; gap: 12px; color: var(--ink3); font-size: 13px; margin: 14px 0 0; }
+.like { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px 0 9px; border: 1px solid var(--line); border-radius: 999px; background: none; font: inherit; color: var(--ink2); font-variant-numeric: tabular-nums; cursor: pointer; transition: border-color .15s ease, color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.like svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.like[aria-pressed="true"] { border-color: var(--ink3); color: var(--ink); }
+.like[aria-pressed="true"] svg { fill: currentColor; }
+.like.pop svg { animation: pop .28s cubic-bezier(.23, 1, .32, 1); }
+@keyframes pop { from { transform: scale(.8); } }
+.like:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) { .like:hover { border-color: var(--ink3); color: var(--ink); } }
+@media (prefers-reduced-motion: reduce) { .like.pop svg { animation: none; } .like:active { transform: none; } }
 details { margin: 18px 0 0; border-top: 1px solid var(--line); padding-top: 12px; }
 summary { cursor: pointer; color: var(--ink2); font-size: 14px; }
 pre { max-height: 260px; overflow: auto; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -837,14 +854,14 @@ details .btn { height: 34px; font-size: 14px; }
 @media (max-width: 480px) { .card { padding: 28px 20px 22px; border-radius: 16px; } dl > div { grid-template-columns: 1fr; gap: 4px; } }
 `;
 
-function headers(nonce, cache) {
+export function headers(nonce, cache) {
   return {
     "Content-Type": "text/html; charset=utf-8",
     // no-transform: Cloudflare's injected beacon would be a script the
     // CSP below shuts out
     "Cache-Control": cache,
     Vary: "Accept-Language",
-    "Content-Security-Policy": `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
   };
@@ -886,7 +903,17 @@ function gone(lang) {
   );
 }
 
-const COPY = `(()=>{const b=document.getElementById("copy"),p=document.getElementById("text");if(!b||!p)return;b.addEventListener("click",()=>{navigator.clipboard.writeText(p.textContent).then(()=>{const was=b.textContent;b.textContent=b.dataset.done;setTimeout(()=>{b.textContent=was},1600)})})})();`;
+// LIKE likes the group from its page, under a random id this browser
+// keeps, and remembers which groups it liked
+const LIKE = `(()=>{const b=document.getElementById("like");if(!b)return;const g=b.dataset.g,n=b.querySelector("span"),L="magpie.liked";
+const get=(k,d)=>{try{return localStorage.getItem(k)||d}catch(e){return d}},put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let me=get("magpie.web","");if(!/^[0-9a-f]{32}$/.test(me)){me=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");put("magpie.web",me)}
+const list=()=>{try{const a=JSON.parse(get(L,"[]"));return Array.isArray(a)?a:[]}catch(e){return[]}};
+const set=on=>b.setAttribute("aria-pressed",on?"true":"false");set(list().includes(g));let busy=false;
+b.addEventListener("click",()=>{if(busy)return;busy=true;const on=b.getAttribute("aria-pressed")!=="true",was=n.textContent;set(on);n.textContent=String(Math.max(0,+was+(on?1:-1)));b.classList.remove("pop");if(on){void b.offsetWidth;b.classList.add("pop")}
+fetch("/api/groups/like",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:me,group:g,on,web:true})}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{n.textContent=String(j.likes);put(L,JSON.stringify(list().filter(x=>x!==g).concat(on?[g]:[]).slice(-500)))}).catch(()=>{set(!on);n.textContent=was}).finally(()=>{busy=false})})})();`;
+
+export const COPY = `(()=>{const b=document.getElementById("copy"),p=document.getElementById("text");if(!b||!p)return;b.addEventListener("click",()=>{navigator.clipboard.writeText(p.textContent).then(()=>{const was=b.textContent;b.textContent=b.dataset.done;setTimeout(()=>{b.textContent=was},1600)})})})();`;
 
 // page answers usemagpie.ai/g/<id> and /groups, or null for another path
 export async function page(req, env, now = Date.now()) {
@@ -983,7 +1010,7 @@ ${got.more ? `<a class="next" href="${esc(link({ page: qy.page + 1 }))}">${esc(t
   rows.push(`<div><dt>${esc(t.routing)}</dt><dd>${esc(how)}</dd></div>`);
   if (typeof g.affinity === "string" && g.affinity) rows.push(`<div><dt>${esc(t.stays)}</dt><dd>${esc(STAYS[lang][g.affinity] || g.affinity)}</dd></div>`);
   if (typeof g.classifier === "string" && g.classifier && rules.some((x) => typeof x.intent === "string" && x.intent)) rows.push(`<div><dt>${esc(t.classifier)}</dt><dd>${chip(g.classifier)}</dd></div>`);
-  const counts = [fill(t.uses, r.uses), fill(t.likes, r.likes)].map(esc).join(" · ");
+  const counts = `<span>${esc(fill(t.uses, r.uses))}</span><button class="like" id="like" type="button" aria-pressed="false" aria-label="${esc(t.like)}" data-g="${id}">${HEART}<span>${Number(r.likes) || 0}</span></button>`;
   const body = `<div class="stage"><div class="card gp">
 <div class="mark"><div class="tile"><img class="bird" src="/img/magpie-small.svg" alt="magpie"></div></div>
 <h1>${esc(r.title)}</h1>
@@ -994,6 +1021,6 @@ ${r.author ? `<p class="sub">${esc(fill(t.by, r.author))}</p>\n` : ""}${r.descri
 <p class="fine">${esc(t.fine)} <a href="${esc(report)}">${esc(t.report)}</a></p>
 </div></div>
 <div class="foot"><a href="/groups${keep ? "?" + keep : ""}">${esc(t.more)}</a> · <a href="/">usemagpie.ai</a></div>`;
-  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, robots: !r.public, og: { title: esc(r.title), url: groupURL(id) }, body, script: COPY + STAGE + MORE });
+  const html = shell({ lang, title: esc(r.title) + " · magpie", description, nonce, robots: !r.public, og: { title: esc(r.title), url: groupURL(id) }, body, script: COPY + LIKE + STAGE + MORE });
   return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=60, no-transform") });
 }

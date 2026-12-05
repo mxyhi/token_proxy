@@ -4,7 +4,11 @@ package sessions
 // own file (0xPlato on X): Claude Code's is converted into a new Codex
 // session, and Codex's into a new Claude Code session, each in that agent's
 // own folder and form, so its own resume opens it. The source file is only
-// read.
+// read. OpenCode (carry_opencode.go), Grok Build (carry_grok.go), Pi and
+// oh-my-pi (carry_pi.go) are read and written through the same items, so
+// each of the six goes on in any other. Raft's and Cindy's agents (Pi's
+// files) and Qoder's CLI (Claude Code's) are read the same way, and go on
+// in those six.
 //
 // What goes over: what the user and the agent said, a shell command and what
 // it printed as the target's own tool call and result (Claude Code's Bash,
@@ -75,8 +79,24 @@ type CarryResult struct {
 	Command string `json:"command"`
 }
 
-// convertsTo are the agents a session of an agent can be converted for.
-var convertsTo = map[string]string{"claude": "codex", "codex": "claude"}
+// convertsTo are the agents a session of an agent can be converted for,
+// in the order they are offered.
+var convertsTo = map[string][]string{
+	"claude":   {"codex", "opencode", "grok", "pi", "omp"},
+	"codex":    {"claude", "opencode", "grok", "pi", "omp"},
+	"opencode": {"claude", "codex", "grok", "pi", "omp"},
+	"grok":     {"claude", "codex", "opencode", "pi", "omp"},
+	// a Pi session goes on in omp natively too (carries)
+	"pi":  {"claude", "codex", "opencode", "grok"},
+	"omp": {"claude", "codex", "opencode", "grok", "pi"},
+	// read only: Raft's and Cindy's agents are Pi files their app starts,
+	// and Qoder's CLI keeps Claude Code's form, but no line of magpie's
+	// would open a session written for them
+	"raft":     {"claude", "codex", "opencode", "grok", "pi"},
+	"cindy":    {"claude", "codex", "opencode", "grok", "pi"},
+	"qoder":    {"claude", "codex", "opencode", "grok", "pi", "omp"},
+	"qoder-cn": {"claude", "codex", "opencode", "grok", "pi", "omp"},
+}
 
 // agentThere says whether an agent is installed: its command, or its folder.
 // A var so tests can say. Answers are kept a little while, as the listing
@@ -93,6 +113,15 @@ var agentThere = func(agent string) bool {
 		ok = lookOK("claude") || dirOK(ClaudeDir())
 	case "codex":
 		ok = lookOK("codex") || dirOK(CodexDir())
+	case "opencode":
+		// a session is made by OpenCode's own importer
+		ok = lookOK("opencode")
+	case "grok":
+		ok = lookOK("grok") || dirOK(GrokDir())
+	case "pi":
+		ok = lookOK("pi") || dirOK(PiDir())
+	case "omp":
+		ok = lookOK("omp") || dirOK(OmpDir())
 	}
 	thereAt[agent] = there{ok, time.Now()}
 	return ok
@@ -145,24 +174,34 @@ func CarryOver(s Session, to string) (CarryResult, error) {
 	if !ok {
 		return CarryResult{}, fmt.Errorf("a %s session can't be carried over to %s", s.Agent, to)
 	}
-	st, err := os.Stat(s.Path)
-	if err != nil {
+	// an OpenCode session's path is its database's and #<id>: the session's
+	// own time stands for its file's
+	key := carryKey{path: s.Path, to: to, mod: s.Last}
+	if st, err := os.Stat(s.Path); err == nil {
+		key.size, key.mod = st.Size(), st.ModTime()
+	} else if s.Agent != "opencode" {
 		return CarryResult{}, err
 	}
-	key := carryKey{s.Path, to, st.Size(), st.ModTime()}
 	carriedMu.Lock()
 	defer carriedMu.Unlock()
 	if r, ok := carried[key]; ok {
-		if _, err := os.Stat(r.Path); err == nil {
+		if _, err := os.Stat(storePath(r.Path)); err == nil {
 			return r, nil
 		}
 	}
 	var items []carryItem
+	var err error
 	switch s.Agent {
-	case "claude":
+	case "claude", "qoder", "qoder-cn":
 		items, err = claudeCarryItems(s.Path)
 	case "codex":
 		items, err = codexCarryItems(s.Path)
+	case "opencode":
+		items, err = openCodeCarryItems(s)
+	case "grok":
+		items, err = grokCarryItems(s.Path)
+	case "pi", "omp", "raft", "cindy":
+		items, err = piCarryItems(s.Path)
 	}
 	if err != nil {
 		return CarryResult{}, err
@@ -177,6 +216,14 @@ func CarryOver(s Session, to string) (CarryResult, error) {
 		r, err = writeClaudeCarry(s.Cwd, items, time.Now())
 	case "codex":
 		r, err = writeCodexCarry(CodexDir(), s.Cwd, items, time.Now())
+	case "opencode":
+		r, err = writeOpenCodeCarry(s.Agent, s.Cwd, s.Title, items, time.Now())
+	case "grok":
+		r, err = writeGrokCarry(GrokDir(), s.Cwd, s.Title, items, time.Now())
+	case "pi":
+		r, err = writePiCarry(s.Cwd, items, time.Now())
+	case "omp":
+		r, err = writeOmpCarry(s.Cwd, s.Title, items, time.Now())
 	}
 	if err != nil {
 		return CarryResult{}, err
@@ -184,6 +231,15 @@ func CarryOver(s Session, to string) (CarryResult, error) {
 	r.Command = resumeCommand("", to, r.ID, s.Cwd, r.Path)
 	carried[key] = r
 	return r, nil
+}
+
+// storePath is the file a session's path is in: an OpenCode session's is
+// its database's.
+func storePath(p string) string {
+	if db, _, ok := strings.Cut(p, "#"); ok && fileExists(db) {
+		return db
+	}
+	return p
 }
 
 func saysSomething(items []carryItem) bool {
@@ -479,7 +535,9 @@ func codexItem(p cxCarryPayload, at time.Time) []carryItem {
 		for _, c := range p.Content {
 			switch c.Type {
 			case "input_text", "output_text", "text":
-				words = append(words, c.Text)
+				if !codexWrap(c.Text) {
+					words = append(words, c.Text)
+				}
 			case "input_image":
 				if strings.HasPrefix(c.ImageURL, "data:") {
 					images = append(images, c.ImageURL)
@@ -547,10 +605,41 @@ func codexItem(p cxCarryPayload, at time.Time) []carryItem {
 }
 
 // codexOwnWords is a user message Codex wrote itself: its context (the
-// folder, AGENTS.md, a turn's interruption), not the user's words.
+// folder, AGENTS.md, a skill, a turn's interruption, a subagent's word),
+// not the user's words. Codex heads each with a tag of its own; a prompt of
+// the user's that starts with a tag of theirs (Pi's <file name=…> of a file
+// they named, pasted HTML) is theirs.
 func codexOwnWords(text string) bool {
 	t := strings.TrimSpace(text)
-	return t == "" || strings.HasPrefix(t, "<") || strings.HasPrefix(t, "# AGENTS.md")
+	if t == "" || strings.HasPrefix(t, "# AGENTS.md") {
+		return true
+	}
+	tag, ok := strings.CutPrefix(t, "<")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(tag, "> \n"); i > 0 {
+		tag = tag[:i]
+	}
+	return codexContextTags[tag]
+}
+
+// codexWrap is the text part Codex puts on each side of an image or audio
+// clip the user attached: <image name=[Image #1]> and </image>.
+func codexWrap(t string) bool {
+	if t == "</image>" || t == "</audio>" {
+		return true
+	}
+	return (strings.HasPrefix(t, "<image name=") || strings.HasPrefix(t, "<audio name=")) && strings.HasSuffix(t, ">") && !strings.Contains(t, "\n")
+}
+
+// codexContextTags are the tags Codex (0.172 and before) heads its own user
+// messages with.
+var codexContextTags = map[string]bool{
+	"environment_context": true, "user_instructions": true, "skill": true,
+	"user_shell_command": true, "turn_aborted": true, "subagent_notification": true,
+	"agent_message_board_notification": true, "in-app-browser-context": true,
+	"external_codex_apps_open_page": true,
 }
 
 // shellLine is a command's argv as the line a shell would run: the script

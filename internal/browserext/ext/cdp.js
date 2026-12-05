@@ -431,3 +431,87 @@ export async function waitLoad(t, bound = 30000) {
   }
   return false;
 }
+
+// capture is Page.captureScreenshot with params, or null when no picture
+// came in ms. Chrome on Windows draws no frame for a tab that isn't shown
+// (behind the user's tab, or in a window covered by another), so a bare
+// capture there waits until its bound (#9008); fromSurface: false, which
+// wouldn't wait, is refused to an extension. A 32×32 screencast kept
+// going for the length of the picture has Chrome draw the tab, which
+// stays hidden: the page and the user see no change. It runs for every
+// picture, not only a hidden tab's: telling hidden from shown is a read
+// of the page, a covered window hides its shown tab too, and on a shown
+// tab it adds two calls and a few tiny frames. A browser that refuses
+// the screencast takes the picture as before. Pictures at once in one
+// tab share one screencast, stopped after the last.
+export async function capture(t, params, ms = 20000) {
+  const { tabId } = t;
+  const ack = (src, method, p) => {
+    if (src.tabId === tabId && !src.sessionId && method === "Page.screencastFrame") {
+      send(tabId, "Page.screencastFrameAck", { sessionId: p.sessionId }).catch(() => {});
+    }
+  };
+  chrome.debugger.onEvent.addListener(ack);
+  t.casts = (t.casts || 0) + 1;
+  let timer;
+  try {
+    const shot = (async () => {
+      if (t.casts === 1) await send(tabId, "Page.startScreencast", { format: "png", maxWidth: 32, maxHeight: 32 }).catch(() => {});
+      return send(tabId, "Page.captureScreenshot", params);
+    })();
+    return await Promise.race([shot, new Promise((r) => { timer = setTimeout(() => r(null), ms); })]);
+  } finally {
+    clearTimeout(timer);
+    if (--t.casts === 0) await send(tabId, "Page.stopScreencast").catch(() => {});
+    chrome.debugger.onEvent.removeListener(ack);
+  }
+}
+
+// the largest viewport a picture is laid out at (an 8K screen) and the
+// largest device scale
+export const VIEW_MAX = 7680, SCALE_MAX = 4;
+
+// viewport is the metrics a screenshot's width, height, scale and mobile
+// ask for, for Emulation.setDeviceMetricsOverride (0 keeps the window's
+// own), or null when none is given (#9024). A value out of range is
+// refused, never put in range.
+export function viewport(args) {
+  const has = (k) => args[k] !== undefined && args[k] !== null;
+  if (!["width", "height", "scale", "mobile"].some(has)) return null;
+  for (const k of ["width", "height"]) {
+    if (has(k) && !(Number.isInteger(args[k]) && args[k] >= 1 && args[k] <= VIEW_MAX)) {
+      throw fault("BAD_ARGS", `${k} is a whole number of CSS pixels from 1 to ${VIEW_MAX}, not ${JSON.stringify(args[k])}`);
+    }
+  }
+  if (has("scale") && !(typeof args.scale === "number" && args.scale > 0 && args.scale <= SCALE_MAX)) {
+    throw fault("BAD_ARGS", `scale is device pixels per CSS pixel, above 0 and at most ${SCALE_MAX} (1.5 for a screen at 150%), not ${JSON.stringify(args.scale)}`);
+  }
+  if (has("mobile") && typeof args.mobile !== "boolean") throw fault("BAD_ARGS", `mobile is true or false, not ${JSON.stringify(args.mobile)}`);
+  return { width: args.width || 0, height: args.height || 0, deviceScaleFactor: args.scale || 0, mobile: !!args.mobile };
+}
+
+// sized runs fn, a picture, with the tab laid out at metrics (from
+// viewport; null for the window's size), and gives the tab its window's
+// size back after, whether fn answered, threw or ran out its bound. The
+// override is the tab's alone: the user's tabs and window never change.
+// Pictures in a tab take turns, so none is taken at another's size or
+// has its size taken away under it.
+export async function sized(t, metrics, fn) {
+  const before = t.sizing;
+  let free;
+  const mine = new Promise((r) => { free = r; });
+  t.sizing = mine;
+  try {
+    await before;
+    if (!metrics) return await fn();
+    try {
+      await send(t.tabId, "Emulation.setDeviceMetricsOverride", metrics);
+      return await fn();
+    } finally {
+      await send(t.tabId, "Emulation.clearDeviceMetricsOverride").catch(() => {});
+    }
+  } finally {
+    free();
+    if (t.sizing === mine) t.sizing = null;
+  }
+}

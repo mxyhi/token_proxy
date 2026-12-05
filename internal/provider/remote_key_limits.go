@@ -89,6 +89,12 @@ type remoteKeyLimit struct {
 	Spent      bool      `json:"spent"`
 	// Models are the models a limit counts, none for the whole key
 	Models []string `json:"models"`
+	// UsedPct is an "account" limit's stop at a share of the account's
+	// window there, AccountUsed that share as last read there, and
+	// AccountUsedUnknown says the remote has no reading of it
+	UsedPct            int     `json:"usedPct"`
+	AccountUsed        float64 `json:"accountUsed"`
+	AccountUsedUnknown bool    `json:"accountUsedUnknown"`
 }
 
 type remoteKeyRead struct {
@@ -113,10 +119,8 @@ func remoteKeys(p Provider) (names []string, keys []string) {
 		seen[k.Name]++
 	}
 	for _, k := range on {
-		n := k.Name
-		if n == "" {
-			n = Mask(k.Key)
-		} else if seen[n] > 1 {
+		n := KeyShown(k.Name, k.Key)
+		if k.Name != "" && seen[n] > 1 {
 			n += " · " + Mask(k.Key)
 		}
 		names, keys = append(names, n), append(keys, k.Key)
@@ -220,6 +224,15 @@ func keyLimitCard(a *remoteKeyAnswer) (*GatewayKeyLimit, []QuotaWindow) {
 			ws = append(ws, QuotaWindow{Name: keyWindowName("Spend", x.Period), Used: share(x.Cost, x.CostLimit), ResetsAt: resets,
 				Amount: math.Round(x.Cost*100) / 100, Limit: x.CostLimit, Unit: "USD"})
 		}
+		if x.UsedPct > 0 {
+			// how near the account's window is to the key's stop; one the
+			// remote can't read holds the key, as a stop reached does
+			used := 100.0
+			if !x.AccountUsedUnknown {
+				used = share(x.AccountUsed, float64(x.UsedPct))
+			}
+			ws = append(ws, QuotaWindow{Name: keyWindowName("Account use", x.Period), Used: used, ResetsAt: resets})
+		}
 	}
 	if l.TokenLimit > 0 {
 		left := l.TokensLeft
@@ -269,7 +282,7 @@ func askRemoteKeyLimit(ctx context.Context, p Provider, key string) (*remoteKeyA
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	switch {
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed:
-		return nil, errors.New(errRemoteNoKeyLimit)
+		return nil, remoteMissing(ctx, p, res, errRemoteNoKeyLimit)
 	case res.StatusCode == http.StatusForbidden:
 		return nil, remoteRefused(p, res, b)
 	case res.StatusCode == http.StatusUnauthorized:

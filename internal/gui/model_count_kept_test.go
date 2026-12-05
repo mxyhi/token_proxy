@@ -34,20 +34,33 @@ func TestModelCountKeptWhileNothingChanged(t *testing.T) {
 	if c.Listed < 300 || c.Shown != c.Listed {
 		t.Fatalf("relay's models not counted: %+v", c)
 	}
+	// The least of five rounds: TotalAlloc is the whole process's, so
+	// another goroutine's burst lands in one round, not in all five.
 	bytesPer := func(f func()) uint64 {
 		f()
-		var a, b runtime.MemStats
-		runtime.ReadMemStats(&a)
-		for range 20 {
-			f()
+		least := ^uint64(0)
+		for range 5 {
+			var a, b runtime.MemStats
+			runtime.ReadMemStats(&a)
+			for range 20 {
+				f()
+			}
+			runtime.ReadMemStats(&b)
+			least = min(least, (b.TotalAlloc-a.TotalAlloc)/20)
 		}
-		runtime.ReadMemStats(&b)
-		return (b.TotalAlloc - a.TotalAlloc) / 20
+		return least
 	}
 	built := bytesPer(func() { countModels("codex") })
 	kept := bytesPer(func() { modelCount("codex") })
-	if kept*20 > built {
-		t.Fatalf("a count already made took %d bytes, counting %d", kept, built)
+	// A kept count still reads the stamp, and the stamp's os.Environ()
+	// is sized to every variable this process ever set: on Unix an unset
+	// one leaves its slot, so after the package's earlier tests' Setenv
+	// and cleanups one call took ~229KB for 144 variables, and kept counts
+	// were red on ubuntu CI at 238800 bytes with nothing built (#8886).
+	// What is measured is the count without the stamp.
+	stamp := bytesPer(func() { provider.StampNow() })
+	if kept = kept - min(kept, stamp); kept*20 > built {
+		t.Fatalf("a count already made took %d bytes past its stamp's %d, counting %d", kept, stamp, built)
 	}
 
 	// each caller's copy is its own

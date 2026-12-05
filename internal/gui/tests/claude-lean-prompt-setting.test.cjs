@@ -2,7 +2,7 @@
 // The Claude subscription's editor (the scattered settings audit after
 // netube99 on X: it was in Settings › Models › Replies, away from the
 // subscription it changes): Short Claude system prompt is Off, says what
-// it saves and what it risks, and Settings' search still finds it, and On saves claudeLeanPrompt with the rest of
+// it saves and what it risks (marked "Ban risk", its why a click away in the app's popover), and Settings' search still finds it, and On saves claudeLeanPrompt with the rest of
 // the settings kept, the page not moved by the click. In English, Chinese,
 // Japanese and German, 1100 and 420 wide.
 const assert = require("node:assert/strict");
@@ -14,10 +14,10 @@ const { provPrefsProviders, openProvPrefs, inEditor, watchSettingsReads, setting
 
 const assets = path.resolve(__dirname, "../assets");
 const words = {
-  en: { name: "Short Claude system prompt", off: "Off", on: "On", sub: "1K fewer tokens", risk: "more at risk" },
-  zh: { name: "精简 Claude 系统提示词", off: "关闭", on: "开启", sub: "约少 1K token", risk: "风险可能更高" },
-  ja: { name: "Claude のシステムプロンプトを短く", off: "オフ", on: "オン", sub: "約 1K トークン少なく", risk: "リスクが高まる" },
-  de: { name: "Kurzer Claude-Systemprompt", off: "Aus", on: "An", sub: "1K Token weniger", risk: "stärker gefährden" },
+  en: { name: "Short Claude system prompt", off: "Off", on: "On", sub: "1K fewer tokens", risk: "more at risk", mark: "Ban risk" },
+  zh: { name: "精简 Claude 系统提示词", off: "关闭", on: "开启", sub: "约少 1K token", risk: "风险可能更高", mark: "有封号风险" },
+  ja: { name: "Claude のシステムプロンプトを短く", off: "オフ", on: "オン", sub: "約 1K トークン少なく", risk: "リスクが高まる", mark: "停止の恐れ" },
+  de: { name: "Kurzer Claude-Systemprompt", off: "Aus", on: "An", sub: "1K Token weniger", risk: "stärker gefährden", mark: "Sperre möglich" },
 };
 
 function serve(lang, saved) {
@@ -56,15 +56,34 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       const errors = [];
-      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("pageerror", (e) => {
+        // Navigating to Settings can cut off the previous view's reads in
+        // WebKit: lanes, then privacy-model, passkeys and update (#5832, #1350)
+        if (engine === "webkit" && /\/magpie\.test\/api\/[^ ]* due to access control checks\.?$/.test(e.message)) return;
+        errors.push(e.message);
+      });
       const saved = [];
       await page.route("**/*", serve(lang, saved));
       await openProvPrefs(page, "claude");
       const row = page.locator(".editor .prov-prefs #claudeRunList > #claudeLeanRow");
       await inEditor(page, row);
-      assert.equal(await row.locator(".name").textContent(), w.name);
+      assert.equal(await row.locator(".name").evaluate((e) => e.firstChild.textContent), w.name);
       const sub = await row.locator(".sub").textContent();
       assert(sub.includes(w.sub) && sub.includes(w.risk), sub);
+      // its line is hidden until hover, so the name carries the mark, the
+      // line its why (riskmark.js, MichaelRyanWX on X)
+      const mark = row.locator(".name .badge.risk");
+      await mark.waitFor();
+      assert.equal(await mark.textContent(), w.mark);
+      assert.equal(await mark.getAttribute("title"), null, "a native title");
+      await mark.click();
+      const why = page.locator(".pop.risk-note");
+      await why.waitFor();
+      assert.equal((await why.textContent()).trim(), sub);
+      await page.keyboard.press("Escape");
+      await why.waitFor({ state: "detached" });
+      assert.equal(await page.locator("#modal").isVisible(), true, "Escape on the note closed the editor");
+      assert.equal(await row.locator(".segs button", { hasText: w.off }).getAttribute("aria-pressed"), "true", "the mark's click changed the setting");
       for (const part of [".name", ".segs"]) {
         const fit = await row.locator(part).first().evaluate((e) => {
           const r = e.getBoundingClientRect();

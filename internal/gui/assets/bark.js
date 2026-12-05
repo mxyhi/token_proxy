@@ -1,21 +1,22 @@
 // Settings › Usage's Bark rows (EV_John_Liu on X): the server and device key
 // every alert also goes to, a Telegram bot and a Discord webhook beside it
-// (gandli on X), a Pushover app (VersunPan on X), and a daily summary to
-// each; under Advanced, the Bot API server Telegram's go to where
-// api.telegram.org is blocked (Hexguu on X). app.js imports this when
+// (gandli on X), a Pushover app (VersunPan on X), a DingTalk robot and a
+// ServerChan SendKey (yingxianyu on X), and a daily summary to each; under
+// Advanced, the Bot API server Telegram's go to where api.telegram.org is
+// blocked (Hexguu on X). app.js imports this when
 // renderSettings draws them (renderBark), so it weighs nothing on the core.
 // The page never has a key, token or webhook back: each is written here,
 // and settings tell only that one is set.
 
 let barkDraft = { server: "", key: "" };
-let chatDraft = { telegramToken: "", telegramChat: "", discordWebhook: "", pushoverUser: "", pushoverToken: "" };
+let chatDraft = { telegramToken: "", telegramChat: "", discordWebhook: "", pushoverUser: "", pushoverToken: "", dingtalkWebhook: "", dingtalkSecret: "", serverChanKey: "" };
 let tgApiDraft = null;
 
 const barkSaved = (ns) => { prefs = ns; if (state) state.settings = ns; renderSettings(); status(t("Saved"), "ok", 1500); };
 
 // a field of a chat channel's draft, kept across a repaint
-function chatField(k, placeholder, type, label) {
-  const i = input(chatDraft[k], placeholder, type);
+function chatField(k, label, type) {
+  const i = input(chatDraft[k], label, type);
   i.className = "words chat-" + k;
   i.setAttribute("aria-label", label);
   i.oninput = () => { chatDraft[k] = i.value; };
@@ -23,14 +24,16 @@ function chatField(k, placeholder, type, label) {
 }
 
 // one chat channel's row: its fields and Save while it isn't set; once it
-// is, what can be shown of it, Test and Remove
-function chatPaint(to, sent, set, shown, fields, keys) {
+// is, what can be shown of it, Test and Remove. Save asks for each field
+// but those keys in optional names.
+function chatPaint(to, sent, set, shown, specs, optional = []) {
   const box = $("#" + to + "Box");
-  box.replaceChildren();
+  const keys = specs.map(([key]) => key);
   const save = (body, done) => writingPrefs(api("settings/alert-channels", body))
     .then((ns) => { if (done) for (const k of keys) chatDraft[k] = ""; barkSaved(ns); })
     .catch((e) => statusTErr(e));
   if (set) {
+    box.replaceChildren();
     const test = el("button", "text bark-test", t("Test"));
     test.onclick = () => {
       test.disabled = true;
@@ -42,14 +45,26 @@ function chatPaint(to, sent, set, shown, fields, keys) {
     box.append(el("code", "bark-key", "••••••••"), test, x);
     return;
   }
+  // A settings refresh can land while the user is typing or pressing Enter.
+  const previous = box.querySelector(".bark-save");
+  if (previous) {
+    for (const [key, label] of specs) {
+      const field = box.querySelector(".chat-" + key);
+      field.placeholder = label;
+      field.setAttribute("aria-label", label);
+    }
+    previous.textContent = t("Save");
+    return;
+  }
+  const fields = specs.map(([key, label, type]) => chatField(key, label, type));
   const go = el("button", "text bark-save", t("Save"));
   go.onclick = () => {
-    const empty = fields.find((i) => !i.value.trim());
+    const empty = fields.find((i, n) => !i.value.trim() && !optional.includes(keys[n]));
     if (empty) return empty.focus();
     save(Object.fromEntries(keys.map((k, n) => [k, fields[n].value.trim()])), true);
   };
   for (const i of fields) i.addEventListener("keydown", (e) => { if (e.key === "Enter") go.onclick(); });
-  box.append(...fields, go);
+  box.replaceChildren(...fields, go);
 }
 
 window.barkPaint = function (s) {
@@ -58,8 +73,8 @@ window.barkPaint = function (s) {
   const save = (body, done) => writingPrefs(api("settings/bark", body))
     .then((ns) => { if (done) barkDraft = { server: "", key: "" }; barkSaved(ns); })
     .catch((e) => statusTErr(e));
-  box.replaceChildren();
   if (set) {
+    box.replaceChildren();
     const server = el("code", "bark-server", (s.barkServer || "https://api.day.app").replace(/^https?:\/\//, ""));
     server.title = s.barkServer || "https://api.day.app";
     const test = el("button", "text bark-test", t("Test"));
@@ -70,6 +85,13 @@ window.barkPaint = function (s) {
     const x = el("button", "text bark-remove", t("Remove"));
     x.onclick = () => save({ key: "" });
     box.append(server, el("code", "bark-key", "••••••••"), test, x);
+  } else if (box.querySelector(".bark-key-input")) {
+    // a repaint while the key is typed keeps the fields, as chatPaint does
+    box.querySelector(".bark-server-input").setAttribute("aria-label", t("Server"));
+    const key = box.querySelector(".bark-key-input");
+    key.placeholder = t("Device key");
+    key.setAttribute("aria-label", t("Device key"));
+    box.querySelector(".bark-save").textContent = t("Save");
   } else {
     const srv = input(barkDraft.server, "https://api.day.app", "url");
     srv.className = "words bark-server-input";
@@ -85,23 +107,30 @@ window.barkPaint = function (s) {
       save({ server: srv.value.trim(), key: key.value.trim() }, true);
     };
     for (const i of [srv, key]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") go.onclick(); });
-    box.append(srv, key, go);
+    box.replaceChildren(srv, key, go);
   }
   chatPaint("telegram", t("Sent to Telegram"), !!s.telegramSet, s.telegramChat || "", [
-    chatField("telegramToken", t("Bot token"), "password", t("Bot token")),
-    chatField("telegramChat", t("Chat ID"), "text", t("Chat ID")),
-  ], ["telegramToken", "telegramChat"]);
+    ["telegramToken", t("Bot token"), "password"],
+    ["telegramChat", t("Chat ID"), "text"],
+  ]);
   chatPaint("discord", t("Sent to Discord"), !!s.discordSet, "", [
-    chatField("discordWebhook", t("Webhook URL"), "password", t("Webhook URL")),
-  ], ["discordWebhook"]);
+    ["discordWebhook", t("Webhook URL"), "password"],
+  ]);
   chatPaint("pushover", t("Sent to Pushover"), !!s.pushoverSet, "", [
-    chatField("pushoverUser", t("User key"), "password", t("User key")),
-    chatField("pushoverToken", t("API token"), "password", t("API token")),
-  ], ["pushoverUser", "pushoverToken"]);
+    ["pushoverUser", t("User key"), "password"],
+    ["pushoverToken", t("API token"), "password"],
+  ]);
+  chatPaint("dingtalk", t("Sent to DingTalk"), !!s.dingtalkSet, "", [
+    ["dingtalkWebhook", t("Webhook URL"), "password"],
+    ["dingtalkSecret", t("Secret (optional)"), "password"],
+  ], ["dingtalkSecret"]);
+  chatPaint("serverchan", t("Sent to ServerChan"), !!s.serverChanSet, "", [
+    ["serverChanKey", "SendKey", "password"],
+  ]);
   tgApiPaint(s);
   // the daily summary, with its time of day, once there is somewhere for it
   // to go; taking the last one away turns it off
-  const any = set || !!s.telegramSet || !!s.discordSet || !!s.pushoverSet;
+  const any = set || !!s.telegramSet || !!s.discordSet || !!s.pushoverSet || !!s.dingtalkSet || !!s.serverChanSet;
   $("#barkDailyRow").hidden = !any;
   const daily = $("#barkDailySegs");
   daily.replaceChildren();
@@ -126,14 +155,41 @@ function tgApiPaint(s) {
   const box = $("#telegramApiBox");
   const saved = s.telegramAPI || "";
   if (saved) $("#alertMore").open = true;
+  // Keep the active input and the button receiving a mouse press through
+  // a repaint caused by another alert setting being saved.
+  const field = box.querySelector(".tg-api-input");
+  if (field) {
+    const value = tgApiDraft ?? saved;
+    if (field.value !== value) field.value = value;
+    field.setAttribute("aria-label", t("Telegram API server"));
+    const go = box.querySelector(".bark-save"), label = t("Save");
+    if (go.textContent !== label) go.textContent = label;
+    return;
+  }
   const i = input(tgApiDraft ?? saved, "https://api.telegram.org", "url");
   i.className = "words tg-api-input";
   i.setAttribute("aria-label", t("Telegram API server"));
   i.oninput = () => { tgApiDraft = i.value; };
   const go = el("button", "text bark-save", t("Save"));
-  go.onclick = () => writingPrefs(api("settings/alert-channels", { telegramAPI: i.value.trim() }))
+  // A settings repaint may scroll the button away from a stationary pointer.
+  // Keep the press on it unless the user moves out of the button.
+  let pressed;
+  go.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    pressed = go.getBoundingClientRect();
+    go.setPointerCapture(e.pointerId);
+  };
+  go.onpointercancel = () => { pressed = null; };
+  const save = () => writingPrefs(api("settings/alert-channels", { telegramAPI: i.value.trim() }))
     .then((ns) => { tgApiDraft = null; barkSaved(ns); })
     .catch((e) => statusTErr(e));
-  i.addEventListener("keydown", (e) => { if (e.key === "Enter") go.onclick(); });
+  go.onclick = (e) => {
+    const start = pressed;
+    pressed = null;
+    if (start && e.detail && !go.contains(document.elementFromPoint(e.clientX, e.clientY)) &&
+        (e.clientX < start.left || e.clientX >= start.right || e.clientY < start.top || e.clientY >= start.bottom)) return;
+    save();
+  };
+  i.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
   box.replaceChildren(i, go);
 }

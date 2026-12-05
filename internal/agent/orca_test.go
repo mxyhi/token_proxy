@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,7 +102,8 @@ func TestOrcaConnectsWhatItRuns(t *testing.T) {
 
 // An engine the user connected themselves is theirs: Orca's connect leaves
 // it as it is and its Disconnect leaves it on. With every engine the
-// user's own, turning Orca off is what takes Orca off magpie, so it does.
+// user's own, turning Orca off is refused, saying to disconnect them
+// (eerttreeeert on X: it took the user's Codex off too).
 func TestOrcaLeavesTheUsersOwn(t *testing.T) {
 	t.Run("one theirs", func(t *testing.T) {
 		a, cx, cc := orcaSandbox(t)
@@ -137,10 +139,11 @@ func TestOrcaLeavesTheUsersOwn(t *testing.T) {
 		if !a.Wired() {
 			t.Fatal("Orca not on magpie with both it runs on it")
 		}
-		if err := a.Disconnect(); err != nil {
-			t.Fatal(err)
+		var f *FollowsError
+		if err := a.Disconnect(); !errors.As(err, &f) {
+			t.Fatalf("Orca's Disconnect: %v", err)
 		}
-		if a.Wired() || cx.Wired() || cc.Wired() {
+		if !a.Wired() || !cx.Wired() || !cc.Wired() {
 			t.Errorf("Orca wired %v, Codex %v, Claude Code %v", a.Wired(), cx.Wired(), cc.Wired())
 		}
 	})
@@ -288,5 +291,45 @@ func TestOrcaListed(t *testing.T) {
 	h := t.TempDir()
 	if !slices.ContainsFunc(onMachine(h, filepath.Join(h, ".config")), func(a *Agent) bool { return a.ID == "orca" && a.Name == "Orca" }) {
 		t.Error("Orca isn't an agent")
+	}
+}
+
+// The .claude.json of each Claude Code account Orca manages, on each
+// system: <userData>/claude-profiles/<account>/home, the legacy
+// .config.json where it is there (Claude Code and Orca read that one
+// first), never a profile set up as a link to the user's own file, nor
+// one Orca hasn't set up yet.
+func TestOrcaClaudeConfigs(t *testing.T) {
+	home := syncHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPDATA", "")
+	was := orcaOS
+	t.Cleanup(func() { orcaOS = was })
+	for goos, data := range map[string]string{
+		"darwin":  filepath.Join(home, "Library", "Application Support", "Orca"),
+		"windows": filepath.Join(home, "AppData", "Roaming", "Orca"),
+		"linux":   filepath.Join(home, ".config", "Orca"),
+	} {
+		orcaOS = goos
+		root := filepath.Join(data, "claude-profiles")
+		put := func(p string) {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(p, []byte("{}\n"), 0o600)
+		}
+		put(filepath.Join(root, "a1", "home", ".claude.json"))
+		put(filepath.Join(root, "b2", "home", ".config.json"))
+		put(filepath.Join(root, "b2", "home", ".claude.json"))
+		os.MkdirAll(filepath.Join(root, "c3", "home"), 0o755) // not set up yet
+		put(filepath.Join(root, "selected-host"))             // Orca's pointer, a file
+		want := []string{filepath.Join(root, "a1", "home", ".claude.json"), filepath.Join(root, "b2", "home", ".config.json")}
+		os.MkdirAll(filepath.Join(root, "d4", "home"), 0o755)
+		if err := os.Symlink(filepath.Join(home, ".claude.json"), filepath.Join(root, "d4", "home", ".claude.json")); err != nil {
+			t.Logf("%s: no link made (%v), so none tried", goos, err)
+		}
+		if got := OrcaClaudeConfigs(home); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", goos, got, want)
+		}
 	}
 }

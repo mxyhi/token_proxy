@@ -228,7 +228,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		if why != "" {
 			err = errors.New(why)
 		} else {
-			up, code, err = s.dialRealtime(ctx, r, try.p, u, offered)
+			up, code, err = s.dialRealtime(provider.WithModel(ctx, try.p.ID, try.model), r, try.p, u, offered)
 		}
 		if err == nil {
 			c = try
@@ -441,6 +441,10 @@ func (s *Server) dialRealtime(ctx context.Context, r *http.Request, p provider.P
 	if p.IsRemoteMagpie() {
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(dctx, req)
+		if err := passOnHold(dctx, req, p); err != nil {
+			cancel()
+			return nil, http.StatusForbidden, err
+		}
 	}
 	// OpenAI's beta Realtime API asks for its header
 	if v := r.Header.Get("OpenAI-Beta"); v != "" {

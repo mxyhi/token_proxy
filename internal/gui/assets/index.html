@@ -81,7 +81,6 @@
     <button data-view="providers"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="10" r="3"/><path d="M10 10h7M14 10v3M16.5 10v2"/></g></svg><span data-t>Providers</span></button>
     <button data-view="routing" data-feature="routing"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h5l4-5h5M8 10l4 5h5M14.5 3l2.5 2-2.5 2M14.5 13l2.5 2-2.5 2"/></g></svg><span data-t>Routing</span></button>
     <button data-view="groups" data-feature="routing groups"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="5" height="5" rx="1.2"/><rect x="11.5" y="3.5" width="5" height="5" rx="1.2"/><rect x="3.5" y="11.5" width="5" height="5" rx="1.2"/><path d="M14 11.5v5M11.5 14h5"/></g></svg><span data-t>Routing groups</span></button>
-    <button data-view="gallery" data-feature="routing groups"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5c1.8 1.9 2.7 4 2.7 6.5s-.9 4.6-2.7 6.5M10 3.5C8.2 5.4 7.3 7.5 7.3 10s.9 4.6 2.7 6.5"/></g></svg><span data-t>Group gallery</span></button>
     <button data-view="gateway" data-feature="gateway"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/><path d="M6 6.5h.01M6 13.5h.01"/></g></svg><span data-t>Gateway</span></button>
     <span class="nav-gl" data-t>Insights</span>
     <button data-view="usage" data-feature="usage"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15.5v-7M8 15.5v-11M12 15.5v-5M16 15.5V6.5"/></g></svg><span data-t>Usage</span></button>
@@ -132,6 +131,7 @@
 
 <nav class="ptabs" id="ptabs" hidden>
   <button type="button" data-ptab="agents"><span data-t>Agents</span><em id="ptabN"></em></button>
+  <button type="button" data-ptab="art" data-feature="library"><span data-t>Artifacts</span></button>
   <button type="button" data-ptab="usage"><span data-t>Allowances</span></button>
   <button type="button" data-ptab="stats"><span data-t>Usage</span></button>
   <button type="button" data-ptab="routing" data-feature="routing"><span data-t>Routing</span></button>
@@ -147,6 +147,10 @@
   <section class="panel-quota" id="panelQuota" hidden></section>
   <section class="panel-routing" id="panelRouting" data-feature="routing" hidden></section>
   <section class="panel-usage" id="panelUsage" hidden></section>
+  <section class="panel-art" id="panelArt" data-feature="library" hidden>
+    <div class="row-head"><button type="button" class="text pa-all" data-t>Open Artifacts</button></div>
+    <div class="list"></div>
+  </section>
   <div class="plugin-slot" data-slot="agents" hidden></div>
 </main>
 
@@ -157,7 +161,7 @@
     <div class="who" role="status" aria-live="polite"><b id="providerDiscoveryCount"></b><span id="providerDiscoverySources"></span></div>
     <div class="actions"><button class="text primary" id="reviewProviderDiscovery">Review and import…</button><button class="text" id="dismissProviderDiscovery" data-t data-tt="Hide these configurations until they change">Ignore</button></div>
   </aside>
-  <div class="pv-head" id="pvHead" hidden><input class="sess-filter pv-q" id="pvQ" type="search" spellcheck="false" autocomplete="off" placeholder="Find a provider" aria-label="Find a provider" data-tp><button class="text pv-select" id="pvSelect" type="button" hidden data-tt="Pick several providers to remove together" data-t>Select</button><button class="text rt-mask" id="pvMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses and account names — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
+  <div class="pv-head" id="pvHead" hidden><input class="sess-filter pv-q" id="pvQ" type="search" spellcheck="false" autocomplete="off" placeholder="Find a provider" aria-label="Find a provider" data-tp><button class="text pv-select" id="pvSelect" type="button" hidden data-tt="Pick several providers to move or remove together" data-t>Select</button><button class="text rt-mask" id="pvMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
   <div class="pv-sel" id="pvSel" hidden></div>
   <p class="set-none pv-none" id="pvNone" role="status" hidden></p>
   <div class="list" id="providers"></div>
@@ -221,6 +225,10 @@
         <div class="who"><div class="name" data-t>Loading bird</div></div>
         <div id="birdSegs"></div>
       </div>
+      <div class="row pref" id="savingsRow" data-feature="routing groups">
+        <div class="who"><div class="name" data-t>Routing savings</div></div>
+        <div id="savingsSegs"></div>
+      </div>
       <div class="row pref">
         <div class="who"><div class="name" data-t>Language</div></div>
         <button type="button" id="langPick" class="sess-pick pref-pick" aria-label="Language" aria-haspopup="menu" aria-expanded="false"></button>
@@ -262,6 +270,9 @@
       <div class="row pref app-only" id="panelKeyRow">
         <div class="who"><div class="name" data-t>Quick panel shortcut</div><div class="sub" hidden></div></div>
         <div id="panelKey"></div>
+      </div>
+      <div class="row pref app-only" id="panelArtRow" data-feature="library" hidden>
+        <div class="who"><div class="name" data-t>Artifacts in the panel</div></div>
       </div>
       <div class="row pref" id="barIconRow" hidden>
         <div class="who"><div class="name" data-t>Bar icon</div><div class="sub" data-t>magpie’s icon beside Omarchy’s own in the bar; right-click opens the window</div></div>
@@ -316,6 +327,14 @@
         <div class="row pref" id="gpuRow">
           <div class="who"><div class="name" data-t>GPU rendering</div><div class="sub" id="gpuSub"></div></div>
           <div id="gpuSegs"></div>
+        </div>
+        <div class="row pref" id="idNamesRow">
+          <div class="who"><div class="name" data-t>Model IDs as names</div></div>
+          <div id="idNamesSegs"></div>
+        </div>
+        <div class="row pref" id="firstNamesRow">
+          <div class="who"><div class="name" data-t>Provider before model names</div></div>
+          <div id="firstNamesSegs"></div>
         </div>
       </div>
     </details>
@@ -391,6 +410,10 @@
           <div class="who"><div class="name" data-t>Menu bar currency</div></div>
           <div id="trayCurrencySegs"></div>
         </div>
+        <div class="row pref" id="cardDetailsRow">
+          <div class="who"><div class="name" data-t>Allowance card details</div></div>
+          <div id="cardDetailsPick"></div>
+        </div>
         <div class="row pref" id="inUncachedRow">
           <div class="who"><div class="name" data-t>In without cache</div><div class="sub" data-t>Requests' In counts only input the cache didn't read or write, also where the cache columns are left out</div></div>
           <div id="inUncachedSegs"></div>
@@ -434,6 +457,14 @@
       <div class="row pref" id="pushoverRow">
         <div class="who"><div class="name" data-t>Pushover</div></div>
         <div id="pushoverBox" class="bark-box"></div>
+      </div>
+      <div class="row pref" id="dingtalkRow">
+        <div class="who"><div class="name" data-t>DingTalk</div></div>
+        <div id="dingtalkBox" class="bark-box"></div>
+      </div>
+      <div class="row pref" id="serverchanRow">
+        <div class="who"><div class="name" data-t>ServerChan</div></div>
+        <div id="serverchanBox" class="bark-box"></div>
       </div>
       <div class="row pref" id="barkDailyRow" hidden>
         <div class="who"><div class="name" data-t>Daily summary</div></div>
@@ -521,6 +552,10 @@
     </div>
     <div class="row-head"><span class="label" data-t>Disabled models</span></div>
     <div class="list prefs" id="disabledModelsList"></div>
+    <details class="adv-fold prefs-more" id="modelsMore">
+      <summary data-t>Advanced</summary>
+      <div class="list prefs" id="modelsMoreList"></div>
+    </details>
   </section>
   <section class="set-page" id="setPage-privacy" role="tabpanel" aria-labelledby="setTab-privacy">
     <div class="row-head"><span class="label" data-t>How it's found</span></div>
@@ -726,6 +761,7 @@
 <script src="plugins/sessions/client.js"></script>
 <script src="plugins/library/i18n.js"></script>
 <script src="plugins/library/artifacts.js"></script>
+<script src="plugins/library/abouts.js"></script>
 <script src="plugins/library/client.js"></script>
 <script src="plugins/routing/i18n.js"></script>
 <script src="plugins/routing/client.js"></script>
@@ -745,7 +781,11 @@
 <script src="plugins/otel/page.js"></script>
 <script src="plugins/gateway/settings.js"></script>
 <script src="plugins/search/settings.js"></script>
+<script src="plugins/library/panelart.js"></script>
 <script src="plugins/routing/settings.js"></script>
+<script src="plugins/routing/saved.js"></script>
+<script src="plugins/routing/sharecard.js"></script>
+<script src="plugins/routing/proof.js"></script>
 <script src="plugins/sessions/settings.js"></script>
 <script src="plugins/redact/settings.js"></script>
 <script src="start.js"></script>

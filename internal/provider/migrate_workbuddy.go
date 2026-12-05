@@ -16,7 +16,7 @@ func init() {
 	for _, w := range []*wbSite{wbCN, wbAI} {
 		movers[w.id] = &mover{
 			pkg:    "@magpie-community/opencode-workbuddy-auth",
-			min:    "0.2.49", // 0.2.49: the China build's deepseek-v4.1-flash card shows only WorkBuddy's refusal (100% used until the reset WorkBuddy named), no token estimate from magpie's ledger, which read "40% left" over two accounts whose credits were spent, for a model the China build charges credits for (Dazzle_sys on X); WorkBuddy AI keeps its estimate, its model being free; the reasons for earlier mins are in this line's git history
+			min:    "0.2.54", // 0.2.54: a browser sign-in that can't finish says why instead of waiting on "this finishes by itself": checks to copilot.tencent.com that get no answer end it after 3 in a row, naming the host and the proxy, and 5 minutes of WorkBuddy answering "not yet" says its page never finished this sign-in (Bjing on Discord); the reasons for earlier mins are in this line's git history
 			agents: []string{w.id},
 			out: func() ([]Moving, error) {
 				var out []Moving

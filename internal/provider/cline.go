@@ -12,23 +12,64 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 )
 
-// ClineVersion is the Cline desktop release magpie says it is to the Cline
-// API.
-const ClineVersion = "3.5.54"
+// ClineVersion and ClineCoreVersion are the Cline desktop release magpie
+// says it is to the Cline API, and the @cline/core it was built with:
+// Desktop v0.0.51 and SDK v0.2.2, released together on 2026-11-26
+// (cline/cline apps/examples/desktop-app/package.json and
+// sdk/packages/core/package.json at the desktop-v0.0.51 tag). The
+// desktop's update feed (releases/download/desktop-latest/latest.json)
+// names its own version alone, not the core's beside it, so a version
+// read from it would pair the two as no release of Cline did; both are
+// moved here together.
+const (
+	ClineVersion     = "0.0.51"
+	ClineCoreVersion = "0.2.2"
+)
 
-// clineHeaders are what Cline's desktop app sends the Cline API (cline/cline
-// sdk/packages/llms/src/providers/cline-client-headers.ts, with the
-// desktop's client type). The cline-free/ models are answered 403 "only
-// available via Cline product surfaces" without them, and X-CLIENT-TYPE is
-// what the recommended-models feed keys its free list on: cline-desktop is
-// given the desktop's.
+// clineHeaders are what Cline's desktop app sends the Cline API: its
+// client context (apps/examples/desktop-app/sidecar/client-context.ts:
+// name cline-desktop, platform "Cline Desktop", not multi-root) as
+// resolveProviderRequestHeaders turns it into headers (sdk/packages/llms/
+// src/providers/request-headers.ts, buildClineRequestHeaders). A task id
+// (X-Task-ID) is sent only for a task, and magpie has none to give. The
+// cline-free/ models are answered 403 "only available via Cline product
+// surfaces" without them, and X-CLIENT-TYPE is what the recommended-models
+// feed keys its free list on: cline-desktop is given the desktop's. None
+// of them is what lets a key in: Cline's own docs send ClinePass a key
+// with no client headers at all (docs/getting-started/clinepass.mdx).
 var clineHeaders = map[string]string{
-	"HTTP-Referer":     "https://cline.bot",
-	"X-Title":          "Cline",
-	"X-IS-MULTIROOT":   "false",
-	"X-CLIENT-TYPE":    "cline-desktop",
-	"X-CLIENT-VERSION": ClineVersion,
-	"User-Agent":       "Cline/" + ClineVersion,
+	"HTTP-Referer":       "https://cline.bot",
+	"X-Title":            "Cline",
+	"X-IS-MULTIROOT":     "false",
+	"X-CLIENT-TYPE":      "cline-desktop",
+	"X-CLIENT-VERSION":   ClineVersion,
+	"User-Agent":         "Cline/" + ClineVersion,
+	"X-PLATFORM":         "Cline Desktop",
+	"X-PLATFORM-VERSION": ClineVersion,
+	"X-CORE-VERSION":     ClineCoreVersion,
+}
+
+// ClineKeyHint is what a 401 from the Cline API means for a provider with
+// a key of its own: Cline doesn't take the key. Cline's words for it
+// ("Please make sure you're using the latest version of Cline and
+// re-authenticate your Cline account") are written for its own app, whose
+// runtime reads any 401 as a sign-in to refresh (isLikelyAuthError, then
+// onAuthError in sdk/packages/core/src/runtime/orchestration/
+// session-runtime-orchestrator.ts). Nothing in Cline gates on a version:
+// its client sends "unknown" when it can't tell its own (request-headers.ts,
+// resolveClineClientVersion). So a newer version doesn't help; a new key
+// does, made where Cline's docs make one (docs/getting-started/
+// clinepass.mdx: app.cline.bot, Settings › API Keys).
+const ClineKeyHint = "Cline didn't take this provider's API key: it is mistyped, deleted, or not a Cline API key. Its advice to update applies to Cline's own app, not to magpie; make a key at app.cline.bot under Settings › API Keys and paste it into this provider"
+
+// clineKeyRefused is ClineKeyHint when status is the Cline API's refusal
+// of p's own key, else "". A plugin's or a signed-in account's 401 (an
+// Account) is about its sign-in, which its own code renews and words.
+func (p Provider) clineKeyRefused(status int) string {
+	if status != http.StatusUnauthorized || p.Account != nil || !p.IsCline() {
+		return ""
+	}
+	return ClineKeyHint
 }
 
 // ClineClient makes a request to the Cline API carry the desktop app's

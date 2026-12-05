@@ -119,9 +119,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await me.locator(".using").textContent(), w.first);
       let n = posts.length;
       await me.locator(".tick").click();
+      await page.locator(".proto-menu.off-for .pm-item").first().click();
       let p = await posted(page, posts, n);
       assert.equal(p.action, "login/off");
-      assert.deepEqual(p.body, { agent: "codex", user: "me@example.com" });
+      assert.deepEqual(p.body, { agent: "codex", user: "me@example.com", hours: 0 });
       assert.deepEqual(errors, []);
     });
 
@@ -142,7 +143,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     test(`${engine} ${lang}: with no other account on, it can't be paused`, async (t) => {
       const { page, errors, posts } = await open(t, [codex(false, false)], "Codex", ".editor .acc");
       const me = page.locator(".editor .acc", { hasText: "me@example.com" });
-      assert.equal(await me.locator(".using").textContent(), w.inUse);
+      // First beside the one off, as its Make first says (canlee886 on X)
+      assert.equal(await me.locator(".using").textContent(), w.first);
       assert(await me.locator(".tick").evaluate((e) => e.classList.contains("fixed")));
       const n = posts.length;
       await me.locator(".tick").click();

@@ -180,6 +180,8 @@ func shunCodexSocket(host string, why string, d time.Duration) {
 // goes through next.
 type codexSocket struct{ next http.RoundTripper }
 
+type translatedSocketInputKey struct{}
+
 func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
 	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil {
 		return t.next.RoundTrip(req)
@@ -242,9 +244,10 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 	}
 	if k := codexKeepTake(key); k != nil {
 		send, after := msg, ""
+		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
 		if relay && codexDeltaLapsed(req.URL.Host) {
 			// it answered a delta not as one lately: whole on its socket
-		} else if d, ok := k.delta(body, shape); ok {
+		} else if d, ok := k.delta(body, shape, translated); ok {
 			send = create(d)
 			if relay {
 				after = k.replyID
@@ -561,6 +564,12 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		trace.WroteRequest(httptrace.WroteRequestInfo{})
 	}
 	header := k.header.Clone()
+	if reused {
+		// the handshake's cookies were kept from its first turn; said
+		// again on a later one they would put back what a reply since
+		// changed (codex_cookies.go)
+		header.Del("Set-Cookie")
+	}
 	body := &codexSocketBody{ctx: req.Context(), k: k, shape: shape}
 	for i := range codexSocketPrelude {
 		frame, err := body.frame()

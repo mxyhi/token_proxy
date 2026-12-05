@@ -425,6 +425,14 @@ const (
 	// no type, and a credential only as a {"env": NAME} reference
 	// (egoist/oi src/plane/mcp.zig, docs/mcp.md)
 	fmtOi
+	// fmtScience is Claude Science's local-mcp.json: a list of servers,
+	// each by its name, a command alone (science.go)
+	fmtScience
+	// fmtFreehand is FreeHand's ~/.freehand/config.json, the file magpie
+	// sets its model in: mcp_servers of command/args/env or url/headers,
+	// no type or transport, and a url is streamable HTTP alone
+	// (freehand/mcp.py; the file is read with json.loads, session.py)
+	fmtFreehand
 )
 
 // mcpFile is the file an agent keeps its user-wide MCP servers in.
@@ -437,8 +445,9 @@ type mcpFile struct {
 	Key string
 	// Also are files given the same servers, read from Path: dsh's other
 	// profiles, pi-mcp-extension's mcp.json beside pi-mcp-adapter's file,
-	// Claude Desktop's Claude-3p file (each with the user's own fields in
-	// its entry kept).
+	// Claude Desktop's Claude-3p file, the .claude.json of each Claude
+	// Code account Orca manages (each with the user's own fields in its
+	// entry kept).
 	Also []string
 	// Extra are files servers are found in too, for bringing into the
 	// library, but not written: Pi's mcp.json that pi-mcp-adapter no longer
@@ -461,6 +470,9 @@ type mcpFile struct {
 	// Call is the agent's own tool timeout key, where it isn't its
 	// format's (OmO's, AtomCode's)
 	Call *callKey
+	// locked: Claude Code saves the file under its lock, as it does
+	// claudeJSON (an Orca account's, Also of that)
+	locked bool
 	// Managed are Claude Desktop's profiles of magpie's, where a remote
 	// server goes (desktop_managed.go): none while it is off magpie's
 	// gateway, which then reaches no remote server
@@ -490,7 +502,7 @@ func (f *mcpFile) key() string {
 	switch f.Format {
 	case fmtOi:
 		return "servers"
-	case fmtCodex, fmtHermes, fmtGrok:
+	case fmtCodex, fmtHermes, fmtGrok, fmtFreehand:
 		return "mcp_servers"
 	case fmtOpenCode, fmtCrush:
 		return "mcp"
@@ -516,11 +528,16 @@ func (f *mcpFile) supports(s *Server) error {
 			return errDesktopURL
 		}
 	}
-	if s.Transport == "sse" && (f.Format == fmtCodex || f.Format == fmtGoose || f.Format == fmtDsh || f.Format == fmtPiNative || f.Format == fmtGrok || f.Format == fmtCommandCode || f.Format == fmtZed || f.Format == fmtKiro || f.Format == fmtTrae || f.Format == fmtLiveAgent || f.Format == fmtPIDesktop || f.Format == fmtOi) {
+	if s.Transport == "sse" && (f.Format == fmtCodex || f.Format == fmtGoose || f.Format == fmtDsh || f.Format == fmtPiNative || f.Format == fmtGrok || f.Format == fmtCommandCode || f.Format == fmtZed || f.Format == fmtKiro || f.Format == fmtTrae || f.Format == fmtLiveAgent || f.Format == fmtPIDesktop || f.Format == fmtOi || f.Format == fmtFreehand) {
 		return errNoSSE
 	}
 	if f.Format == fmtOi {
 		if err := oiTakes(s); err != nil {
+			return err
+		}
+	}
+	if f.Format == fmtScience {
+		if err := scienceTakes(s); err != nil {
 			return err
 		}
 	}
@@ -573,7 +590,8 @@ var errNoRemote = errors.New("no-remote")
 // type = "sse" is taken, but it speaks streamable HTTP to it all the same,
 // Command Code, whose own add refuses sse, Zed, whose only remote transport
 // POSTs to the url: crates/context_server/src/transport/http.rs, Kiro CLI,
-// whose docs name no SSE at all).
+// whose docs name no SSE at all, FreeHand, whose client speaks streamable
+// HTTP alone: freehand/mcp.py).
 var errNoSSE = errors.New("no-sse")
 
 // ordered is a JSON object that keeps its keys in the order given, so an
@@ -811,6 +829,10 @@ type callKey struct {
 	per, most int
 	def       int
 	self      bool
+	// start: the key bounds the start and tools/list too, and the
+	// agent's own bound for them is under the hub's tools/list wait, so
+	// the hub's entry is given one past it (hubServerFor)
+	start bool
 }
 
 // callKeys are the agents' callKey, by format. An agent not here has no
@@ -862,7 +884,10 @@ var callKeys = map[mcpFormat]callKey{
 	fmtQwen: {key: "timeout", per: 1000},
 	// OpenCode's mcp: timeout, in milliseconds, for a call, the start
 	// and the tool list (packages/opencode/src/mcp; v2 reads the number
-	// as all three too, config/migrate.ts migrateMcpTimeout)
+	// as all three too, config/migrate.ts migrateMcpTimeout). Not start:
+	// a number there bounds a call too, which v2 otherwise gives 12 hours
+	// (core/src/mcp/client.ts), and the hub holds a call while its
+	// server asks the user something (hub_ask.go)
 	fmtOpenCode: {key: "timeout", per: 1000},
 	// Copilot CLI's mcpServers: timeout, in milliseconds (180000 unless
 	// set; `copilot mcp add --timeout`)
@@ -877,7 +902,7 @@ var callKeys = map[mcpFormat]callKey{
 	// pi-mcp-adapter's and pi-mcp-extension's requestTimeoutMs, in
 	// milliseconds, a call's and the start's (docs/servers.md;
 	// config-compat.ts, 30000 unless set)
-	fmtPi: {key: "requestTimeoutMs", per: 1000},
+	fmtPi: {key: "requestTimeoutMs", per: 1000, start: true},
 	// omp's timeout, in milliseconds, for every request it sends the
 	// server (src/mcp/timeout.ts, a call ten minutes unless set); Qoder
 	// reads the same key for a call (qodercli's bundle, MCP_TOOL_TIMEOUT
@@ -886,10 +911,12 @@ var callKeys = map[mcpFormat]callKey{
 	// @deepseek-ai/dsh-mcp-client's config: toolCallTimeoutMs, a tool
 	// call's (lib/index.js, 60000 unless set)
 	fmtDsh: {key: "toolCallTimeoutMs", per: 1000},
-	// PI-Desktop's timeoutSeconds, 1 to 600: the start's bound, and a
-	// call's where it is over the 100 seconds a call has unless set
-	// (user-mcp.ts createEntry; mcp_servers.rs validate_config)
-	fmtPIDesktop: {key: "timeoutSeconds", per: 1, most: 600, self: true},
+	// PI-Desktop's timeoutSeconds, 1 to 600: the start's bound, tools/list's
+	// (each page is given the start's, 10s unless set: plugin-mcp.ts
+	// handshake, MCP_CONNECT_TIMEOUT_MS), and a call's where it is over
+	// the 100 seconds a call has unless set (user-mcp.ts createEntry;
+	// mcp_servers.rs validate_config)
+	fmtPIDesktop: {key: "timeoutSeconds", per: 1, most: 600, self: true, start: true},
 }
 
 // OmO's mcp.json takes requestTimeoutMs, in milliseconds, for a call
@@ -900,7 +927,7 @@ var omoCallKey = callKey{key: "requestTimeoutMs", per: 1000}
 // AtomCode's mcp.json takes timeout_ms, in milliseconds, for every
 // request (crates/atomcode-capabilities/src/mcp/config.rs, 30000 unless
 // set), not omp's timeout.
-var atomCallKey = callKey{key: "timeout_ms", per: 1000}
+var atomCallKey = callKey{key: "timeout_ms", per: 1000, start: true}
 
 // callKey is the agent's callKey, if it reads one.
 func (f *mcpFile) callKey() (callKey, bool) {
@@ -1229,10 +1256,11 @@ func (f *mcpFile) encode(s *Server) ordered {
 				add("env", oiRefs(s.Env))
 			}
 		}
-	case fmtKiro, fmtTrae:
+	case fmtKiro, fmtTrae, fmtFreehand:
 		// as the docs show them: command/args/env, or url/headers — no
 		// type, the entry's shape saying which (kiro.dev/docs/mcp/
-		// configuration); an SSE server never comes this far
+		// configuration); an SSE server never comes this far. FreeHand's
+		// own example writes the same keys (freehand/mcp.py)
 		if s.Remote() {
 			add("url", s.URL)
 			optional("headers", s.Headers)
@@ -1258,6 +1286,12 @@ func (f *mcpFile) encode(s *Server) ordered {
 			}
 			optional("env", s.Env)
 		}
+	case fmtScience:
+		// as Claude Science's own save writes one (LocalMcpStore, its
+		// schema's defaults filled in): the name goes first (sciencePut)
+		add("command", s.Command)
+		add("args", list(s.Args))
+		add("env", strs(s.Env))
 	case fmtPIDesktop:
 		// as PI-Desktop's own save writes one (McpConfig): its label, then
 		// stdio's command, args and env, or http's url and headers, each
@@ -1584,10 +1618,11 @@ func (f *mcpFile) decode(name string, m map[string]any) (*Server, bool) {
 		} else {
 			local(str(m, "command"), m["args"], env)
 		}
-	case fmtKiro, fmtTrae:
+	case fmtKiro, fmtTrae, fmtFreehand:
 		// a url is streamable HTTP: the docs give no way to name SSE
 		// (kiro.dev/docs/mcp/configuration), so no transport in the entry
-		// is read as one
+		// is read as one; FreeHand speaks streamable HTTP to a url too
+		// (freehand/mcp.py)
 		if u := str(m, "url"); u != "" {
 			remote("http", u, m["headers"])
 		} else {
@@ -1619,6 +1654,9 @@ func (f *mcpFile) decode(name string, m map[string]any) (*Server, bool) {
 		case t == "stdio" || t == "":
 			local(str(m, "command"), m["args"], m["env"])
 		}
+	case fmtScience:
+		// a command alone (iCn)
+		local(str(m, "command"), m["args"], m["env"])
 	case fmtPIDesktop:
 		// its two transports, by name (createEntry); another is none it
 		// connects to
@@ -1663,6 +1701,9 @@ func (f *mcpFile) entries() (map[string]map[string]any, error) {
 	if f.Format == fmtLiveAgent {
 		return liveAgentEntries(f.Path)
 	}
+	if f.Format == fmtScience {
+		return scienceEntries(f.Path)
+	}
 	if f.Format == fmtPIDesktop {
 		return piDesktopEntries(f.Path)
 	}
@@ -1697,7 +1738,7 @@ func (f *mcpFile) parseEntries(raw []byte) (map[string]map[string]any, error) {
 	switch f.Format {
 	case fmtCodex, fmtGrok:
 		// only the servers' tables are read: not Codex's thousands of projects
-		err = toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &doc)
+		err = edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &doc)
 	case fmtGoose, fmtHermes:
 		err = yaml.Unmarshal(raw, &doc)
 	default:
@@ -1833,9 +1874,9 @@ func (f *mcpFile) read() (map[string]*Server, error) {
 			out[name] = s
 		}
 	}
-	if (f.Format == fmtPi || f.Format == fmtPiNative || f.Format == fmtDesktop) && err == nil {
-		// Pi's (or Desktop's) other files, the one magpie writes first
-		// winning a name
+	if (f.Format == fmtPi || f.Format == fmtPiNative || f.Format == fmtDesktop || f.Format == fmtClaude) && err == nil {
+		// Pi's (or Desktop's, or Orca's Claude Code accounts') other files,
+		// the one magpie writes first winning a name
 		for _, p := range append(slices.Clone(f.Also), f.Extra...) {
 			more, _ := (&mcpFile{Path: p, Format: f.Format}).read()
 			for name, s := range more {
@@ -1850,12 +1891,14 @@ func (f *mcpFile) read() (map[string]*Server, error) {
 
 // also is the file of each of Also, for formats written file by file.
 func (f *mcpFile) also() []*mcpFile {
-	if f.Format != fmtPi && f.Format != fmtDesktop {
+	if f.Format != fmtPi && f.Format != fmtDesktop && f.Format != fmtClaude {
 		return nil
 	}
 	var out []*mcpFile
 	for _, p := range f.Also {
-		out = append(out, &mcpFile{Path: p, Format: f.Format})
+		// a Claude Code account's .claude.json (Orca's), saved under its
+		// own lock like the user's
+		out = append(out, &mcpFile{Path: p, Format: f.Format, locked: f.Format == fmtClaude})
 	}
 	return out
 }
@@ -1929,6 +1972,9 @@ var owned = map[mcpFormat][]string{
 	// cwd, oauth, disabled and fromGalleryId are the user's (TRAE CN's
 	// own entries); a transport names nothing TRAE CN reads
 	fmtTrae: {"transport", "url", "headers", "command", "args", "env"},
+	// FreeHand reads neither a type nor a transport: the entry's shape
+	// says which, and a url is streamable HTTP (freehand/mcp.py)
+	fmtFreehand: {"url", "headers", "command", "args", "env"},
 	// description and oauth are the user's; a type or transport names
 	// only SSE to oi, which it refuses
 	fmtOi: {"type", "transport", "url", "headers", "command", "args", "env"},
@@ -1938,6 +1984,9 @@ var owned = map[mcpFormat][]string{
 	// the label, description and a timeoutSeconds magpie didn't write
 	// (callKeys) are the user's
 	fmtPIDesktop: {"transport", "url", "headers", "command", "args", "env"},
+	// a description, origin and the rest of what its own add records
+	// are the user's
+	fmtScience: {"command", "args", "env"},
 	// enabled, cwd, the timeouts, auth, oauth, toolFilter, sslVerify and
 	// the client certificate are the user's; a type is the alias OpenClaw
 	// rewrites to transport
@@ -2100,6 +2149,8 @@ func (f *mcpFile) putEntry(s *Server, o ordered) error {
 		return nil
 	case fmtLiveAgent:
 		return liveAgentPut(f.Path, s.Name, o)
+	case fmtScience:
+		return sciencePut(f.Path, s.Name, o)
 	case fmtPIDesktop:
 		return piDesktopPut(f.Path, s.Name, o)
 	}
@@ -2151,6 +2202,8 @@ func (f *mcpFile) del(name string) error {
 		return delCodex(f.Path, name, true)
 	case fmtLiveAgent:
 		return liveAgentDel(f.Path, name)
+	case fmtScience:
+		return scienceDel(f.Path, name)
 	case fmtPIDesktop:
 		return piDesktopDel(f.Path, name)
 	case fmtGoose:
@@ -2194,11 +2247,12 @@ func (f *mcpFile) del(name string) error {
 // claudeLock takes the lock Claude Code saves its .claude.json under,
 // when the file f writes is that one (claudeJSON): held while it is read
 // and written back, or a save of its own between the two is lost
-// (#4747). No other file of the library's has a lock of Claude Code's to
-// take, and a distro's copy isn't this machine's file: the Claude Code
-// there saves under a lock in the distro's own files.
+// (#4747); the same for an Orca account's (locked). No other file of the
+// library's has a lock of Claude Code's to take, and a distro's copy
+// isn't this machine's file: the Claude Code there saves under a lock in
+// the distro's own files.
 func (f *mcpFile) claudeLock() (func(), error) {
-	if f.Format != fmtClaude || filepath.Clean(f.Path) != filepath.Clean(claudeJSON()) {
+	if f.Format != fmtClaude || !f.locked && filepath.Clean(f.Path) != filepath.Clean(claudeJSON()) {
 		return func() {}, nil
 	}
 	return claudelock.Config(f.Path)

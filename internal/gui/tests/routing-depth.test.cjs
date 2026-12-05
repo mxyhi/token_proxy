@@ -79,7 +79,9 @@ async function open(t, engine, lang, width = 1100) {
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  // WebKit reports a read a reload cuts off as a page error even when the
+  // page catches it (the savings read on the Routing page; #8841 is the class)
+  page.on("pageerror", (error) => { if (engine === "webkit" && /due to access control checks/.test(error.message)) return; errors.push(error.message); });
   const live = { pending: [], queued: [], seq: 1 };
   await page.route("**/*", serve(lang, live));
   const ready = async () => {
@@ -130,7 +132,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await menu.waitFor();
           assert.equal(await b.getAttribute("aria-expanded"), "true");
           assert.equal(await menu.locator(".pm-head").textContent(), await say("Expand routes to"));
-          assert.deepEqual(await menu.locator(".pm-name").allTextContents(), [await say("Automatic"), await say("Models"), await say("Accounts")]);
+          assert.deepEqual(await menu.locator(".pm-name").allTextContents(), [await say("Automatic"), await say("Models"), await say("Accounts"), await say("Bars show the shortest window")]);
           // inside the window, whatever its width
           const box = await menu.boundingBox();
           assert.ok(box.x >= 0 && box.x + box.width <= width, `menu at ${box.x}+${box.width}`);

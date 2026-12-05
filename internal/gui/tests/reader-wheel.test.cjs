@@ -32,7 +32,9 @@ for (const engine of ["chromium", "webkit"]) {
         view.addEventListener("wheel", (event) => {
           wheels.push({ at: view.scrollTop, previous: wanted, delta: event.deltaY });
           wanted = Math.max(0, Math.min(view.scrollHeight - view.clientHeight, view.scrollTop + event.deltaY));
-        }, { passive: true });
+        // Measure before this wheel's default scroll. Chromium can deliver a
+        // passive listener after the compositor has already moved the view.
+        }, { passive: false });
       }, where === "above");
 
       const target = page.locator("#target");

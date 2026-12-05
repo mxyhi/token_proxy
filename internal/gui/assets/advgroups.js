@@ -7,13 +7,15 @@
 // core.
 // The editor's models in their order (modelorder.js) come with it, so an
 // editor's chips are drawn by maker from the first and never move (#7051's
-// wait covers both).
+// wait covers both), and so do the Accounts box's Select and pool-ends
+// ticks (accountsbox.js).
 import "./modelorder.js";
+import "./accountsbox.js";
 (() => {
   const GROUPS = [
     ["Routing", ["Routing", "Rate limited", "Stays", "Resets", "Warm up", "Check in", "Claude Code", "Fallback", "Rests", "Errors", "Streaming"]],
     ["Models", ["Context window", "Max output", "Compaction", "Compact at", "Images", "Web search"]],
-    ["Limits and cost", ["Requests at once", "Accounts at once", "Requests per minute", "Queue size", "Failure rest", "Gateway keys", "Price rate", "Top-up rate", "Free for me", "Billing", "Rate windows", "Account balance", "Balance URL", "Balance field"]],
+    ["Limits and cost", ["Service tier", "Requests at once", "Accounts at once", "Requests per minute", "Queue size", "Failure rest", "Gateway keys", "Price rate", "Top-up rate", "Free for me", "Billing", "Rate windows", "Account balance", "Balance URL", "Balance field"]],
     ["Connection", ["Access key ID", "Headers", "Extra body", "Reply headers", "Request headers to pass", "Proxy", "Upstream", "Key header", "User-Agent", "Codex client", "Masking", "Certificate", "HTTP version", "WebSocket", "Agents"]],
   ];
   window.advGroups = function (box) {

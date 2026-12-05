@@ -1043,10 +1043,28 @@ test("contributor card: the link preview shows the card itself, drawn once and k
   } } };
   const shots = [];
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3]);
-  const shoot = async (_, at) => { shots.push(at); return jpeg; };
+  const shoot = async (_, at) => { shots.push(at); return { bytes: jpeg, look }; };
   const waits = [];
   const ctx = { waitUntil: (p) => { waits.push(p); } };
   const v = async (path) => (await (await cardPage(new Request("https://usemagpie.ai" + path), env, ctx, shoot)).text()).match(/og\.jpg\?lang=\w+&amp;v=([0-9a-f]{12})"/)[1];
+
+  // The browser can reach an instance from the other side of a deploy.
+  const mixed = await ogImage(new Request("https://usemagpie.ai/c/ada/og.jpg?lang=zh"), env, ctx,
+    async () => ({ bytes: jpeg, look: '"other-worker"' }));
+  assert.equal(mixed.status, 302, "a mismatched drawing is not served");
+  assert.equal(env.CARDS.objs.size, 0, "a mismatched drawing is not cached");
+  // nor one whose card.js the browser couldn't tell
+  const untold = await ogImage(new Request("https://usemagpie.ai/c/ada/og.jpg?lang=zh"), env, ctx,
+    async () => ({ bytes: jpeg, look: "" }));
+  assert.equal(untold.status, 302);
+  assert.equal(env.CARDS.objs.size, 0);
+  // the browser's card.js came compressed through the edge, its ETag
+  // weak: the same bytes, kept
+  const weak = await ogImage(new Request("https://usemagpie.ai/c/ada/og.jpg?lang=en"), env, ctx,
+    async () => ({ bytes: jpeg, look: "W/" + look }));
+  assert.equal(weak.status, 200, "a weak ETag of the same card.js is the same look");
+  assert.equal(env.CARDS.objs.size, 1);
+  env.CARDS.objs.clear();
 
   // a view of the page draws its picture in the background, once
   const v1 = await v("/c/ada?lang=zh");
@@ -1127,6 +1145,33 @@ test("contributor card: its title is a joke that names what they built", async (
     assert.ok(!page.includes("<b>x"), JSON.stringify(bad));
     assert.match(page, /<strong>[^<]+<\/strong>/, JSON.stringify(bad));
   }
+});
+
+test("the deck: /cards serves its frame in the reader's language, with leave to fetch its cards", async () => {
+  const env = { ASSETS: { fetch: async () => new Response("nf", { status: 404 }) } };
+  for (const [path, lang, word] of [["/cards?lang=zh", "zh-CN", "翻阅"], ["/cards/?lang=ja", "ja", "めくる"], ["/cards", "en", "Leaf"]]) {
+    const res = await worker.fetch(new Request("https://usemagpie.ai" + path), env, ctx);
+    assert.equal(res.status, 200, path);
+    const html = await res.text();
+    assert.ok(html.includes(`<html lang="${lang}"`), path);
+    assert.ok(html.includes(`>${word}</button>`), path);
+    // the cards come from deck.json, so the page may fetch its own origin
+    assert.match(res.headers.get("content-security-policy"), /connect-src 'self'/);
+    assert.match(html, /<script src="\/card\.js" defer><\/script>\s*<script type="module" src="\/deck\.js"><\/script>/);
+    // with no script or no WebGL, the way to the contributors page
+    assert.match(html, /class="dk-none"><a href="\/docs\/(zh\/|ja\/)?contributors"/);
+    const data = JSON.parse(html.match(/id="dk-data">([^<]*)</)[1]);
+    assert.ok(data.more.includes("{n}"));
+    assert.ok(data.builds[1].includes("{n}"));
+  }
+  const head = await worker.fetch(new Request("https://usemagpie.ai/cards", { method: "HEAD" }), env, ctx);
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  // a card's own page keeps its CSP: it fetches nothing
+  const card = { id: "ada", name: "Ada", no: 7, n: 1, lines: [{ v: "0.1.2", t: "x" }] };
+  const env2 = { ASSETS: { fetch: async (r) => (new URL(r.url).pathname === "/contributors/c/ada.json" ? Response.json(card) : new Response("nf", { status: 404 })) } };
+  const one = await worker.fetch(new Request("https://usemagpie.ai/c/ada"), env2, ctx);
+  assert.doesNotMatch(one.headers.get("content-security-policy"), /connect-src/);
 });
 
 test("contributor card: /c/<id> serves the card in the reader's language, escaped", async () => {

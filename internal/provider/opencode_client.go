@@ -27,18 +27,21 @@ import (
 )
 
 // OpenCodeVersion is the oldest OpenCode release magpie says it is to
-// OpenCode's gateway: 2.2.5, npm's latest @opencode/cli on 2026-11-01.
+// OpenCode's gateway: 2.4.4, npm's latest @opencode/cli on 2026-12-02, and
+// at least 2.4.3, the first to gzip its requests to OpenCode's gateway
+// (OpenCodeCompressed), so a request never says a version that wouldn't
+// send what it sends.
 // Since 2026-10-26 Zen's free tier answers 429 FreeUsageLimitError ("Free
 // models work in OpenCode") to OpenCode 1.19.0's User-Agent whatever the
 // request says (#3491). A fixed version goes stale as OpenCode updates
 // itself, so the one sent is what OpenCode's own updater says is latest
 // (openCodeLatest), never older than this.
-const OpenCodeVersion = "2.2.5"
+const OpenCodeVersion = "2.4.4"
 
 // OpenCodeUserAgent is the User-Agent OpenCode sends on every protocol,
 // opencode/${channel}/${version}/${name} (packages/core/src/app.ts), as
-// @opencode/cli 2.2.5 sent it to Zen on 2026-11-01:
-// opencode/latest/2.2.5/cli.
+// @opencode/cli 2.4.4 sent it to Zen on 2026-12-02:
+// opencode/latest/2.4.4/cli.
 func OpenCodeUserAgent() string {
 	return "opencode/latest/" + openCodeLatest() + "/cli"
 }
@@ -134,8 +137,9 @@ func openCodeAtLeast(a, b string) bool {
 const OpenCodeAnonymousKey = "public"
 
 // OpenCodeClient makes a request to OpenCode's gateway (Zen or Go) carry
-// what OpenCode 2.2.5 itself sends there, as captured on 2026-11-01
-// (testdata/opencode-2.2.5-chat.json): its User-Agent (OpenCodeUserAgent),
+// what OpenCode 2.4.4 itself sends there, as captured on 2026-12-02
+// (testdata/opencode-2.4.4-chat.json; packages/core/src/session/
+// model-request.ts:327-335): its User-Agent (OpenCodeUserAgent),
 // trace headers b3 and traceparent (one trace a session, a new span each
 // request), x-opencode-client cli, the project dir is in
 // (OpenCodeProject), and the session in x-opencode-session,
@@ -146,18 +150,41 @@ const OpenCodeAnonymousKey = "public"
 // reads the session id as OpenCode lays one out (openCodeSession); session
 // names the conversation, whose turns keep one session id, which Zen routes
 // and caches by. dir is the folder the agent works in, the home folder
-// when "". The order 2.2.5 sends them in isn't kept: Go's HTTP/1 writes
+// when "". Its body goes gzipped (OpenCodeCompressed). The order 2.4.4
+// sends them in isn't kept: Go's HTTP/1 writes
 // headers sorted and HTTP/2 in no fixed order.
-func OpenCodeClient(h http.Header, session, dir string) {
+//
+// parent, when not "", names the conversation session is a subagent of
+// (a child session, in OpenCode's words): its own id goes in
+// x-opencode-session-id, the parent's in x-opencode-parent-session-id
+// and x-parent-session-id, and the parent's in x-opencode-session,
+// x-session-affinity and x-session-id too, which group a session's
+// requests for the gateway's cache: OpenCode's child shares its parent's
+// (packages/core/src/session/affinity.ts).
+func OpenCodeClient(h http.Header, session, parent, dir string) {
+	pid := ""
+	if parent != "" && parent != session {
+		pid = openCodeSession(parent) // first, as the parent was made first
+	}
 	id := openCodeSession(session)
+	affinity := id
+	for _, k := range []string{"x-opencode-parent-session-id", "x-parent-session-id"} {
+		h.Del(k)
+	}
+	if pid != "" && pid != id {
+		affinity = pid
+		h.Set("x-opencode-parent-session-id", pid)
+		h.Set("x-parent-session-id", pid)
+	}
 	b3, traceparent := openCodeTrace(id)
 	h.Set("User-Agent", OpenCodeUserAgent())
 	h.Set("b3", b3)
 	h.Set("traceparent", traceparent)
 	h.Set("x-opencode-client", "cli")
 	h.Set("x-opencode-project", OpenCodeProject(dir))
-	for _, k := range []string{"x-opencode-session", "x-opencode-session-id", "x-session-affinity", "x-session-id"} {
-		h.Set(k, id)
+	h.Set("x-opencode-session-id", id)
+	for _, k := range []string{"x-opencode-session", "x-session-affinity", "x-session-id"} {
+		h.Set(k, affinity)
 	}
 	h.Del("x-opencode-request")
 	h.Set("Accept", "*/*")
@@ -213,26 +240,30 @@ func OpenCodeSession(h http.Header, u string) {
 // such ones known without the catalog.
 //
 // On OpenCode Go's gateway a model Go lists itself (models.dev's
-// opencode-go: beam-free and cat-jam-free among them) is none of these.
-// Go serves its models, the free ones too, to a Go key from any client its
-// docs validate (Claude Code, Codex, Hermes, Pi, Raycast), so they are
-// asked as the client asked them, with nothing of OpenCode's added. Asked
-// as Zen's, Go's free models got the environment block's "Prefer
-// /tmp/opencode over generic system temporary directories" in Claude
-// Code's prompt and said it back (withtee on X). A Zen free model Go
-// doesn't list stays one, for Zen's free tier asks it when Go refuses it
-// (RetryOpenCodeFreeOnZen).
+// opencode-go: beam-free and cat-jam-free among them) is none of these:
+// Go serves it with the Go key, at Go, under OpenCode's opencode-go
+// provider. Go's free ones are shaped as OpenCode shapes them all the same
+// (OpenCodeGoOwnFree, OpenCodeShaped), with OpenCode's whole system
+// message in front of the client's (OpenCodePrompt), as OpenCode asks
+// them. withtee on X saw Go's free models say back the environment block's
+// "Prefer /tmp/opencode" line when only the block was added to Claude
+// Code's prompt; it now goes inside OpenCode's own message, as OpenCode
+// sends it, which a model can still read back. A Zen free
+// model Go doesn't list stays one, for Zen's free tier asks it when Go
+// refuses it (RetryOpenCodeFreeOnZen).
 func (p Provider) OpenCodeFree(model string) bool {
-	if !p.IsOpenCode() {
-		return false
+	return p.IsOpenCode() && zenFreeModel(model) && !p.openCodeGoLists(model)
+}
+
+// zenFreeModel says model is one of Zen's free models: its id ends in -free,
+// or it is one of openCodeFreeIDs, or models.dev's opencode prices it at
+// nothing.
+func zenFreeModel(model string) bool {
+	if strings.HasSuffix(model, "-free") || openCodeFreeIDs[model] {
+		return true
 	}
-	if !strings.HasSuffix(model, "-free") && !openCodeFreeIDs[model] {
-		pr, ok := catalog.PriceOf("opencode", model)
-		if !ok || pr.Input != 0 || pr.Output != 0 {
-			return false
-		}
-	}
-	return !p.openCodeGoLists(model)
+	pr, ok := catalog.PriceOf("opencode", model)
+	return ok && pr.Input == 0 && pr.Output == 0
 }
 
 // openCodeGoLists says p is at OpenCode Go's gateway and models.dev's
@@ -265,19 +296,28 @@ func (p Provider) openCodeGoFree(model string) bool {
 // openCodeFreeIDs are Zen's free models whose ids don't end in -free.
 var openCodeFreeIDs = map[string]bool{"big-pickle": true, "grok-code": true}
 
-// OpenCodeTools are OpenCode 2's core tools, which Zen's free tier wants
-// offered, by name: shell, not 1.x's bash (what 2.2.5 sent on 2026-11-01).
-var OpenCodeTools = []string{"edit", "glob", "grep", "read", "shell"}
+// OpenCodeTools are the tools OpenCode 2.4.4 offers a model, by name and
+// in its order (shell, not 1.x's bash), as it sent them to Zen on
+// 2026-12-02 (testdata/opencode-2.4.4-chat.json). Zen's free tier wants
+// OpenCode's tools offered: 2.2.5 offered five, 2.4.4 offers twelve.
+var OpenCodeTools = []string{"edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"}
 
-// OpenCodeToolSchemas are the parameters OpenCode 2.2.5 gives its core
-// tools, as it sent them to Zen (testdata/opencode-2.2.5-chat.json). Zen's
-// free tier answers 403 FreeTierError to one offered with no parameters.
+// OpenCodeToolSchemas are the parameters OpenCode 2.4.4 gives its tools,
+// as it sent them to Zen (testdata/opencode-2.4.4-chat.json). Zen's free
+// tier answers 403 FreeTierError to one offered with no parameters.
 var OpenCodeToolSchemas = map[string]string{
-	"edit":  `{"type":"object","properties":{"path":{"type":"string","description":"File to edit"},"oldString":{"type":"string","description":"Exact text to find and replace"},"newString":{"type":"string","description":"Text to replace oldString with (must differ from oldString)"},"replaceAll":{"type":"boolean","description":"Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false."}},"required":["path","oldString","newString"],"additionalProperties":false}`,
-	"glob":  `{"type":"object","properties":{"pattern":{"type":"string","description":"Glob pattern to match files against"},"path":{"type":"string","description":"Directory to search. Defaults to the current working directory."},"hidden":{"type":"boolean","description":"Include hidden files and directories (default: false)."},"limit":{"type":"integer","exclusiveMinimum":0,"description":"Maximum number of matching files to return (default: 100)"}},"required":["pattern"],"additionalProperties":false}`,
-	"grep":  `{"type":"object","properties":{"pattern":{"type":"string","minLength":1,"description":"Regular expression or literal text to match in file contents."},"path":{"type":"string","description":"File or directory to search. Defaults to the current working directory."},"include":{"type":"string","description":"Glob pattern to filter files (for example, \"*.js\" or \"*.{ts,tsx}\")"},"literal":{"type":"boolean","description":"Treat ` + "`pattern`" + ` as exact text instead of a regular expression (default: false)."},"caseSensitive":{"type":"boolean","description":"Use case-sensitive matching (default: true)."},"limit":{"type":"integer","exclusiveMinimum":0,"description":"Maximum number of matching lines to return (default: 100)"}},"required":["pattern"],"additionalProperties":false}`,
-	"read":  `{"type":"object","properties":{"path":{"type":"string","description":"File or directory to read"},"offset":{"type":"integer","minimum":0,"description":"The line or directory entry to start reading from (1-based)"},"limit":{"type":"integer","minimum":0,"description":"The maximum number of lines or directory entries to read (defaults to and capped at 2000)"}},"required":["path"],"additionalProperties":false}`,
-	"shell": `{"type":"object","properties":{"command":{"type":"string","description":"Shell command string to execute"},"workdir":{"type":"string","description":"Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead."},"timeout":{"type":"integer","minimum":0,"description":"Timeout in milliseconds. Set to 0 to disable the timeout. Defaults to 120000 for foreground commands. Background commands have no timeout by default."},"background":{"type":"boolean","description":"Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion."}},"required":["command"],"additionalProperties":false}`,
+	"edit":      `{"type":"object","properties":{"path":{"type":"string","description":"File to edit"},"oldString":{"type":"string","description":"Exact text to find and replace"},"newString":{"type":"string","description":"Text to replace oldString with (must differ from oldString)"},"replaceAll":{"type":"boolean","description":"Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false."}},"required":["path","oldString","newString"],"additionalProperties":false}`,
+	"glob":      `{"type":"object","properties":{"pattern":{"type":"string","description":"Glob pattern to match files against"},"path":{"type":"string","description":"Directory to search. Defaults to the current working directory."},"hidden":{"type":"boolean","description":"Include hidden files and directories (default: false)."},"limit":{"type":"integer","exclusiveMinimum":0,"description":"Maximum number of matching files to return (default: 100)"}},"required":["pattern"],"additionalProperties":false}`,
+	"grep":      `{"type":"object","properties":{"pattern":{"type":"string","minLength":1,"description":"Regular expression or literal text to match in file contents."},"path":{"type":"string","description":"File or directory to search. Defaults to the current working directory."},"include":{"type":"string","description":"Glob pattern to filter files (for example, \"*.js\" or \"*.{ts,tsx}\")"},"literal":{"type":"boolean","description":"Treat ` + "`" + `pattern` + "`" + ` as exact text instead of a regular expression (default: false)."},"caseSensitive":{"type":"boolean","description":"Use case-sensitive matching (default: true)."},"limit":{"type":"integer","exclusiveMinimum":0,"description":"Maximum number of matching lines to return (default: 100)"}},"required":["pattern"],"additionalProperties":false}`,
+	"question":  `{"type":"object","properties":{"questions":{"type":"array","items":{"type":"object","properties":{"question":{"type":"string","description":"Complete question"},"header":{"type":"string","description":"Very short label (max 30 chars)"},"options":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string","description":"Display text (1-5 words, concise)"},"description":{"type":"string","description":"Explanation of choice"}},"required":["label","description"],"additionalProperties":false},"description":"Available choices"},"multiple":{"type":"boolean"}},"required":["question","header","options"],"additionalProperties":false},"minItems":1,"description":"Questions to ask"}},"required":["questions"],"additionalProperties":false}`,
+	"read":      `{"type":"object","properties":{"path":{"type":"string","description":"File or directory to read"},"offset":{"type":"integer","description":"The line or directory entry to start reading from (1-based)"},"limit":{"type":"integer","minimum":0,"description":"The maximum number of lines or directory entries to read (defaults to and capped at 2000)"}},"required":["path"],"additionalProperties":false}`,
+	"shell":     `{"type":"object","properties":{"command":{"type":"string","description":"Shell command string to execute"},"workdir":{"type":"string","description":"Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead."},"timeout":{"type":"integer","minimum":0,"description":"Optional timeout in milliseconds (default 120000). When it expires, a foreground command moves to the background and a background command is stopped."},"background":{"type":"boolean","description":"Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion."}},"required":["command"],"additionalProperties":false}`,
+	"skill":     `{"type":"object","properties":{"id":{"type":"string","description":"The ID of an available skill or a skill explicitly referenced by the user"}},"required":["id"],"additionalProperties":false}`,
+	"subagent":  `{"type":"object","properties":{"agent":{"type":"string","description":"The type of specialized agent to use for this task. If the user asks for a subagent by a name that is not one of the available subagents, they most likely mean a model: pick a suitable agent and pass the name through the model parameter instead."},"description":{"type":"string","description":"A short 3-5 word label for the task, displayed to the user"},"prompt":{"type":"string","description":"The task for the subagent to perform"},"model":{"type":"string","description":"NEVER set this unless the user explicitly asks for a particular model or variant. It must be a chat model; image and decision models can't run subagents. The value is written as \"providerID/modelID\", or \"providerID/modelID#variant\" to include a variant. Do not guess the ID: look the model up with the models tool, filtering to your own provider first."},"sessionID":{"type":"string","pattern":"^ses","description":"Send a follow-up to an existing subagent, running or finished. Omit to start a new one."}},"required":["agent","description","prompt"],"additionalProperties":false}`,
+	"webfetch":  `{"type":"object","properties":{"url":{"type":"string","description":"The HTTP or HTTPS URL to fetch content from"},"format":{"type":"string","enum":["text","markdown","html"],"description":"The format to return the content in. Defaults to markdown."},"timeout":{"type":"number","exclusiveMinimum":0,"maximum":120,"description":"Optional timeout in seconds (maximum: 120)"}},"required":["url"],"additionalProperties":false}`,
+	"websearch": `{"type":"object","properties":{"query":{"type":"string","description":"Websearch query"}},"required":["query"],"additionalProperties":false}`,
+	"write":     `{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to write to"},"content":{"type":"string","description":"Content to write to the file"}},"required":["path","content"],"additionalProperties":false}`,
+	"execute":   `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`,
 }
 
 // OpenCodeFreeURL is where a request on proto to Zen's free tier goes,
@@ -320,8 +360,8 @@ const OpenCodeStub = "Not available in this session. Never call this tool."
 // zenFreeProbe is the Test button's smallest request, body, asked as Zen's
 // free tier wants it: streamed, offering OpenCode's core tools, which say
 // they aren't to be called (strict false on Chat, as OpenCode's are), with
-// OpenCode's environment block for the home folder.
-func zenFreeProbe(proto Protocol, body string) string {
+// system, OpenCode's own system message for the model (OpenCodePrompt).
+func zenFreeProbe(proto Protocol, body, system string) string {
 	var m map[string]any
 	if json.Unmarshal([]byte(body), &m) != nil {
 		return body
@@ -340,16 +380,15 @@ func zenFreeProbe(proto Protocol, body string) string {
 		}
 	}
 	m["stream"], m["tools"] = true, tools
-	env := OpenCodeEnvironment("")
 	switch proto {
 	case Chat:
 		msgs, _ := m["messages"].([]any)
-		m["messages"] = append([]any{map[string]any{"role": "system", "content": env}}, msgs...)
+		m["messages"] = append([]any{map[string]any{"role": "system", "content": system}}, msgs...)
 		m["stream_options"] = map[string]any{"include_usage": true}
 	case Responses:
-		m["instructions"] = env
+		m["instructions"] = system
 	default:
-		m["system"] = env
+		m["system"] = system
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -368,9 +407,9 @@ func OpenCodeHasEnvironment(system string) bool {
 	return openCodeHasEnvironment.MatchString(system)
 }
 
-// OpenCodeEnvironment is OpenCode 2.2.5's environment block, word for word
+// OpenCodeEnvironment is OpenCode 2.4.4's environment block, word for word
 // (packages/core/src/instructions/builtins.ts, as 2.2.5 sent it to Zen on
-// 2026-11-01), said for dir, the home folder when "". Zen's free tier
+// 2026-11-01 and 2.4.4 on 2026-12-02), said for dir, the home folder when "". Zen's free tier
 // serves a request as OpenCode's own only when a system message carries
 // one; without it a request gets a small allowance a day, then 429
 // FreeUsageLimitError ("Free models work in OpenCode"), and fixed text in

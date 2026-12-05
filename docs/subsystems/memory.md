@@ -15,9 +15,10 @@ The `memory` folder in magpie's config folder, one Markdown file per memory
   body. The file is the memory; everything else is beside it.
 - `meta.json` holds what isn't one memory's: projects, the published
   digest, dismissed texts, deletions, declined suggestions, when a search
-  last returned each memory and how often (so a search never rewrites a
-  memory's file, `TestUseDoesNotRewriteTheMemory`), and the hash of each
-  file as magpie last wrote it.
+  last returned each memory and how often, and the days it was reinforced
+  (so a search never rewrites a memory's file, `TestUseDoesNotRewriteTheMemory`,
+  `TestReinforcedOncePerDay`), and the hash of each file as magpie last
+  wrote it.
 - `index.json` is a cache of the parsed files by size and mtime: gone or
   garbled, memory reads the same (`TestIndexIsOnlyACache`).
 - `journal.json` holds a change to more than one file (a merge, a sync)
@@ -58,7 +59,7 @@ A memory is one short text (`MaxText` runes) with:
 | `kind` | profile, preference, rule, reference, fact, procedure, episode | how long it stays true and where it goes in the digest. A field of its own, not a tag. |
 | `tags` | free words (`CleanTags`) | the user's own grouping. |
 | `origin` | user, agent, imported, inferred | who wrote it. An agent's save never changes text the user wrote (`TestUsersMemoryNotChangedByAnAgentsSave`). |
-| `status` | active, candidate, archived, superseded | only active ones are searched by default and digested. Candidates wait under "To review", whose list says agents don't use them until kept (`.lib-memreview`). |
+| `status` | active, candidate, archived, superseded | only active ones are searched by default and digested. Candidates wait under "To review", whose list says agents don't use them until approved for use or a second conversation says the same (`.lib-memreview`). |
 | `pinned` | bool | first in lists and digests. |
 
 Times (`created`, `updated`) are RFC3339 in the zone the memory was saved
@@ -69,6 +70,12 @@ memory saved earlier, stored as UTC, reads the same way.
 `Save` keeps one memory per scope and text (`TestSaveKeepsOneOfTheSameText`)
 and refuses empty or over-long text, an unknown kind and a bad scope
 (`TestSaveRefusesWhatIsntAMemory`).
+A new memory given no scope goes where `DefaultScope` says: everywhere for
+`GlobalKinds` (profile, preference, rule), else the project it is saved in,
+and everywhere when there is none (`TestDefaultScopeByKind`). `memory_save`
+(where a save naming no kind holds everywhere), memdistill (a finding that
+says neither global nor project, `TestUnsaidScopeFollowsKind`) and the
+Memory tab's Add all default this way (nonamelane, #8188).
 `Forget` archives; `Remove` deletes.
 
 ## Runtime paths
@@ -84,7 +91,12 @@ computer's only by a gateway key the user let use it, as the hub gives it
 about this computer's user, and its digest goes into every agent's
 instructions here, so any other gateway key (which may be a friend's, and
 may use every MCP server unless it is held to some) and a web page, even
-one Settings lists, are turned away (`TestMemoryMCPGuarded`).
+one Settings lists, are turned away (`TestMemoryMCPGuarded`). Through
+the router, an agent on this computer whose fetch is Chromium's (PI-Desktop
+0.24, Electron's `net.fetch`: a `Mozilla/` agent and `Sec-Fetch-Site:
+none` it can't drop) is told apart from a page by the hub key its router
+entry carries (`X-Magpie-Hub-Key`, `hubKeyed`; #5522). The direct route
+still judges by `fromBrowser`.
 
 - A key is let use it with `access.Key.Memory`: the key's ··· › Advanced ›
   Magpie Memory on the Gateway page, or `magpie gateway-key memory <id> on`
@@ -97,15 +109,22 @@ one Settings lists, are turned away (`TestMemoryMCPGuarded`).
   `Sec-Fetch-Site`, a `Mozilla/` agent), not `fromBrowser`, as Node's
   fetch, the MCP SDK's transport, sends `Sec-Fetch-Mode`
   (`TestMemoryMCPToAKeyGivenIt`, `TestHubGivesMemoryToAKeyLetUseIt`). Such
-  a caller has no folder here (`memoryCaller`), so it saves globally or
-  names a project by its key.
+  a caller has no folder here (`memoryCaller`): its `magpie mcp memory`
+  names the project it found on its own computer (`X-Magpie-Memory-Project-Key`,
+  `-Name`, `-Root`), read only from such a key's request, never from this
+  computer's. A `dir:` project is kept under `dir:remote:<key id>:`, apart
+  from this computer's folders and other keys'. Its root is a folder there
+  (`elsewhere`): a relative `project` isn't looked for here, nor its
+  instruction files (`TestMemoryMCPRemoteProjectHeaders`, #8880). Without
+  the headers it saves globally or names a project by its key.
 
 - The Library offers it in the market as `magpie-memory`
   ([market.go](../../internal/library/market.go)), run as
   `magpie mcp memory` ([browsermcp.RunMemory](../../internal/browsermcp/browsermcp.go)),
   which relays stdio to the gateway with the folder the agent started it in
-  (`X-Magpie-Cwd`) and the client name from `initialize`
-  (`X-Magpie-Mcp-Client`).
+  (`X-Magpie-Cwd`), that folder's project as found there
+  (`X-Magpie-Memory-Project-*`, `TestMemoryBridgeNamesItsProject`) and the
+  client name from `initialize` (`X-Magpie-Mcp-Client`).
 - `magpie tool memory_*` names its folder the same way, and reads an
   answer sent as an event stream, answering a server's roots/list
   (`TestToolMemoryThroughTheGateway`, #6049).
@@ -159,10 +178,50 @@ an LLM of its own, any OpenAI-compatible endpoint
 
 ### Digest in the instructions
 
-[internal/memory/digest.go](../../internal/memory/digest.go) renders one
-digest per scope within a budget (global 4000, project 1500, agent 1000,
-the whole 8000 characters), pinned and longer-lived kinds first, no memory
-cut in the middle. A memory written in several lines keeps them, in its
+[internal/memory/digest.go](../../internal/memory/digest.go) fits each
+agent's digest to one budget, measured as rendered: the body under the
+header with every part's heading, kind title and line break (#8875,
+ApocalypseYun on X). Before, each scope had a cap of its own (global 4000,
+project 1500, agent 1000, the whole 8000), so global memories stopped at
+4000 however little the projects took, and a project with more to say
+stopped at 1500. Now the room moves between the parts, and the budget
+(`roomFor`) is what the agent's parts could take together before (a
+global part and one project's 5500), at most `allBudget` (8000), so no
+one's instructions grow on upgrade (`TestDigestFitsTheWholeBudget`).
+
+- Value order (`ranked`): pinned first, then kind (`kindRank`: who the
+  user is and how they want things before what happened), then how
+  strongly it is held (`Strength`, below), then the latest changed.
+- Fitting (`fit`): the memories are taken whole in that order while the
+  digest stays within the budget. One that doesn't fit is left out,
+  whole, and the room goes to the next that does, which is the same as
+  dropping the least worth until it fits and then filling what that
+  freed. What it counts is checked by rendering: over budget, the last
+  taken goes (`TestFitIsMeasured` compares the count with the rendered
+  text for random memories, budgets and agents, and that nothing left out
+  would have fitted; `TestDigestFitsTheWholeBudget`).
+- Each agent with memories of its own is fitted on its own
+  (`digestFor` in meta.json), so its own memories compete for the same
+  room; every other agent gets `digest`. `digestOf` still holds a digest
+  published before the upgrade to 8000 part by part, so no one's
+  instructions grow on upgrade before the next publish.
+- Reinforcement ([reinforce.go](../../internal/memory/reinforce.go), after
+  claude-mem's reinforcement dates): a search returning a memory
+  (`touch`), the same text saved again, a second conversation confirming
+  a candidate, and the tidy keeping it as the one others are merged into
+  each note the day in `Reinforced`, once a day, the last 60
+  (`keepReinforced`). A conversation read again isn't a confirmation.
+  `Strength` counts each day by its age, halved every 30 days
+  (`halfLife`), and the day it last changed the same way, so a memory just
+  saved counts 1 and one nothing returned for half a year next to nothing:
+  a new preference isn't buried under a fact popular long ago
+  (`TestNewMemoryNotBuried`, `TestDigestRanksByReinforcement`). A memory
+  searches returned before days were kept starts from its `Uses` (at most
+  60, as of its `Used`), kept as `Prior` once it is first reinforced
+  (`TestOldUsesCarried`). A merge or a promotion passes the members'
+  days, prior and uses to the one kept (`passOn`).
+
+A memory written in several lines keeps them, in its
 file, the digest and `memory_search`: the lines after the first are
 indented under its item (`memory.Indented`; _meouwu on X,
 `TestMultiLineMemoryKeepsItsLines`, `TestMemorySearchKeepsTheLines`). The
@@ -210,7 +269,7 @@ the memory, its file and the tab (`TestDigestOmitWhy`,
 
 | Route | Does |
 | --- | --- |
-| `GET /api/memory` | `{memories, projects, digest, agents}` |
+| `GET /api/memory` | `{memories, projects, digest, agents, suggestions, globalKinds}`; `globalKinds` is `memory.GlobalKinds`, so Add takes the server's rule (`TestMemoryRouteNamesGlobalKinds`) |
 | `POST /api/memory` | `{id?, …Input}`: `Edit` with an id, else `Save` as the user's |
 | `POST /api/memory/remove` | `{ids}` |
 | `POST /api/memory/status` | `{ids, status}`: `SetStatus`, in one write, as `Edit` by the user per memory (`TestSetStatusOfSome`, `TestMemoryStatusRouteActsOnSome`) |
@@ -220,6 +279,19 @@ the memory, its file and the tab (`TestDigestOmitWhy`,
 A reply after a change carries `problem` when publishing the digest
 failed. The tab is in [plugins/library/client.js](../../internal/gui/assets/plugins/library/client.js)
 (`renderMemory`), tested by `internal/gui/tests/library-memory.test.cjs`.
+The tab is there with no agent here too, in gateway mode and a magpie in
+Docker (`AGENTLESS_TABS`; ZeroRay_1995 on X): other computers' agents save
+to it through the MCP router with a key let use it, and the routes are
+`/api`, which a browser reaches only with the web page's key, as every
+other owner page. With no agent here nothing reads the digest, so the tab
+leaves out its switch and Include reasons in summary, and its intro names
+the router and the key instead (`library-memory-agentless.test.cjs`).
+Add's "Where it applies" starts where `DefaultScope` would put the kind:
+everywhere for `globalKinds`, else the project the list is narrowed to, or
+everywhere when it is narrowed to none or to an agent. The list's filter
+finds memories and doesn't place them. Changing the kind moves the place
+along until the user picks one, and a place picked stays; a memory edited
+keeps its own (`memNewScope`, `library-memory-scope.test.cjs`).
 The search input stays connected while typing or an asynchronous read or
 semantic-ranking reply redraws the tab, so an IME commits its text once
 (`library-memory-ime.test.cjs`; Chromium uses CDP composition commands,
@@ -235,6 +307,13 @@ restores (Archived) the ones picked through `/api/memory/status`, and
 deletes them on a second click through `/api/memory/remove`; a search or
 filter unpicks what it hides (RealZeroP27 on X,
 `library-memory-select.test.cjs`).
+The list draws its first 100 (`MEM_PAGE`) and Show more ({n} left) adds
+100 more under them; a search, a filter or another status starts again
+from 100, and ↓ past the last one drawn draws the next. Select's All and
+Shift-click count every memory listed, drawn or not. Drawn whole, 18,750
+imported memories took seconds on every key typed in the search
+(ApocalypseYun on X, `library-memory-paged.test.cjs`). A search looks in a
+memory's words made once a memory and language (`memWords`).
 
 ### Distillation
 
@@ -258,7 +337,7 @@ further (`State.Since`), unless a range is picked.
   `TestStopEndsTheRun`). Before, every run read 10, and 400 took 40
   hours (RealZeroP27 on X).
 - State is `distill.json` beside the `memory` folder (`memdistill.Path`):
-  the switch, the model, the reasoning level, the range, the
+  the switch, the model, the reasoning level, the range, Keep, the
   conversations done, and the last run's time, counts, error and how
   many it left. A
   conversation's mark is dropped once it is before `Since`, or older
@@ -322,34 +401,145 @@ further (`State.Since`), unless a range is picked.
 - The request goes through the gateway this process serves
   (`distillComplete`; `completeThrough` for plain serve's own), as `x-api-key: magpie-memory`, so it is routed,
   masked and counted in Usage under the agent `memory`
-  (`TestDistillCompleteThroughGateway`). With no model picked it uses
-  `gateway.AutoVision()`. A reasoning level picked (`State.Effort`,
-  `SetEffort`) is fitted to the model's levels and sent as thinking with
-  room for it (`gateway.WithSideEffort`, as Vision and Searcher do);
+  (`TestDistillCompleteThroughGateway`). The ask is written in the API
+  the gateway would relay to the model's provider as written
+  (`gateway.AskProtocol`, `completeAs`): Chat Completions to a provider
+  added by its Chat address, Responses to a Responses one, Anthropic
+  Messages otherwise and for a routing group. A Messages ask to a Chat
+  provider was translated, and the translation adds a `prompt_cache_key`
+  some vendors refuse (Timzevk on X: a 400 where the vendor's own client
+  got 200, `TestOwnAskInTheProvidersAPI`). A Gemini-only provider is
+  still asked in Messages and translated. A leading `<think>` block in a
+  relayed Chat reply is dropped, as the translation drops it. With no model picked it uses
+  `gateway.AutoVision()`. A model picked also translates the Library's
+  Discover descriptions while reading or the tidy is on
+  (`translateModel`, [library.md](library.md)). A reasoning level picked (`State.Effort`,
+  `SetEffort`) is fitted to the model's levels and sent as thinking
+  (`gateway.WithSideEffortIn`), with room above the 4096-token reply only
+  where a thinking budget reaches the model: Messages (`budget_tokens`)
+  and Gemini (`thinkingConfig`). On Chat and Responses only the level
+  survives, and glm-5.4 filled any room it was given (#8874);
   Max, which a budget can't tell from xhigh, is named in
   `output_config.effort` beside it, so a Codex model that takes max gets
   max and the call is listed at max (`levelBeside`,
   `TestSideMaxReachesCodex`); a Claude before adaptive thinking gets the
   budget alone.
-  Default turns thinking off when the model supports it, else uses its
-  lowest supported level with room above the usual 4096-token reply for
-  that thinking (#6731); unknown levels still leave it to the provider
-  (`gateway.SideEffort`). Run and the nightly tidy both use it
-  (`TestEffortPicked`, `TestDreamDefaultReasoningThroughGateway`).
+  Default (or None) turns thinking off in the form the provider's API
+  takes (`gateway.WithSideOff`): `thinking` disabled on Messages, Gemini's
+  off level, `none` or `minimal` on Chat and Responses where the model
+  has one, and no reasoning field at all where it hasn't. Before, a model
+  without none was asked its lowest level, and glm-5.4 on Zhipu, which
+  that level doesn't bound, spent every tidy reply thinking (#8874). A
+  model that refuses off, or thinks anyway until its reply is cut with
+  nothing said, is remembered per provider and model for the process
+  (`SideOffFailed`, beside the gateway's own `offRefused`) and asked at
+  its least level with room (`gateway.WithSideLeast`), now and from then
+  on: WorkBuddy's deepseek-v4.1-flash thinks whatever it is sent and
+  answers only with room (#6731).
+  A reply cut with nothing said at a picked level is asked once more
+  with thinking off, at 4096 and temperature 0, unless the model is
+  remembered as unable to go without. Each try waits `sideWait` (120s)
+  for the vendor (`gateway.SideDeadline`); a try that runs out counts as
+  cut at a picked level, and fails the call, naming the wait, with
+  thinking off (slowness is not taken as thinking). Run, the nightly tidy
+  and the Library's translation (`completeAs`) all use it
+  (`TestEffortPicked`, `TestDreamDefaultReasoningThroughGateway`,
+  `TestSideCallDefaultIsOffOnChat`, `TestSideCallDefaultIsOffOnMessages`,
+  `TestSideCallCutAskedAgainWithThinkingOff`,
+  `TestSideCallOffThatThinksIsRemembered`,
+  `TestSideCallOffRefusedIsRemembered`,
+  `TestSideCallChatNoneRefusedIsRemembered`, `TestSideCallWaitIsBounded`).
+  An artifact page's sample (`WithSideEffort`) keeps its room on every
+  API, as it has no second try; Image recognition and the searcher keep
+  their own levels (`visionEffort`, `searchEffort`).
 - Each proposal is saved as an inferred candidate (To review) with its
   conversation as the source and the quote it rests on; at most 5 per
   conversation. A proposal whose quote isn't in what the user wrote
   (letters and digits compared, `bare`) is dropped: on real
   conversations those were the assistant's own instructions said back. A text the user deleted or archived is never proposed
-  again (`memory.Dismissed`, `TestDeletedNotProposedAgain`).
+  again (`memory.Dismissed`, `TestDeletedNotProposedAgain`). The
+  instructions ask to keep the user's hedging ("for now", "maybe", "I
+  think") instead of making a firm rule of a tentative remark.
+- A turn a program wrote is not the user's (#9006, ApocalypseYun:
+  automation platforms' prompts became the user's profile and global
+  facts). The agent's own file says what wrote each user turn
+  (`sessions.Part.By`, `internal/sessions/speaker.go`), and only where
+  it says so: Claude Code's `turnOrigin` (`human` a person; `scheduled`,
+  `peer`, `task_notification`, `auto_continuation`, `host_synthetic`,
+  `system` a program), its `origin.kind`, `promptSource: system`, and,
+  for `sdk` turns and lines older than `turnOrigin`, its `entrypoint`
+  (`sdk-cli`, which `claude -p` writes, `mcp` and
+  `claude-code-github-action` a program; `cli`, the desktop app and
+  `sdk-ts`/`sdk-py` a person, as SDK apps such as Zed's external agent
+  start Claude Code as `sdk-ts`); Codex's `session_meta` `source`
+  (`exec`, `mcp` and a subagent a program, `cli` and `vscode` a person)
+  and `originator: codex_exec`. Every other agent's turns are read as a
+  person's, as before (`TestClaudeTurnsSayWhoWroteThem`,
+  `TestCodexTurnsSayWhoWroteThem`). `transcript` labels a program's turn
+  `Operator:`, and the instructions say an operator's turns never show
+  who the user is, their preferences or rules. A proposal whose quote is
+  only in a program's turns (`words.whose`; the user's words win where
+  both wrote them) is kept only as a fact, reference, procedure or
+  episode, always in the session's project, and dropped with no project;
+  its source records what wrote it (`Source.By`) and memory tags it
+  `automated` while every source of it is a program's (`memory.Driven`,
+  `tagDriven`). Promotion never suggests such a memory for everywhere
+  (`TestProgramTurnsAreTheOperators`,
+  `TestProgramWithoutProjectKeepsNothing`, `TestDrivenNotSuggestedGlobal`).
+- Memories from before #9006 are marked once, distilling on or off, by
+  the magpie serving the gateway (`memdistill.Mark`, `State.Marked`):
+  for each inferred memory from a Claude Code or Codex session among the
+  latest 5000 on this computer, the session is read again and a source
+  whose quote is in a program's turn and in none of the user's, or with
+  no quote found in a session where no user wrote, gets `By`; a memory
+  every source of which is a program's is tagged `automated`
+  (`memory.MarkDriven`). Nothing is moved, archived or deleted, and
+  `Updated` is left as it was: the user searches `automated` in the
+  Memory tab and archives what they don't want (Select, then select
+  all). A memory saved by an agent or the user, a claude-mem import, a
+  session not found here or one of another agent is left as it is
+  (`TestMarkOldMemories`, `TestMarkDriven`).
+- A second conversation confirms (#8712, ApocalypseYun on X: every
+  finding waited for the user's hand). The memories shown to the model as
+  already known are the ones in use only (`known`); a candidate isn't
+  shown, so another conversation that says the same proposes it again.
+  `memory.Save` merges a distilled proposal into the waiting candidate of
+  the same scope and `norm` text, adding its conversation as a source,
+  and once the sources come from `memory.Confirms` (2) distinct
+  conversations (agent and session) the candidate is in use, still
+  inferred. The same conversation read again adds no source and confirms
+  nothing (`fromSession`); a dismissed text or one set aside stays out
+  however many conversations say it (`TestSecondConversationConfirms`,
+  `TestSecondConversationPutsItInUse`). Before, candidates were shown as
+  known, so they were never proposed again.
+- Keep what is learned at once (`State.Keep`, `SetKeep`, off by default):
+  under the memory card's Advanced (`lib-memmore`, shown while
+  conversations are read or the summary is on, open while Keep is on),
+  what is found is saved in use at once, still inferred, so the tidy and
+  retention treat it as before; after a read made with it on
+  (`State.Kept`), the row says "{k} new in use"
+  (`TestKeepPutsWhatIsFoundInUse`, `TestDistillKeepRoute`,
+  `library-memory-keep.test.cjs`). Switching it on leaves the candidates
+  already waiting where they are.
+- Upgrading: candidates from before stay To review. One is in use the
+  next time a conversation proposes it again, when its sources (the old
+  ones too) then span two conversations; with Keep on, the first
+  re-proposal puts it in use (`Save` makes a candidate active when an
+  active save of it comes).
 - A failed request stops the run, records the error for the row, and
   leaves the conversation to be read again next time
   (`TestFailureAndCap`).
 - Routes: `GET /api/memory/distill`, `POST /api/memory/distill`
-  `{on, model, effort?, days?}` (switching on, a new model, or a longer
-  range reads at once; a bad level or range is a 400,
-  `TestDistillRangeAndEffortRoutes`) and
-  `POST /api/memory/distill/run`. The row polls every 2s while a run
+  `{on, model, effort?, days?, keep?}` (switching on, a new model, or a
+  longer range reads at once; keep reads nothing; a bad level or range is
+  a 400, `TestDistillRangeAndEffortRoutes`, `TestDistillKeepRoute`) and
+  `POST /api/memory/distill/run`. Only the magpie serving the gateway offers
+  Read now and Tidy now (`canRunHere`): another one (the app beside
+  `magpie serve`, `magpie web` beside the app) says "Run by the magpie
+  serving the gateway" in their place, saves the settings without reading
+  at once, and answers both run routes 409 before starting anything or
+  writing the last run (`TestManualMemoryRunsRequireGateway`, #8204).
+  The row polls every 2s while a run
   goes and reloads the memories when it ends. Search by meaning's row
   polls the same way while the model downloads or memories wait to be
   read. A poll that reads nothing new draws nothing; one that does
@@ -370,11 +560,48 @@ off until switched on under Memory → Tidy up every night.
   03:00 after it was switched on (`Dreams`, `TestDreamsOnceANight`). `Keep`
   runs it after the hourly distill run; Tidy now runs it at once. It
   shares distillation's model, run lock and `distill.json`.
-- What is sent: per scope with two or more active or candidate memories
-  and at least one not fixed, up to 120 (`perAsk`) a request, each as
-  `nN | kind | date | used N× | [fixed |] text — why`. Ids are replaced by
-  the short names, and a name not shown is ignored. The prompt names
-  neither magpie nor the vendor.
+- What is sent: the code finds what may say the same thing and the
+  model judges only that (#8815, ApocalypseYun). Before, each scope went
+  in windows of 120 in kind order, untouched imports in a separate sweep
+  by id, so two memories in different windows were never compared, and
+  every window was a request (25–36k thinking tokens) whether it held a
+  duplicate or not. Now `memory.Alike` ([alike.go](../../internal/memory/alike.go))
+  puts each scope's active and candidate memories in groups, joining the
+  strongest pairs first, none past `MaxGroup` (20):
+  - vectors `dupNear` (cosine 0.75) or nearer, when search by meaning is
+    on, read only from what `vectors.bin` already holds (`memory.Vectors`,
+    memembed's `stored`): no embedding is made for it. Pairs are compared
+    by a 128-bit SimHash first and the cosine only under 45 bits apart;
+    past `vecPairs` pairs each is compared with the newest only;
+  - words: `dupShare` (Jaccard 0.5) of their words, each with 4 or more,
+    by prefix filtering as `alikeOf`;
+  - a conversation's memories one after another (same agent and session
+    in `sources`).
+
+  A group of two or more is shown when it is new or changed (its key,
+  `groupKey`, is its ids with when each last changed) or was last shown
+  30 days ago (`again`); a memory alone, only for stale, once it was
+  written or last shown 30 days ago, the longest unseen first. Groups go
+  up to 120 (`perAsk`) memories a request, never split, groups first, and
+  at most 20 requests a night (`nightAsks`, or `sweepChunks` in
+  `distill.json`); what is left is due the next night
+  (`TestDreamCapsANightAndGoesOn`). When each group was last shown is in
+  `distill.json`'s `tidied`, written only when the tidy went through, and
+  a reply with no answer in it (cut short) marks nothing, so its groups
+  are shown again (`TestDreamCutReplyShownAgain`). A scope with fewer than
+  two memories or only fixed ones, and a group of fixed ones only, are
+  never shown; a library with nothing alike, written in the last month,
+  makes no request (`TestDreamNothingAlikeAsksNothing`). Two alike 126
+  apart are merged in one request of two (`TestDreamComparesAcrossWindows`,
+  red on the old windows). A request lists its groups, a blank line
+  between them, each line `nN | kind | date | used N× | [fixed |] text — why`,
+  numbered on across groups. Ids are replaced by the short names, and a
+  name not shown is ignored. The prompt names neither magpie nor the
+  vendor. Grouping a 4,667-memory scope with every vector takes ~0.2s on
+  mote, 44,760 ~11s with words drawn evenly (prefix filtering's worst
+  case; `TestAlikeLargeScope`). The cost is the new and changed groups
+  plus a thirtieth of the memories alone a night, where it was the whole
+  library.
 - What the user wrote or pinned (`memory.Fixed`) is never rewritten or
   set aside. Merged with others, it is the one kept and the others go into
   it; two fixed ones are never merged (`TestTidyNeverChangesTheUsers`).
@@ -384,6 +611,14 @@ off until switched on under Memory → Tidy up every night.
   by it. A stale memory is archived with the model's reason.
 - An inferred candidate left unreviewed for 30 days (`Unreviewed`) is
   archived as well, with no request needed.
+- An import the user hasn't changed (`memory.Untouched`: origin imported,
+  no `edited`) is grouped and shown as any other memory (#8754; before
+  #8754 it was never shown, then it went in a sweep by id of its own).
+  An import is not fixed, so it can be merged (its tags and sources kept)
+  or set aside (`TestDreamTidiesUntouchedImports`). A 44,760-memory
+  import's memories, alone and dated by claude-mem, are due at once: they
+  go 2,400 a night (20 requests) until all were shown, then each 30 days
+  after it was, ~1,500 (13 requests) a night, as the old sweep's 20.
 - Retention (`memory.Prune`, [prune.go](../../internal/memory/prune.go))
   runs on every hourly tick of `Keep`, with distilling and tidying on or
   off. A candidate unchanged for 30 days (`memory.Keep`) is archived; an
@@ -392,9 +627,11 @@ off until switched on under Memory → Tidy up every night.
   holds it doesn't bring it back, and a distilled one's text is dismissed
   so it isn't proposed again. What the user wrote or pinned
   (`memory.Fixed`) is never archived or removed by it
-  (`TestPruneKeepsTheUsersAndTheRecent`). Undo keeps a merged memory
-  whose member was removed since: it is all that is left of it
-  (`TestUntidyKeepsAMergeWhoseMemberWasPruned`).
+  (`TestPruneKeepsTheUsersAndTheRecent`), nor is an import an older magpie
+  left under To review (`memory.Waiting`, `TestPruneLeavesImportsWaiting`):
+  it keeps claude-mem's dates, so it would be archived unseen. Undo keeps
+  a merged memory whose member was removed since: it is all that is left
+  of it (`TestUntidyKeepsAMergeWhoseMemberWasPruned`).
 - A failed request changes nothing and is kept to show
   (`TestDreamFailureChangesNothing`).
 - What the last tidy did is kept in `distill.json` (`changes`). Undo puts
@@ -491,8 +728,8 @@ imported when the Memory tab first draws) over 7 or 30 days:
 | --- | --- |
 | Creation rate | memories made ÷ days, each day's own made |
 | Recall rate | agent searches that found something ÷ agent searches |
-| Update rate | updates ÷ memories in use now |
-| Cleanup rate | memories cleaned ÷ memories in use now |
+| Update rate | updates ÷ days counted, a day's average (updates are changes, one memory changed often counted each time, so no count of memories is their whole) |
+| Cleanup rate | memories cleaned ÷ (in use and to review now + cleaned), the memories in use or to review in these days, so never over 100% |
 
 A tile picked opens its daily chart, the day's numbers on hover or the
 arrow keys. A count's 0 is a value: what was made counts every day (a day
@@ -530,8 +767,10 @@ computer's memory over the other's.
   (`Edited` is when the user last changed it) and the other copy is pinned
   or the user's while it isn't: an agent's forget or a tidy on one computer
   never undoes a pin made on another (`TestSyncMachineChangeNeverOverUsersOwn`).
-  `Used` and `Uses` are the most of both, and leave `Hash` alone, so a
-  search is no change to push (`TestSyncKeepsMostUses`).
+  `Used` and `Uses` are the most of both, the days reinforced are both
+  copies' days, and the larger `Prior` stays; none of them changes `Hash`,
+  so a search is no change to push (`TestSyncKeepsMostUses`,
+  `TestSyncKeepsReinforcedDays`).
 - Deleting: `Remove`, and Untidy's delete of a merged memory, note the id
   in `removed` for 180 days (`keepRemoved`), so a computer that still has
   it doesn't bring it back; a copy changed after the deletion stays
@@ -564,7 +803,12 @@ over the In use list, unsearched and not narrowed to a scope
   memory with the same text already is the one kept. It is the user's
   change, so a sync keeps it (`TestPromoteKeepsTheUsersOwn`,
   `TestPromoteIntoTheGlobalOne`, `TestSuggestGlobalAcrossProjects`,
-  `TestSuggestGlobalBySourceFolder`).
+  `TestSuggestGlobalBySourceFolder`). Only pairs that share one of each
+  side's rarest words (`prefixLen` of them) are compared, which finds
+  every pair `sameWords` would: every pair compared took minutes on
+  each read of the tab with 18,750 imported memories in use
+  (`TestSuggestJoinsWhatEveryPairWould`). The groups are kept until a
+  project memory in use changes (`alikeMemo`).
 - To be a skill (`ToSkill`): an active procedure that searches returned
   five times or more (`skillUses`). Taken (`library.MemorySkill`,
   `POST /api/memory/skill`), it becomes a skill of the library's own: a
@@ -579,13 +823,80 @@ over the In use list, unsearched and not narrowed to a scope
   on another computer either. A global suggestion's key is its memories'
   ids, so another project joining it is a new suggestion.
 
+### Import from claude-mem
+
+claude-mem (the Claude Code memory plugin, github.com/thedotmack/claude-mem)
+keeps its memories in one SQLite database, `claude-mem.db`, in its data
+folder: `CLAUDE_MEM_DATA_DIR`, else the one `~/.claude-mem/settings.json`
+names (at its root, or under `env` when `env` holds its keys), else
+`~/.claude-mem` ([internal/claudemem](../../internal/claudemem/claudemem.go),
+`TestDirIsClaudeMems`). The Memory tab imports them (ApocalypseYun, #8642):
+
+- Read only: nothing in claude-mem's folder is written or added. A
+  read-only SQLite connection still makes a WAL database's `-wal` and
+  `-shm`, so with no WAL (claude-mem stopped) it is opened `immutable`;
+  with a WAL and its index (claude-mem running) read-only, through the
+  index as any reader of it; with a WAL and no index (stopped mid-write)
+  the database and WAL are copied to a temp folder and the copy is read.
+  It is read again when that changed while it was read
+  (`TestReadLeavesTheStoreAsItWas`).
+- Columns came in over claude-mem's migrations, so each is read only when
+  its table has it: rows from before v21 hold `text`, later ones `title`,
+  `subtitle`, `narrative` and `facts` (`TestMemoriesOfAnOldStore`,
+  `TestMemoriesOfACurrentStore`). Rows of a session in
+  `deleted_memory_sessions` are left out.
+- Each observation and session summary is one memory, origin imported,
+  in use (active): the user picked the store and clicked Import, so it
+  is their call, not one per memory (18,750 of them waited under To
+  review for ApocalypseYun on X). Its text is its title, then its
+  narrative (else its facts, else its subtitle), cut at `MaxText`; a
+  summary's request, learned, completed and notes. Its kind follows the observation's type: decision, bugfix,
+  feature, change and refactor are episodes (what was decided or done,
+  the tab's "Decision"), the rest facts. Tags are `claude-mem` and the
+  type (`summary` for a summary). It keeps claude-mem's time as created
+  and updated.
+- Its project is the repository of the folder its sessions ran in
+  (`sdk_sessions.cwd`, newest first, `memory.ProjectOf`), else the one
+  project magpie knows by that name, else it holds everywhere with the
+  project's name as a tag. `merged_into_project` wins over `project`.
+- Its id is made from the row (table, project, time) and its text, so the
+  same row imported again is the same memory. `memory.Import` adds only
+  what isn't here: not an id here or deleted (`removed`), not a text
+  already in its scope in any state, not one repeated in the import, not
+  one whose file is broken (`TestImportAddsOnlyWhatIsNew`). It adds 500
+  at a time, each a change of its own, so a search waits for one chunk
+  and not the whole import; one cut off is finished by importing again
+  (`TestImportInChunks`). A change's files are written as one
+  `edit.Batch`, which reaps stale temp files once per folder at the end:
+  reaping after each file listed the folder each time, and 18,000
+  memories took 3m26s on mica, 1m08s after (`TestImportReapsStaleTemps`).
+- What an import from cab9c8ae2 on left To review (`memory.Waiting`) is
+  put in use when a backend starts (`memory.KeepImports` in
+  `keepMemory`), 500 at a time like an import, as magpie and not the
+  user, so it stays untouched for the tidy and keeps its dates
+  (`TestKeepImports`, `TestWebBackendKeepsMemory`). A computer still on
+  an older magpie can sync one back To review (the same `updated`, and
+  the tie goes to it); the next start puts it in use again.
+- A database that can't be read is an error, never "nothing to import";
+  no database is nothing (`TestUnreadableStoreIsAnError`).
+
+| Route | Does |
+| --- | --- |
+| `GET /api/memory/claudemem` | `{found, new, error?}`: how many `Import` would add; `error` when it couldn't be told |
+| `POST /api/memory/claudemem` | imports them; the memory view with `imported` |
+
+The tab's memory card shows a claude-mem row while some aren't here yet
+(or why it couldn't read them). Import says Importing… until it is done,
+then opens In use on what came in (`claudeMemRow`, `TestClaudeMemImportRoutes`,
+`library-memory-claudemem.test.cjs`).
+
 ## Verification
 
 ```sh
-mote-run go test ./internal/memory ./internal/backup ./internal/davsync ./internal/memdistill ./internal/memembed ./internal/library
+mote-run go test ./internal/memory ./internal/backup ./internal/davsync ./internal/memdistill ./internal/memembed ./internal/library ./internal/claudemem ./internal/edit ./internal/steady
 mote-run sh -c 'MAGPIE_EMBED_DIR=$HOME/models/pml go test -run Embedder ./internal/pii/guard'
-mote-run go test -run 'Distill|Dream|MemoryStats' ./internal/gui
+mote-run go test -run 'Distill|Dream|MemoryStats|ClaudeMem' ./internal/gui
 mote-run go test -tags nogui -run 'MemoryMCP|OwnMCP' ./internal/gateway
 mote-run go test ./internal/browsermcp ./internal/cli
-mote-run node --test internal/gui/tests/library-memory.test.cjs internal/gui/tests/library-memory-select.test.cjs internal/gui/tests/library-memory-suggest.test.cjs internal/gui/tests/library-memory-stats.test.cjs
+mote-run node --test internal/gui/tests/library-memory.test.cjs internal/gui/tests/library-memory-select.test.cjs internal/gui/tests/library-memory-suggest.test.cjs internal/gui/tests/library-memory-stats.test.cjs internal/gui/tests/library-memory-claudemem.test.cjs internal/gui/tests/library-memory-keep.test.cjs
 ```

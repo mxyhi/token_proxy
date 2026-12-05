@@ -692,6 +692,59 @@ func Keep(cur, b []byte) []byte {
 	return out
 }
 
+// WithBareSlugs adds to magpie's list for Codex, hidden, a copy of each
+// listed entry of a ChatGPT account's own model (codex/<slug>) under its
+// bare slug, where the list has none. Out of the account's allowance
+// magpie takes Codex over and names this list, and at the reset sets the
+// model back to the bare slug and names the Codex app's own list again.
+// The app keeps the app-server it started: one started during the
+// takeover (its "退出并重新打开" asks for that) holds this list, and named
+// the model it lacks "Custom" from the reset on (realLemonawa on X,
+// #3843). Hidden, the picker offers it once. b is returned as it was when
+// there is nothing to add or it can't be read.
+func WithBareSlugs(b []byte) []byte {
+	var l struct {
+		Models []map[string]any `json:"models"`
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if d.Decode(&l) != nil {
+		return b
+	}
+	have := make(map[string]bool, len(l.Models))
+	last := 0
+	for _, e := range l.Models {
+		slug, _ := e["slug"].(string)
+		have[slug] = true
+		if n, ok := e["priority"].(json.Number); ok {
+			if i, err := n.Int64(); err == nil && int(i) > last {
+				last = int(i)
+			}
+		}
+	}
+	n := len(l.Models)
+	for _, e := range l.Models[:n] {
+		slug, _ := e["slug"].(string)
+		bare, ok := strings.CutPrefix(slug, "codex/")
+		if v, _ := e["visibility"].(string); !ok || bare == "" || have[bare] || v == "hide" {
+			continue
+		}
+		last++
+		twin := maps.Clone(e)
+		twin["slug"], twin["visibility"], twin["priority"] = bare, "hide", last
+		l.Models = append(l.Models, twin)
+		have[bare] = true
+	}
+	if len(l.Models) == n {
+		return b
+	}
+	out, err := json.MarshalIndent(l, "", " ")
+	if err != nil {
+		return b
+	}
+	return out
+}
+
 // datedSuffix is a snapshot's date after a model's id (-2026-09-14,
 // -20260914).
 var datedSuffix = lazyre.New(`-(\d{4}-\d{2}-\d{2}|\d{8})$`)
@@ -1235,6 +1288,14 @@ func ownEntry(raw map[string]any, id, name string, priority int) map[string]any 
 		e["effective_context_window_percent"] = effectivePct
 	}
 	e["slug"], e["display_name"], e["priority"], e["visibility"] = id, name, priority, "list"
+	// supported_in_api is Codex's word for a model it may use when it isn't
+	// signed in to ChatGPT: with an API key it keeps only those
+	// (ModelPreset::filter_by_auth in codex-rs protocol/src/openai_models.rs,
+	// and the guardian reviewer's catalog). The vendor's false is about its
+	// own API; here the model is in magpie's, which serves it to Codex,
+	// so it is true whatever the vendor wrote (#8381), as on every entry
+	// magpie makes itself: a relay's (listedEntry) and Codex's own.
+	e["supported_in_api"] = true
 	if s, _ := e["base_instructions"].(string); s == "" {
 		// an entry with model_messages alone carries its instructions
 		// there; one with neither, those official Codex sends its model

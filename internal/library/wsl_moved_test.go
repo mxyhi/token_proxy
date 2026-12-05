@@ -59,6 +59,9 @@ func TestHubFollowsAgentsMovedInWSL(t *testing.T) {
 	mu.Unlock()
 	runOn = true
 	t.Cleanup(func() { runOn = false })
+	// The hub entry is written before Sync's remaining agents and final
+	// library saves. End those writes before restoring hooks or HOME.
+	t.Cleanup(agentSyncs.Wait)
 	agent.WSLMoved()
 	want := nat + gateway.HubMCPPath + "claude"
 	for end := time.Now().Add(20 * time.Second); hub() != want; {

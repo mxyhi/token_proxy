@@ -125,6 +125,20 @@ var runWired = func(a *agent.Agent) bool { return a.Wired() && !a.Disconnected()
 // runOn, off in the package's tests that aren't about it.
 var runOn = true
 
+// Agent callbacks start a whole sync, which keeps writing after an individual
+// MCP entry changes. Tests wait for those writes before removing their home.
+var agentSyncs sync.WaitGroup
+
+func syncAgentSoon(reason string) {
+	agentSyncs.Add(1)
+	go func() {
+		defer agentSyncs.Done()
+		if _, err := Sync(); err != nil {
+			log.Printf("library: syncing %s: %v", reason, err)
+		}
+	}()
+}
+
 func init() {
 	gateway.RunMCP = ServeRun
 	// agents in WSL moved to another of Windows' addresses: the hub's
@@ -133,11 +147,7 @@ func init() {
 		if !runOn {
 			return
 		}
-		go func() {
-			if _, err := Sync(); err != nil {
-				log.Printf("library: syncing after agents in WSL moved: %v", err)
-			}
-		}()
+		syncAgentSoon("after agents in WSL moved")
 	}
 	// a Codex connected or disconnected is given its servers the other
 	// way: through the gateway on magpie, by their commands off it
@@ -153,11 +163,7 @@ func init() {
 			was, seen := runs.wired[id]
 			runs.Unlock()
 			if !seen || was != runsFor(t, gatewayOf(t)) {
-				go func() {
-					if _, err := Sync(); err != nil {
-						log.Printf("library: syncing %s's MCP servers: %v", id, err)
-					}
-				}()
+				syncAgentSoon(id + "'s MCP servers")
 			}
 			return
 		}

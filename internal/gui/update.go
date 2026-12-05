@@ -219,9 +219,10 @@ func (u *updater) start() {
 	u.place(runtime.GOOS, update.GUI)
 	gateway.SetRestarter(u.restartBesideAsked) // magpie update in a terminal
 	gateway.SetForceRestarter(u.restartBesideNow)
-	gateway.SetUpdater(u.updateAsked)                   // a magpie using this one updated
-	go provider.KeepRemotesUpdated(backendCtx, Version) // and this one's remotes
-	go u.followReplaced(backendCtx)                     // the app's or magpie web's update (visamzh on X)
+	gateway.SetUpdater(u.updateAsked) // a magpie using this one updated
+	// and this one's remotes (reaching.go)
+	keepReaching(func(ctx context.Context) { provider.KeepRemotesUpdated(ctx, Version) })
+	go u.followReplaced(backendCtx) // the app's or magpie web's update (visamzh on X)
 	if u.bundle != "" {
 		go update.ForgetOldStaging(u.bundle) // #3965
 		// the app the last update replaced, once nothing runs from it
@@ -891,7 +892,7 @@ func (u *updater) jsonIn(lang string) updateJSON {
 	}
 	if j.State == "ready" || u.waiting {
 		j.Waiting, j.GaveUp = u.waiting, u.gaveUp && !u.waiting
-		j.Using = u.waiting && !u.waitAsked && inUseAt(time.Now())
+		j.Using = u.waiting && !u.waitAsked && (inUseAt(time.Now()) || fullHeld.Load())
 		j.Handover = handover
 		if busy.Any() {
 			j.Busy = &busy
@@ -1184,18 +1185,49 @@ func restartToUpdate(web, window bool, view string) bool {
 
 // restartBySelf is the restart nobody clicked (Settings' AutoRestart,
 // `magpie update` in a terminal, a Remote magpie's ask, another copy
-// replacing this one's binary): the new version comes back in the tray
-// alone, the window left closed even when it was up (eating_dream on X:
-// every half hour's update put the window back over what they were
-// doing). It came back as it was before (#2096), minimised if it was
-// (#3495); the user opens it from the tray when they want it.
-func restartBySelf() bool { return restartInto(false, false, "", true) }
+// replacing this one's binary). The new version comes back as the user
+// left this one: its main window open again if it was (StringKe on X: after
+// an update only the menu bar icon was left), where and at the size it
+// was, maximised if it was (placeMain), and behind the app the user is in,
+// taking no focus (showQuietly), so it isn't put back over what they were
+// doing (eating_dream on X); closed, the tray alone. open and minimised
+// are the main window as it is now (mainAsLeft); bySelfWindow says what
+// each system brings back.
+func restartBySelf(open, minimised bool) bool {
+	window, asMinimised := bySelfWindow(runtime.GOOS, open, minimised)
+	return restartAs(false, window, "", true, asMinimised)
+}
+
+// bySelfWindow is what a restart by itself on goos asks the new version
+// for: the window (window) and whether it goes back minimised. An open
+// window is opened again. A minimised one goes back onto the taskbar on
+// Windows, which can put it there without showing it (#3495); the Mac and
+// Linux would have to show it to minimise it, so it stays closed there
+// (#5926). On Linux nothing comes back: its quiet show still asks for
+// focus (#6634), which is what eating_dream's restart did.
+func bySelfWindow(goos string, open, minimised bool) (window, asMinimised bool) {
+	switch {
+	case goos == "linux":
+		return false, false
+	case open:
+		return true, false
+	case minimised && goos == "windows":
+		return true, true
+	}
+	return false, false
+}
 
 // restartInto is restartToUpdate; bySelf, a restart nobody clicked, and
 // the Mac's new one too opens only its menu bar icon when no window is
 // asked for. The new one, by itself, also takes no focus
 // (quiet_restart.go).
 func restartInto(web, window bool, view string, bySelf bool) bool {
+	return restartAs(web, window, view, bySelf, false)
+}
+
+// restartAs is restartInto with the window, by itself, asked for
+// minimised (bySelfWindow).
+func restartAs(web, window bool, view string, bySelf, minimised bool) bool {
 	if pending.Load() != nil {
 		return false // a handover under way restarts already
 	}
@@ -1210,8 +1242,14 @@ func restartInto(web, window bool, view string, bySelf bool) bool {
 		return false
 	}
 	updatedInApp(version) // its first start leaves the notes to Settings (#525)
+	// the quit that follows is this restart's, as app.log says (applog)
+	how := "asked for"
+	if bySelf {
+		how = "by itself"
+	}
+	log.Printf("update: %s installed; restarting into it (%s)", version, how)
 	if bySelf && !web {
-		markQuietRestart() // it comes back without taking focus
+		markQuietRestart(window && minimised) // it comes back without taking focus
 	} else {
 		unmarkQuietRestart() // one asked for comes to the front
 	}

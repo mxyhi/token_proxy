@@ -125,6 +125,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // Responses and Anthropic's messages too, as Open Design's amr-link
     // serves every model (plugins#888)
     if (process.env.FAKE_ALSO) cfg.provider[ID].models["fake-also"] = { name: "Fake Also", also: ["@ai-sdk/anthropic", "@ai-sdk/openai"], limit: { context: 4000, output: 400 } }
+    // $FAKE_KIMI_WORK: Work's models on chat completions, named as the
+    // Kimi Work plugin's menu names them (K3.1 Pro, K2.8 Preview)
+    if (process.env.FAKE_KIMI_WORK) {
+      cfg.provider[ID].models["k3d1-agent"] = { name: "K3.1 Pro", reasoning: true, limit: { context: 262144, output: 32768 } }
+      cfg.provider[ID].models["k2d8-preview"] = { name: "K2.8 Preview", reasoning: true, limit: { context: 262144, output: 32768 } }
+    }
     // $FAKE_GROK: a Grok model on Responses, as Grok's plugin serves it
     if (process.env.FAKE_GROK) cfg.provider[ID].models["grok-4.7"] = { name: "Grok 4.7", provider: { npm: "@ai-sdk/openai" }, limit: { context: 4000, output: 400 } }
     // $FAKE_SENSENOVA: SenseNova's image model as its plugin lists it from
@@ -203,9 +209,21 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // $FAKE_SEARCHES: the provider's upstream searches by itself (#2027),
     // as a plugin in front of Claude's API says
     if (process.env.FAKE_SEARCHES) cfg.provider[ID].searches = true
+    // $FAKE_SEARCHES_ASKED: the same, only when this magpie never picks a
+    // provider that acts only when asked to search by itself
+    // (magpie.askedOnlySearches), as agy-cli says it (tmr11235 on X)
+    if (process.env.FAKE_SEARCHES_ASKED && magpie?.askedOnlySearches === true) cfg.provider[ID].searches = true
+    // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
+    // runs the web search tool, the rest not, as Command Code's plan marks
+    // its searching models (#1836)
+    for (const id of (process.env.FAKE_SEARCH_TOOL || "").split(",").filter(Boolean)) {
+      if (cfg.provider[ID].models[id]) cfg.provider[ID].models[id].searchTool = true
+    }
     // $FAKE_DEFERRED: the provider's upstream takes Claude Code's deferred
     // tools in place, as Anthropic's API does (#7350)
     if (process.env.FAKE_DEFERRED) cfg.provider[ID].deferredTools = true
+    // $FAKE_PASSTHROUGH: the provider wants the agent's request as sent
+    if (process.env.FAKE_PASSTHROUGH) cfg.provider[ID].passthrough = true
     // $FAKE_DECIDE: the provider serves a decision API too (#1514), asked
     // at its base /systemone through the loader's fetch: fake-clef is a
     // decision model it marks, jev-9 one magpie knows by its name.
@@ -223,6 +241,12 @@ export const FakePlugin = async ({ client, magpie }) => ({
       cfg.provider[ID].models["fake-on"] = { name: "Fake On", reasoning: true, variants: levels(["low", "high", "max"]), limit: { context: 1000, output: 100 } }
       // Trae's levels as Our Free Model's plugin lists them (nianshou5)
       cfg.provider[ID].models["fake-trae"] = { name: "Fake Trae", reasoning: true, variants: levels(["light", "high", "extra_high"]), limit: { context: 1000, output: 100 } }
+    }
+    // $FAKE_FORMER: a model listed once with its efforts as variants,
+    // which the plugin listed before as one model for each (agy-tui's
+    // claude-opus-5-5-low and -high, baranwang on X)
+    if (process.env.FAKE_FORMER) {
+      cfg.provider[ID].models["fake-think"] = { name: "Fake Think", reasoning: true, variants: { low: {}, high: {} }, former: ["fake-think-low", "fake-think-high"], limit: { context: 1000, output: 100 } }
     }
     // $FAKE_TEMP: a model whose vendor turns temperature and top_p away,
     // said as Factory 0.1.31's config models say it of its OpenAI route
@@ -334,14 +358,21 @@ export const FakePlugin = async ({ client, magpie }) => ({
     },
     // magpie's: the account's allowance; "full@fake" has used its five
     // hours, which count only fake-claude
-    usage: async (getAuth) => {
+    usage: async (getAuth, _info, options) => {
       const a = await getAuth()
-      // $FAKE_USAGE: the plan is what the vendor's page there says
+      // $FAKE_USAGE: the plan is what the vendor's page there says; a read
+      // asked as printOnly (agy-cli's agy -p /usage alone) says so there,
+      // and one the user started (asked) too
       if (process.env.FAKE_USAGE) {
-        const r = await fetch(process.env.FAKE_USAGE)
+        const u = new URL(process.env.FAKE_USAGE)
+        if (options?.printOnly === true) u.searchParams.set("printOnly", a.accountId ?? "")
+        if (options?.asked === true) u.searchParams.set("asked", a.accountId ?? "")
+        const r = await fetch(u)
         // a 401 there: the vendor refused the sign-in
         if (r.status === 401) return { error: "the FakeCo sign-in has expired — sign in again" }
-        return { plan: await r.text() }
+        // a JSON body is the whole reading, windows and all
+        const said = await r.text()
+        return said.startsWith("{") ? JSON.parse(said) : { plan: said }
       }
       if (a.type !== "oauth") return { error: "an API key has no plan" }
       if (a.refresh === "r-gone") return { error: `${a.accountId}: the FakeCo sign-in has expired — sign in again` }
@@ -410,7 +441,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // "calls-throw" can't reach the vendor
     ...(process.env.FAKE_CALLS
       ? {
-          calls: async (getAuth, provider, { since }) => {
+          calls: async (getAuth, provider, { since, own }) => {
             const a = await getAuth()
             if (a.key === "calls-throw") throw new Error("FakeCo's usage events answered 503")
             return {
@@ -420,6 +451,14 @@ export const FakePlugin = async ({ client, magpie }) => ({
                 { t: since + 2000, model: "fake-1", in: 1 },
                 { rid: "ev-no-time", model: "fake-1" },
                 { rid: "ev-2", t: since + 3000, model: "fake-2", in: "9", out: -1, cost: "1" },
+                // the plugin's own, listed when magpie asks for them;
+                // own read as true only when it is
+                ...(own === true
+                  ? [
+                      { rid: "ev-own", t: since + 4000, model: "fake-1", in: 5, own: true, session: "conv-own" },
+                      { rid: "ev-own-not", t: since + 5000, model: "fake-1", own: "yes" },
+                    ]
+                  : []),
               ],
             }
           },
@@ -484,11 +523,21 @@ export const FakePlugin = async ({ client, magpie }) => ({
   // spends its refresh token asking, as a rotating one does
   provider: {
     id: ID,
-    models: async (p, { auth }) => {
+    models: async (p, { auth, refresh }) => {
       // $FAKE_MODELS_LOG: each time the hook is asked is a line there
       if (process.env.FAKE_MODELS_LOG) (await import("node:fs")).appendFileSync(process.env.FAKE_MODELS_LOG, "asked " + (auth?.refresh ?? auth?.key ?? "-") + "\n")
       if (auth?.refresh === "r-dead" || auth?.key === "dead") throw new Error("the vendor refused the sign-in")
       if (process.env.FAKE_AGY) return p.models
+      // $FAKE_AGY_TUI: the list as agy-tui 0.1.16's models hook gives it
+      // (its modelEntry's bytes, for agy's claude-opus-5-5-low and -high
+      // and gpt-oss-120b-medium): the config's shape, reasoning beside
+      // the variants rather than in capabilities (lijiho96940561 on X)
+      if (process.env.FAKE_AGY_TUI) return {
+        "claude-opus-5-5": {"id":"claude-opus-5-5","name":"Claude Opus 5.5","npm":"@ai-sdk/openai-compatible","api":{"id":"claude-opus-5-5","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":1000000,"output":65536},"reasoning":true,"variants":{"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"}},"former":["claude-opus-5-5-low","claude-opus-5-5-high"],"capabilities":{"attachment":true,"input":{"text":true,"image":true,"video":false,"audio":false,"pdf":false},"output":{"text":true}}},
+        "gpt-oss-120b-medium": {"id":"gpt-oss-120b-medium","name":"GPT-OSS 120B (Medium)","npm":"@ai-sdk/openai-compatible","api":{"id":"gpt-oss-120b-medium","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":131072,"output":65536}},
+        // the config's shape whole: modalities rather than capabilities
+        "fake-config-shaped": {"id":"fake-config-shaped","name":"Fake Config Shaped","npm":"@ai-sdk/openai-compatible","api":{"id":"fake-config-shaped","url":"agy-tui://local","npm":"@ai-sdk/openai-compatible"},"limit":{"context":200000,"output":32000},"reasoning":true,"variants":{"medium":{},"high":{}},"modalities":{"input":["text","image"],"output":["text"]}},
+      }
       if (auth?.refresh === "r-models-gone") throw Object.assign(new Error("the vendor refused the sign-in"), { signIn: "expired" })
       // a sign-in past its time, said in words only, as Grok's plugin says it
       if (auth?.refresh === "r-models-expired") throw new Error("FakeCo's sign-in has expired; run `fake login`")
@@ -583,8 +632,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
         if (p.models["fake-resp"]) p.models["fake-resp"] = { ...p.models["fake-resp"], serviceTiers: ["ultrafast"] }
       }
       // $FAKE_MODELS: the vendor's list, whose answer names one more model
+      // (asked with ?refresh=1 when magpie said the user refreshes the list)
       if (process.env.FAKE_MODELS && auth) {
-        const r = await fetch(process.env.FAKE_MODELS).then((r) => r.text()).catch((e) => {
+        const r = await fetch(process.env.FAKE_MODELS + (refresh === true ? "?refresh=1" : "")).then((r) => r.text()).catch((e) => {
           // $FAKE_MODELS_THROW: the hook throws, as Cursor's, Grok's and Devin's do
           if (process.env.FAKE_MODELS_THROW === "1") throw e
           return null

@@ -46,9 +46,9 @@ const L = {
 };
 
 test("the window says what the CLI says", async () => {
-  const app = await fs.readFile(path.join(assets, "app.js"), "utf8");
+  const notes = await fs.readFile(path.join(assets, "riskmark.js"), "utf8");
   const go = await fs.readFile(path.resolve(__dirname, "../../provider/google.go"), "utf8");
-  const js = app.match(/const WORKBUDDY_RISK = ("[^"]+");/)[1];
+  const js = notes.match(/const WORKBUDDY_RISK = ("[^"]+");/)[1];
   const g = go.match(/const WorkBuddyRisk = ("[^"]+")/)[1];
   assert.equal(JSON.parse(js), JSON.parse(g));
 });
@@ -72,14 +72,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const row = sheet.locator(`.tile[data-pick="${w[which].replace(/\s*\([^()]*\)$/, "")}"]`);
           await row.waitFor();
 
-          await row.click();
+          await row.locator(".nm .n").click();
           let box = sheet.locator(".signing");
           await box.waitFor();
           await box.locator("button", { hasText: w.cancel }).click();
           await box.waitFor({ state: "detached" });
           assert.equal(asked.length, 0);
 
-          await row.click();
+          await row.locator(".nm .n").click();
           box = sheet.locator(".signing");
           await box.waitFor();
           assert.equal(await box.locator(".n").textContent(), w.title(w[which]));

@@ -35,7 +35,7 @@ function server(lang, ctl) {
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [{ id: "pi", name: "Pi", path: "~/.pi", fields: [] }], profiles: [], settings: { lang, theme: "light" } });
     if (url.pathname === "/api/agents/cli") return json({ agents: {}, pending: false });
-    if (url.pathname === "/api/agents/install") return json(ctl.installs);
+    if (url.pathname === "/api/agents/install") return json({ agents: ctl.installs, packageManager: "npm" });
     if (url.pathname === "/api/plugins/agents") return json(ctl.agents);
     if (url.pathname === "/api/plugins") return json({ bun: true, plugins: [] });
     if (url.pathname === "/api/plugins/listings") return json({ listings });
@@ -115,12 +115,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => {
           const v = document.querySelector("#view-plugins");
           const s = [...v.querySelectorAll(".pm-sec")].find((x) => x.querySelector(".pm-card .pm-chip.kind.ag"));
-          return s && Math.abs(s.getBoundingClientRect().top - v.getBoundingClientRect().top) < 80;
+          // On a phone the sticky page header reserves scroll padding.
+          // The shelf belongs below that header, not behind it.
+          const pad = parseFloat(getComputedStyle(v).scrollPaddingTop) || 0;
+          return s && Math.abs(s.getBoundingClientRect().top - v.getBoundingClientRect().top - pad) < 80;
         });
         assert.equal(await agents.locator(".pm-card").count(), AGENTS.length);
         // it stays there once the page has what it loads
         await page.waitForTimeout(300);
-        const top = await agents.evaluate((s) => s.getBoundingClientRect().top - document.querySelector("#view-plugins").getBoundingClientRect().top);
+        const top = await agents.evaluate((s) => {
+          const v = document.querySelector("#view-plugins");
+          return s.getBoundingClientRect().top - v.getBoundingClientRect().top - (parseFloat(getComputedStyle(v).scrollPaddingTop) || 0);
+        });
         assert(Math.abs(top) < 80, "Agents moved away: " + top);
         await page.context().close();
 

@@ -17,6 +17,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = [
@@ -125,10 +126,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(box.x >= 0 && box.right <= 420, `card off the window: ${JSON.stringify(box)}`);
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "the page scrolls sideways");
+      const add = smart.getByRole("button", { name: w.add, exact: true });
+      await reach(page, add);
       const at = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => [e.id || e.className, e.scrollTop]).join(";") + "|" + scrollX);
       const before = await at();
 
-      await smart.getByRole("button", { name: w.add, exact: true }).click();
+      await add.click();
       await page.waitForFunction((m) => document.querySelector("#status").textContent.includes(m), w.added);
       assert.deepEqual(posts, [{ kind: "smart", name: w.smart }]);
       await page.locator(".rt-group[data-id=smart-split]").waitFor();

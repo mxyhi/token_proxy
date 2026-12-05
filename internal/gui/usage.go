@@ -128,6 +128,12 @@ func requestContent(agent, session string, from, to, at time.Time, tokens sessio
 			out.Why = "missing"
 			break
 		}
+		// Cindy's calls are its Codex rollouts', agy transcripts' and Pi's
+		// files', and only the first two say what was said by the call
+		if !sessions.CallHasContent(c) {
+			out.Why, out.Readers, out.Sessions = "agent", contentReaders(), sessions.HasTranscript(agent)
+			break
+		}
 		content, err := sessions.ContentOf(c)
 		if err != nil {
 			out.Why = "read"
@@ -364,8 +370,15 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		// and which an account can't spend for another window used up,
 		// for the accounts' sum (#4791)
 		qs = provider.WithHeldWindows(qs, usage.Clock())
-		// and which the menu bar can show, by kind, for Settings to pick
-		// among (settings.TrayWindows)
+		// and which count only models the account was set not to serve,
+		// for the Overview and the tray panel to leave out (Axel Burks on
+		// Discord)
+		qs = provider.WithModelsOff(qs)
+		// and which models each of the rest counts, when not every one,
+		// for a Routing seat to show only its model's (chen on Discord)
+		qs = provider.WithModelScope(qs)
+		// and which of the rest the menu bar can show, by kind, for
+		// Settings to pick among (settings.TrayWindows)
 		qs = withTrayKinds(qs)
 		// an account's card may be the stale copy a read under way will
 		// replace: the page asks again until it has landed (#959)
@@ -386,7 +399,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		provider.RefreshUsage(ctx, id, r.URL.Query().Get("user"))
-		writeJSON(rw, withTrayKinds(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx))), usage.Clock()), usage.Clock())), usage.Clock())))
+		writeJSON(rw, withTrayKinds(provider.WithModelScope(provider.WithModelsOff(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx))), usage.Clock()), usage.Clock())), usage.Clock())))))
 	})
 	// WorkBuddy's daily check-in pressed now, from the Usage card, for
 	// each account not in yet today, as `magpie accounts checkin` does; the
@@ -440,6 +453,21 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
 		rs := provider.CheckInPlugins(ctx, in.Provider)
+		if rs == nil {
+			rs = []provider.WorkBuddyCheckin{}
+		}
+		writeJSON(rw, rs)
+	})
+	// and a relay's own, for each account of the provider it names
+	mux.HandleFunc("POST /api/usage/relay-checkin", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Provider string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Provider == "" {
+			fail(rw, errors.New("no provider"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		defer cancel()
+		rs := provider.CheckInRelays(ctx, in.Provider)
 		if rs == nil {
 			rs = []provider.WorkBuddyCheckin{}
 		}

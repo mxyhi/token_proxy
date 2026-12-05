@@ -319,3 +319,64 @@ func TestGroupMemberSaysFree(t *testing.T) {
 	}
 	t.Fatal("group g is not in the state")
 }
+
+// GokoShiki on Discord: the editor says a member whose provider is
+// switched off is skipped, and the gateway skips it. openai/gpt-6.2-sol
+// with OpenAI off is OpenAI's model, served by none, never OpenRouter's
+// model of the same id: its row is the off provider's, not ready, and
+// OpenRouter's own member, switched off in the group, isn't brought back
+// through it.
+func TestGroupMemberOfAnOffProviderStaysItsOwn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, p := range []provider.Provider{
+		{ID: "openai", Name: "OpenAI", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"gpt-6.2-sol"}, Off: true},
+		{ID: "openrouter", Name: "OpenRouter", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"openai/gpt-6.2-sol"}},
+	} {
+		if err := provider.Save(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const off = "openrouter/openai/gpt-6.2-sol"
+	if err := provider.SaveGroup(provider.Group{ID: "sol", Name: "GPT-6.2 Sol", Members: []string{"openai/gpt-6.2-sol", off}, Off: []string{off}}); err != nil {
+		t.Fatal(err)
+	}
+	var g groupJSON
+	for _, x := range groupsState().Groups {
+		if x.ID == "sol" {
+			g = x
+		}
+	}
+	if len(g.Info) != 2 {
+		t.Fatalf("the group lists %d members", len(g.Info))
+	}
+	if g.Ready {
+		t.Fatalf("group marked ready with every routed member switched off: %+v", g)
+	}
+	if m := g.Info[0]; m.Ready || !m.ProviderOff || m.Provider != "openai" || m.Model != "gpt-6.2-sol" {
+		t.Errorf("openai/gpt-6.2-sol: ready %v, provider off %v, %s/%s", m.Ready, m.ProviderOff, m.Provider, m.Model)
+	}
+	if _, ms, ok := provider.FindGroup("group/sol"); !ok || len(ms) != 0 {
+		t.Errorf("the gateway's members: %d", len(ms))
+	}
+	// the member switched off in the group is still one OpenRouter serves;
+	// the card's "no member ready" is the group's, not the row's (#8881)
+	if m := g.Info[1]; !m.Ready || m.Provider != "openrouter" {
+		t.Errorf("%s: ready %v, provider %s", m.ID, m.Ready, m.Provider)
+	}
+	// a manual group asks its pick, switched off in the group or not
+	// (Group.routes), so the group is ready while its pick is served
+	if err := provider.SaveGroup(provider.Group{ID: "pick", Name: "Pick", Members: []string{off}, Off: []string{off}, Routing: provider.Manual}); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range groupsState().Groups {
+		if x.ID == "pick" && !x.Ready {
+			t.Errorf("a manual group whose served pick is switched off in it reads not ready: %+v", x)
+		}
+	}
+	if _, ms, ok := provider.FindGroup("group/pick"); !ok || len(ms) != 1 {
+		t.Errorf("the manual group's members at the gateway: %d", len(ms))
+	}
+}

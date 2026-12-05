@@ -36,14 +36,14 @@ magpie.plugin("usage", (ctx) => {
       <button class="sess-pick quota-trend" id="quotaTrend" type="button" hidden></button>
       <button class="text us-ciall" type="button" id="usageCheckinAll" hidden></button>
       <button class="text us-toset" type="button" id="usageToSet"><span data-t>Settings</span> ›</button>
-      <button class="text rt-mask" id="usageMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses and account names — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button>
+      <button class="text rt-mask" id="usageMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button>
       <div class="segs" id="quotaView" hidden></div>
       <div class="segs" id="quotaMode" hidden></div>
     </div>
     <section class="subscription-usage" id="subscriptionUsage"></section>
     <div class="us-hid" id="quotaHid" hidden><button class="text us-hidline" type="button" aria-expanded="false"></button><div class="list" hidden></div></div>
     <div class="us-hid us-off" id="quotaOff" hidden><button class="text us-hidline" type="button" aria-expanded="false"></button><div class="list" hidden></div></div>
-    <p class="usage-note" id="usageScope" data-t>Gateway calls only; session-log calls are in Requests. Local rejections are excluded from totals.</p>
+    <p class="usage-note" id="usageScope"></p>
     <section class="stats" id="stats"></section>
     <section class="chart" id="chart"></section>
     <div class="row-head"><button class="fold" type="button" data-fold="agents" aria-expanded="true" aria-controls="usageAgents"><span class="label" data-t>Agents</span></button></div>
@@ -75,7 +75,7 @@ magpie.plugin("usage", (ctx) => {
       <input class="sess-filter" id="ledQ" type="search" spellcheck="false" autocomplete="off" placeholder="Search models, providers, sessions" data-tp>
       <button class="text" id="ledExport" type="button" title="Save every request listed, all pages, as a CSV file in Downloads" data-tt><span data-t>Export CSV</span></button>
     </div>
-    <p class="usage-note" id="ledScope" data-t>Gateway and session-log calls; local rejections excluded from totals.</p>
+    <p class="usage-note" id="ledScope" data-t>Calls through magpie or not; local rejections excluded from totals.</p>
     <div class="reads-later" id="ledReads" role="group" hidden></div>
     <div class="led-dash" id="ledDash" hidden>
       <div class="led-strip" id="ledKpi"></div>
@@ -121,6 +121,7 @@ magpie.plugin("usage", (ctx) => {
       <button class="sess-pick" id="sessModel" type="button" hidden></button>
       <button class="sess-pick" id="sessFolder" type="button" hidden></button>
     </div>
+    <p class="usage-note" id="sessScope" data-t>The agents' own sessions, through magpie or not, and calls through magpie that carry a session ID.</p>
     <section class="stats" id="sessStats"></section>
     <section class="chart sess-chart" id="sessChart" hidden></section>
     <div class="sess-grid" id="sessGrid" hidden>
@@ -152,6 +153,9 @@ magpie.plugin("usage", (ctx) => {
     reload() { return refreshUsage(true); },
     costs() { renderCosts(); },
     tab() { return usageTab; },
+    // its tabs, [id, name], for the phone's More before the page has drawn
+    // them (phonetabs.js)
+    tabs() { return USAGE_TABS.map(([id, name]) => [id, t(name)]); },
     // the reader goes to another page: the Requests give back what a
     // click lent them (ledLeave)
     leave() { if (usageTab === "requests") ledLeave(true); },

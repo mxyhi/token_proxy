@@ -37,6 +37,11 @@ type routeJSON struct {
 	Cost         float64 `json:"cost"`
 	Priced       bool    `json:"priced"`
 	Unpriced     int     `json:"unpriced"`
+	// Alone is what the same calls would have cost on the priciest member
+	// of the routing group it asked for (routeAlone): the stage floats up
+	// what the route saved when it is more than Cost. 0 for a route of no
+	// such group, or one not priced whole
+	Alone float64 `json:"alone,omitempty"`
 }
 
 // Name polling reuses the history evidence already loaded by this view. Never
@@ -134,7 +139,11 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 			}
 			name = titles[id]
 		}
-		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: sum.Cost, Priced: priced, Unpriced: sum.Unpriced})
+		alone := 0.0
+		if priced {
+			alone = routeAlone(r.Model, recs, sum.Unpriced)
+		}
+		out = append(out, routeJSON{Route: r, SessionTitle: name, Cost: sum.Cost, Priced: priced, Unpriced: sum.Unpriced, Alone: alone})
 	}
 	return out
 }
@@ -682,11 +691,27 @@ func traceRoutes(mux *http.ServeMux) {
 		var in struct {
 			Key string `json:"key"`
 		}
-		gw := served.Load()
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Key == "" || gw == nil {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Key == "" {
 			http.Error(rw, "nothing to lift", http.StatusBadRequest)
 			return
 		}
-		writeJSON(rw, map[string]bool{"lifted": gw.Unrest(in.Key)})
+		if gw := served.Load(); gw != nil {
+			writeJSON(rw, map[string]bool{"lifted": gw.Unrest(in.Key)})
+			return
+		}
+		// the rests shown are another magpie's, the one serving the
+		// gateway: lifted there, where requests are routed (mayne_wong on
+		// X: Try now answered "nothing to lift", and only a restart let the
+		// account be asked again)
+		lifted, err := ownerUnrest(r.Context(), in.Key, false)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(rw, map[string]bool{"lifted": lifted})
 	})
 }
+
+// ownerUnrest asks the magpie serving the gateway to lift a rest.
+// Swapped in tests.
+var ownerUnrest = gateway.OwnerUnrest

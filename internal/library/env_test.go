@@ -9,6 +9,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/jsonc"
+	"github.com/yetone/magpie/internal/agent"
 )
 
 func claudeEnv(t *testing.T, p string) map[string]string {
@@ -324,5 +325,51 @@ func TestEnvPi(t *testing.T) {
 	}
 	if len(res.Problems) != 1 || read(t, ext) != own {
 		t.Errorf("the user's own magpie-env.ts: %+v\n%s", res.Problems, read(t, ext))
+	}
+}
+
+// The Agents page offers a variable on an agent's row menu (SecSummers on
+// X) only where the Library's tab can write one: Claude Code, Codex and
+// Pi on this computer, not one in WSL nor one with no setting for it.
+func TestGivesEnvAsTheTabOffers(t *testing.T) {
+	h := sandbox(t)
+	for _, c := range []struct {
+		a    *agent.Agent
+		want bool
+	}{
+		{&agent.Agent{ID: "claude", Name: "Claude Code"}, true},
+		{&agent.Agent{ID: "codex", Name: "Codex"}, true},
+		{&agent.Agent{ID: "pi", Name: "Pi", Dir: filepath.Join(h, ".pi/agent")}, true},
+		{&agent.Agent{ID: "pi", Name: "Pi"}, false},
+		{&agent.Agent{ID: "claude", Name: "Claude Code", WSL: "Ubuntu"}, false},
+		{&agent.Agent{ID: "cursor", Name: "Cursor"}, false},
+		{&agent.Agent{ID: "gemini", Name: "Gemini CLI"}, false},
+	} {
+		if got := GivesEnv(c.a); got != c.want {
+			t.Errorf("GivesEnv(%s, wsl %q, dir %q) = %v, want %v", c.a.ID, c.a.WSL, c.a.Dir, got, c.want)
+		}
+	}
+}
+
+// Codex's env is read past its [projects] tables, which the decode leaves
+// out, and a file broken under [projects] is still an error.
+func TestCodexEnvReadPastProjects(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	body := "[projects.\"/a\"]\ntrust_level = \"trusted\"\n[shell_environment_policy.set]\nFOO = \"bar\"\n[projects.\"/b\"]\ntrust_level = \"trusted\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := readEnv("codex", p)
+	if err != nil || env["FOO"] != "bar" {
+		t.Fatalf("env = %v, %v", env, err)
+	}
+	if !codexHasSet(p) {
+		t.Fatal("codexHasSet missed the set past [projects]")
+	}
+	if err := os.WriteFile(p, []byte(body+"[projects.\"/c\"]\ntrust_level = \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEnv("codex", p); err == nil {
+		t.Fatal("a file broken under [projects] read without an error")
 	}
 }

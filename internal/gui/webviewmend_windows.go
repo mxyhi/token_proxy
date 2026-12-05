@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
 
@@ -70,6 +71,41 @@ func webViewVisible(w *application.WebviewWindow, visible bool) error {
 	}
 	if hr, _, _ := syscall.SyscallN(comMethod(c, 4), uintptr(c), v); int32(hr) < 0 {
 		return fmt.Errorf("put_IsVisible(%t): %w", visible, windows.Errno(hr))
+	}
+	return nil
+}
+
+// webViewShowing is ICoreWebView2Controller's get_IsVisible (slot 3,
+// after IUnknown's three); on the main thread.
+func webViewShowing(w *application.WebviewWindow) (bool, error) {
+	c := chromiumPart(w, "controller")
+	if c == nil {
+		return false, errors.New("no controller")
+	}
+	var v int32
+	if hr, _, _ := syscall.SyscallN(comMethod(c, 3), uintptr(c), uintptr(unsafe.Pointer(&v))); int32(hr) < 0 {
+		return false, fmt.Errorf("get_IsVisible: %w", windows.Errno(hr))
+	}
+	return v != 0, nil
+}
+
+// focusWebView gives w's page the keyboard again, if w is the foreground
+// window: a controller hidden and shown again (redrawShown) may have let
+// it go, and Wails gives it back only when the window itself gets focus.
+// ICoreWebView2Controller's MoveFocus (slot 12) with
+// COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, as Wails' own focus calls
+// it; on the main thread.
+func focusWebView(w *application.WebviewWindow) error {
+	if hwnd := uintptr(w.NativeWindow()); hwnd == 0 || uintptr(w32.GetForegroundWindow()) != hwnd {
+		return nil
+	}
+	c := chromiumPart(w, "controller")
+	if c == nil {
+		return errors.New("no controller")
+	}
+	const moveFocus, programmatic = 12, 0
+	if hr, _, _ := syscall.SyscallN(comMethod(c, moveFocus), uintptr(c), programmatic); int32(hr) < 0 {
+		return fmt.Errorf("MoveFocus: %w", windows.Errno(hr))
 	}
 	return nil
 }
@@ -132,3 +168,7 @@ func awaitBrowserGone() {
 	}
 	time.Sleep(time.Second)
 }
+
+// WebView2's process failures are ProcessFailed's (onProcessFailed); only
+// WebKitGTK's web process is watched this way (webprocess_gtk3.go).
+func onWebProcessGone(*application.WebviewWindow, func(int)) error { return nil }

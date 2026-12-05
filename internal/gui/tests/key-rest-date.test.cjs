@@ -56,6 +56,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         t.after(() => browser.close());
         const context = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
         const page = await context.newPage();
+        // The last language can start over a minute after this file did;
+        // hold the wall clock so the short rest is still the fixture's.
+        await page.clock.setFixedTime(now);
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         const errors = [];

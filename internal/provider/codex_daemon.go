@@ -41,6 +41,10 @@ var listProcesses = func(ctx context.Context) ([]proc.Process, error) {
 	return proc.List(ctx, "codex")
 }
 
+// codexSelfPID is magpie's own PID, which CodexPIDs leaves out. A var so
+// tests stand in a PID no fake process list gives (#8810).
+var codexSelfPID = os.Getpid
+
 // processCodexHome is the CODEX_HOME a process was started with, when it
 // can be read (Linux, a process of the user's): "" is unset. A var so tests
 // can fake it.
@@ -606,20 +610,20 @@ func CodexHome() string { return codexHome() }
 // sending to magpie's gateway: the Codex app's app-server, the managed
 // daemon, the CLI's sessions, an editor's codex. A relay magpie leaves at
 // quit for them ends once they all have (codexrelay).
-func CodexPIDs(ctx context.Context) []int {
+func CodexPIDs(ctx context.Context) ([]int, error) {
 	ps, err := listProcesses(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var pids []int
 	for _, p := range ps {
 		exe, _ := splitExe(p.Args)
 		base := strings.ToLower(exe[strings.LastIndexAny(exe, `/\`)+1:])
-		if p.PID != os.Getpid() && (base == "codex" || base == "codex.exe" || isCodexAppServer(p.Args) || isManagedDaemon(p.Args)) {
+		if p.PID != codexSelfPID() && (base == "codex" || base == "codex.exe" || isCodexAppServer(p.Args) || isManagedDaemon(p.Args)) {
 			pids = append(pids, p.PID)
 		}
 	}
-	return pids
+	return pids, nil
 }
 
 // StopIdleCodexDaemon stops Codex's app-server daemon for the Codex home

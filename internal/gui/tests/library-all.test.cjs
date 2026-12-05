@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/loosheng";
@@ -115,6 +116,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
     // clicked where it is, and the page not moved by it
     const click = async (page, loc) => {
+      await settled(page);
+      await reach(page, loc);
       const top = await page.evaluate(() => document.querySelector("#view-library").scrollTop);
       await loc.click();
       assert.equal(await page.evaluate(() => document.querySelector("#view-library").scrollTop), top);
@@ -188,8 +191,30 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const posts = [];
         const page = await open(lang, "mcp", posts, { agent: "zcode", error: "config.json: permission denied" });
         const r = row(page, "events");
-        await click(page, r.locator(".lib-ag.all"));
+        const all = r.locator(".lib-ag.all");
+        await settled(page);
+        await reach(page, all);
+        const before = await all.boundingBox();
+        await page.evaluate(() => {
+          window.__warningScrolls = [];
+          const v = document.querySelector("#view-library");
+          const sample = () => {
+            if (v.querySelector(":scope > .lib-problems")) window.__warningScrolls.push(v.scrollTop);
+            if (window.__warningScrolls.length < 12) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        });
+        await all.click();
         await toast(page, words[lang].partial);
+        // A write failure now inserts a warning above the list. The view
+        // follows the clicked chip as far as its foot allows, then stays.
+        await page.locator("#view-library > .lib-problems").waitFor();
+        await page.waitForFunction(() => window.__warningScrolls.length === 12);
+        const positions = await page.evaluate(() => window.__warningScrolls);
+        assert(positions.every((x, i) => !i || x >= positions[i - 1] - 1), "the warning made the view jump back and forth: " + positions);
+        await settled(page);
+        const after = await all.boundingBox(), warning = await page.locator("#view-library > .lib-problems").boundingBox();
+        assert(after.y >= before.y - 1 && after.y - before.y < warning.height, "the chip follows the warning within the available scroll");
         assert.deepEqual([...posts[0].agents].sort(), ["claude", "zcode"]);
         assert.equal(await r.locator('.lib-ag[data-agent="zcode"]').evaluate((c) => c.classList.contains("warn")), true);
         assert.equal(await r.locator('.lib-ag[data-agent="codex"]').evaluate((c) => c.getAttribute("aria-disabled") === "true" && c.getAttribute("aria-pressed") === "false"), true);

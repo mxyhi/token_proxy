@@ -119,7 +119,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // Factory: warned, its one way, the code to copy
         asked.length = 0;
-        await sheet.locator('.tile[data-pick="Factory"]').click();
+        await sheet.locator('.tile[data-pick="Factory"] .nm .n').click();
         // and its API keys, which its plugin keeps (factory_key.go)
         await box.locator("button", { hasText: w.key }).waitFor();
         await box.locator("button", { hasText: w.anyway }).click();

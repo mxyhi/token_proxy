@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -307,7 +308,8 @@ func (s *Server) logSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 // ask is a request of the Routing page's and Recent calls', its exchange
 // kept by the request archive when it is on (keepSearch).
 func (s *Server) logSearch(ctx context.Context, rec usage.Record, query string, start time.Time, found int, err error) {
-	rec.Time, rec.Agent, rec.Kind, rec.Source = start, "magpie", "web_search", usage.SourceSearch
+	// a read of a page (kindWebFetch) says so; every other row is a search
+	rec.Time, rec.Agent, rec.Kind, rec.Source = start, "magpie", cmp.Or(rec.Kind, "web_search"), usage.SourceSearch
 	rec.Millis = time.Since(start).Milliseconds()
 	if f := searchFor(ctx); f != nil && f.Agent != "" {
 		rec.Agent = f.Agent
@@ -414,6 +416,10 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		// (api-docs.deepseek.com/guides/search); its page text is its
 		// summary, so need_content is left false
 		post("/v1/tools/search", map[string]any{"query": firstRunes(query, deepseekQueryMax), "count": n})
+	case "ollama":
+		// Ollama's web search (docs.ollama.com/capabilities/web-search)
+		// gives at most 10 results a call; the reply is cut to n below
+		post("/api/web_search", map[string]any{"query": query, "max_results": min(n, 10)})
 	case "volcengine":
 		// Doubao Search Custom (volcengine.com/docs/87772/2272953): a
 		// query of 1 to 100 characters, web pages only, and only those
@@ -432,6 +438,11 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		// GET at its root with the query; it takes no count, answers a
 		// page of about 10, cut to n below
 		get("/", url.Values{"query": {query}})
+	case "jina":
+		// Jina Reader's s.jina.ai search (s.jinaai.cn in China,
+		// jina-ai/reader#1237): X-Respond-With: no-content asks for the
+		// SERP's snippets without crawling each page
+		post("/", map[string]any{"q": query, "num": n})
 	case "searxng":
 		get("/search", url.Values{"q": {query}, "format": {"json"}})
 	case "you":
@@ -456,6 +467,9 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 	if a.Vendor == "you" {
 		// the tag You.com asked for, to tell magpie's searches apart (#1626)
 		r.Header.Set("User-Agent", SearchAgent+" youdotcom-integration/yetone-magpie")
+	}
+	if a.Vendor == "jina" {
+		r.Header.Set("X-Respond-With", "no-content")
 	}
 	if a.Key != "" {
 		switch a.Vendor {
@@ -518,6 +532,18 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 				msg = e.Message
 			}
 		}
+		if a.Vendor == "jina" {
+			// Jina's ParamValidationError puts the status number ("40001")
+			// in message and the words in readableMessage
+			var e struct {
+				Status          int    `json:"status"`
+				Message         string `json:"message"`
+				ReadableMessage string `json:"readableMessage"`
+			}
+			if json.Unmarshal(b, &e) == nil && e.ReadableMessage != "" && (e.Message == "" || e.Message == fmt.Sprint(e.Status)) {
+				msg = e.ReadableMessage
+			}
+		}
 		// an API that says the key back in its error doesn't get it into
 		// magpie's logs or the model's turn
 		if a.Key != "" {
@@ -550,7 +576,7 @@ var runPluginSearch = plugin.RunSearch
 func (s *Server) askPluginSearch(ctx context.Context, a provider.SearchAPI, v provider.SearchVendor, query string) ([]foundPage, error) {
 	n := searchCount(ctx)
 	got, err := runPluginSearch(ctx, v.Plugin, v.PluginID, query, n, a.Key, a.Base())
-	notePluginSearch(ctx, v.Plugin, pluginSearchAsked(v, query, n, a.Base(), a.Key, ""), got, err)
+	notePluginSearch(ctx, v.Plugin, pluginSearchAsked(v, query, n, a.Base(), a.Key, ""), map[string]any{"results": got}, err)
 	if err != nil {
 		var r plugin.SearchRefused
 		if errors.As(err, &r) {
@@ -605,22 +631,23 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		return readWSASearch(b)
 	}
 	type result struct {
-		Title       string `json:"title"`
-		URL         string `json:"url"`
-		Content     string `json:"content"`
-		Description string `json:"description"`
-		Text        string `json:"text"`
-		Markdown    string `json:"markdown"`
-		Summary     string `json:"summary"` // deepseek: its longer text for a model
-		Snippet     string `json:"snippet"` // deepseek: its short one; tinyfish's only text
-		Date        string `json:"date"`    // deepseek: RFC 3339, or null; tinyfish: news and some web pages
+		Title         string `json:"title"`
+		URL           string `json:"url"`
+		Content       string `json:"content"`
+		Description   string `json:"description"`
+		Text          string `json:"text"`
+		Markdown      string `json:"markdown"`
+		Summary       string `json:"summary"`       // deepseek: its longer text for a model
+		Snippet       string `json:"snippet"`       // deepseek: its short one; tinyfish's only text
+		Date          string `json:"date"`          // deepseek: RFC 3339, or null; tinyfish: news and some web pages; jina: age or date
+		PublishedTime string `json:"publishedTime"` // jina: when the page says it was published
 	}
 	var out struct {
-		Results []result `json:"results"` // tavily, exa, searxng, deepseek, tinyfish
+		Results []result `json:"results"` // tavily, exa, searxng, deepseek, ollama, tinyfish
 		Web     struct {
 			Results []result `json:"results"`
 		} `json:"web"` // brave
-		Data json.RawMessage `json:"data"` // firecrawl: {web: […]}, or […] on its v1
+		Data json.RawMessage `json:"data"` // firecrawl: {web: […]}, or […] on its v1; jina: […]
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
@@ -638,6 +665,12 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		} else {
 			rs = v2.Web
 		}
+	case "jina":
+		if len(out.Data) > 0 && string(out.Data) != "null" {
+			if err := json.Unmarshal(out.Data, &rs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var pages []foundPage
 	for _, r := range rs {
@@ -654,7 +687,11 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		if title == "" {
 			title = r.URL
 		}
-		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(text), pageText), Age: r.Date})
+		age := r.Date
+		if age == "" {
+			age = r.PublishedTime
+		}
+		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(text), pageText), Age: age})
 	}
 	return pages, nil
 }

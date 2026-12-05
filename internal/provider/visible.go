@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strings"
@@ -379,27 +380,57 @@ func SetHiddenModels(agent string, ids []string) error {
 }
 
 // OwnModelsHidden reports whether agent's pickers leave out the models it
-// reaches on its own, offering magpie's alone (#1642).
+// reaches on its own, offering magpie's alone (#1642), as the user switched
+// them off. OwnModelsLeftOut is whether they are left out now.
 func OwnModelsHidden(agent string) bool {
 	return slices.Contains(heldSettings().OwnModelsHidden, strings.ToLower(strings.TrimSpace(agent)))
 }
 
+// OwnModelsLeftOut reports whether agent's pickers leave out its own models
+// now: switched off (OwnModelsHidden), or Codex's while its ChatGPT
+// subscription is Usage only and the user hasn't switched them on since
+// (codexOwnUsageOnly). The switch at the top of the agent's model list
+// shows this, so it never reads on while Codex's picker lacks them.
+func OwnModelsLeftOut(agent string) bool {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	return OwnModelsHidden(agent) || agent == "codex" && codexOwnUsageOnly()
+}
+
+// codexOwnUsageOnly is whether Usage only on Codex's ChatGPT subscription
+// (ServesNone) keeps the account's own models out of Codex's picker
+// (#2530): unless the user switched Codex's own models on in its model
+// list (OwnModelsShown), as one who wants them there with the account's
+// usage read and nothing of it routed to other agents does (xiunianhhh on
+// X). A provider switched off leaves the picker whole, as before.
+func codexOwnUsageOnly() bool {
+	// sharedAll: read on each of Codex's pickers' options (agent.Picks)
+	p, ok := find(sharedAll(), "codex")
+	return ok && !p.Off && p.ServesNone() && !slices.Contains(heldSettings().OwnModelsShown, "codex")
+}
+
 // SetOwnModelsHidden switches agent's pickers between offering its own
-// models beside magpie's and offering magpie's alone.
+// models beside magpie's and offering magpie's alone. Codex's switched on
+// is kept in OwnModelsShown too, which Usage only on its subscription
+// reads (codexOwnUsageOnly); switched off, it leaves it.
 func SetOwnModelsHidden(agent string, on bool) error {
 	agent = strings.ToLower(strings.TrimSpace(agent))
 	if agent == "" {
 		return errors.New("no agent")
 	}
 	s := settings.Load()
-	if slices.Contains(s.OwnModelsHidden, agent) == on {
+	shown := agent == "codex" && !on
+	if slices.Contains(s.OwnModelsHidden, agent) == on && slices.Contains(s.OwnModelsShown, agent) == shown {
 		return nil
 	}
+	s.OwnModelsHidden = slices.DeleteFunc(s.OwnModelsHidden, func(a string) bool { return a == agent })
 	if on {
 		s.OwnModelsHidden = append(s.OwnModelsHidden, agent)
 		slices.Sort(s.OwnModelsHidden)
-	} else {
-		s.OwnModelsHidden = slices.DeleteFunc(s.OwnModelsHidden, func(a string) bool { return a == agent })
+	}
+	s.OwnModelsShown = slices.DeleteFunc(s.OwnModelsShown, func(a string) bool { return a == agent })
+	if shown {
+		s.OwnModelsShown = append(s.OwnModelsShown, agent)
+		slices.Sort(s.OwnModelsShown)
 	}
 	if err := settings.Save(s); err != nil {
 		return err
@@ -473,31 +504,102 @@ func SetModelOrder(agent string, ids []string) error {
 	return nil
 }
 
-// InOrder is es in agent's order: the entries ModelOrder names first, as it
-// names them, then the rest as they come — a model added since goes after.
-// Codex's own, a ChatGPT account's models, lead the rest, as Codex's list
-// has them before magpie's.
+// InOrder is es in agent's order (orderPlaces): the entries ModelOrder
+// names, as it names them, a model it doesn't name (shown or added since
+// the order was dragged) right after the last of its provider's that it
+// does; then the rest as they come. Codex's own, a ChatGPT account's
+// models, lead the rest, as Codex's list has them before magpie's.
 func InOrder(agent string, es []Entry) []Entry {
+	idx, placed, ok := orderPlaces(agent, es)
+	if !ok {
+		return es
+	}
+	out := make([]Entry, 0, len(es))
+	for _, i := range idx[:placed] {
+		out = append(out, es[i])
+	}
+	rest := idx[placed:]
+	if strings.EqualFold(agent, "codex") {
+		slices.SortStableFunc(rest, func(a, b int) int { return codexRestRank(es[a]) - codexRestRank(es[b]) })
+	}
+	for _, i := range rest {
+		out = append(out, es[i])
+	}
+	return out
+}
+
+func codexRestRank(e Entry) int {
+	if CodexOwn(e) {
+		return 0
+	}
+	return 1
+}
+
+// orderKey is what puts entries together in agent's order as its model
+// list groups them by provider: the routing groups as one, every other
+// entry by its provider's name (agentModelList's Group), else its id.
+func orderKey(e Entry) string {
+	if e.Group != "" || e.Provider == nil {
+		return "\x00groups"
+	}
+	return cmp.Or(e.Provider.Name, e.Provider.ID)
+}
+
+// orderPlaces is the order es goes in for agent, as indexes into es, and
+// how many of them the user's order (ModelOrder) places; ok is false when
+// they put none in order. The entries the order names go as it names
+// them. One it doesn't name, shown or added since it was dragged, goes
+// right after the last of its provider's that it names (orderKey), so a
+// model ticked in ChatGPT's list stands with ChatGPT's, not after every
+// other provider's (Discord, 12-03); several of one provider keep the
+// order they come in. One none of whose provider's models the order names
+// isn't placed: idx[placed:] are those, as they come, for the caller to
+// put after. The saved order is never rewritten. InOrder and CodexOrder
+// both go by it, so Codex's /model and the Agents page's list agree.
+func orderPlaces(agent string, es []Entry) (idx []int, placed int, ok bool) {
 	order := ModelOrder(agent)
 	if len(order) == 0 {
-		return es
+		return nil, 0, false
 	}
 	at := make(map[string]int, len(order))
 	for i, id := range order {
 		at[id] = i
 	}
-	out := slices.Clone(es)
-	rank := func(e Entry) int {
-		if i, ok := at[e.ID]; ok {
-			return i
+	// the last place the order gives one of each provider's
+	last := map[string]int{}
+	for _, e := range es {
+		if i, named := at[e.ID]; named {
+			if k := orderKey(e); i >= last[k] {
+				last[k] = i
+			}
 		}
-		if strings.EqualFold(agent, "codex") && !CodexOwn(e) {
-			return len(order) + 1
-		}
-		return len(order)
 	}
-	slices.SortStableFunc(out, func(a, b Entry) int { return rank(a) - rank(b) })
-	return out
+	type place struct{ at, joined, i int }
+	var ps []place
+	var rest []int
+	for i, e := range es {
+		if n, named := at[e.ID]; named {
+			ps = append(ps, place{n, 0, i})
+		} else if n, joins := last[orderKey(e)]; joins {
+			ps = append(ps, place{n, 1, i})
+		} else {
+			rest = append(rest, i)
+		}
+	}
+	slices.SortStableFunc(ps, func(a, b place) int {
+		if a.at != b.at {
+			return a.at - b.at
+		}
+		if a.joined != b.joined {
+			return a.joined - b.joined
+		}
+		return a.i - b.i
+	})
+	idx = make([]int, 0, len(es))
+	for _, p := range ps {
+		idx = append(idx, p.i)
+	}
+	return append(idx, rest...), len(ps), true
 }
 
 // CodexOwn reports whether e is one of a ChatGPT account's own models,

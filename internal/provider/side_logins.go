@@ -140,7 +140,7 @@ func listSideLogins(ls []savedLogin, agent, ownUser string, usable func(savedLog
 			first = len(out)
 		}
 		// a sign-in its vendor revoked shows on the account (signin_revoked.go)
-		out = append(out, sideLogin{Login{Agent: agent, User: l.User, Plan: l.Plan, Seen: l.Seen, On: l.On, Own: l.own(), Lapsed: revokedLapse(l)}, l})
+		out = append(out, sideLogin{Login{Agent: agent, User: l.User, Plan: l.Plan, Seen: l.Seen, On: l.On, Own: l.own(), Lapsed: revokedLapse(l), OffUntil: offUntilOf(l, l.On)}, l})
 	}
 	if len(out) == 0 {
 		return nil
@@ -148,7 +148,7 @@ func listSideLogins(ls []savedLogin, agent, ownUser string, usable func(savedLog
 	if first < 0 {
 		first = 0
 	}
-	out[first].Active, out[first].On = true, true
+	out[first].Active, out[first].On, out[first].OffUntil = true, true, nil
 	return append([]sideLogin{out[first]}, append(out[:first:first], out[first+1:]...)...)
 }
 
@@ -376,15 +376,25 @@ func ownMark(agent string) string {
 // new sign-in rather than letting it go — let go, it was listed nowhere
 // (#155). The account's kept usage reading goes (StaleAllowance): it
 // was read under the old sign-in.
-func addSideLogin(l savedLogin, ownUser string, dup func(savedLogin)) (err error) {
+func addSideLogin(l savedLogin, ownUser string, dup func(savedLogin)) error {
+	return addSideLoginNamed(&l, ownUser, dup)
+}
+
+// addSideLoginNamed is addSideLogin that gives back in in.User the name
+// the account is kept by: a ChatGPT API registration of an email another
+// one goes by already is kept beside it under a name of its own (siwcName).
+func addSideLoginNamed(in *savedLogin, ownUser string, dup func(savedLogin)) (err error) {
+	l := *in
 	defer func() { // after loginsMu is let go: Grok's is read by its accounts
 		if err == nil {
+			in.User = l.User
 			StaleAllowance(l.Agent, l.User)
 		}
 	}()
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
+	l.User = siwcName(ls, l)
 	l.Seen = time.Now().UTC().Truncate(time.Second)
 	for i := range ls {
 		if ls[i].Agent == l.Agent && strings.EqualFold(ls[i].User, l.User) {

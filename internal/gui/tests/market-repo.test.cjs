@@ -6,7 +6,10 @@
 // the repository's skills, the whole repository once Find skills has read
 // it, the list's ticked, and installs the ones picked in one go. A
 // repository too big to read whole keeps the list's skills, each installed
-// as its card's Add does. Every language, a narrow window, both engines.
+// as its card's Add does. The repository read after the sheet opened is
+// not a change: closed or left untouched it asks no Discard (as the
+// provider editor's late fields, @iXerol on X); a box unticked does.
+// Every language, a narrow window, both engines.
 // No backend: the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -52,7 +55,7 @@ function serve(lang, st) {
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     const library = () => ({
       dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
-      agents: [{ id: "claude", name: "Claude Code", icon: "claudecode-color", skills: `${HOME}/.claude/skills`, mcp: `${HOME}/.claude.json` }],
+      agents: st.agents || [{ id: "claude", name: "Claude Code", icon: "claudecode-color", skills: `${HOME}/.claude/skills`, mcp: `${HOME}/.claude.json` }],
       instructions: { agents: [], sets: [] }, servers: [], foundServers: [], projects: [], foundSkills: [], skills: [], problems: [],
     });
     if (url.pathname === "/api/library") return json(library());
@@ -67,7 +70,7 @@ function serve(lang, st) {
       st.probed.push(route.request().postDataJSON().source);
       await st.probeGate;
       if (st.tooBig) return json({ error: "mattpocock/skills is too big to download" }, 400);
-      return json({ source: "mattpocock/skills", kind: "github", candidates: structuredClone(candidates) });
+      return json({ source: "mattpocock/skills", kind: "github", candidates: structuredClone(st.candidates || candidates) });
     }
     if (url.pathname === "/api/library/skills/install" || url.pathname === "/api/library/market/skill") {
       st.installs.push([url.pathname.replace("/api/library/", ""), route.request().postDataJSON()]);
@@ -102,6 +105,29 @@ async function open(engine, lang, t, st, width = 420) {
 const gate = () => { let go; const p = new Promise((ok) => { go = ok; }); return [p, go]; };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: the last skill stays visible above wrapped agent choices`, async (t) => {
+    const agents = Object.entries({ claude: "Claude Code", codex: "Codex", agy: "Antigravity CLI", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi", cursor: "Cursor", copilot: "GitHub Copilot", kimi: "Kimi Code", grok: "Grok Build", trae: "TRAE CN" })
+      .map(([id, name]) => ({ id, name, skills: `${HOME}/.${id}/skills` }));
+    const many = Array.from({ length: 68 }, (_, i) => ({ name: `skill-${i}`, path: `skills/${i}`, description: `Description of skill ${i}` }));
+    const { page } = await open(engine, "zh", t, { agents, candidates: many, about: [], probed: [] }, 610);
+    await page.locator('#view-library .mk-card[data-id="repo:mattpocock/skills"]').click();
+    const sheet = page.locator("#modal .mk-reposheet");
+    await sheet.getByText("Description of skill 67", { exact: true }).waitFor({ state: "attached" });
+    for (const height of [490, 630]) {
+      await page.setViewportSize({ width: 610, height });
+      const bounds = await sheet.evaluate((s) => {
+        const list = s.querySelector(".lib-picks");
+        list.scrollTop = list.scrollHeight;
+        const sub = list.lastElementChild.querySelector(".sub");
+        const last = sub.getBoundingClientRect();
+        const agents = s.querySelector(".lib-agents").getBoundingClientRect();
+        return { visible: sub.contains(document.elementFromPoint(last.left + 2, last.bottom - 1)),
+          listBottom: list.getBoundingClientRect().bottom, agentsTop: agents.top, agentsBottom: agents.bottom, footerTop: s.querySelector(".bar").getBoundingClientRect().top };
+      });
+      assert(bounds.visible, `last description is covered at ${height}px: ${JSON.stringify(bounds)}`);
+      assert(bounds.listBottom <= bounds.agentsTop + 1 && bounds.agentsBottom <= bounds.footerTop + 1, `agent choices overlap at ${height}px: ${JSON.stringify(bounds)}`);
+    }
+  });
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     const w = words[lang];
     test(`${engine} ${lang}: a repository's skills are one card, opened to pick all or a few`, async (t) => {
@@ -220,6 +246,50 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(at - r.tick >= 6 && at - r.tick <= 14, `${r.name}: name ${at - r.tick}px from its tick`);
         for (const x of r.subAt) assert(Math.abs(x - at) <= 1, `${r.name}: about's line at ${x}, name at ${at}`);
       }
+      assert.deepEqual(errors, []);
+    });
+
+    test(`${engine} ${lang}: the repository read after the sheet opened asks no Discard; a box unticked does`, async (t) => {
+      const [probeGate, letProbe] = gate();
+      const st = { about: [], probed: [], installs: [], probeGate };
+      const { page, errors } = await open(engine, lang, t, st);
+      const repo = page.locator('#view-library .mk-card[data-id="repo:mattpocock/skills"]');
+      const sheet = page.locator("#modal .mk-reposheet"), modal = page.locator("#modal"), ask = page.getByRole("alertdialog");
+      const five = () => page.waitForFunction(() => document.querySelectorAll("#modal .mk-reposheet .lib-pick").length === 5);
+      const leave = async (asked, how = () => page.keyboard.press("Escape")) => {
+        await how();
+        await Promise.race([modal.waitFor({ state: "hidden" }), ask.waitFor()]);
+        assert.equal(await ask.count(), asked ? 1 : 0, asked ? "Discard asked" : "no Discard asked");
+      };
+      // the card's click as one event: on a loaded box a pointer's press
+      // landed on the card and its release on another element (the page
+      // drew again between them), which is no click at all
+      const pick = async () => { await repo.waitFor(); await repo.dispatchEvent("click"); };
+      await page.waitForFunction(() => !document.querySelector(".mk-desc.wait"));
+      // read while the sheet is open
+      await pick();
+      await sheet.locator(".mk-repowait").waitFor();
+      letProbe();
+      await five();
+      await leave(false);
+      // read before: drawn as it opens, and read again behind it
+      await pick();
+      await five();
+      await page.waitForFunction(() => !document.querySelector(".mk-repowait"));
+      await leave(false);
+      // a box unticked is a change
+      await pick();
+      await five();
+      await sheet.locator(".lib-pick input").first().uncheck();
+      await leave(true);
+      await ask.getByRole("button", { name: await page.evaluate(() => t("Discard")), exact: true }).click();
+      await modal.waitFor({ state: "hidden" });
+      // left for another page, untouched
+      await pick();
+      await five();
+      await leave(false, () => page.evaluate(() => show("providers")));
+      assert.equal(await page.locator("#view-providers").isVisible(), true);
+      assert.deepEqual(st.installs, []);
       assert.deepEqual(errors, []);
     });
   }

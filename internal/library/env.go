@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/jsonc"
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 )
@@ -101,6 +101,13 @@ func envFile(t *Target) (string, string) {
 	return filepath.Join(codexDir(), "config.toml"), ""
 }
 
+// GivesEnv is whether magpie can give a an environment variable (envFile),
+// for its row menu on the Agents page to offer one.
+func GivesEnv(a *agent.Agent) bool {
+	f, _ := envFile(&Target{Agent: a})
+	return f != ""
+}
+
 // the table Codex's variables are in
 const codexEnvTable = "shell_environment_policy"
 
@@ -134,7 +141,9 @@ func readEnv(id, path string) (map[string]string, error) {
 		return nil, err
 	}
 	var doc map[string]any
-	if err := toml.Unmarshal(edit.TrimBOM(raw), &doc); err != nil {
+	// only shell_environment_policy is read: Codex's [projects] tables
+	// (~11k on a long history) are left out of the decode
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &doc); err != nil {
 		return nil, fmt.Errorf("%s isn't TOML magpie can read: it is left as it is", path)
 	}
 	pol, ok := doc[codexEnvTable]
@@ -169,7 +178,7 @@ func codexHasSet(path string) bool {
 	var doc struct {
 		Policy map[string]any `toml:"shell_environment_policy"`
 	}
-	if toml.Unmarshal(edit.TrimBOM(raw), &doc) != nil {
+	if edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &doc) != nil {
 		return false
 	}
 	_, ok := doc.Policy["set"]

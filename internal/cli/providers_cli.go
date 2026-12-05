@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,13 +38,20 @@ const providerUsage = `usage:
   magpie providers                        list providers, keys and who uses them
   magpie presets                          list the vendors magpie knows out of the box
   magpie provider <id>                    show one provider and its models
-  magpie provider add <preset> <key>      add a preset vendor   e.g. magpie provider add deepseek sk-…
+  magpie provider show <id>               the same
+  magpie provider add <preset> <key|->    add a preset vendor   e.g. magpie provider add deepseek sk-… (- reads the key from stdin)
                                           again, it adds another (deepseek-2); k=v pairs too: id, name, header.X-Foo
   magpie provider add <name> k=v…         add a custom vendor   k: url, anthropic, responses, gemini, decide, key, models, catalog, icon, header.X-Foo, balance, balance.path, balance.method, balance.token, models.url, media.url, media.api, list, search, user-agent,
                                           access.key, access.secret (a Volcengine access key, or a Tencent Cloud SecretId and SecretKey, for its plan's windows;
                                           on Amazon Bedrock an AWS access key, which signs requests in place of an API key),
                                           access.token (a temporary AWS access key's session token)
   magpie provider set <id> k=v…           change a provider's settings, with the same k=v pairs as add;
+                                          quota.<name>.used=$data.month.used quota.<name>.limit=100
+                                          quota.<name>.url=… quota.<name>.method=GET|POST quota.<name>.reset=…
+                                          quota.<name>.period=day|week|month quota.<name>.models=a,b
+                                          quota.<name>.stats=true quota.<name>.alert=80
+                                          (an allowance the vendor keeps apart under this key; quota.<name>= with
+                                          an empty value removes one)
                                           codex=as-sent sends Codex's Responses requests as Codex sent them
                                           (a relay that checks they are Codex's own), codex=default fits them;
                                           user-agent=agent, the default, sends the User-Agent the agent gave
@@ -69,6 +78,9 @@ const providerUsage = `usage:
                                           image-files=off sends DeepSeek's API an agent's images inline on every
                                           turn; image-files=on, the default, uploads each once (for a day)
                                           and names it by its file id
+                                          flex=on asks Volcengine Ark's pay as you go at its Flex tier
+                                          (service_tier flex, 在线推理（低优）) where a request names no tier;
+                                          flex=off, the default, at Ark's default
                                           addresses=<url>[,<url>…], on a Remote magpie, its other addresses (the same
                                           computer through Tailscale, EasyTier…): a request goes to the one that
                                           last answered, and on to the next when it takes no connection;
@@ -90,7 +102,7 @@ const providerUsage = `usage:
                                           stream=off asks the vendor for every reply whole, for a relay
                                           whose streams hang; magpie streams it to an agent that asked
                                           for a stream; stream=on, the default, asks replies streamed
-  magpie provider key <id> <key>          change the API key
+  magpie provider key <id> <key|->        change the API key (- or --stdin reads it from stdin, out of the shell's history)
   magpie provider keys <id> [add [key…|-]]   print every key, one a line, or add keys (as words,
                                           or one a line on stdin), to carry them to another magpie
   magpie provider icon <id> <file|name>   give a custom provider a picture (PNG, JPEG, SVG…) or a built-in icon
@@ -119,10 +131,11 @@ const providerUsage = `usage:
   magpie provider account-cap <id> <account> --window <name> --amount <n|off>
                                           a fixed amount of a window counted in a unit (e.g. "Daily credits" 300),
                                           by the vendor's count, spending outside magpie included
-  magpie provider pool <id> [--accounts a,b,…] [--cap percent|off] [--stop on|off] [--careful on|off]
+  magpie provider pool <id> [--accounts a,b,… [--for 7d]] [--cap percent|off] [--stop on|off] [--careful on|off]
                                           a subscription's accounts as one pool: which are in use and in what order,
                                           each one's cap, --stop: answer 429 at the caps rather than go on to the
-                                          fallbacks, --careful: read usage again near a cap, holding what can't be read
+                                          fallbacks, --careful: read usage again near a cap, holding what can't be read,
+                                          --for: the accounts left out are used again after that long (7d, 12h)
   magpie provider account-concurrency <id> [account|key [n|off|default]]
                                           how many requests one account or key has out at once, over every model,
                                           routing group and agent: its own, off for none, default for the provider's
@@ -150,6 +163,11 @@ const providerUsage = `usage:
                                           the access token (and new-api user ID) of the account an API key is of,
                                           where the provider's balance token is another account's: that key's balance
                                           is asked with them. - keeps the saved token; off asks it as the provider says
+  magpie provider key-access-key <id> <key> <access-key-id> <secret|-> | <id> <key> off
+                                          the Volcengine AccessKey ID and Secret of the account an API key is of,
+                                          where the provider's access key is another account's: that key's plan usage
+                                          is read with them, on a card of its own. - keeps the saved Secret; off reads
+                                          it with the provider's
   magpie provider account-weight <id> [account [n|default]]
                                           a subscription account's share of the requests with routing=weight:
                                           one weighing 3 takes three for each one weighing 1 takes (default 1)
@@ -228,8 +246,8 @@ const providerUsage = `usage:
                                     and web.run's /alpha/search: those go to it as sent, not through magpie's search)
        magpie provider add lmstudio address=http://192.168.1.5:1234
        magpie provider set lmstudio address=192.168.1.5:1234
-                                   (Ollama, LM Studio, oMLX or MLX-Serve on another port or computer: each of its
-                                    URLs moves there, keeping its path; address= alone puts it back at the default)
+                                   (Ollama, LM Studio, oMLX, MLX-Serve or llama.cpp on another port or computer: each
+                                    of its URLs moves there, keeping its path; address= alone puts it back at the default)
        magpie provider set ollama unmasked=yes
                                    (Settings' redaction leaves its requests as written, at any address: your call,
                                     so mind a relay that passes them on to a vendor; a subscription or a plugin's
@@ -269,6 +287,15 @@ const providerUsage = `usage:
        magpie provider set my-relay id=relay   (renames it: groups and agents on my-relay/… move to relay/…)
                                    (family: a tag for which agents are shown its models, see magpie visible)`
 
+// firstKeyShown is p's first key as magpie providers shows it: by the
+// name the user gave it (KeyShown), the mask muted beside it, else masked.
+func firstKeyShown(p provider.Provider) string {
+	if p.KeyName == "" {
+		return muted.Render(provider.Mask(p.Key))
+	}
+	return provider.KeyShown(p.KeyName, p.Key) + " " + muted.Render(provider.Mask(p.Key))
+}
+
 // keyColumn is what magpie providers says of p's key or account.
 func keyColumn(p provider.Provider) string {
 	switch {
@@ -285,7 +312,7 @@ func keyColumn(p provider.Provider) string {
 		// by hand): nothing is asked, as the app's row says
 		return amber.Render("○ needs a project or an API key")
 	case p.IsVertex() && p.Key != "":
-		return green.Render("●") + " " + muted.Render(provider.Mask(p.Key))
+		return green.Render("●") + " " + firstKeyShown(p)
 	case p.IsVertex():
 		// no key: a token minted from the user's Google credentials,
 		// traded for a service account's when it impersonates one
@@ -295,7 +322,7 @@ func keyColumn(p provider.Provider) string {
 		}
 		return green.Render("●") + " " + muted.Render(who)
 	case p.Key != "":
-		return green.Render("●") + " " + muted.Render(provider.Mask(p.Key))
+		return green.Render("●") + " " + firstKeyShown(p)
 	case p.Ready():
 		return green.Render("●") + " " + muted.Render("no key needed")
 	default:
@@ -554,6 +581,22 @@ func providerCmd(args []string) error {
 	}
 	verb, rest := args[1], args[2:]
 	switch verb {
+	case "show":
+		if len(rest) == 0 {
+			p, err := provider.Find(verb)
+			if err != nil {
+				return err
+			}
+			return showProvider(*p)
+		}
+		if len(rest) != 1 {
+			return fmt.Errorf("magpie provider show <id>")
+		}
+		p, err := provider.Find(rest[0])
+		if err != nil {
+			return err
+		}
+		return showProvider(*p)
 	case "add":
 		return addProvider(rest)
 	case "set":
@@ -574,7 +617,13 @@ func providerCmd(args []string) error {
 		}
 		to := strings.ToLower(strings.TrimSpace(p.ID))
 		p.ID = from
-		if err := provider.Save(*p); err != nil {
+		// models= is picks the user makes now, from the list as it is,
+		// though they are the ones saved before (provider.SavePicks)
+		save := provider.Save
+		if slices.ContainsFunc(rest[1:], func(kv string) bool { return strings.HasPrefix(kv, "models=") }) {
+			save = provider.SavePicks
+		}
+		if err := save(*p); err != nil {
 			return err
 		}
 		if to != from {
@@ -598,13 +647,17 @@ func providerCmd(args []string) error {
 		return nil
 	case "key":
 		if len(rest) != 2 {
-			return fmt.Errorf("magpie provider key <id> <key>")
+			return fmt.Errorf("magpie provider key <id> <key | ->")
 		}
 		p, err := provider.Find(rest[0])
 		if err != nil {
 			return err
 		}
-		p.Key = rest[1]
+		key, err := keyArg(rest[1], "magpie provider key <id> <key | ->")
+		if err != nil {
+			return err
+		}
+		p.Key = key
 		if err := provider.Save(*p); err != nil {
 			return err
 		}
@@ -744,6 +797,8 @@ func providerCmd(args []string) error {
 		return keyBalanceCmd(rest)
 	case "key-balance-token":
 		return keyBalanceTokenCmd(rest)
+	case "key-access-key":
+		return keyAccessKeyCmd(rest)
 	case "spend-cap", "spend-caps":
 		return spendCapCmd(rest)
 	case "key-rate", "key-rates":
@@ -869,13 +924,21 @@ func providerCmd(args []string) error {
 			}
 			return showProvider(*p)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(plugin.UserRefresh(context.Background()), 30*time.Second)
 		defer cancel()
+		before, had := p.ListedIDs()
 		ms, dropped, taken, err := p.RefetchTaking(ctx)
 		if err != nil {
 			return err
 		}
-		fmt.Println(green.Render("✓"), len(ms), "models from", fetchedFrom(*p))
+		// and how the list differs from the one before (chen on Discord)
+		said := []any{green.Render("✓"), len(ms), "models from", fetchedFrom(*p)}
+		if q, err := provider.Find(p.ID); err == nil {
+			if c := listChangeNote(q.ListChangeSince(before, had)); c != "" {
+				said = append(said, muted.Render("· "+c))
+			}
+		}
+		fmt.Println(said...)
 		if len(taken) > 0 {
 			fmt.Println(green.Render("+"), "newly listed, taken by its auto-include rules:", strings.Join(taken, ", "))
 		}
@@ -911,12 +974,19 @@ func addProvider(rest []string) error {
 	if pr, err := provider.FromPreset(strings.ToLower(rest[0])); err == nil {
 		p = pr
 		if len(rest) > 1 && !strings.Contains(rest[1], "=") {
-			p.Key = rest[1]
+			key, err := keyArg(rest[1], fmt.Sprintf("magpie provider add %s <key | ->", rest[0]))
+			if err != nil {
+				return err
+			}
+			p.Key = key
 			rest = rest[2:]
 		} else {
 			rest = rest[1:]
 		}
 	} else {
+		if strings.HasPrefix(rest[0], "-") {
+			return fmt.Errorf("magpie provider add <preset> <key>   or   magpie provider add <name> k=v…\n\n%s", providerUsage)
+		}
 		p = provider.Provider{Name: rest[0]}
 		rest = rest[1:]
 	}
@@ -934,6 +1004,27 @@ func addProvider(rest []string) error {
 		return err
 	}
 	return announce(id)
+}
+
+// keyArg resolves a CLI key argument: "-" or "--stdin" reads one key from
+// stdin, and any other leading-"-" flag is rejected with usage.
+func keyArg(v, usage string) (string, error) {
+	if v == "-" || v == "--stdin" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+		if err != nil {
+			return "", err
+		}
+		s := strings.TrimSpace(string(b))
+		if s == "" {
+			return "", fmt.Errorf("no key came on stdin")
+		}
+		return s, nil
+	}
+	// a flag is never a key (--help, --bogus)
+	if strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("%s is a flag, not a key: nothing was changed\n\nusage: %s", v, usage)
+	}
+	return v, nil
 }
 
 // saveNew saves a provider the user just added, then asks the vendor for
@@ -1113,7 +1204,7 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 		}
 		if p.Key != "" {
 			// an API key: express mode, or the project's address
-			kv("key", muted.Render(provider.Mask(p.Key)))
+			kv("key", firstKeyShown(p))
 			if v.BaseURL != "" {
 				kv("url", v.BaseURL)
 			}
@@ -1131,7 +1222,7 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 		kv("signs with", creds)
 		kv("as", v.Impersonate)
 	case p.Key != "":
-		kv("key", muted.Render(provider.Mask(p.Key)))
+		kv("key", firstKeyShown(p))
 	case p.Ready():
 		kv("key", muted.Render("none needed"))
 	default:
@@ -1151,7 +1242,7 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	if !ask {
 		cancel()
-	} else if amount, ok, err := provider.Balance(ctx, p); ok {
+	} else if amount, untold, ok, err := provider.BalanceUntold(ctx, p); ok {
 		from := ""
 		// where it was asked: a panel's key query when its account query
 		// has no token left to ask with
@@ -1164,10 +1255,19 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 		if err != nil {
 			kv("balance", amber.Render("unavailable")+muted.Render("  "+err.Error())+from)
 		} else {
-			kv("balance", bold.Render(amount)+from)
+			// what the vendor's API leaves out, as the card says it:
+			// "(grants not included)"
+			shown := bold.Render(amount)
+			if len(untold) > 0 {
+				shown += muted.Render(" (" + provider.SplitWords(untold) + ")")
+			}
+			kv("balance", shown+from)
 		}
 	}
 	cancel()
+	for _, g := range p.QuotaGroups {
+		kv("quota", quotaGroupText(g))
+	}
 	for _, k := range slices.Sorted(maps.Keys(p.Headers)) {
 		kv("header", k+": "+muted.Render(p.Headers[k]))
 	}
@@ -1235,6 +1335,7 @@ func atAddress(p *provider.Provider, addr string) error {
 
 func applyPairs(p *provider.Provider, pairs []string) error {
 	workspace := ""
+	quotaEdits := map[string]quotaGroupEdit{}
 	for _, kv := range pairs {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -1256,6 +1357,12 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			// that its Google token goes nowhere else: one given here would
 			// be dropped without a word
 			return fmt.Errorf("%s is asked at its Google Cloud project's own address (project= and location= say where), or at url= with an API key", p.Name)
+		}
+		if len(k) > len("quota.") && strings.EqualFold(k[:len("quota.")], "quota.") {
+			if err := setQuotaGroupPair(p, k[len("quota."):], v, quotaEdits); err != nil {
+				return err
+			}
+			continue
 		}
 		switch strings.ToLower(k) {
 		case "id":
@@ -1421,6 +1528,16 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 				p.ImageFilesOff = false
 			default:
 				return fmt.Errorf("image-files=on|off, not %q", v)
+			}
+		case "flex":
+			// on: Ark's pay as you go asked at its Flex tier (ark_flex.go)
+			switch strings.ToLower(v) {
+			case "on", "yes":
+				p.Flex = true
+			case "off", "no", "default":
+				p.Flex = false
+			default:
+				return fmt.Errorf("flex=on|off, not %q", v)
 			}
 		case "addresses":
 			// a Remote magpie's other addresses (Provider.Addresses,
@@ -1728,7 +1845,147 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 		}
 		p.Decide = strings.ReplaceAll(p.Decide, provider.WorkspaceID, workspace)
 	}
+	if len(quotaEdits) > 0 {
+		normal := provider.NormalQuotaGroups(p.QuotaGroups)
+		for _, edit := range quotaEdits {
+			if !edit.want {
+				continue
+			}
+			if !slices.ContainsFunc(normal, func(g provider.QuotaGroup) bool {
+				return strings.EqualFold(g.Name, edit.name)
+			}) {
+				return fmt.Errorf("quota.%s: used= needs a value, and a provider keeps at most %d groups", edit.name, provider.QuotaGroupsMax)
+			}
+		}
+	}
 	return nil
+}
+
+type quotaGroupEdit struct {
+	name string
+	want bool
+}
+
+// setQuotaGroupPair changes one field of a custom provider's quota group.
+// Its name is everything between quota. and the last known field, so a
+// quoted name can hold spaces or dots.
+func setQuotaGroupPair(p *provider.Provider, rest, value string, edits map[string]quotaGroupEdit) error {
+	rest = strings.TrimSpace(rest)
+	field := ""
+	name := rest
+	if i := strings.LastIndex(rest, "."); i >= 0 && quotaGroupField(rest[i+1:]) {
+		name, field = strings.TrimSpace(rest[:i]), strings.ToLower(strings.TrimSpace(rest[i+1:]))
+	}
+	if name == "" {
+		return fmt.Errorf("quota group: quota.<name>.<field>=, with a name between quota. and .%s", field)
+	}
+	if field == "" {
+		if value != "" {
+			return fmt.Errorf("quota.%s= removes a group and takes no value; set quota.%s.<field>= to change one", name, name)
+		}
+		p.QuotaGroups = slices.DeleteFunc(p.QuotaGroups, func(g provider.QuotaGroup) bool {
+			return strings.EqualFold(g.Name, name)
+		})
+		edits[strings.ToLower(name)] = quotaGroupEdit{name: name}
+		return nil
+	}
+	i := slices.IndexFunc(p.QuotaGroups, func(g provider.QuotaGroup) bool {
+		return strings.EqualFold(g.Name, name)
+	})
+	if i < 0 {
+		p.QuotaGroups = append(p.QuotaGroups, provider.QuotaGroup{Name: name})
+		i = len(p.QuotaGroups) - 1
+	}
+	g := &p.QuotaGroups[i]
+	switch field {
+	case "used":
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("quota.%s.used= needs a balance field or share; quota.%s= with an empty value removes the group", name, name)
+		}
+		g.Used = value
+	case "limit":
+		g.Limit = value
+	case "url":
+		g.URL = value
+	case "method":
+		switch strings.ToUpper(strings.TrimSpace(value)) {
+		case "", "GET":
+			g.Method = ""
+		case "POST":
+			g.Method = "POST"
+		default:
+			return fmt.Errorf("quota.%s.method=GET|POST, not %q", name, value)
+		}
+	case "reset":
+		g.Reset = value
+	case "period":
+		switch period := strings.ToLower(strings.TrimSpace(value)); period {
+		case "", "day", "week", "month":
+			g.Period = period
+		default:
+			return fmt.Errorf("quota.%s.period=day|week|month, or empty for none, not %q", name, value)
+		}
+	case "models":
+		g.Models = splitIDs(value, nil)
+	case "stats":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "", "false", "no", "off", "0":
+			g.StatsOnly = false
+		case "true", "yes", "on", "1":
+			g.StatsOnly = true
+		default:
+			return fmt.Errorf("quota.%s.stats=true|false, not %q", name, value)
+		}
+	case "alert":
+		value = strings.TrimSpace(value)
+		if value == "" {
+			g.Alert = 0
+			break
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > 100 {
+			return fmt.Errorf("quota.%s.alert= a whole percentage from 0 to 100, not %q", name, value)
+		}
+		g.Alert = n
+	default:
+		return fmt.Errorf("quota.%s.%s: unknown field", name, field)
+	}
+	edits[strings.ToLower(name)] = quotaGroupEdit{name: g.Name, want: true}
+	return nil
+}
+
+func quotaGroupField(field string) bool {
+	return slices.Contains([]string{"used", "limit", "url", "method", "reset", "period", "models", "stats", "alert"}, strings.ToLower(field))
+}
+
+func quotaGroupText(g provider.QuotaGroup) string {
+	parts := []string{g.Name, "used " + g.Used}
+	if g.Limit != "" {
+		parts = append(parts, "limit "+g.Limit)
+	}
+	if g.URL != "" {
+		url := g.URL
+		if g.Method != "" {
+			url = g.Method + " " + url
+		}
+		parts = append(parts, "URL "+url)
+	}
+	if g.Reset != "" {
+		parts = append(parts, "reset "+g.Reset)
+	}
+	if g.Period != "" {
+		parts = append(parts, "period "+g.Period)
+	}
+	if len(g.Models) > 0 {
+		parts = append(parts, "models "+strings.Join(g.Models, ","))
+	}
+	if g.StatsOnly {
+		parts = append(parts, "statistics only")
+	}
+	if g.Alert > 0 {
+		parts = append(parts, fmt.Sprintf("alert %d%%", g.Alert))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // setContext sets the context agents are told model takes ("*" for all
@@ -1801,11 +2058,16 @@ func ago(t time.Time) string {
 }
 
 // refreshLive re-fetches the model list of every ready provider not
-// switched off; `magpie sync` calls it after the catalog download.
+// switched off; `magpie sync` calls it after the catalog download. A list
+// that changed says how, as `magpie provider <id> models` does.
 func refreshLive(ctx context.Context) {
 	var names []string
 	for _, l := range provider.RefreshLists(ctx) {
-		names = append(names, fmt.Sprintf("%s (%d)", l.ID, l.Models))
+		n := fmt.Sprint(l.Models)
+		if c := l.Change; c != nil && len(c.Added)+len(c.Removed) > 0 {
+			n += " · " + listChangeNote(c)
+		}
+		names = append(names, fmt.Sprintf("%s (%s)", l.ID, n))
 	}
 	if len(names) > 0 {
 		fmt.Println(green.Render("✓"), "model lists:", strings.Join(names, ", "))
@@ -1819,6 +2081,12 @@ func refreshLive(ctx context.Context) {
 func keyNote() string {
 	if settings.Shared().RequireLocalKey {
 		return "(an enabled gateway key is required on this machine too)"
+	}
+	// pinned to one network address, the gateway hears this machine from
+	// that address too, never from loopback, so the token printed beside
+	// this is refused here as well (#8879)
+	if u, err := url.Parse(gateway.URL()); err == nil && gateway.OnNetwork() && !net.ParseIP(u.Hostname()).IsLoopback() {
+		return "(not taken here: it listens on " + u.Hostname() + " alone, so this machine needs an enabled gateway key too — magpie gateway-key add <name>)"
 	}
 	if settings.Shared().LAN || gateway.OnNetwork() {
 		if gateway.InContainer() {
@@ -2089,23 +2357,39 @@ func accountModelsCmd(rest []string) error {
 
 // accountLabels is how the account commands list p's accounts and keys
 // that a bare name doesn't tell apart: a key by its name or mask and its
-// KeyID, a plugin's account by its name and stable id, which they take
-// too (#8143). A plugin names an API key "API key …57c6", hard to type.
+// KeyID, an account by the name the user gave it (AccountShown) and its
+// own, a plugin's account by its stable id too, which they take too
+// (#8143). A plugin names an API key "API key …57c6", hard to type.
 func accountLabels(p provider.Provider) map[string]string {
 	label := map[string]string{}
 	for _, k := range p.KeyList() {
-		if k.Name != "" {
-			label[k.ID] = k.Name + " " + muted.Render(k.Masked+" · "+k.ID)
-		} else {
-			label[k.ID] = k.Masked + " " + muted.Render(k.ID)
-		}
+		label[k.ID] = keyLabel(k)
 	}
-	if p.Account != nil && p.IsPlugin() {
+	if p.Account != nil {
 		for _, a := range p.AccountIDs() {
-			label[a.User] = a.User + " " + muted.Render(a.ID)
+			shown, ids := p.AccountShown(a.User), []string{}
+			if shown != a.User {
+				ids = append(ids, a.User)
+			}
+			if p.IsPlugin() {
+				ids = append(ids, a.ID)
+			}
+			if len(ids) > 0 {
+				label[a.User] = shown + " " + muted.Render(strings.Join(ids, " · "))
+			}
 		}
 	}
 	return label
+}
+
+// keyLabel is how a command lists one of a provider's keys: by how it is
+// shown (KeyInfo.Shown), then, muted, its mask and fingerprint, which the
+// commands take.
+func keyLabel(k provider.KeyInfo) string {
+	if k.Name != "" {
+		return k.Shown() + " " + muted.Render(k.Masked+" · "+k.ID)
+	}
+	return k.Shown() + " " + muted.Render(k.ID)
 }
 
 // accountCapCmd shows, or sets with a share or off, the usage cap of a
@@ -2912,4 +3196,30 @@ func billingWord(b string) string {
 		return "plan and pay as you go"
 	}
 	return b
+}
+
+// listChangeNote is how a fetched list differs from the one before it
+// (provider.ListChange), as the app's Fetch models says it: "3 new models
+// · 1 fewer model", or "same as last time"; nothing on a first fetch.
+func listChangeNote(c *provider.ListChange) string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	switch n := len(c.Added); {
+	case n == 1:
+		parts = append(parts, "1 new model")
+	case n > 1:
+		parts = append(parts, fmt.Sprintf("%d new models", n))
+	}
+	switch n := len(c.Removed); {
+	case n == 1:
+		parts = append(parts, "1 fewer model")
+	case n > 1:
+		parts = append(parts, fmt.Sprintf("%d fewer models", n))
+	}
+	if len(parts) == 0 {
+		return "same as last time"
+	}
+	return strings.Join(parts, " · ")
 }

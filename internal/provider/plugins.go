@@ -192,6 +192,24 @@ func (p Provider) PluginTakesDeferred() bool {
 	return p.IsPlugin() && p.Account.plugin.DeferredTools
 }
 
+// PluginPassesThrough is whether p is a plugin's provider whose config
+// hook says its upstream wants the agent's request as the agent sent it
+// (plugin.Provider.Passthrough).
+func (p Provider) PluginPassesThrough() bool {
+	return p.IsPlugin() && p.Account.plugin.Passthrough
+}
+
+// AnyPluginPassesThrough is whether a plugin's provider says so, for the
+// gateway to keep a request's bytes as they came only then.
+func AnyPluginPassesThrough() bool {
+	for _, pp := range heldPlugins() {
+		if pp.Passthrough {
+			return true
+		}
+	}
+	return false
+}
+
 // PluginProvider is the id OpenCode knows the plugin's provider p is by
 // (grok, kiro), whatever magpie names it; "" for one no plugin gives.
 func (p Provider) PluginProvider() string {
@@ -338,6 +356,16 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 			return m, true
 		}
 	}
+	// an id the plugin listed a model by before (plugin_former.go): that
+	// model, asked under the id, which its plugin still takes
+	if now, ok := pluginNowID(pp, id); ok {
+		for _, m := range pp.Models {
+			if m.ID == now {
+				m.ID, m.APIID = id, id
+				return m, true
+			}
+		}
+	}
 	if len(settings.SharedModelIDs()) == 0 {
 		return plugin.Model{}, false
 	}
@@ -349,6 +377,30 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 		}
 	}
 	return plugin.Model{}, false
+}
+
+// PluginSearchTool is whether p's plugin says its upstream runs a web
+// search tool offered to model on proto (m.searchTool, #1836): the
+// provider-wide Searches (#2027) for one model, as Command Code's Provider
+// API runs it for 12 of its models and not the rest (#1590). Only on
+// Anthropic's or Responses' API, and only one the plugin serves the model
+// on.
+func PluginSearchTool(p Provider, proto Protocol, model string) bool {
+	if !p.IsPlugin() {
+		return false
+	}
+	pp, ok := PluginOf(p.ID)
+	if !ok {
+		return false
+	}
+	m, ok := pluginModel(pp, model)
+	return ok && searchToolOn(pp.ID, m, proto)
+}
+
+// searchToolOn is whether the plugin pp's model m searches with the tool
+// offered on proto (PluginSearchTool).
+func searchToolOn(pp string, m plugin.Model, proto Protocol) bool {
+	return m.SearchTool && (proto == Anthropic || proto == Responses) && slices.Contains(pluginProtocols(pp, m), proto)
 }
 
 // PluginTiers are the service tiers p's plugin says its vendor serves
@@ -414,8 +466,11 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 		if c.Name == "" {
 			c.Name = m.ID
 		}
-		// a model that searches the web by itself, asked in plain words
-		if m.Searches {
+		// a model that searches the web by itself, asked in plain words,
+		// or one that runs the web search tool offered on an API it is
+		// served on (searchToolOn): one magpie may search with too, as a
+		// keyed Command Code's searching models are
+		if m.Searches || searchToolOn(pp.ID, m, Anthropic) || searchToolOn(pp.ID, m, Responses) {
 			c.WebSearch = "native"
 		}
 		if m.Reasoning {
@@ -563,7 +618,12 @@ func (a *Account) pluginLists(model string) bool {
 	}
 	for _, ac := range pp.Accounts {
 		if ac.Key == a.pluginKey && toldList(ac) != nil {
-			return slices.Contains(ac.Models, model)
+			if slices.Contains(ac.Models, model) {
+				return true
+			}
+			// an id the plugin listed a model by before (plugin_former.go)
+			now, ok := pluginNowID(pp, model)
+			return ok && slices.Contains(ac.Models, now)
 		}
 	}
 	return true
@@ -613,7 +673,10 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 		return serves(pp)
 	}
 	a.fetch = func(ctx context.Context) ([]catalog.Model, error) {
-		ps, err := plugin.Providers(ctx)
+		// this provider is asked, though it acts only when asked
+		// (AskedOnly): a fetch of its list is the user's, or a
+		// request's routed to it (newDue leaves it alone)
+		ps, err := plugin.ProvidersAsking(ctx, pp.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -931,6 +994,18 @@ const SignInHeader = "X-Magpie-Sign-In"
 // only; like every X-Magpie- header it never reaches the agent.
 const SentModelHeader = "X-Magpie-Sent-Model"
 
+// ShapeRefusedHeader, "1" on an error, is how a plugin says it turned the
+// request away over something it alone can't send on (agy-tui's link to
+// an image, an audio part, a tool that isn't a function, a message longer
+// than agy types in one), not over a request no vendor would take: a
+// routing group then asks its next member, as for a vendor's own word
+// that it can't read the request's shape (the gateway's shapeRefused),
+// and the plugin doesn't rest (mayne_wong on X: a group ended at agy-tui's
+// 400 while agy-cli, next in it, took the same request). Only a plugin is
+// taken at its word; like every X-Magpie- header it never reaches the
+// agent.
+const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
+
 // ModelUnserved are how a vendor says the model isn't one it serves this
 // key, or this way — words another provider, or key, may not answer with
 // (the gateway's unservedWords, read decoded: catalog.Words): ModelScope's
@@ -943,8 +1018,12 @@ const SentModelHeader = "X-Magpie-Sent-Model"
 // may not exist or you may not have access to it.", from the API
 // {"type":"not_found_error","message":"model: claude-mythos-5-2"} — that
 // model rests on that account, not the account for all its models
-// (ZacharyZhang on X).
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通)`)
+// (ZacharyZhang on X). And a relay's 400 for a model the channel it
+// landed on doesn't know while its other channels serve it, code
+// invalid_model, words 「上游不认识这个模型」: an underscore isn't "invalid
+// model", and 不认识 wasn't among the Chinese words, so a group ended at
+// that member.
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid
@@ -1019,6 +1098,7 @@ func init() {
 	// a plugin provider switched off in magpie isn't asked its models:
 	// Off means no request goes to it (ChangQiu on Discord)
 	plugin.ListingOff = pluginsOff
+	plugin.ListingAskedOnly = askedOnlyIDs
 	// a models hook saying its account's sign-in expired marks it, as a
 	// built-in whose model list the vendor refused marked the account
 	plugin.OnSignIn(signInToldByHost)

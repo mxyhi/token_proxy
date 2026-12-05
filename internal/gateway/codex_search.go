@@ -221,6 +221,7 @@ func (s *Server) alphaSearchOn(w http.ResponseWriter, r *http.Request, body []by
 		return false, err.Error()
 	}
 	noteMasked(r, "search", hits, sentOf(hits, body), 0, "openai", ts[0].model)
+	noteRulesAlone(r, hits)
 	return s.alphaSearchAsked(w, r, body, ts, start)
 }
 
@@ -231,7 +232,7 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 		on, model := t.p, t.model
 		who := on.Name + ": "
 		if on.Account != nil {
-			who = "OpenAI (" + on.Account.User + "): "
+			who = "OpenAI (" + on.AccountShown(on.Account.User) + "): "
 		}
 		ctx := on.Via(r.Context())
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(withModel(body, model)))

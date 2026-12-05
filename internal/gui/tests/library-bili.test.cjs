@@ -19,7 +19,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { openLibraryPart } = require("./reader.cjs");
+const { openLibTab } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/aimer";
@@ -200,7 +200,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/");
         await page.locator('button[data-view="library"]').click();
         const v = page.locator("#view-library");
-        await openLibraryPart(page, "billion-context");
+        await openLibTab(page, "billion-context");
         const line = v.locator(".lib-bili .lib-bili-saved");
         await line.waitFor();
         const text = await line.textContent();

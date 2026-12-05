@@ -53,12 +53,19 @@ var Vars = []string{
 	"PRIME_AGENT_CODING_AGENT_DIR",
 	// mu's agent folder (agentDirFor in kyrn/bin/mu.mjs), KYRN_ its old name
 	"MU_AGENT_DIR", "KYRN_AGENT_DIR", "MU_CODING_AGENT_DIR", "KYRN_CODING_AGENT_DIR",
-	// StepCode: config root resolution and folder overrides
-	"STEP_CODING_AGENT_DIR", "STEPCODE_CONFIG_DIR",
+	// the folder Feynman's .feynman goes in (getFeynmanHome in
+	// src/config/paths.ts)
+	"FEYNMAN_HOME",
+	// StepCode: config root resolution and folder overrides, and the folder
+	// it keeps its sessions in instead
+	"STEP_CODING_AGENT_DIR", "STEPCODE_CONFIG_DIR", "STEP_CODING_AGENT_SESSION_DIR",
 	// MothX's config folder ($MOTHX_DIR/settings.json)
 	"MOTHX_DIR",
 	// Kiro Crew's CLI search path adds $BUN_INSTALL/bin
 	"BUN_INSTALL",
+	// the package caches the MCP check reads a runner's server from
+	// (library/mcp_scan.go): npm's (npx), bun's and uv's
+	"NPM_CONFIG_CACHE", "BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR",
 	// Shelley's socket ($SHELLEY_SOCKET), which magpie tells it through
 	"SHELLEY_SOCKET",
 	// PenguinHarness's data root and the Project its CLI works in
@@ -173,6 +180,9 @@ var Vars = []string{
 	// cargo's folder, whose bin holds an rtk cargo installed: the Library
 	// finds rtk there and upgrades it with cargo (cargoBins)
 	"CARGO_HOME",
+	// claude-mem's data folder, its claude-mem.db in it, which the Memory
+	// page imports from (internal/claudemem); ~/.claude-mem without it
+	"CLAUDE_MEM_DATA_DIR",
 	// Google Cloud's credentials file and gcloud's folder, which Vertex AI's
 	// tokens are minted from (and Gemini CLI's own, on Vertex AI)
 	"GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG",

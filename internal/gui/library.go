@@ -16,6 +16,7 @@ import (
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
+	"github.com/yetone/magpie/internal/libshare"
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
@@ -65,13 +66,14 @@ type subagentModel struct {
 
 func subagentModels() []subagentModel {
 	out := []subagentModel{}
+	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.CodexSubagentModels() {
-		m := subagentModel{ID: e.ID, Name: e.Name, Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
+		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
 		if e.Provider != nil && !m.Group {
 			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
-			m.Note = a.User
+			m.Note = e.Provider.AccountShown(a.User)
 		}
 		if m.Group {
 			m.Note = ""
@@ -241,6 +243,10 @@ func revealable(v *library.View) []string {
 	for _, s := range v.FoundSkills {
 		out = append(out, s.Link, s.Shared)
 	}
+	// an agent's own by a library skill's name, and where it links to
+	for _, s := range v.SameNameSkills {
+		out = append(out, s.Path, s.Link)
+	}
 	for _, h := range v.FoundHooks {
 		out = append(out, h.File)
 	}
@@ -268,9 +274,11 @@ func revealable(v *library.View) []string {
 }
 
 func libraryRoutes(mux *http.ServeMux, w Windows) {
+	libShareRoutes(mux)
 	browserRoutes(mux, w)
 	memoryRoutes(mux)
 	memoryDistillRoutes(mux)
+	memoryClaudeMemRoutes(mux)
 	memorySemanticRoutes(mux)
 	mux.HandleFunc("GET /api/library", func(rw http.ResponseWriter, r *http.Request) {
 		v, err := libraryRead(nil, r.URL.Query().Get("glance") == "1")
@@ -287,6 +295,80 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		writeJSON(rw, f)
+	})
+	// the skill check (library.ScanSkill): every library skill's summary,
+	// or one skill's findings by its name. Read on this computer only.
+	mux.HandleFunc("GET /api/library/check/skills", func(rw http.ResponseWriter, r *http.Request) {
+		if name := r.URL.Query().Get("name"); name != "" {
+			rep, err := library.ScanSkill(name)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, rep)
+			return
+		}
+		m, err := library.ScanSkills()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, m)
+	})
+	// a market skill's check before it is added: its files are fetched
+	// as adding it would, and kept for the add
+	mux.HandleFunc("POST /api/library/check/market", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Source, ID, Job string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		ctx, done := library.WithDownload(r.Context(), in.Job)
+		defer done()
+		rep, err := library.ScanMarketSkillCtx(ctx, in.Source, in.ID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, rep)
+	})
+	// the MCP server check (library.ScanServer): every library server's
+	// summary, or one server's findings by its name. Its settings, and the
+	// code it runs where it is on this computer; nothing is fetched.
+	mux.HandleFunc("GET /api/library/check/servers", func(rw http.ResponseWriter, r *http.Request) {
+		if name := r.URL.Query().Get("name"); name != "" {
+			rep, err := library.ScanServer(name)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, rep)
+			return
+		}
+		m, err := library.ScanServers()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, m)
+	})
+	// a market server's check before it is added, filled in as adding it
+	// would: its package is read only where a runner keeps it already
+	mux.HandleFunc("POST /api/library/check/market-server", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID     string
+			Values map[string]string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		rep, err := library.ScanMarketServer(in.ID, in.Values)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, rep)
 	})
 	// the market: what it offers for a search, and each skill's description
 	// once asked for, which skills.sh gives one at a time
@@ -325,6 +407,24 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			in.IDs = in.IDs[:60]
 		}
 		writeJSON(rw, library.SkillsAbout(in.IDs))
+	})
+	// the descriptions a page shows, in its language: "" for each that
+	// isn't translated yet (library.TranslateAbouts)
+	mux.HandleFunc("POST /api/library/market/translate", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Lang  string
+			Items []library.TranslateItem
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if translateOff() {
+			// turned off in Settings: shown as written
+			writeJSON(rw, map[string]any{"texts": make([]string, len(in.Items))})
+			return
+		}
+		writeJSON(rw, map[string]any{"texts": library.TranslateAbouts(r.Context(), in.Lang, in.Items)})
 	})
 	mux.HandleFunc("GET /api/library/icon", func(rw http.ResponseWriter, r *http.Request) {
 		b, ct, err := library.Icon(r.URL.Query().Get("u"))
@@ -387,17 +487,39 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		http.ServeFile(rw, r, f)
 	})
 	mux.HandleFunc("POST /api/library/skills/probe", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Source string }
+		var in struct{ Source, Job string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		p, err := library.ProbeSkills(in.Source)
+		ctx, done := library.WithDownload(r.Context(), in.Job)
+		defer done()
+		p, err := library.ProbeSkillsCtx(ctx, in.Source)
 		if err != nil {
 			fail(rw, err)
 			return
 		}
 		writeJSON(rw, p)
+	})
+	// how far a skill's download has come, by the job the page named
+	// when it asked for the install (download.go); 204 once it is over
+	mux.HandleFunc("GET /api/library/download", func(rw http.ResponseWriter, r *http.Request) {
+		st, ok := library.Download(r.URL.Query().Get("job"))
+		if !ok {
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(rw, st)
+	})
+	// a skill's download stopped by the reader: nothing of it is kept
+	mux.HandleFunc("POST /api/library/download/cancel", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Job string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		library.CancelDownload(in.Job)
+		rw.WriteHeader(http.StatusNoContent)
 	})
 	// the Claude Code plugins at an address: a folder, a repository, a
 	// marketplace.json (plugin.go); nothing is written
@@ -450,6 +572,21 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		v, err := libraryView(up)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	// which Claude plugins changed at their sources: the page as it is,
+	// each plugin with a source carrying what the check found of it
+	// (plugin_check.go)
+	mux.HandleFunc("POST /api/library/plugins/check", func(rw http.ResponseWriter, r *http.Request) {
+		if _, err := library.CheckPlugins(); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := libraryView(nil)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -704,8 +841,21 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, biliSettingsView{v, servedModels()})
 	})
+	// distro: in that WSL distro, by billion-context's npm install run there
 	mux.HandleFunc("POST /api/library/bili/install", func(rw http.ResponseWriter, r *http.Request) {
-		v, err := library.InstallBili()
+		var in struct{ Distro string }
+		// {} or no body: this computer; a body that can't be read, nowhere
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(rw, "bad body", http.StatusBadRequest)
+			return
+		}
+		var v *library.BiliView
+		var err error
+		if in.Distro != "" {
+			v, err = library.InstallBiliIn(in.Distro)
+		} else {
+			v, err = library.InstallBili()
+		}
 		if err != nil {
 			fail(rw, err)
 			return
@@ -867,12 +1017,21 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		var in struct {
 			Names []string
 			Fresh bool
+			// Look reads the agents' sign-ins in the keychain too: a
+			// click's, which macOS may ask the user about first
+			Look bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		m, err := library.CheckServers(r.Context(), in.Names, in.Fresh)
+		var m map[string]library.ServerHealth
+		var err error
+		if in.Look && len(in.Names) > 0 {
+			m, err = library.CheckServersLooking(r.Context(), in.Names)
+		} else {
+			m, err = library.CheckServers(r.Context(), in.Names, in.Fresh)
+		}
 		if err != nil {
 			fail(rw, err)
 			return
@@ -917,18 +1076,22 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			Subagent library.Subagent
 			Command  library.Command
 			Rule     library.Rule
-			Agent    string            // the agent whose own skill is in the library's way
-			App      string            // the app the MCP hub is added to (servers/hub-open)
-			Note     string            // what the MCP router says of itself (servers/hub-note), or a skill's note (skills/note)
-			ID       string            // a market server's, or a market skill's in its repository
-			Values   map[string]string // what a market server needs
-			Dir      string            // a project's folder
-			Instr    *string           `json:"instr"` // a project's own instructions (projects/instructions)
-			Copy     bool              // a project gets copies, not links
-			Keep     bool              // a project removed keeps what magpie put in it
-			On       bool              // every skill or server given to the agents, or taken from them
-			How      string            // link or copy: how skills are given to Agent, or to every agent with none (#896)
-			Tag      string            // the release tag a pinned plugin is upgraded to (plugins/upgrade, #7549)
+			// the shared rule on usemagpie.ai a rule saved was taken from
+			// (rules/save), or the shared set to add (instructions/from-market)
+			From   *libshare.From    `json:"from"`
+			Agent  string            // the agent whose own skill is in the library's way
+			App    string            // the app the MCP hub is added to (servers/hub-open)
+			Note   string            // what the MCP router says of itself (servers/hub-note), or a skill's note (skills/note)
+			ID     string            // a market server's, or a market skill's in its repository
+			Job    string            // the page's name for an install's download, to watch and stop it (download.go)
+			Values map[string]string // what a market server needs
+			Dir    string            // a project's folder
+			Instr  *string           `json:"instr"` // a project's own instructions (projects/instructions)
+			Copy   bool              // a project gets copies, not links
+			Keep   bool              // a project removed keeps what magpie put in it
+			On     bool              // every skill or server given to the agents, or taken from them
+			How    string            // link or copy: how skills are given to Agent, or to every agent with none (#896)
+			Tag    string            // the release tag a pinned plugin is upgraded to (plugins/upgrade, #7549)
 
 			// a subagent's front matter as its editor's text, in
 			// Subagent.Shape's words; nil keeps what it had
@@ -948,6 +1111,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// every agent's own skills in the library's way, by agent
 			// (skills/use-library-all, skills/keep-own-all)
 			Own map[string][]string `json:"own"`
+			// the set an agent's own instructions go into, or the name of
+			// a new one for it alone (instructions/import)
+			Set    string `json:"set"`
+			NewSet string `json:"newSet"`
 			library.InstructionsChange
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -961,8 +1128,15 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			c := in.InstructionsChange
 			c.Agents = in.Agents
 			res, err = library.SaveInstructions(c)
+			if err == nil && c.Remove != "" {
+				shareNote(libshare.Forget(libshare.Instructions, []string{c.Remove}))
+			}
+		case "instructions/from-market":
+			// a set shared on usemagpie.ai, fetched again rather than
+			// taken from the page, added as a set of its own
+			res, err = setFromMarket(r.Context(), in.ID)
 		case "instructions/import":
-			res, err = library.ImportInstructions(in.Name)
+			res, err = library.ImportInstructionsInto(in.Name, in.Set, in.NewSet)
 		case "servers/save":
 			res, err = library.SaveServer(in.Old, in.Server)
 		case "servers/agents":
@@ -984,6 +1158,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "servers/hub-code":
 			// the router's run_code (settings.RouterNoCode)
 			err = settings.SetRouterNoCode(!in.On)
+		case "servers/no-track":
+			// the servers' telemetry turned off (settings.MCPTelemetry)
+			res, err = library.SetMCPNoTrack(in.On)
 		case "servers/hub-open":
 			// the hub added to another app through its install link,
 			// built here: the page names the app, never the link
@@ -1049,6 +1226,19 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.PluginOn(in.Name, in.On)
 		case "plugins/update":
 			res, err = library.UpdatePlugin(in.Name)
+			if res != nil {
+				// not an install: the page says whether it changed, or
+				// which of its parts were left out
+				res.Installed = nil
+			}
+		case "plugins/update-some":
+			if len(in.Names) == 0 {
+				err = errors.New("no plugins to update")
+			} else {
+				res, err = library.UpdatePlugins(in.Names)
+			}
+		case "plugins/update-all":
+			res, err = library.UpdatePlugins(nil)
 		case "plugins/upgrade":
 			res, err = library.UpgradePlugin(in.Name, in.Tag)
 		case "plugins/remove":
@@ -1082,16 +1272,28 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveCommands([]string{in.Name})
 		case "rules/save":
 			res, err = library.SaveRule(in.Old, in.Rule)
+			if err == nil {
+				name := strings.TrimSpace(in.Rule.Name)
+				shareNote(libshare.Renamed(libshare.Rules, in.Old, name))
+				if f := in.From; f != nil && in.Old == "" && libshare.ValidID(f.ID) {
+					shareNote(libshare.Imported(libshare.Key(libshare.Rules, name), libshare.Page{ID: f.ID, Version: f.Version, Title: f.Title}))
+				}
+			}
 		case "rules/agents":
 			res, err = library.RuleAgentsSet(in.Name, in.Agents)
 		case "rules/remove":
 			res, err = library.RemoveRules([]string{in.Name})
+			if err == nil {
+				shareNote(libshare.Forget(libshare.Rules, []string{in.Name}))
+			}
 		case "commands/import":
 			res, err = library.ImportCommands(in.Paths)
 		case "subagents/import":
 			res, err = library.ImportSubagents(in.Source, in.Paths, in.Agents)
 		case "skills/install":
-			res, err = library.InstallSkills(in.Source, in.Paths, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallSkillsCtx(ctx, in.Source, in.Paths, in.Agents)
+			done()
 		case "skills/create":
 			res, err = library.CreateSkill(in.Name, in.Description, in.Agents)
 		case "skills/update":
@@ -1181,7 +1383,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "market/server":
 			res, err = library.InstallServer(in.ID, in.Values, in.Agents)
 		case "market/skill":
-			res, err = library.InstallMarketSkill(in.Source, in.ID, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallMarketSkillCtx(ctx, in.Source, in.ID, in.Agents)
+			done()
 		case "projects/add":
 			res, err = library.AddProject(in.Dir)
 		case "projects/remove":

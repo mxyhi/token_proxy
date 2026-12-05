@@ -80,6 +80,10 @@ type CLI struct {
 	// fetched it.
 	InDesktop      bool   `json:"inDesktop,omitempty"`
 	DesktopVersion string `json:"desktopVersion,omitempty"`
+	// Uninstall is the command that takes the CLI away, as a person would
+	// type it: the package manager that installed it (uninstaller); ""
+	// when magpie can't be sure how it was installed
+	Uninstall string `json:"uninstall,omitempty"`
 }
 
 // cliSpec is where an agent's CLI is published.
@@ -262,6 +266,10 @@ var cliSpecs = map[string]cliSpec{
 		self: func(bin, real string) []string { return []string{bin, "update"} }},
 	// mu-agent from npm: its own `mu update` updates Pi packages, not mu
 	"mu": {npm: []string{"mu-agent"}},
+	// @companion-ai/feynman from npm: its own `feynman update` updates its
+	// Pi packages, not Feynman (src/cli.ts), and points to npm or its
+	// installer for that
+	"feynman": {npm: []string{"@companion-ai/feynman"}},
 }
 
 // updater is how an installed CLI is brought up to date.
@@ -944,6 +952,9 @@ func (a *Agent) CLI() (c CLI, ok bool) {
 		return c, true
 	}
 	c.Via, c.Command, c.Admin = u.via, u.shown(), u.admin
+	if un := uninstaller(u); un != nil {
+		c.Uninstall = un.shown()
+	}
 	c.Latest = latestVersion(u)
 	c.Update = c.Version != "" && c.Latest != "" && Newer(c.Latest, c.Version)
 	return c, true
@@ -1054,7 +1065,8 @@ var runAdmin = func(ctx context.Context, u *updater) ([]byte, error) {
 // didn't get one: the prompt declined (Canceled), or none to be had (Err).
 // The command never ran. Agent is what it installs (an agent, or RTK);
 // Prefix the folder only an administrator can change, "" when not known;
-// Via the tool, npm or winget, whose fix is said.
+// Via the tool, npm or winget, whose fix is said; uninstall for an
+// agent's uninstall (UninstallCLI), said as any but npm's.
 type AdminError struct {
 	Agent, Prefix, Command, Via string
 	Canceled                    bool
@@ -1070,7 +1082,7 @@ func (e *AdminError) Error() string {
 	if e.Prefix == "" {
 		where = e.Agent + " needs an administrator here"
 	}
-	if e.Via == "winget" {
+	if e.Via != "npm" {
 		return fmt.Sprintf("%s, and %s. Try again and allow it, or run %s in a terminal opened as administrator.", where, why, e.Command)
 	}
 	return fmt.Sprintf(`%s, and %s. Update again and allow it, run %s in a terminal opened as administrator, or move npm's global folder to one of your own (npm config set prefix "%%APPDATA%%\npm") and install %s again.`,

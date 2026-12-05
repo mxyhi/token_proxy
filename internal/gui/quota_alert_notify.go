@@ -103,9 +103,9 @@ const (
 func (n *notifier) send(title, body string) { n.sendAs("magpie-alert-", title, body) }
 
 func (n *notifier) sendAs(kind, title, body string) {
-	// every alert goes to Bark, Telegram, Discord and Pushover too, each
-	// that is set, whether or not the system lets this computer notify
-	// (EV_John_Liu, gandli, VersunPan on X)
+	// every alert goes to Bark, Telegram, Discord, Pushover, DingTalk and
+	// ServerChan too, each that is set, whether or not the system lets this
+	// computer notify (EV_John_Liu, gandli, VersunPan, yingxianyu on X)
 	alertPush(title, body)
 	if !n.allowed() {
 		return
@@ -201,16 +201,20 @@ func (h *host) watchAlerts() {
 		// (steven_4422 on Discord): always on, as the account's Sign in
 		// again is
 		go watchBarkDaily(backendCtx)
-		go provider.WatchSignIns(backendCtx, func(a provider.SignInAlert) {
-			title, body := signInText(trayLang(settings.Shared().Lang, systemLang), a, time.Now())
-			n.sendAs(signInKind(a.Provider), title, body)
+		keepReaching(func(ctx context.Context) {
+			provider.WatchSignIns(ctx, func(a provider.SignInAlert) {
+				title, body := signInText(trayLang(settings.Shared().Lang, systemLang), a, time.Now())
+				n.sendAs(signInKind(a.Provider), title, body)
+			})
 		})
-		// until this one has handed the gateway to the new version,
-		// which alerts from then on (#4938)
-		provider.WatchQuotas(backendCtx, wake, func(a provider.QuotaAlert) {
-			s := settings.Load()
-			title, body := alertText(trayLang(s.Lang, systemLang), a, s.BalanceAlert, s.QuotaLeft, time.Now())
-			n.send(title, body)
+		// until this one hands the gateway to the new version, which
+		// alerts from then on (#4938, reaching.go)
+		keepReaching(func(ctx context.Context) {
+			provider.WatchQuotas(ctx, wake, func(a provider.QuotaAlert) {
+				s := settings.Load()
+				title, body := alertText(trayLang(s.Lang, systemLang), a, s.BalanceAlert, s.QuotaLeft, time.Now())
+				n.send(title, body)
+			})
 		})
 	}()
 }

@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yetone/magpie/internal/sessions"
 )
@@ -43,14 +45,15 @@ func sessionsMCPTools() []any {
 		map[string]any{
 			"name":  sessionsSearchTool,
 			"title": "Search sessions",
-			"description": "Searches what was said (the user's prompts and the agents' replies) in the sessions of every coding agent on this computer: Claude Code, Codex and the others magpie reads. " +
-				"Use it to find an earlier conversation, a decision or a fix from another session or another agent. Words match by their start; the newest sessions come first. Read one with " + sessionsReadTool + ".",
+			"description": "Searches the sessions of every agent on this computer (Claude Code, Codex and the others magpie reads): the user's prompts, the agents' replies, and the tools they called and what the tools answered. " +
+				"Use it to find an earlier conversation, a decision or a fix from another session or another agent. A session is found when one message or tool call holds every word; words in quotes must be side by side. The newest sessions come first. Read one with " + sessionsReadTool + ".",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "The words to find, as they were said"},
-					"agent": map[string]any{"type": "string", "description": "Only this agent's sessions, by magpie's id for it (claude, codex, gemini, opencode, …)"},
-					"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+					"query": map[string]any{"type": "string", "description": "The words to find, each anywhere in one message or tool call; \"words in quotes\" side by side"},
+					"agent": map[string]any{"type": "string", "description": "Only this agent's sessions, by its id or name (claude, codex, gemini, opencode, …)"},
+					"days":  map[string]any{"type": "integer", "minimum": 1, "description": "Only sessions used in the last this many days"},
+					"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": sessionsSearchMost, "default": 10},
 				},
 				"required": []string{"query"},
 			},
@@ -60,13 +63,13 @@ func sessionsMCPTools() []any {
 			"name":  sessionsReadTool,
 			"title": "Read session",
 			"description": "Reads a session's conversation as text: the prompts, the replies, and the tools called, shortened. " +
-				"With find, it starts a few messages before where those words were said; from goes on where the last read ended; " +
+				"With from, it starts at that message (0 is the first); otherwise find starts a few messages before the words. " +
 				"full gives each message and tool call whole, where a read otherwise cuts a message at 8000 characters.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"session":   map[string]any{"type": "string", "description": "The session, as " + sessionsSearchTool + " names it (agent:id)"},
-					"find":      map[string]any{"type": "string", "description": "Start a few messages before where these words were said"},
+					"find":      map[string]any{"type": "string", "description": "Show the first message or tool call that holds these words, and a few messages before it"},
 					"from":      map[string]any{"type": "integer", "minimum": 0, "description": "Start at this message, as a read before says"},
 					"max_chars": map[string]any{"type": "integer", "minimum": 1000, "maximum": sessions.TextReadMost, "default": sessions.TextReadChars},
 					"full":      map[string]any{"type": "boolean", "default": false, "description": "Each message whole, never cut at 8000 characters"},
@@ -79,14 +82,15 @@ func sessionsMCPTools() []any {
 }
 
 type sessionsArgs struct {
-	Query    string    `json:"query"`
-	Agent    string    `json:"agent"`
-	Limit    flexCount `json:"limit"`
-	Session  string    `json:"session"`
-	Find     string    `json:"find"`
-	From     flexCount `json:"from"`
-	MaxChars flexCount `json:"max_chars"`
-	Full     flexFlag  `json:"full"`
+	Query    string          `json:"query"`
+	Agent    string          `json:"agent"`
+	Limit    flexCount       `json:"limit"`
+	Days     flexCount       `json:"days"`
+	Session  string          `json:"session"`
+	Find     string          `json:"find"`
+	From     json.RawMessage `json:"from"`
+	MaxChars flexCount       `json:"max_chars"`
+	Full     flexFlag        `json:"full"`
 }
 
 // flexFlag is a yes or no as a model may write it: true, or "true" or 1;
@@ -148,14 +152,21 @@ func (s *Server) sessionsMCPCall(r *http.Request, m mcpMessage) (any, map[string
 	return nil, map[string]any{"code": -32601, "message": "method not found: " + m.Method}
 }
 
-// searchSaid is sessions.SearchSaid; a variable for tests.
-var searchSaid = sessions.SearchSaid
+// searchSaid is sessions.SearchSaidSince; a variable for tests.
+var searchSaid = func(ctx context.Context, needle, agent string, since time.Time, limit int) (sessions.SaidFound, error) {
+	return sessions.SearchSaidSince(ctx, needle, agent, since, limit)
+}
+
+// sessionsSearchMost is the most hits search_sessions gives.
+const sessionsSearchMost = 50
 
 // sessionsHow is how the MCP server's texts say to ask for more.
 var sessionsHow = sessions.TextHow{
-	More: "ask for a higher limit",
-	Read: "Read one with " + sessionsReadTool + "(session, find).",
-	From: func(_ sessions.Session, n int) string { return fmt.Sprintf("%s with from=%d", sessionsReadTool, n) },
+	More:   fmt.Sprintf("ask for a higher limit (up to %d)", sessionsSearchMost),
+	Most:   sessionsSearchMost,
+	Narrow: "an agent, days, or more words",
+	Read:   "Read one with " + sessionsReadTool + "(session, find).",
+	From:   func(_ sessions.Session, n int) string { return fmt.Sprintf("%s with from=%d", sessionsReadTool, n) },
 	Whole: func(_ sessions.Session, n int) string {
 		return fmt.Sprintf("%s with from=%d, full=true", sessionsReadTool, n)
 	},
@@ -166,11 +177,22 @@ func sessionsSearch(r *http.Request, a sessionsArgs) (string, error) {
 	if needle == "" {
 		return "", errors.New("query is empty: say the words to find")
 	}
-	limit := min(max(int(a.Limit), 0), 50)
+	limit := min(max(int(a.Limit), 0), sessionsSearchMost)
 	if limit == 0 {
 		limit = 10
 	}
-	found, err := searchSaid(r.Context(), needle, strings.TrimSpace(a.Agent), limit)
+	agent, err := sessions.AgentOf(a.Agent)
+	if err != nil {
+		return "", err
+	}
+	if agent != "" && !sessions.Reads(agent) {
+		return "", fmt.Errorf("%w: %s", sessions.ErrNotRead, agent)
+	}
+	var since time.Time
+	if a.Days > 0 {
+		since = time.Now().AddDate(0, 0, -int(a.Days))
+	}
+	found, err := searchSaid(r.Context(), needle, agent, since, limit)
 	if errors.Is(err, sessions.ErrNoWords) {
 		return "", errors.New("the query has no words to find (letters or digits)")
 	}
@@ -184,6 +206,10 @@ func sessionsRead(a sessionsArgs) (string, error) {
 	agent, id, ok := strings.Cut(strings.TrimSpace(a.Session), ":")
 	if !ok || agent == "" || id == "" {
 		return "", errors.New("session is agent:id, as " + sessionsSearchTool + " names it")
+	}
+	agent, err := sessions.AgentOf(agent)
+	if err != nil {
+		return "", err
 	}
 	if !sessions.Reads(agent) {
 		return "", sessions.ErrNotRead
@@ -199,5 +225,9 @@ func sessionsRead(a sessionsArgs) (string, error) {
 			return fmt.Sprintf("%s with from=%d, full=true", sessionsReadTool, n)
 		}
 	}
-	return sessions.SessionText(s, sessions.ReadAsk{Find: a.Find, From: int(a.From), MaxChars: int(a.MaxChars), Whole: bool(a.Full)}, how)
+	ask := sessions.ReadAsk{Find: a.Find, MaxChars: int(a.MaxChars), Whole: bool(a.Full)}
+	if from := searchCountArg(a.From); from != nil && *from >= 0 {
+		ask.From, ask.FromSet = *from, true
+	}
+	return sessions.SessionText(s, ask, how)
 }

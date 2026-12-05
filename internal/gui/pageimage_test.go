@@ -137,6 +137,13 @@ func TestPluginPageSharesAPicture(t *testing.T) {
 	if w.Code != 200 || !strings.HasSuffix(w.Body.String(), `magpie 2026-11-09-2.png"}`+"\n") {
 		t.Errorf("a second save: %d %s", w.Code, w.Body)
 	}
+	// the save above stamped the page as it began, and on a busy machine it
+	// can take past the half second itself (a full run on WSL): the page is
+	// stamped as asking just now, so the copy is within it whatever the
+	// save took (the window itself is checked at this test's end)
+	pageImages.Lock()
+	pageImages.at[on] = time.Now()
+	pageImages.Unlock()
 	if w := pagePost(h, "/api/plugin-pages/image", map[string]any{"spec": on, "action": "copy", "png": pic}); w.Code != http.StatusTooManyRequests {
 		t.Errorf("within half a second: %d", w.Code)
 	}
@@ -171,6 +178,63 @@ func TestPluginPageSharesAPicture(t *testing.T) {
 	}
 	if !pageImageAllowed("y", time.Now()) || pageImageAllowed("y", time.Now()) || !pageImageAllowed("y", time.Now().Add(time.Second)) {
 		t.Error("pageImageAllowed")
+	}
+}
+
+// The window shares a picture of its own (Routing groups' savings card,
+// sharecard.js) through POST /api/image: no plugin page's spec, the same
+// checks, and its own half second.
+func TestWindowSharesAPicture(t *testing.T) {
+	dir := t.TempDir()
+	var copied [][]byte
+	heldCopy, heldDir := copyImage, pageImageDir
+	copyImage = func(_ context.Context, b []byte) error { copied = append(copied, b); return nil }
+	pageImageDir = func() string { return dir }
+	t.Cleanup(func() { copyImage, pageImageDir = heldCopy, heldDir })
+	next := func() {
+		pageImages.Lock()
+		clear(pageImages.at)
+		pageImages.Unlock()
+	}
+	next()
+	h := pageMux()
+	pic := testPNG(t, 6, 4)
+
+	if w := pagePost(h, "/api/image", map[string]any{"action": "copy", "png": pic}); w.Code != 200 || len(copied) != 1 || !bytes.Equal(copied[0], pic) {
+		t.Fatalf("copy: %d %s", w.Code, w.Body)
+	}
+	next()
+	var saved struct{ Path string }
+	w := pagePost(h, "/api/image", map[string]any{"action": "save", "name": "magpie saved 30d", "png": pic})
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &saved) != nil || filepath.Base(saved.Path) != "magpie saved 30d.png" {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "magpie saved 30d.png")); err != nil || !bytes.Equal(b, pic) {
+		t.Errorf("saved: %v", err)
+	}
+	pageImages.Lock()
+	pageImages.at[windowImages] = time.Now()
+	pageImages.Unlock()
+	if w := pagePost(h, "/api/image", map[string]any{"action": "copy", "png": pic}); w.Code != http.StatusTooManyRequests {
+		t.Errorf("within half a second: %d", w.Code)
+	}
+	// the window's half second is its own: a plugin page isn't held by it
+	if pageImages.at[windowImages].IsZero() || !pageImageAllowed("/some/page", time.Now()) {
+		t.Error("a page held by the window's picture")
+	}
+	for name, body := range map[string]map[string]any{
+		"no action":       {"action": "open", "png": pic},
+		"not a PNG":       {"action": "copy", "png": []byte("<svg/>")},
+		"nothing":         {"action": "copy"},
+		"too wide a side": {"action": "copy", "png": testPNG(t, maxPageImageSide+1, 1)},
+	} {
+		next()
+		if w := pagePost(h, "/api/image", body); w.Code == 200 {
+			t.Errorf("%s: %d", name, w.Code)
+		}
+	}
+	if len(copied) != 1 {
+		t.Errorf("copied %d times", len(copied))
 	}
 }
 

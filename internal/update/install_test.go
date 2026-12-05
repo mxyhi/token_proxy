@@ -660,3 +660,77 @@ func TestSettleDeclinedElsewhereIsKept(t *testing.T) {
 		t.Fatalf("another copy opens %q (%v), want the installed one", to, err)
 	}
 }
+
+// An update ended between moving magpie.exe aside and moving the new
+// version in (Windows ending magpie at a shutdown, xiaoyuZorro on X)
+// left magpie.exe.old and no magpie.exe. Opened again from the download,
+// magpie puts the newest copy kept aside back where it was, rather than
+// asking where to install as if it never had been.
+func TestSettlePutsBackAnExeLeftAside(t *testing.T) {
+	f := newInstallFixture(t)
+	f.installed(t, "MZ installed", 7)
+	old, older := f.to+".old", f.to+".old-2"
+	os.Rename(f.to, old)
+	os.WriteFile(older, []byte("MZ an older one"), 0o755)
+	f.versions[old], f.versions[older] = 7, 6
+	f.versions[f.exe] = 7
+	to, ok := installed()
+	if !ok || to != f.to {
+		t.Fatalf("installed() = %q, %v; want %q put back", to, ok, f.to)
+	}
+	if got := readString(t, f.to); got != "MZ installed" {
+		t.Fatalf("put back %q, want the newest kept aside", got)
+	}
+	if exists(old) {
+		t.Error("magpie.exe.old is still there")
+	}
+	if _, err := settle(f.exe); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.asked) != 0 {
+		t.Fatalf("asked where to install: %v", f.asked)
+	}
+}
+
+// InstalledApp is where the app is: the folder the user chose, else the
+// default; none when neither has it, and a copy only kept aside by an
+// update is left where it is, not put back.
+func TestInstalledApp(t *testing.T) {
+	f := newInstallFixture(t)
+	if got := InstalledApp(); got != "" {
+		t.Fatalf("nothing installed: %q", got)
+	}
+	writeAt := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("MZ app"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAt(f.to + ".old-1")
+	if got := InstalledApp(); got != "" {
+		t.Fatalf("a copy kept aside reads as installed: %q", got)
+	}
+	if _, err := os.Stat(f.to); !os.IsNotExist(err) {
+		t.Fatal("InstalledApp put back a copy kept aside")
+	}
+	writeAt(f.to)
+	if got := InstalledApp(); got != f.to {
+		t.Fatalf("installed at the default: %q; want %q", got, f.to)
+	}
+	f.record = filepath.Join(t.TempDir(), "Apps", "magpie")
+	if got := InstalledApp(); got != f.to {
+		t.Fatalf("a chosen folder with no app in it: %q; want the default %q", got, f.to)
+	}
+	chosen := filepath.Join(f.record, exeName)
+	writeAt(chosen)
+	if got := InstalledApp(); got != chosen {
+		t.Fatalf("installed in the chosen folder: %q; want %q", got, chosen)
+	}
+	installTarget = func() string { return "" }
+	if got := InstalledApp(); got != "" {
+		t.Fatalf("off Windows: %q", got)
+	}
+}

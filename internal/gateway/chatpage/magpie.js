@@ -12,9 +12,24 @@
     get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   };
-  // on this computer the page needs no key of the user's: magpie takes
-  // its own agent's
-  if (local && !store.get(KEY)) store.set(KEY, "magpie-deepseek-chat");
+  // On this computer the page needs no key of the user's: magpie takes
+  // its own agent's, set on every load, and Settings › Data doesn't show
+  // the page's "Enter an API Key to get started" for it (canlee886 on X:
+  // the gateway's key is magpie's, yet the page asked for one). The key
+  // grants nothing: loopback needs none, and another computer's request
+  // needs an enabled gateway key, which the page still asks for there.
+  // Set every time, so a key typed before (one since disabled) can't
+  // stand in the way with nowhere left to change it. The class names are
+  // the release's (TestChatPageKeyClasses).
+  var CELL = "cell-_85c1b", APIKEY = "apiKey-_85c1b";
+  if (local) {
+    store.set(KEY, "magpie-deepseek-chat");
+    var nokey = document.createElement("style");
+    var row = "." + CELL + ":has(> ." + APIKEY + ")";
+    // the cell after it draws the line between them: gone with it
+    nokey.textContent = row + "{display:none}" + row + "+." + CELL + "{box-shadow:none}";
+    document.head.appendChild(nokey);
+  }
 
   function setCookie(id) {
     document.cookie = COOKIE + "=" + encodeURIComponent(id) + "; Path=/deepseek-chat; SameSite=Strict; Max-Age=31536000";
@@ -54,6 +69,14 @@
     setTimeout(release, 0);
   }, true);
   new MutationObserver(release).observe(document.body, { childList: true });
+
+  // The sidebar's head ("magpie chat") is 20px text in a 22px line that
+  // clips what overflows it, so the g and p lost their descenders (Kevin8,
+  // Chrome on Windows). A 28px line holds the font's whole height, and it
+  // stays centred where it was in its 48px row.
+  var head = document.createElement("style");
+  head.textContent = ".appName-ac14ac{line-height:28px}";
+  document.head.appendChild(head);
 
   // An image a model draws comes as a markdown image at magpie's image
   // file URL (chatTurn.draw), which the page's markdown shows as a link

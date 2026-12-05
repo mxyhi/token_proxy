@@ -216,15 +216,16 @@ magpie model prices                                       # every model you pric
     <ul><li>4 つの数字は入力・出力・キャッシュ読み取り・キャッシュ書き込みで、単位は 100 万トークンあたりの米ドルです。4 つとも必要です。<code>0</code> は無料という価格です。</li><li>プロバイダーのエディターでモデルの下に入力することもできます。</li><li>5 つ目の数字は 1 時間キャッシュ書き込みの価格です。Claude のモデルでは省略時に入力の 2 倍（Anthropic のルール）になります。</li><li>プロバイダーが別のモデルで答えた場合は、請求の対象である答えたモデルの価格で数えます。</li></ul>
     <h2 id="unpriced"><a class="anchor" href="#unpriced">価格のないリクエスト</a></h2>
     <p>価格の分からないリクエストは合計コストに入らず、無料とも数えません。<span class="ui">使用量</span> ページは合計の横に、価格の付かなかった件数を表示します（「3 件は価格不明」など）。<code>magpie usage</code> も合計のあとに示します。magpie は似た名前から価格を推測しません。<code>-auto</code>、<code>-max</code>、<code>-fast</code> などは価格が違うことがあるので、<code>magpie model price</code> で設定してください。</p>
+    <p>アプリでも設定できます。概要または <span class="ui">セッション</span> タブで、コストの下にある価格不明の件数をクリックしてモデルを選ぶか、モデルの行の <span class="ui">…</span> メニューで <span class="ui">価格を設定…</span> を選びます。この価格は、そのモデルに独自の価格がないすべてのプロバイダーで使われ、過去のリクエストにも適用されます。</p>
     <h2 id="statusline"><a class="anchor" href="#statusline">Claude Code のステータスライン</a></h2>
     <p><code>magpie statusline</code> は Claude Code のステータスラインに 1 行を出します。セッションの最新ターンのモデルと、各サブスクリプションアカウントの枠の使用率で、最後に答えたアカウントに <code>*</code> が付きます。<span class="ui">エージェント</span> ページの Claude Code の行でオンにするか、次を実行します。</p>
     <div class="code"><span class="lang">ターミナル</span><button class="copy" data-copy="use-sl">コピー</button><pre id="use-sl">magpie claude statusline on
 # → claude/claude-opus-5-5 | claude a@example.com* 5h 62% 7d 41% | claude B 5h 8% 7d 30%</pre></div>
     <p>自分のステータスライン（claude-hud やスクリプト）は上書きされません。Claude Code がゲートウェイにどうサインインしていても使えます。</p>
     <h2 id="api"><a class="anchor" href="#api">他のプログラムから読む</a></h2>
-    <p>使用量ページの集計とリクエスト一覧は、ゲートウェイからも読み取り専用で取得できます。会話の内容は含みません。</p>
+    <p><code>GET /v1/magpie/usage</code> はゲートウェイの集計で、magpie を通ったリクエストだけを数えます。<code>GET /v1/magpie/usage/requests</code> はエージェント自身のセッションファイルから読んだものも含む、すべてのリクエストです。合計と内訳は一致したすべてを数え、<code>limit=1</code> は一覧だけを 1 行にします。どちらも読み取り専用で、会話の内容は含みません。</p>
     <div class="code"><span class="lang">ターミナル</span><button class="copy" data-copy="use-api">コピー</button><pre id="use-api">GET /v1/magpie/usage
-GET /v1/magpie/usage/requests</pre></div>
+GET /v1/magpie/usage/requests?period=today&amp;limit=1</pre></div>
     <p>別のコンピューターからはゲートウェイキーが必要です。予算・モデル・アカウントで制限されたキーは集計を読めず、一覧には自分のリクエストだけが入ります。</p>
 
     <h2 id="faq"><a class="anchor" href="#faq">よくある質問</a></h2>

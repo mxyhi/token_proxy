@@ -43,6 +43,8 @@ type proxyUseJSON struct {
 	Where    string `json:"where,omitempty"` // "global", "plugins" or "updates"; else a provider
 	Provider string `json:"provider,omitempty"`
 	Account  string `json:"account,omitempty"`
+	Shown    string `json:"shown,omitempty"` // Account by its name (provider.ProxyUse)
+	Model    string `json:"model,omitempty"`
 }
 
 // proxyTestJSON is one connectivity check: whether a request got through
@@ -61,6 +63,9 @@ type proxyTestJSON struct {
 	Was   string `json:"was,omitempty"`
 	Now   string `json:"now,omitempty"`
 	At    int64  `json:"at"`
+	// Direct is a choice's check whose request went through no proxy:
+	// it names none, or the global one is Auto and finds none (testChoice)
+	Direct bool `json:"direct,omitempty"`
 }
 
 // failed is a check that failed with err, its reason in Why when it is
@@ -109,7 +114,7 @@ func savedProxies() []savedProxyJSON {
 			row.Uses = append(row.Uses, proxyUseJSON{Where: "updates"})
 		}
 		for _, u := range provider.ProxyUses(p.ID) {
-			row.Uses = append(row.Uses, proxyUseJSON{Provider: u.Provider, Account: u.Account})
+			row.Uses = append(row.Uses, proxyUseJSON{Provider: u.Provider, Account: u.Account, Shown: u.Shown, Model: u.Model})
 		}
 		if c, ok := proxyTests[p.ID]; ok {
 			c := c
@@ -132,6 +137,9 @@ type proxyIn struct {
 	Pass  *string `json:"pass"`
 	Key   *string `json:"key"`
 	Trust bool    `json:"trustNewKey"`
+	// Choice is a proxy as a sign-in or a provider picks it, tested in
+	// place of a saved or typed one (testChoice)
+	Choice *string `json:"choice"`
 }
 
 func (in proxyIn) named(cur []settings.NamedProxy) settings.NamedProxy {
@@ -272,6 +280,10 @@ func handleProxyTest(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, err)
 		return
 	}
+	if in.Choice != nil {
+		writeJSON(rw, testChoice(r.Context(), strings.TrimSpace(*in.Choice)))
+		return
+	}
 	cur := settings.Load().Proxies
 	var p settings.NamedProxy
 	if strings.TrimSpace(in.ID) != "" {
@@ -314,6 +326,58 @@ func handleProxyTest(rw http.ResponseWriter, r *http.Request) {
 		proxyTestsMu.Unlock()
 	}
 	writeJSON(rw, out)
+}
+
+// testChoice is the check of a proxy choice as netproxy.With takes it,
+// the one a sign-in is about to go through (its sheet's Test): "" the
+// global one, "direct" none, a saved proxy ("@id") or an address. A
+// choice that names a proxy is checked through it alone, as the sign-in
+// goes: a proxy that can't be reached fails here, as the sign-in would,
+// never passed by for a direct request.
+func testChoice(ctx context.Context, c string) proxyTestJSON {
+	out := proxyTestJSON{At: time.Now().Unix()}
+	switch {
+	case c == "":
+		if g := strings.TrimSpace(settings.Load().Proxy); g != "" {
+			return testChoice(ctx, g)
+		}
+		// Auto: the environment's or the system's, else direct, as
+		// netproxy.For goes (a system proxy nothing listens on, "down",
+		// is passed by there too)
+		if _, src := netproxy.Describe(); src == "environment" || src == "system" {
+			return testProxy(ctx, "")
+		}
+		return testChoice(ctx, "direct")
+	case c == "direct":
+		leg := traceLeg(netproxy.With(ctx, "direct"), proxyTestClient)
+		out.Ms, out.IP, out.Loc, out.Direct = leg.Ms, leg.IP, leg.Loc, true
+		if leg.Error != "" {
+			out.Error = redactProxyErr(leg.Error)
+		} else {
+			out.OK = true
+		}
+		return out
+	case settings.IsProxyRef(c):
+		id := settings.ProxyID(c)
+		for _, p := range settings.Load().Proxies {
+			if p.ID != id {
+				continue
+			}
+			if p.IsSSH() {
+				return testSSH(ctx, p, true)
+			}
+			addr, err := p.Address()
+			if err != nil {
+				return out.failed(err)
+			}
+			return testProxy(ctx, addr)
+		}
+		return out.failed(errors.New("the saved proxy isn't there"))
+	}
+	if err := settings.CheckProxy(c); err != nil {
+		return out.failed(err)
+	}
+	return testProxy(ctx, c)
 }
 
 // testSSH is the check of an SSH proxy: a login first, which says why it
@@ -380,6 +444,10 @@ func testProxy(ctx context.Context, addr string) proxyTestJSON {
 	switch {
 	case leg.Error != "":
 		out.Error = redactProxyErr(leg.Error)
+		// addr "" is Auto's, which has no address of its own to explain
+		if addr == "" {
+			break
+		}
 		if w := netproxy.ExplainServer(ctx, addr, out.Error); w != nil {
 			out.Why, out.Addr = w.Why, w.Addr
 		}

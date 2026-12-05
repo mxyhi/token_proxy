@@ -34,11 +34,15 @@ type shape struct {
 	MCPVia       string   `json:"mcpVia,omitempty"`
 	NoSSE        bool     `json:"noSSE,omitempty"`
 	NoRemote     bool     `json:"noRemote,omitempty"`
+	CommandsOnly bool     `json:"commandsOnly,omitempty"`
 	NoEnvRefs    bool     `json:"noEnvRefs,omitempty"`
 	ToolsOff     bool     `json:"toolsOff,omitempty"`
 	Startup      bool     `json:"startup,omitempty"`
 	// Subagents is the folder its subagents are written to
 	Subagents string `json:"subagents,omitempty"`
+	// Windows: an agent on another computer that runs on Windows itself,
+	// not in WSL (elsewhere.go), which a Windows program path reaches
+	Windows bool `json:"windows,omitempty"`
 }
 
 // shapeKey is the key a WSL agent's shape is kept under in its distro's
@@ -51,18 +55,7 @@ func shapeKey(id string) string {
 // keepShape remembers t's shape, t being an agent in a running distro.
 func keepShape(t *Target) {
 	a := t.Agent
-	sh := shape{Instructions: t.Instructions, Skills: t.Skills, SkillsAlso: t.SkillsAlso, MCPVia: t.MCPVia}
-	if t.MCP != nil {
-		sh.MCP = t.MCP.Path
-		sh.NoSSE = t.MCP.supports(&Server{Transport: "sse"}) != nil
-		sh.NoRemote = t.MCP.supports(&Server{Transport: "http"}) != nil
-		sh.NoEnvRefs = t.MCP.refsOf() == envSyntax{}
-		sh.ToolsOff = toolsOffOf(t) != toolsNone
-		sh.Startup = t.MCP.Format == fmtCodex
-	}
-	if sp, _ := subagentSpecOf(t); sp != nil {
-		sh.Subagents = sp.dir
-	}
+	sh := shapeFrom(t)
 	b, err := json.Marshal(sh)
 	if err != nil {
 		return
@@ -95,7 +88,7 @@ func (sh *shape) reaches(s *Server) bool {
 		return false
 	case sh.NoEnvRefs && (s.Remote() && hasRef(s.Headers) || !s.Remote() && hasRef(s.Env)):
 		return false
-	case !s.Remote() && windowsPath.MatchString(s.Command) && !isBuiltinWSL(s):
+	case !s.Remote() && windowsPath.MatchString(s.Command) && !isBuiltinWSL(s) && !sh.Windows:
 		return false
 	}
 	return true
@@ -118,7 +111,7 @@ func (l *Library) asleepView(a *agent.Agent) (AgentView, bool) {
 		return av, l.names(a.ID)
 	}
 	av.MCP, av.Skills, av.SkillsAlso, av.MCPVia = sh.MCP, sh.Skills, sh.SkillsAlso, sh.MCPVia
-	av.NoSSE, av.NoRemote, av.NoEnvRefs, av.ToolsOff, av.Startup = sh.NoSSE, sh.NoRemote, sh.NoEnvRefs, sh.ToolsOff, sh.Startup
+	av.NoSSE, av.NoRemote, av.NoEnvRefs, av.ToolsOff, av.Startup, av.CommandsOnly = sh.NoSSE, sh.NoRemote, sh.NoEnvRefs, sh.ToolsOff, sh.Startup, sh.CommandsOnly
 	if l.MCPHub && !sh.NoRemote && l.server(HubEntry) != nil && slices.ContainsFunc(l.MCP, func(s *Server) bool { return inHub(s, a.ID) }) {
 		av.Hub = hubTaken
 	}

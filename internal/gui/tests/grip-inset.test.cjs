@@ -15,6 +15,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const prov = (id) => ({
@@ -192,7 +193,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             await page.mouse.wheel(0, b.y + b.height / 2 - viewport.height / 2);
             b = await still();
           }
-          await page.mouse.move(b.x + 6, b.y + b.height / 2);
+          // A group's fixed Save bar can cover a row that fits the
+          // viewport. Bring its grip clear before hovering its padding.
+          await reach(page, row.locator(k.grip));
+          b = await still();
+          const grip = await row.locator(k.grip).boundingBox();
+          await page.mouse.move(b.x + 6, grip.y + grip.height / 2);
           await page.waitForFunction(([r, g]) => {
             const e = document.querySelector(r)?.querySelector(g);
             return e && getComputedStyle(e, e.classList.contains("grip") ? null : "::before").opacity === "1";

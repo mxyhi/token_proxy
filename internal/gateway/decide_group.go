@@ -107,7 +107,7 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	// a model a pause rule holds for now is out, as for a chat
-	ms, paused := provider.PausedOut(g, ms, agentOf(r), "", ruleClock())
+	ms, paused := provider.PausedOut(g, ms, ruleAgentOf(r), "", ruleClock())
 	if len(ms) == 0 && len(paused) > 0 {
 		writeError(w, provider.Chat, http.StatusServiceUnavailable, pausedError(asked, paused))
 		return
@@ -166,7 +166,7 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 // decision group's members do (fflake33 on Discord: a TypeSafe Jev key
 // out of quota was asked on every turn, the next never).
 func (s *Server) decideKeys(p provider.Provider, model string) ([]candidate, planned) {
-	p.Fallback = nil
+	p = p.Alone()
 	cs, pl := s.plan(p, model, provider.Chat)
 	// an OpenAI key's gpt-6-luna is asked at OpenAI's Decisions API
 	// (askClassifierIn): each of its keys there
@@ -231,6 +231,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		// the record names the try that had it last, not the first
 		// planned (noteMaskedUntil)
 		m, noted := noteMaskedUntil(r, "systemone", hits, string(body), tr.ID, cs[0].p.ID, asked)
+		noteRulesAlone(r, hits)
 		if m != nil {
 			s.trace.update(tr, func(t *Route) { t.Masked = m })
 		}
@@ -398,7 +399,7 @@ func (s *Server) askDecider(wait time.Duration, who access.Identity, p provider.
 // X: every Codex turn went to the group's first member, gpt-6-luna
 // itself, with no record of the classifier's calls).
 func decisionsUnserved(p provider.Provider, status int, body []byte) bool {
-	if p.DecideVia() != provider.ViaOpenAI {
+	if p.DecideVia() != provider.ViaOpenAI || provider.HostOf(p.Decide) != "api.openai.com" {
 		return false
 	}
 	switch status {

@@ -40,6 +40,67 @@ func init() {
 // whole by an older magpie is taken in only when it changed (borrowSeen).
 var borrowEvery = time.Minute
 
+// A large Library on a slow Remote magpie can time out before its body
+// arrives. Repeated whole-body reads then fill the remote's outbound
+// bandwidth without completing (#8502), so a reply cut off by its time
+// limit backs off per magpie. A remote that never answered (asleep,
+// offline) sent nothing and is read again each round, as before.
+const (
+	borrowRetryBase = 5 * time.Minute
+	borrowRetryMost = 24 * time.Hour
+)
+
+type borrowRetry struct {
+	failures int
+	next     time.Time
+}
+
+type borrowBackoff struct {
+	sync.Mutex
+	retries map[string]borrowRetry
+	now     func() time.Time
+}
+
+var borrowRetries = &borrowBackoff{
+	retries: map[string]borrowRetry{},
+	now:     time.Now,
+}
+
+func (b *borrowBackoff) paused(id string) time.Duration {
+	b.Lock()
+	defer b.Unlock()
+	retry := b.retries[id]
+	wait := retry.next.Sub(b.now())
+	if wait <= 0 {
+		return 0
+	}
+	return wait
+}
+
+func (b *borrowBackoff) failed(id string, err error) (time.Duration, bool) {
+	if !provider.RemoteBodyCut(err) {
+		return 0, false
+	}
+	b.Lock()
+	defer b.Unlock()
+	retry := b.retries[id]
+	retry.failures = min(retry.failures+1, 9)
+	wait := borrowRetryBase
+	steps := retry.failures - 1
+	for range steps {
+		wait = min(wait*6, borrowRetryMost)
+	}
+	retry.next = b.now().Add(wait)
+	b.retries[id] = retry
+	return wait, true
+}
+
+func (b *borrowBackoff) succeeded(id string) {
+	b.Lock()
+	delete(b.retries, id)
+	b.Unlock()
+}
+
 var lastBorrow struct {
 	sync.Mutex
 	at time.Time
@@ -155,7 +216,7 @@ func Shared() (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{NoAgents: none, Instructions: Instructions{Agents: orNone(slices.Sorted(slices.Values(l.Instructions.Agents))), Active: l.Instructions.Active},
+	b := &Bundle{NoAgents: none, Instructions: Instructions{Agents: orNone(slices.Sorted(slices.Values(l.Instructions.Agents))), Active: l.firstOn(), Each: true},
 		Texts: map[string]string{}, MCP: []*Server{}, Skills: []*CarriedSkill{}}
 	for _, s := range l.Instructions.Sets {
 		if strings.HasPrefix(s.ID, borrowedPrefix) { // taken from a magpie: not passed on
@@ -237,7 +298,7 @@ func (l *Library) borrowedSkill(name string) bool {
 // setID is the id a set of the remote id is kept under here.
 func setID(remote, set string) string {
 	h := sha256.Sum256([]byte(remote))
-	return borrowedPrefix + hex.EncodeToString(h[:3]) + "-" + set
+	return fixSetID(borrowedPrefix + hex.EncodeToString(h[:3]) + "-" + set) // a long one cut to a file's name
 }
 
 // skillSum is a skill's files and which of them run, as one hash.
@@ -271,6 +332,7 @@ func BorrowedOn() map[string]bool {
 // it and not changed since is taken out.
 func SetBorrow(id string, on bool) (*Result, error) {
 	setSeenBorrow(id, "")
+	borrowRetries.succeeded(id)
 	if on {
 		return change(func(l *Library) error {
 			if !slices.Contains(l.BorrowOn, id) {
@@ -324,8 +386,10 @@ func (l *Library) dropBorrowed(id string, b *Bundle) {
 			continue
 		}
 		if l.hasSet(sid) && sum(l.setName(sid), setText(l.textPath(sid))) == got.Sets[sid] {
-			if sid == l.active() {
-				l.Instructions.Active = ""
+			// the only set on gone, the default one is on, as it was
+			// before each set had a switch
+			if s := l.instrSet(sid); s.On && len(l.onSets()) == 1 {
+				l.setFor(defaultSet).On = true
 			}
 			if l.kept == nil {
 				l.kept = newBackups()
@@ -367,6 +431,7 @@ type BorrowResult struct {
 // Borrow keeps the Library b of the Remote magpie id (called name) here,
 // as the notes above say.
 func Borrow(id, name string, b *Bundle) (*BorrowResult, error) {
+	b = b.withSetIDs()
 	if err := b.check(); err != nil {
 		return nil, err
 	}
@@ -508,8 +573,8 @@ func Borrow(id, name string, b *Bundle) (*BorrowResult, error) {
 			got.Sets[sid] = sum(label, text)
 		}
 		// the agents read nothing yet: the first set taken is what they read
-		if first != "" && setText(l.sharedPath()) == "" {
-			l.Instructions.Active = first
+		if first != "" && !l.onText() {
+			l.onAlone(first)
 			if len(l.Instructions.Agents) == 0 {
 				to := orNone(b.Instructions.Agents)
 				if b.NoAgents && len(b.Instructions.Agents) == 0 {
@@ -547,6 +612,12 @@ func setBorrowNote(id, note string) {
 	borrowNotes.Unlock()
 }
 
+func clearBorrowRetryNote(id string) {
+	if strings.Contains(BorrowNote(id), "; next automatic retry in ") {
+		setBorrowNote(id, "")
+	}
+}
+
 // UseRemoteLibrary reads the Library of the Remote magpie id and keeps it
 // here (Borrow).
 func UseRemoteLibrary(ctx context.Context, id string) (*BorrowResult, error) {
@@ -560,6 +631,8 @@ func UseRemoteLibrary(ctx context.Context, id string) (*BorrowResult, error) {
 		setBorrowNote(id, err.Error())
 		return nil, err
 	}
+	borrowRetries.succeeded(id)
+	clearBorrowRetryNote(id)
 	if body == nil { // 304: still what was taken in last
 		return &BorrowResult{}, nil
 	}
@@ -598,10 +671,26 @@ func UseRemoteLibrary(ctx context.Context, id string) (*BorrowResult, error) {
 // on.
 func UseRemoteLibraries(ctx context.Context) {
 	for _, id := range slices.Sorted(maps.Keys(BorrowedOn())) {
-		cctx, cancel := context.WithTimeout(ctx, 2*provider.RemoteLibraryWait)
-		if _, err := UseRemoteLibrary(cctx, id); err != nil {
-			log.Printf("library: the Library of %s: %v", id, err)
-		}
-		cancel()
+		borrowRemoteIfDue(ctx, id)
 	}
 }
+
+func borrowRemoteIfDue(ctx context.Context, id string) {
+	if borrowRetries.paused(id) > 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*provider.RemoteLibraryWait)
+	_, err := useRemoteLibrary(cctx, id)
+	cancel()
+	if err == nil {
+		borrowRetries.succeeded(id)
+		clearBorrowRetryNote(id)
+		return
+	}
+	log.Printf("library: the Library of %s: %v", id, err)
+	if wait, backedOff := borrowRetries.failed(id, err); backedOff {
+		setBorrowNote(id, fmt.Sprintf("%s; next automatic retry in %s", err, wait))
+	}
+}
+
+var useRemoteLibrary = UseRemoteLibrary

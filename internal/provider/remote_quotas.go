@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/update"
 )
 
 // A remote magpie's quotas (莫 on Discord): a computer whose providers are
@@ -126,6 +127,17 @@ const KeyHeldCode = "gateway_key_held"
 // before the key was held; the remote's own card says why (errRemoteHeld).
 var errKeyHeld = errors.New("remote magpie holds this key to a budget, models or accounts")
 
+// errRemoteGroupsUntold is the card standing for a Remote magpie's cards
+// left out as no routing group here tells their providers: the Remote is
+// enabled for a group of its own, and a magpie before magpie_cards
+// doesn't say which providers the group reaches (huige545 on X, a
+// 0.1.4626 there). The groups' ids there follow in brackets.
+const errRemoteGroupsUntold = "remote magpie doesn't tell which providers its routing groups use, so their quotas aren't shown; update magpie on that computer"
+
+// remoteGroupsCard is the card id errRemoteGroupsUntold's card goes
+// under, after the remote's id ("office/~groups").
+const remoteGroupsCard = "~groups"
+
 // errRemoteUnreachable starts the error of a remote magpie that couldn't
 // be reached at all.
 const errRemoteUnreachable = "couldn't reach the remote magpie"
@@ -146,7 +158,11 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 	c.Lock()
 	data := c.data
 	c.Unlock()
-	subs := withDailyCredits(visibleQuotas(withAccountReadings(data)), now)
+	kept := withAccountReadings(data)
+	if data == nil {
+		kept = keptCards() // agy-cli's and agy-tui's kept too (#9061)
+	}
+	subs := withDailyCredits(visibleQuotas(kept), now)
 	p := &planQuotaCache
 	p.Lock()
 	plans := slices.Clone(p.data)
@@ -165,6 +181,9 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 			balances = keptBalances
 		}
 	}
+	// named as each key is now first: a card read before a rename is
+	// still its key's, which withKeyReadings finds by the name
+	plans, balances = withKeyNames(plans), withKeyNames(balances)
 	plans, balances = withKeyReadings(plans, ps, "plan"), withKeyReadings(balances, ps, "balance")
 	plans, subs = seatCards(plans, subs)
 	subs = WithImageLane(withAccountNames(subs), now)
@@ -328,7 +347,15 @@ func remoteCards(ctx context.Context, p Provider, fresh bool) []SubscriptionQuot
 		}
 		return []SubscriptionQuota{{Provider: p.ID, Name: name, Icon: "magpie", Kind: "subscription", From: name, Windows: []QuotaWindow{}, Error: msg}}
 	}
-	return namedRemoteCards(p, r.cards)
+	scope := remoteCardScope(p)
+	out, hidden := namedRemoteCardsIn(p, scope, r.cards)
+	if hidden && len(scope.untold) > 0 {
+		// cards left out as no group's providers are known: said, not
+		// silently gone (a Remote magpie before magpie_cards)
+		out = append(out, SubscriptionQuota{Provider: p.ID + "/" + remoteGroupsCard, Name: "Routing groups · " + name, Icon: "magpie", Kind: "subscription", From: name, Windows: []QuotaWindow{},
+			Error: errRemoteGroupsUntold + " (" + strings.Join(scope.untold, ", ") + ")"})
+	}
+	return out
 }
 
 // namedRemoteCards is cards, as the remote magpie p told them, named for
@@ -340,11 +367,22 @@ func remoteCards(ctx context.Context, p Provider, fresh bool) []SubscriptionQuot
 // back to it (two magpies each the other's Remote) is left out, as a
 // model listed that way is (catalog.Loops).
 func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota {
+	out, _ := namedRemoteCardsIn(p, remoteCardScope(p), cards)
+	return out
+}
+
+// namedRemoteCardsIn is namedRemoteCards in scope, and whether a card
+// was left out as of a provider scope doesn't want.
+func namedRemoteCardsIn(p Provider, scope cardScope, cards []SubscriptionQuota) ([]SubscriptionQuota, bool) {
 	name := remoteName(p)
-	wanted := remoteCardWanted(p)
 	out := make([]SubscriptionQuota, 0, len(cards))
+	hidden := false
 	for _, q := range cards {
-		if q.Provider == "" || catalog.Loops(q.Via) || !wanted(q.Provider) {
+		if q.Provider == "" || catalog.Loops(q.Via) {
+			continue
+		}
+		if !scope.wanted(q.Provider) {
+			hidden = true
 			continue
 		}
 		if q.Provider == "codex" {
@@ -370,7 +408,7 @@ func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota
 		}
 		out = append(out, q)
 	}
-	return out
+	return out, hidden
 }
 
 func remoteName(p Provider) string {
@@ -406,6 +444,10 @@ func refreshRemote(ctx context.Context, p Provider, card, user string) {
 	if card == remoteKeyCard {
 		remoteKeyCards(ctx, p, true, user)
 		return
+	}
+	if card == remoteGroupsCard {
+		// stands for no card there: every one is read again
+		card, user = "", ""
 	}
 	q := url.Values{}
 	if card != "" {
@@ -598,10 +640,26 @@ func remoteBodyTagged(ctx context.Context, p Provider, method, path string, wait
 	return b, res.Header.Get("ETag"), err
 }
 
+// bodyCut is a remote's reply that was coming when its time ran out: the
+// remote answered, and its body didn't all arrive (#8502). Its text is
+// the time-out's own.
+type bodyCut struct{ error }
+
+func (e bodyCut) Unwrap() error { return e.error }
+
+// RemoteBodyCut is whether err is a remote magpie's reply cut off by its
+// time limit while its body was coming, which a slow link repeats each
+// time it is asked; a remote that never answered (asleep, unreachable)
+// is not.
+func RemoteBodyCut(err error) bool {
+	var c bodyCut
+	return errors.As(err, &c) && errors.Is(err, context.DeadlineExceeded)
+}
+
 func remoteBodyRead(ctx context.Context, p Provider, res *http.Response, max int64, noShare string) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(res.Body, max))
 	if err != nil && ctx.Err() != nil {
-		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), ctx.Err())
+		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), bodyCut{ctx.Err()})
 	}
 	var e struct {
 		Error struct {
@@ -611,7 +669,7 @@ func remoteBodyRead(ctx context.Context, p Provider, res *http.Response, max int
 	}
 	switch {
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed:
-		return nil, fmt.Errorf("%s", noShare)
+		return nil, remoteMissing(ctx, p, res, noShare)
 	case res.StatusCode == http.StatusForbidden:
 		json.Unmarshal(b, &e)
 		switch e.Error.Code {
@@ -631,6 +689,107 @@ func remoteBodyRead(ctx context.Context, p Provider, res *http.Response, max int
 	}
 	return b, nil
 }
+
+// remoteSince is the first release whose gateway serves each of these
+// paths, the ones a card says "update magpie there" of when a remote
+// doesn't answer them (remoteMissing).
+var remoteSince = map[string]string{
+	RemoteCardsPath:    "0.1.1078",
+	RemoteKeyLimitPath: "0.1.675",
+}
+
+// remoteMissing is the error of the 404 or 405 p answered res with. It is
+// old, that the magpie there is too old to serve the path, only when that
+// magpie says it runs a release from before the path (remoteSince), or a
+// path with no such release known is asked. Both computers on v0.1.5452
+// were told to update (yunma1688 on X): a 404 tells only that what
+// answered at the address didn't have the path, and a proxy or tunnel in
+// front of the magpie that passes some paths answers one too. So the
+// magpie at the address is asked its version (GET /v1, or its root for
+// one from before that, with the same key and headers): one that runs the path's release or a later one, or a
+// build from source, has it, and the error says what answered instead;
+// one that doesn't say it is a magpie leaves why unknown, and is said so.
+func remoteMissing(ctx context.Context, p Provider, res *http.Response, old string) error {
+	path, at := "", ""
+	if res.Request != nil && res.Request.URL != nil {
+		u := *res.Request.URL
+		u.RawQuery, u.Fragment, u.User = "", "", nil
+		path, at = u.Path, u.String()
+	}
+	since, known := "", false
+	for suffix, v := range remoteSince {
+		if strings.HasSuffix(path, suffix) {
+			since, known = v, true
+		}
+	}
+	if !known {
+		return errors.New(old)
+	}
+	ver, said, why := askRemoteVersion(ctx, p, res.Request)
+	switch {
+	case said && (ver == "" || update.Newer(since, ver)):
+		return errors.New(old)
+	case said:
+		return fmt.Errorf("remote magpie runs %s, which serves this read, but %s answered %s: a proxy or tunnel in front of it may not pass this path, or the address may not be magpie's own", ver, at, res.Status)
+	}
+	return fmt.Errorf("remote magpie's address answered %s for %s, and %s, not as a magpie would: check the address, and any proxy or tunnel in front of it", res.Status, at, why)
+}
+
+// askRemoteVersion asks the magpie that sent was sent to for its version
+// (GET <its root>/v1, the info every magpie answers), with sent's headers:
+// said is whether it answered as a magpie, and why, when it didn't, what
+// came back instead.
+func askRemoteVersion(ctx context.Context, p Provider, sent *http.Request) (ver string, said bool, why string) {
+	if ctx.Err() != nil {
+		return "", false, "not asked: " + ctx.Err().Error()
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteVersionWait)
+	defer cancel()
+	// GET /v1 answers from v0.1.676 on; every magpie before it answers
+	// at its root, as every one after does too
+	var whys []string
+	for _, at := range []string{"/v1", "/"} {
+		ver, said, why := askRemoteInfo(ctx, p, sent, at)
+		if said {
+			return ver, true, ""
+		}
+		whys = append(whys, why+" for GET "+at)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return "", false, strings.Join(whys, " and ")
+}
+
+// askRemoteInfo asks the magpie at p's address for its info at path:
+// its version, when it answers as a magpie, or else what answered.
+func askRemoteInfo(ctx context.Context, p Provider, sent *http.Request, path string) (ver string, said bool, why string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(p.Anthropic, "/")+path, nil)
+	if err != nil {
+		return "", false, err.Error()
+	}
+	if sent != nil {
+		req.Header = sent.Header.Clone()
+		req.Header.Del("If-None-Match")
+	}
+	res, err := p.Do(http.DefaultClient, req)
+	if err != nil {
+		return "", false, err.Error()
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	var info struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if res.StatusCode/100 != 2 || json.Unmarshal(b, &info) != nil || info.Name != "magpie" {
+		return "", false, res.Status
+	}
+	return info.Version, true, ""
+}
+
+// remoteVersionWait is how long askRemoteVersion waits at most.
+const remoteVersionWait = 5 * time.Second
 
 // errRemoteResetUnknown is a reset asked of a remote magpie that didn't
 // answer in time: it may have been spent there, so it isn't asked again.

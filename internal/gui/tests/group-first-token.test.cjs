@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach: reachControl, settled } = require("./reader.cjs");
 // the rows a group's editor folds under Advanced, opened
 const openAdvanced = async (page) => {
   const d = page.locator(".rt-gedit .rt-gadv");
@@ -98,14 +99,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // at 420 the editor runs past the window's foot, and WebKit doesn't
       // scroll the page's own scroller to a click: wheel it into view
       const reach = async (loc) => {
-        await loc.waitFor();
-        await page.mouse.move(width / 2, 600);
-        for (let i = 0; i < 30; i++) {
-          const b = await loc.boundingBox();
-          if (b && b.y >= 0 && b.y + b.height <= 2000) return loc;
-          await page.mouse.wheel(0, b && b.y < 0 ? -400 : 400);
-          await page.waitForTimeout(50);
-        }
+        await settled(page);
+        await reachControl(page, loc);
         return loc;
       };
       const save = async () => {
@@ -122,7 +117,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await reach(row);
       assert.equal(await row.locator(".opt.on").textContent(), w.dflt, "a group that sets none follows the default");
       assert((await row.locator(".hint").textContent()).includes(w.waits));
-      await row.locator(".opt", { hasText: w.min }).click();
+      await (await reach(row.locator(".opt", { hasText: w.min }))).click();
       const secs = (n) => page.evaluate((n) => t("{n} s", { n }), n);
       assert((await row.locator(".hint").textContent()).includes(await secs(60)));
       assert.equal((await save()).firstToken, 60);
@@ -133,7 +128,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await row.waitFor();
       await reach(row);
       assert.equal(await row.locator(".opt.on").textContent(), w.min, "the editor opens at what was saved");
-      await row.locator(".opt", { hasText: w.wait }).click();
+      await (await reach(row.locator(".opt", { hasText: w.wait }))).click();
       assert.equal((await save()).firstToken, -1, "Wait is the group's own");
       await page.waitForFunction((tag) => ![...document.querySelectorAll(".rt-group .tag")].some((x) => x.textContent === tag), w.tag);
 
@@ -144,7 +139,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await reach(row);
       const minutes = row.locator("input.first-in");
       assert.equal(await minutes.isVisible(), false, "no minutes box until Custom is picked");
-      await row.locator(".opt", { hasText: custom[lang] }).click();
+      await (await reach(row.locator(".opt", { hasText: custom[lang] }))).click();
       assert.equal(await minutes.isVisible(), true);
       assert.equal(await minutes.inputValue(), "5");
       assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("first-in")), true, "the box is focused to type in");

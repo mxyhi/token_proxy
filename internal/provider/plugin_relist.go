@@ -50,6 +50,7 @@ var relistPlugins = func(ctx context.Context) ([]plugin.Provider, error) {
 func KeepPluginsListed(ctx context.Context) {
 	// what was listed before this magpie asked: on disk from the last run
 	before := plugin.Cached()
+	var quick quickRelistState
 	t := time.NewTimer(relistFirst)
 	defer t.Stop()
 	for {
@@ -72,10 +73,45 @@ func KeepPluginsListed(ctx context.Context) {
 				log.Printf("%s: %v left its plugin's list, and its picks until it lists them again", id, gone)
 				next = relistSoon
 			}
+			if quick.needs(now) {
+				next = relistSoon
+			}
 			before = keptListed(before, now)
 		}
 		t.Reset(next)
 	}
+}
+
+type quickRelistState struct {
+	seen map[string]bool
+}
+
+// needs says this answer newly kept a fallback list or has no earlier list
+// to keep. Asking once soon lets a plugin that was warming finish quickly
+// without making one that always falls back relist every few minutes: its
+// state stays seen until an answer no longer falls back or keeps a list.
+func (s *quickRelistState) needs(now []plugin.Provider) bool {
+	current := make(map[string]bool)
+	quick := false
+	mark := func(key string) {
+		current[key] = true
+		if !s.seen[key] {
+			quick = true
+		}
+	}
+	for _, p := range now {
+		parent := p.Spec + "\x00" + p.ID
+		if p.FellBack || p.ListKept {
+			mark("provider\x00" + parent)
+		}
+		for _, a := range p.Accounts {
+			if a.FellBack || a.ListKept {
+				mark("account\x00" + parent + "\x00" + a.Key)
+			}
+		}
+	}
+	s.seen = current
+	return quick
 }
 
 // pluginListedIDs is the ids each plugin provider lists, by magpie's id for
@@ -90,6 +126,11 @@ func pluginListedIDs(ps []plugin.Provider) map[string]map[string]bool {
 		ids := make(map[string]bool, len(p.Models))
 		for _, m := range p.Models {
 			ids[m.ID] = true
+			// and an id the model was listed by before is still its
+			// (plugin_former.go): a pick of it isn't of a model gone
+			for _, id := range m.Former {
+				ids[id] = true
+			}
 		}
 		// picks are of the ids the user lists them by (SetModelID)
 		out[PluginID(p.ID)] = modelIDsOf(PluginID(p.ID)).ids(ids)

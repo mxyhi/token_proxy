@@ -124,13 +124,15 @@ func TestDreamRoutes(t *testing.T) {
 	if v := post("/api/memory/dream", `{"on":true}`); !v.Dream || v.On {
 		t.Fatalf("on: %+v", v.State)
 	}
+	// from one conversation, so the tidy shows them together
 	text, kind, scope, st := "Old", memory.Fact, memory.Global, memory.Candidate
-	m, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &st}, memory.FromInferred, nil, nil)
+	src := &memory.Source{Agent: "codex", Session: "s1"}
+	m, _, err := memory.Save(memory.Input{Text: &text, Kind: &kind, Scope: &scope, Status: &st}, memory.FromInferred, src, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text2 := "Other"
-	if _, _, err := memory.Save(memory.Input{Text: &text2, Kind: &kind, Scope: &scope, Status: &st}, memory.FromInferred, nil, nil); err != nil {
+	if _, _, err := memory.Save(memory.Input{Text: &text2, Kind: &kind, Scope: &scope, Status: &st}, memory.FromInferred, src, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := memdistill.Dream(context.Background(), "a/m", func(context.Context, string, string, string, string) (string, error) {
@@ -161,6 +163,8 @@ func TestDreamRoutes(t *testing.T) {
 func TestDistillRangeAndEffortRoutes(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	previous := served.Swap(gateway.New())
+	t.Cleanup(func() { served.Store(previous) })
 	reads := 0
 	prev := distillNow
 	distillNow = func() { reads++ }
@@ -194,6 +198,103 @@ func TestDistillRangeAndEffortRoutes(t *testing.T) {
 		if code, _ := post(bad); code == 200 {
 			t.Fatalf("%s taken", bad)
 		}
+	}
+}
+
+// Advanced's "Keep what is learned at once" sends keep with the switch's
+// own {on, model}: it is saved and shown, reads nothing, and a body
+// without it leaves it as it was (#8712).
+func TestDistillKeepRoute(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	previous := served.Swap(gateway.New())
+	t.Cleanup(func() { served.Store(previous) })
+	reads := 0
+	prev := distillNow
+	distillNow = func() { reads++ }
+	t.Cleanup(func() { distillNow = prev })
+	mux := http.NewServeMux()
+	memoryDistillRoutes(mux)
+	post := func(method, body string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, "/api/memory/distill", strings.NewReader(body)))
+		var v map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || rec.Code != 200 {
+			t.Fatalf("%s %s: %d %s", method, body, rec.Code, rec.Body)
+		}
+		return v
+	}
+	if v := post("POST", `{"on":true,"model":""}`); v["keep"] != nil || reads != 1 {
+		t.Fatalf("on: %+v %d", v, reads)
+	}
+	if v := post("POST", `{"on":true,"model":"","keep":true}`); v["keep"] != true || reads != 1 {
+		t.Fatalf("keep: %+v %d", v, reads)
+	}
+	if st, _ := memdistill.Load(); !st.Keep || !st.On {
+		t.Fatalf("not saved: %+v", st)
+	}
+	if v := post("GET", ``); v["keep"] != true {
+		t.Fatalf("not shown: %+v", v)
+	}
+	if v := post("POST", `{"on":true,"model":""}`); v["keep"] != true {
+		t.Fatalf("the switch's body changed it: %+v", v)
+	}
+	if v := post("POST", `{"on":true,"model":"","keep":false}`); v["keep"] != nil || reads != 1 {
+		t.Fatalf("off: %+v %d", v, reads)
+	}
+}
+
+func TestManualMemoryRunsRequireGateway(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	previous := served.Swap(nil)
+	read, tidy := distillNow, dreamNow
+	t.Cleanup(func() {
+		served.Store(previous)
+		distillNow, dreamNow = read, tidy
+	})
+	reads, tidies := 0, 0
+	distillNow = func() { reads++ }
+	dreamNow = func() { tidies++ }
+	mux := http.NewServeMux()
+	memoryDistillRoutes(mux)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, "/api/memory/"+path, strings.NewReader(body)))
+		return rec
+	}
+	checkOwner := func(want bool) {
+		t.Helper()
+		r := call("GET", "distill", "")
+		flag := gjson.Get(r.Body.String(), "canRunHere")
+		if r.Code != 200 || !flag.Exists() || flag.Bool() != want {
+			t.Errorf("gateway ownership %v: %d %s", want, r.Code, r.Body)
+		}
+	}
+	checkOwner(false)
+	for _, path := range []string{"distill/run", "dream/run"} {
+		if r := call("POST", path, `{}`); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "gateway") {
+			t.Errorf("%s with no gateway: %d %s", path, r.Code, r.Body)
+		}
+	}
+	if _, err := os.Stat(memdistill.Path()); !os.IsNotExist(err) {
+		t.Errorf("refused manual run created state: %v", err)
+	}
+	r := call("POST", "distill", `{"on":true}`)
+	if r.Code != 200 || !gjson.Get(r.Body.String(), "on").Bool() || gjson.Get(r.Body.String(), "running").Bool() || reads != 0 || tidies != 0 {
+		t.Fatalf("settings in the other process: %d %s, read %d tidy %d", r.Code, r.Body, reads, tidies)
+	}
+	served.Store(gateway.New())
+	checkOwner(true)
+	for _, path := range []string{"distill/run", "dream/run"} {
+		if r := call("POST", path, `{}`); r.Code != 200 {
+			t.Fatalf("%s with the gateway: %d %s", path, r.Code, r.Body)
+		}
+	}
+	if reads != 1 || tidies != 1 {
+		t.Fatalf("gateway owner started %d reads and %d tidies", reads, tidies)
 	}
 }
 

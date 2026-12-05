@@ -137,8 +137,24 @@ func readBefore() bool {
 // each agent in agents is read or not as given; the others stay as they
 // were. The lists are read again.
 func SetReads(all *bool, agents map[string]bool) error {
+	return setReads(all, agents, false)
+}
+
+// SetEveryRead is `magpie sessions read on|off all`: every agent is read
+// or not, those found later and each in agents, and each one a choice was
+// saved for too, its folder there or not. An agent's own choice is asked
+// before All, so one saved on while its folder was gone stayed read
+// through "off all", and its sessions showed again once the folder came
+// back (#8794); one saved off stayed off through "on all".
+func SetEveryRead(on bool, agents map[string]bool) error {
+	return setReads(&on, agents, true)
+}
+
+// setReads is SetReads, and with every SetEveryRead: all is given then.
+func setReads(all *bool, agents map[string]bool, every bool) error {
 	err := settings.SetSessionReads(func(cur *settings.SessionReads) *settings.SessionReads {
 		r := &settings.SessionReads{Asked: true}
+		set := agents
 		if cur != nil {
 			r.All = cur.All
 			for a, on := range cur.Agents {
@@ -146,6 +162,18 @@ func SetReads(all *bool, agents map[string]bool) error {
 					r.Agents = map[string]bool{}
 				}
 				r.Agents[a] = on
+			}
+			if every {
+				// under the settings lock, so a choice saved since the
+				// caller looked is turned too
+				named := make(map[string]bool, len(cur.Agents)+len(agents))
+				for a := range cur.Agents {
+					named[a] = *all
+				}
+				for a, on := range agents {
+					named[a] = on
+				}
+				set = named
 			}
 			for a := range cur.Kept {
 				if r.Kept == nil {
@@ -157,7 +185,7 @@ func SetReads(all *bool, agents map[string]bool) error {
 		if all != nil {
 			r.All = *all
 		}
-		for a, on := range agents {
+		for a, on := range set {
 			if r.Agents == nil {
 				r.Agents = map[string]bool{}
 			}
@@ -250,7 +278,18 @@ func Found() []string {
 	add("opencode", OpenCodeDir())
 	add("pi", PiDir())
 	add("raft", filepath.Join(SlockDir(), "agents"))
-	add("cindy", cindySessionDirs()...)
+	cindy := cindySessionDirs()
+	for _, d := range cindySessionDirs() {
+		cindy = append(cindy, cindyRunsDir(d))
+	}
+	for _, h := range cindyCodexDirs() {
+		cindy = append(cindy, filepath.Join(h, "sessions"), filepath.Join(h, "archived_sessions"))
+	}
+	for _, d := range cindyAgyDirs() {
+		cindy = append(cindy, filepath.Join(d, "brain"))
+	}
+	add("cindy", cindy...)
+	add("stepcode", filepath.Join(StepCodeDir(), "sessions"), stepcodeSessionDir())
 	add("zcode", zcodeDB())
 	add("dsh", filepath.Join(DshDir(), "sessions"))
 	add("cline", ClineSessionDir())

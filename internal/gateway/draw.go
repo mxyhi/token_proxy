@@ -545,6 +545,11 @@ func AutoDrawer() string {
 		}
 		// one unticked in its editor isn't Automatic's choice
 		for _, m := range OfferedDrawers(p) {
+			if m.PickedOnly {
+				// another magpie's WorkBuddy, as its own Automatic
+				// never picks one (hxy920830 on X)
+				continue
+			}
 			if drawsCodex(p) && m.ID != codexDrawer {
 				// Codex CLI draws with gpt-image-2 only; a plan may be
 				// refused the others (chatgpt.com: 403, #545)
@@ -773,6 +778,12 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		keyWho, keyHeld := keyHolds(r)
 		if named && (isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model)) {
+			// a group's limit spent is its image (video) members', which a
+			// chat's FindGroup leaves out (provider.MakesOnly)
+			if isGroup && !groupBarred(keyWho, g) {
+				fail(keyGroupRefusal(w, keyWho, d.Model, ms))
+				return
+			}
 			fail(keyModelRefusal(w, keyWho, d.Model))
 			return
 		}
@@ -785,7 +796,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 				fail(503, pausedError(d.Model, paused))
 				return
 			}
@@ -829,6 +840,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		side := s.beginSide(r, start, call.Model, p.ID, grp)
 		side.masked(noteMasked(r, "image", hits, d.Prompt, side.id(), p.ID, call.Model))
+		noteRulesAlone(r, hits)
 		call.Provider, call.To = p.ID, provider.Chat
 		ctx, cancel := drawWithin(withSide(r.Context(), side), drawTimeout())
 		defer cancel()
@@ -894,7 +906,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		data := make([]map[string]any, 0, len(out.Images))
 		for _, im := range out.Images {
 			if im.URL != "" && inline(d.Want) {
-				if b, mt, err := FetchImage(p.Via(r.Context()), vendorClient(p), im.URL); err == nil {
+				if b, mt, err := FetchImage(p.Via(provider.WithModel(r.Context(), p.ID, model)), vendorClient(p), im.URL); err == nil {
 					im = picture{Mime: mt, Data: b}
 				} else if s.debug {
 					log.Printf("images: %s's image at %s is answered by its URL: %v", p.ID, im.URL, err)
@@ -1359,8 +1371,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // it is back for a cap (else zero), and what the caller is told (asked is
 // the model as the caller named it).
 func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
-	q := p
-	q.Fallback = nil
+	q := p.Alone()
 	cs := s.candidates(q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last
@@ -1600,6 +1611,9 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, http.StatusForbidden, err
+		}
 	}
 	if sign {
 		if err := p.Sign(ctx, req, provider.Chat, body); err != nil {

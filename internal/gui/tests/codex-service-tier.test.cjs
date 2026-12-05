@@ -11,7 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, agentRow, openAgentSettings } = require("./reader.cjs");
+const { watchSettingsReads, agentRow, openAgentSettings, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -92,6 +92,7 @@ for (const engine of engines) {
         await page.locator('.row.agent[data-id="claude"] .ag-link').click();
         await page.locator('.row.agent[data-id="claude"] .ag-prefs').waitFor();
         assert.equal(await page.locator('.row.agent[data-id="claude"] #codexServiceTierRow').count(), 0, "the row in Claude Code's settings");
+        await settled(page);
         await openAgentSettings(page);
         await pick.waitFor();
         await pick.scrollIntoViewIfNeeded();

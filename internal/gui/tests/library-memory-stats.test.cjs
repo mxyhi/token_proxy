@@ -20,7 +20,7 @@ const HOME = "/Users/mem";
 const library = {
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
   agents: [{ id: "codex", name: "Codex", icon: "", instructions: `${HOME}/.codex/AGENTS.md` }],
-  instructions: { shared: "", sets: [{ id: "default", name: "", active: true, text: "" }], agents: [] },
+  instructions: { shared: "", sets: [{ id: "default", name: "", on: true, text: "" }], agents: [] },
   foundServers: [], projects: [], foundSkills: [], skills: [], servers: [],
 };
 const memories = {
@@ -58,18 +58,43 @@ function month() {
   };
 }
 
-function server(lang, asked) {
+// mirror960896 on X, the week as reported: 239 made, 25 of 60 searches
+// found something, 93 updates and 219 cleaned, 2 memories in use, counted
+// from the third day. The first day counted searched 6 times and found
+// nothing, as memory.Stats writes it (Day's omitempty sends no found and
+// no recalled). Over the memories in use, updates read 4,650% and
+// cleanups 10,950%.
+function reported() {
+  const n = dayNames(7);
+  return {
+    since: n[2], active: 2, candidates: 0, used: 2,
+    days: [
+      { day: n[0], recorded: false, backfilled: true, created: { user: 30 } },
+      { day: n[1], recorded: false, backfilled: true, created: { user: 29 } },
+      { day: n[2], created: { agent: 60 }, updated: 20, cleaned: { you: 100 }, searches: 6, recorded: true },
+      { day: n[3], created: { agent: 40 }, updated: 30, cleaned: { tidy: 60 }, searches: 20, found: 10, recalled: 14, recorded: true },
+      { day: n[4], created: { inferred: 40 }, updated: 25, cleaned: { agent: 30 }, searches: 18, found: 9, recalled: 12, recorded: true },
+      { day: n[5], created: { agent: 40 }, updated: 18, cleaned: { expiry: 29 }, searches: 16, found: 6, recalled: 8, recorded: true },
+      { day: n[6], recorded: true },
+    ],
+  };
+}
+// a number as the reader's language writes it, and each one's unit for updates a day
+const dec = (lang, s) => (lang === "de" ? s.replace(".", ",") : s);
+const perDay = { en: "updates/day", zh: "次/天", "zh-TW": "次/天", ja: "回/日", de: "/Tag" };
+
+function server(lang, asked, theme = "light", stats = null) {
   return async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
+    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"${theme}",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme: "light" } } });
+    if (url.pathname === "/api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: { lang, theme } } });
     if (url.pathname === "/api/plugins") return route.fulfill({ json: { plugins: [] } });
     if (url.pathname === "/api/library") return route.fulfill({ json: library });
     if (url.pathname === "/api/memory/stats") {
       const days = url.searchParams.get("days");
       asked.push(days);
-      return route.fulfill({ json: days === "30" ? month() : week() });
+      return route.fulfill({ json: stats ? stats() : days === "30" ? month() : week() });
     }
     if (url.pathname === "/api/memory/semantic" || url.pathname === "/api/memory/distill") return route.fulfill({ json: null });
     if (url.pathname === "/api/memory") return route.fulfill({ json: memories });
@@ -104,8 +129,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(words)) for (const width of [980, 420]) {
       await t.test(`${lang} ${width}`, async () => {
         const w = words[lang];
-        // what was made is an average a day; the rest share of the memories in use
-        const values = ["1" + { en: "new/day", zh: "条/天", "zh-TW": "則/天", ja: "件/日", de: "/Tag" }[lang], "75%", "15%", "20%"];
+        // what was made and what was updated are averages a day (updates
+        // over the 5 days counted); recall a share of the searches; cleanup
+        // a share of the memories in use or to review in these days (4 of
+        // 20 in use, 2 to review and the 4 that left)
+        const values = ["1" + { en: "new/day", zh: "条/天", "zh-TW": "則/天", ja: "件/日", de: "/Tag" }[lang], "75%", dec(lang, "0.6") + perDay[lang], dec(lang, "15.4") + "%"];
         const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
         await ctx.addInitScript(() => { try { localStorage.setItem("magpie.libTab", "memory"); } catch {} });
         const page = await ctx.newPage();
@@ -244,6 +272,94 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // picked again, it folds away
         await page.locator(`${view} .lib-memstats .ms-tile >> nth=0`).click();
         await page.locator(`${view} .lib-memstats .ms-chart`).waitFor({ state: "detached" });
+        assert.deepEqual(mine, []);
+        await ctx.close();
+      });
+    }
+  });
+}
+
+// WCAG's contrast of two computed rgb() colours, the second under the first
+const contrast = (fg, bg) => {
+  const rgb = (c) => c.match(/[\d.]+/g).map(Number);
+  const lum = ([r, g, b]) => [r, g, b].map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [a, b] = [lum(rgb(fg)), lum(rgb(bg))].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+};
+
+// mirror960896 on X (dark): the recall line wasn't there, only the hovered
+// day's dot, stuck at the top over "NaN%". A day of searches that found
+// nothing comes without its found, and its NaN broke the whole run of the
+// line. Now that day is 0%, on the baseline, and the line runs through it
+// and the days after, readable on the card in dark and light.
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(engine + ": the reported week: a day of searches that found nothing is 0% on the recall line, no rate over 100%, in dark and light", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const theme of ["dark", "light"]) for (const lang of Object.keys(words)) for (const width of [980, 420]) {
+      await t.test(`${theme} ${lang} ${width}`, async () => {
+        const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: theme });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.libTab", "memory"); localStorage.setItem("magpie.memStatsChart", "line"); } catch {} });
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(5000);
+        page.setDefaultNavigationTimeout(60000);
+        const mine = [];
+        page.on("pageerror", (e) => mine.push(e.message));
+        await page.route("**/*", server(lang, [], theme, reported));
+        await page.goto("http://magpie.test/");
+        await page.locator('button[data-view="library"]').click();
+        const card = page.locator(`${view} .lib-memstats:not(.wait)`);
+        await card.waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+        // the reporter's tiles: 34.1 made a day, 41.7% recalled, 18.6
+        // updates a day over the 5 days counted, and 219 of the 221
+        // memories in use in these days cleaned. No rate is over 100%.
+        const tiles = card.locator(".ms-tile");
+        const shown = [];
+        for (let i = 0; i < 4; i++) shown.push((await tiles.nth(i).locator(".ms-value").textContent()).replace(/\s/g, ""));
+        assert.deepEqual(shown.slice(1), [dec(lang, "41.7") + "%", dec(lang, "18.6") + perDay[lang], dec(lang, "99.1") + "%"]);
+        assert.ok(shown[0].startsWith(dec(lang, "34.1")), `made a day reads ${shown[0]}`);
+        for (const v of shown) if (v.endsWith("%")) assert.ok(parseFloat(v.replace(",", ".")) <= 100, `${v} is over 100%`);
+        for (const tile of await tiles.all()) {
+          for (const part of await tile.locator(".ms-name, .ms-value, .ms-sub").all()) {
+            assert.ok(await part.evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${await part.textContent()} overflows its tile`);
+          }
+        }
+        const tile = tiles.nth(1);
+        await tile.click();
+        const lined = page.locator(`${view} .lib-memstats .ms-chart[data-metric="recall"] .ms-plot.line`);
+        await lined.waitFor();
+
+        // one line from the day that found nothing to the last that found some
+        const stroke = lined.locator(".ms-stroke");
+        assert.equal(await stroke.count(), 1);
+        assert.equal(await lined.locator(".ms-pt").count(), 0);
+        assert.doesNotMatch(await stroke.getAttribute("d"), /NaN/);
+        const cols = lined.locator(".ms-col");
+        const c2 = await cols.nth(2).boundingBox(), c5 = await cols.nth(5).boundingBox(), sb = await stroke.boundingBox();
+        assert.ok(sb && Math.abs(sb.x - (c2.x + c2.width / 2)) < 3 && Math.abs(sb.x + sb.width - (c5.x + c5.width / 2)) < 3, "the line doesn't run from the day that found nothing to the last day that found some");
+        // nothing on the card reads NaN, nor places a mark at NaN
+        assert.equal(await card.evaluate((c) => /NaN/.test(c.textContent + [...c.querySelectorAll("[aria-label], [style]")].map((e) => e.getAttribute("aria-label") + e.getAttribute("style")).join(""))), false);
+
+        // that day hovered: 0%, its dot on the baseline
+        await page.mouse.move(c2.x + c2.width / 2, c2.y + 8);
+        const read = page.locator(`${view} .lib-memstats .ms-chart .ms-read.on`);
+        await read.waitFor();
+        assert.equal((await read.locator("strong").textContent()).replace(/\s/g, ""), "0%");
+        assert.doesNotMatch(await read.textContent(), /NaN/);
+        const dot = await lined.locator(".ms-dot").boundingBox(), marks = await lined.locator(".ms-marks").boundingBox();
+        assert.ok(Math.abs(dot.y + dot.height / 2 - (marks.y + marks.height)) < 2, "the day that found nothing isn't on the baseline");
+
+        // the line and the dot read on the card: 3:1, WCAG's bar for a mark
+        const [line, mark, ground] = await page.evaluate((v) => {
+          const plot = document.querySelector(`${v} .lib-memstats .ms-plot.line`);
+          let e = plot, bg = "rgba(0, 0, 0, 0)";
+          while (e && /rgba\(0, 0, 0, 0\)|transparent/.test(bg = getComputedStyle(e).backgroundColor)) e = e.parentElement;
+          return [getComputedStyle(plot.querySelector(".ms-stroke")).stroke, getComputedStyle(plot.querySelector(".ms-dot")).backgroundColor, bg];
+        }, view);
+        assert.ok(contrast(line, ground) >= 3, `the line (${line}) is faint on the card (${ground}): ${contrast(line, ground).toFixed(2)}:1`);
+        assert.ok(contrast(mark, ground) >= 3, `the dot (${mark}) is faint on the card (${ground}): ${contrast(mark, ground).toFixed(2)}:1`);
+        await page.mouse.move(1, 1);
         assert.deepEqual(mine, []);
         await ctx.close();
       });

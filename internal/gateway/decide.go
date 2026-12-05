@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -200,6 +201,9 @@ func jevState(prev before, effort bool, text string) map[string]string {
 	if prev.Tools != "" {
 		st["recent_tool_results"] = prev.Tools
 	}
+	if prev.Images > 0 {
+		st["message_images"] = strconv.Itoa(prev.Images) // how many, never the images
+	}
 	return st
 }
 
@@ -233,14 +237,19 @@ func priorAsk(prev before) string {
 	if prev.Tools != "" {
 		keys = append(keys, "`recent_tool_results` (the assistant's latest tool calls, each with what it gave back)")
 	}
+	// the images themselves are never sent, only how many
+	img := ""
+	if prev.Images > 0 {
+		img = " `message_images` is how many images the `message` comes with, which are not shown."
+	}
 	if len(keys) == 0 {
-		return ""
+		return img
 	}
 	list := keys[0]
 	if n := len(keys); n > 1 {
 		list = strings.Join(keys[:n-1], ", ") + " and " + keys[n-1]
 	}
-	return " " + list + " are context only: judge the `message`, and when it is short or vague (go on, yes, fix that, 继续) judge the work it asks for in that context."
+	return " " + list + " are context only: judge the `message`, and when it is short or vague (go on, yes, fix that, 继续) judge the work it asks for in that context." + img
 }
 
 // levelAsk is intentAsk for levels, which, told what each is for, are
@@ -543,6 +552,7 @@ func maskedState(ctx context.Context, text, task, user, reply, tools string) (st
 		all.add(h)
 	}
 	noteMasked(nil, "decide", all, strings.Join(out[:], "\n"), 0, "", "")
+	noteRulesAlone(nil, all)
 	return out[0], out[1], out[2], out[3], out[4], nil
 }
 
@@ -676,6 +686,9 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	if p.IsRemoteMagpie() {
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(ctx, req)
+		if err := passOnHold(ctx, req, p); err != nil {
+			return decided{}, err
+		}
 	}
 	p.DecideHeaders(req.Header)
 	if via == provider.ViaVercelEval {

@@ -32,6 +32,7 @@ function serve(lang, posts) {
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], plugins: [], gateway: { running: true, window: true } });
     // the card's savings line is a read (GET), not a save (#8263)
     if (url.pathname === "/api/groups/savings") return json({});
+    if (url.pathname === "/api/groups/saved") return json({}); // what every group saved, over the page (saved.js)
     if (url.pathname.startsWith("/api/groups/")) posts.push(url.pathname);
     if (url.pathname.startsWith("/api/")) return json({});
     if (url.host !== "magpie.test") return route.fulfill({ status: 404, body: "" });
@@ -51,7 +52,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const context = await browser.newContext({ viewport: { width, height: 1100 }, reducedMotion: "reduce" });
         t.after(() => context.close());
         const page = await context.newPage(), errors = [], posts = [];
-        page.on("pageerror", (e) => errors.push(e.message));
+        page.on("pageerror", (e) => { if (engine === "webkit" && /due to access control checks/.test(e.message)) return; errors.push(e.message); }); // a goto in WebKit can cut off a fetch, the routing savings' among them (#1350)
         await page.route("**/*", serve(lang, posts));
         await page.goto("http://magpie.test/?view=groups");
         const card = page.locator('.rt-group[data-id="parent"]');

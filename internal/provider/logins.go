@@ -10,6 +10,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -76,9 +77,14 @@ type Login struct {
 	// (codex_access_only.go): magpie never renews its sign-in, nor signs
 	// Codex in to it.
 	AccessOnly bool `json:"accessOnly,omitempty"`
+	// OffUntil is when an account the user stopped using for a while is
+	// used again by itself (login_off_until.go); nil for one that is on,
+	// or off until turned on again.
+	OffUntil *time.Time `json:"offUntil,omitempty"`
 
-	// first is the saved Claude account served in the place of Claude
-	// Code's own while it is signed out (claudeStandIn).
+	// first is the saved account served in the place of the agent's own
+	// while it is signed out: Claude's (claudeStandIn), or a Codex one
+	// kept access token only (codexStandIn).
 	first bool
 	// home is the other Codex folder a ChatGPT account is signed in to
 	// in, Codex's own there (codexHomeLogins): not one to switch ~/.codex to.
@@ -141,6 +147,10 @@ type savedLogin struct {
 	// paused it in magpie (#263): the gateway passes over it while another
 	// of the agent's accounts is on, the agent staying signed in to it.
 	Paused bool `json:"paused,omitempty"`
+	// OffUntil is when an account turned off (On) or paused (Paused) for
+	// a while is used again, RFC 3339 (login_off_until.go). A string, so
+	// one that doesn't read never fails the whole file: it reads as due.
+	OffUntil string `json:"offUntil,omitempty"`
 	// Held is the Claude account Claude Code itself was signed in to when
 	// magpie last looked: its saved copy is that very sign-in, which
 	// Claude Code's /logout revokes (claudeLoggedOut).
@@ -271,6 +281,15 @@ func sharedLogins() []savedLogin {
 	if settings.AccountDiscoveryOff() {
 		return nil
 	}
+	// an account whose timed stop is over is on again for every reader
+	// at once, before the next write keeps it so (KeepTimedOffWoken)
+	ls, _ := wakeDue(rawLogins(), offClock())
+	return slices.Clip(ls) // an append makes the caller's own
+}
+
+// rawLogins is sharedLogins as the file has it, an account whose timed
+// stop is over still off.
+func rawLogins() []savedLogin {
 	// parsed once until the file changes: a state of the page asks for it
 	// dozens of times (every agent's drift and models), and with the
 	// accounts' credentials in it the file is large — a Save of a profile
@@ -460,6 +479,8 @@ func upsertLogin(ls []savedLogin, l savedLogin) []savedLogin {
 			}
 			l.On = l.On || ls[i].On
 			l.Paused = l.Paused || ls[i].Paused
+			// and so does a stop for a while (login_off_until.go)
+			l.OffUntil = cmp.Or(l.OffUntil, ls[i].OffUntil)
 			l.Order = ls[i].Order
 			ls[i] = l
 			return ls
@@ -499,6 +520,7 @@ func dedupeLogins(ls []savedLogin) []savedLogin {
 		}
 		keep.On = previous.On || l.On
 		keep.Paused = previous.Paused || l.Paused
+		keep.OffUntil = cmp.Or(keep.OffUntil, previous.OffUntil, l.OffUntil)
 		keep.First = previous.First || l.First
 		keep.Order = previous.Order
 		if keep.Order == 0 {
@@ -809,9 +831,10 @@ func claudeSignedInUser(plan, statusPlan, status string) (user string, acct map[
 // are served beside the account the agent is signed in to, and there is
 // none.
 func savedButSignedOut() []Exclusion {
+	ls := readLogins()
 	saved := map[string]int{}
 	users := map[string][]string{}
-	for _, l := range readLogins() {
+	for _, l := range ls {
 		saved[l.Agent]++
 		users[l.Agent] = append(users[l.Agent], l.User)
 	}
@@ -825,6 +848,13 @@ func savedButSignedOut() []Exclusion {
 		}
 		if _, ok := liveLogin(a); ok {
 			continue
+		}
+		// Codex signed out, an account kept access token only is served
+		// in its place, the others on behind it (codexStandIn, #6141)
+		if a == "codex" {
+			if _, ok := codexStandIn(ls); ok {
+				continue
+			}
 		}
 		n := "1 account is"
 		if saved[a] > 1 {
@@ -1288,10 +1318,13 @@ func loginsNow(agent string) []Login {
 		// signed-out one too, which the row then says is signed out
 		standIn = claudeListed(ls)
 	}
-	codexStandIn := ""
+	codexFirst := ""
 	if _, ok := active["codex"]; !ok {
+		// the one codexStandInAccount lists the provider on
 		if l, ok := codexSavedFirst(); ok {
-			codexStandIn = l.User
+			codexFirst = l.User
+		} else if l, ok := codexStandIn(ls); ok {
+			codexFirst = l.User
 		}
 	}
 	back := map[string]string{}
@@ -1307,9 +1340,11 @@ func loginsNow(agent string) []Login {
 			continue
 		}
 		using := strings.EqualFold(active[l.Agent], l.User)
-		first := l.Agent == "claude" && strings.EqualFold(standIn, l.User) || l.Agent == "codex" && codexStandIn != "" && strings.EqualFold(codexStandIn, l.User)
+		first := l.Agent == "claude" && strings.EqualFold(standIn, l.User) ||
+			l.Agent == "codex" && strings.EqualFold(codexFirst, l.User)
 		lg := Login{Agent: l.Agent, User: l.User, Plan: l.Plan, Seen: l.Seen, Active: using, On: using || first || l.On,
 			Paused: (using || first) && pausedOwn(ls, l.Agent, l.User), first: first}
+		lg.OffUntil = offUntilOf(l, lg.On && !lg.Paused)
 		if !using && l.Agent == "codex" {
 			lg.home = l.Home
 		}
@@ -1661,7 +1696,7 @@ func switchSavedLogin(agent, user string) (from string, _ error) {
 		ls = upsertLogin(ls, live)
 		for i := range ls {
 			if ls[i].Agent == agent && strings.EqualFold(ls[i].User, live.User) {
-				ls[i].On, ls[i].Paused = want.On, false
+				ls[i].On, ls[i].Paused, ls[i].OffUntil = want.On, false, want.OffUntil
 			}
 		}
 		if err := writeLogins(ls); err != nil {
@@ -1929,10 +1964,11 @@ type SignedInError struct {
 }
 
 func (e *SignedInError) Error() string {
+	who := AccountShownOf(e.Agent, e.User) // as the user named it
 	if e.Only {
-		return fmt.Sprintf("%s is signed in to %s, the only account in magpie it can be signed in to, and magpie doesn't sign it out: add another account first, or sign out in %s itself, then remove this one", loginAgentName(e.Agent), e.User, loginAgentName(e.Agent))
+		return fmt.Sprintf("%s is signed in to %s, the only account in magpie it can be signed in to, and magpie doesn't sign it out: add another account first, or sign out in %s itself, then remove this one", loginAgentName(e.Agent), who, loginAgentName(e.Agent))
 	}
-	return fmt.Sprintf("%s is signed in to %s now: sign it in to another of its accounts first (Use on that account), then remove this one", loginAgentName(e.Agent), e.User)
+	return fmt.Sprintf("%s is signed in to %s now: sign it in to another of its accounts first (Use on that account), then remove this one", loginAgentName(e.Agent), who)
 }
 
 // loginAgentName is a switchable agent's name as its accounts list says it.

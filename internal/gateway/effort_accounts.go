@@ -97,10 +97,15 @@ var (
 	// supported with the 'gpt-6-luna' model. Supported values are: …"
 	unsupportedEffort = lazyre.New(`(?i)unsupported value:?\s*['"\x60]?([a-z]+)['"\x60]?\s+is not supported`)
 	// effortNamed is a refusal naming the reasoning effort itself
-	effortNamed  = lazyre.New(`(?i)reasoning[._ ]?effort`)
-	effortDenied = lazyre.New(`(?i)not supported|unsupported|not available|isn'?t available|not allowed|invalid value|upgrade|your plan`)
-	supportedAre = lazyre.New(`(?i)supported values are:?\s*([^.]*)`)
-	quotedLevel  = lazyre.New(`['"\x60]([a-z]+)['"\x60]`)
+	effortNamed = lazyre.New(`(?i)reasoning[._ ]?effort`)
+	// effortDenied is a refusal's word for it, in English or Chinese: a
+	// relay's "不支持的 reasoning.effort: 'xhigh'" (@EmotionAurora on X)
+	effortDenied = lazyre.New(`(?i)not supported|unsupported|not available|isn'?t available|not allowed|invalid value|expected one of|must be one of|upgrade|your plan|不支持|不支援|无效|無效|不允许|不允許`)
+	// supportedAre is where a refusal lists the levels taken, quoted or
+	// not: OpenAI's "Supported values are: 'low' and 'medium'.", a relay's
+	// "(可选: high, low, medium, minimal)", an "expected one of …"
+	supportedAre = lazyre.New(`(?i)(?:supported values are|(?:allowed|valid|supported) values|expected one of|must be one of|可选值?|可選值?|支持的值|允许的值|允許的值)\s*(?:are)?\s*[:：]?\s*([^.)\]}。）\n]*)`)
+	levelWord    = lazyre.New(`(?i)\b([a-z]+)\b`)
 )
 
 // effortRefused reads a vendor's 400 as the reasoning level sent turned
@@ -134,11 +139,15 @@ func effortRefused(body []byte, sent string) (takes []string, ok bool) {
 		return nil, false
 	}
 	if sm := supportedAre.FindStringSubmatch(s); sm != nil {
-		for _, q := range quotedLevel.FindAllStringSubmatch(sm[1], -1) {
+		for _, q := range levelWord.FindAllStringSubmatch(sm[1], -1) {
 			if l := strings.ToLower(q[1]); slices.Contains(effortRank, l) && !slices.Contains(takes, l) {
 				takes = append(takes, l)
 			}
 		}
+	}
+	if slices.Contains(takes, sent) {
+		// the level sent is one it says it takes: something else refused
+		return nil, false
 	}
 	return takes, true
 }
@@ -186,13 +195,16 @@ func takesTier(c candidate, t string) bool {
 }
 
 // tierMate is the first of left that is another account of c's member
-// whose list offers tier t on the model, or -1.
+// whose list offers tier t on the model, or -1. Its list names the model
+// by the vendor's id, as takesTier asks it: a member listed by an id the
+// user gave it (SetModelID) found no mate, and went as priority on an
+// account without Ultrafast while another of its accounts had it.
 func tierMate(left []candidate, c candidate, t string) int {
 	return slices.IndexFunc(left, func(x candidate) bool {
 		if x.p.Account == nil || x.p.ID != c.p.ID || x.model != c.model || x.effort != c.effort || x.who() == c.who() {
 			return false
 		}
-		tiers, ok := x.p.Account.Tiers(x.model)
+		tiers, ok := x.p.Account.Tiers(x.p.OwnModelID(x.model))
 		return ok && slices.Contains(tiers, t)
 	})
 }

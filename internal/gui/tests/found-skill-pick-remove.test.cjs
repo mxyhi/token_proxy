@@ -85,6 +85,9 @@ function server(lang, state, posts) {
 const press = async (page, loc) => {
   // Keep the wheel in the list: the phone's navigation occupies the
   // window's foot, so a point clamped to the window can scroll nothing.
+  // A box barely below the sticky bar can still hit that bar when WebKit
+  // rounds the pointer coordinate. Bring its whole row clear first.
+  if (await loc.evaluate((e) => e.matches(".lib-found .lib-pickbox"))) await reach(page, loc.locator(".."));
   await reach(page, loc);
   await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
   const b = await loc.boundingBox();

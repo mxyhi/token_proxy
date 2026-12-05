@@ -151,6 +151,40 @@ func forgetSIWCLogin(user string) error {
 	})
 }
 
+// siwcName is the name a ChatGPT API account l goes by among the saved
+// ones ls. OpenAI binds each client id it issues to one user and the
+// workspace picked when it was registered, and asks for a record per
+// client id: an email, and its sub, are the same in every workspace
+// (developers.openai.com/siwc). Kept by email alone, a sign-in to a second
+// ChatGPT Business workspace of one email was written over the first's
+// (AAAblwzw on X). A registration signed in to again (its client id saved)
+// keeps the name it has; a new one takes its email, or, when another
+// registration goes by that, the email with a number after it. A saved
+// one whose credentials can't be read, so no one's registration, is taken
+// over by name, as before. Other agents' names are left as they are.
+func siwcName(ls []savedLogin, l savedLogin) string {
+	c, ok := siwcSaved(l)
+	if l.Agent != ChatGPTAPIID || !ok {
+		return l.User
+	}
+	for _, x := range ls {
+		if xc, ok := siwcSaved(x); ok && x.Agent == ChatGPTAPIID && xc.ClientID == c.ClientID {
+			return x.User
+		}
+	}
+	taken := func(name string) bool {
+		return slices.ContainsFunc(ls, func(x savedLogin) bool {
+			_, ok := siwcSaved(x)
+			return ok && x.Agent == ChatGPTAPIID && strings.EqualFold(x.User, name)
+		})
+	}
+	name := l.User
+	for n := 2; taken(name); n++ {
+		name = fmt.Sprintf("%s · %d", l.User, n)
+	}
+	return name
+}
+
 func siwcLookup(user string) (siwcCreds, bool) {
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
@@ -296,11 +330,13 @@ func siwcSignedIn(ctx context.Context, code, clientID, verifier, redirect, nonce
 	if err != nil {
 		return "", "", err
 	}
+	l := savedLogin{Agent: ChatGPTAPIID, User: user, Plan: plan, Auth: auth}
 	if err := keepLogin(ctx, func() error {
-		return addSideLogin(savedLogin{Agent: ChatGPTAPIID, User: user, Plan: plan, Auth: auth}, "", func(savedLogin) {})
+		return addSideLoginNamed(&l, "", func(savedLogin) {})
 	}); err != nil {
 		return "", "", err
 	}
+	user = l.User // another workspace of the same email reads apart (siwcName)
 	// signed in again: whatever OpenAI refused before is over
 	_ = editSideLogin(ChatGPTAPIID, user, func(ls []savedLogin, i int) ([]savedLogin, error) {
 		ls[i].Lapsed = ""
@@ -309,7 +345,7 @@ func siwcSignedIn(ctx context.Context, code, clientID, verifier, redirect, nonce
 	forgetAccountCaches()
 	// the account's own list, so the picker has it before its first request
 	if ms, err := siwcFetchModels(ctx, user); err == nil {
-		_ = catalog.SaveLive(ChatGPTAPIID, siwcAPI, ms)
+		_ = siwcSaveList(user, ms)
 	}
 	return user, plan, nil
 }
@@ -587,10 +623,51 @@ func siwcWithCodex(ms []catalog.Model, hidden []string) []catalog.Model {
 		if m.ID == "" || strings.Contains(m.ID, "/") || slices.Contains(hidden, m.ID) || slices.ContainsFunc(ms, func(o catalog.Model) bool { return o.ID == m.ID }) {
 			continue
 		}
-		m.Provider, m.APIs = "openai", []string{string(Responses)}
+		// Codex's tiers are the ChatGPT backend's: OpenAI's API names its
+		// own for the sign-in, or none (siwcTiers)
+		m.Provider, m.APIs, m.Tiers = "openai", []string{string(Responses)}, nil
 		ms = append(ms, m)
 	}
 	return ms
+}
+
+// siwcSaveList keeps the list OpenAI gave user: the subscription's, and
+// the account's own, which says its plan's speeds (siwcTiers), as Codex's
+// accounts keep theirs.
+func siwcSaveList(user string, ms []catalog.Model) error {
+	_ = catalog.SaveLive(accountModels(ChatGPTAPIID, user), siwcAPI, ms)
+	return catalog.SaveLive(ChatGPTAPIID, siwcAPI, ms)
+}
+
+// siwcTiers are the service tiers OpenAI's API serves model at for each
+// ChatGPT API account in use, by its list for the sign-in (#7493): the
+// account's own, else the subscription's last. A tier one of them lacks,
+// or one whose list was never read, is offered on none: a pick may go out
+// on any of them.
+func siwcTiers(model string) []string {
+	var out []string
+	read := false
+	for _, l := range siwcSide() {
+		if !l.On {
+			continue
+		}
+		ms, _, ok := catalog.Live(accountModels(ChatGPTAPIID, l.User))
+		if !ok {
+			if ms, _, ok = catalog.Live(ChatGPTAPIID); !ok {
+				return nil
+			}
+		}
+		var ts []string
+		if i := slices.IndexFunc(ms, func(m catalog.Model) bool { return m.ID == model }); i >= 0 {
+			ts = ms[i].Tiers
+		}
+		if !read {
+			out, read = slices.Clone(ts), true
+			continue
+		}
+		out = slices.DeleteFunc(out, func(t string) bool { return !slices.Contains(ts, t) })
+	}
+	return out
 }
 
 // parseSIWCModels gives the catalog's models to list, and the slugs of
@@ -607,6 +684,9 @@ func parseSIWCModels(b []byte) (out []catalog.Model, hidden []string) {
 			} `json:"supported_reasoning_levels"`
 			Context int `json:"context_window"`
 			Max     int `json:"max_context_window"`
+			Tiers   []struct {
+				ID string `json:"id"`
+			} `json:"service_tiers"`
 		} `json:"models"`
 	}
 	if json.Unmarshal(b, &list) != nil {
@@ -630,6 +710,13 @@ func parseSIWCModels(b []byte) (out []catalog.Model, hidden []string) {
 		}
 		for _, l := range m.Levels {
 			mm.Efforts = append(mm.Efforts, l.Effort)
+		}
+		// the speeds OpenAI serves the model at for this sign-in, as
+		// Codex's list says them (#7493): what siwcTiers offers
+		for _, t := range m.Tiers {
+			if t.ID != "" {
+				mm.Tiers = append(mm.Tiers, t.ID)
+			}
 		}
 		out = append(out, mm)
 	}
@@ -809,7 +896,7 @@ func siwcProvider(l Login) Provider {
 		if err != nil {
 			return nil, err
 		}
-		return ms, catalog.SaveLive(ChatGPTAPIID, siwcAPI, ms)
+		return ms, siwcSaveList(user, ms)
 	}
 	a.explain = siwcExplain
 	return Provider{ID: ChatGPTAPIID, Name: "ChatGPT API", Icon: "openai", Responses: siwcAPI,

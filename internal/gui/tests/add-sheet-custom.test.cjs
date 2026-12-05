@@ -90,6 +90,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         window.lateDraft = draft;
         window.holdClose = true;
       });
+      // Model settings is its own sheet: the first Escape closes only
+      // that sheet, and the second starts the provider editor's exit.
+      await page.keyboard.press("Escape");
+      await page.locator(".msheet").waitFor({ state: "detached" });
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => draft === null && document.querySelector("#modal").classList.contains("out"));
       assert.equal(await page.evaluate(() => window.lateEditor.isConnected), true, "the old fields still have their places during the exit");

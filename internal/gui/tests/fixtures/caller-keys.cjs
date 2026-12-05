@@ -45,7 +45,9 @@ function fixture(lang, theme, events, options = {}) {
     lanURLs: lan ? lanURLs : [], ...lanPublic(), ...(container().container ? { lanContainer: true } : {}),
     ...(container().containerHost ? { lanContainerHost: container().containerHost } : {}),
     ...(lan && options.lazyCat ? { lanLazyCat: options.lazyCat, ...(options.lazyCatBox ? { lanLazyCatBox: true } : {}) } : {}), fx: { rate: 7.2, at: new Date().toISOString() },
-    ...(options.publicURL ? { gateway: "http://127.0.0.1:3999", ...publicURL() } : {}) });
+    ...(options.publicURL ? { gateway: "http://127.0.0.1:3999", ...publicURL() } : {}),
+    // options.settings: more of settings.json, as Settings › Privacy's masking
+    ...(options.settings || {}) });
   const rows = [
     { callerKeyId: "laptop", callerKeyName: "Laptop", in: 100, out: 10, cost: 0.1 },
     { callerKeyId: "server", callerKeyName: "Server", in: 200, out: 20, cost: 0.2 },
@@ -80,7 +82,7 @@ function fixture(lang, theme, events, options = {}) {
         ...(lan ? { lan, lanURLs } : {}), ...container(), ...publicURL() } } : {}) })};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
-    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme } });
+    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme, ...(options.settings || {}) } });
     if (url.pathname === "/api/providers") return json({
       providers: [{ id: "relay", name: "Relay", icon: "generic", models: [{ id: "m", name: "Model", on: true }], agents: [] }],
       gateway: { running: true, window: true, mine: true, url: "http://127.0.0.1:3999", lan, lanURLs: lan ? lanURLs : [], ...lanPublic(), ...container(), ...publicURL(), calls: [], groups: [] },
@@ -147,10 +149,19 @@ function fixture(lang, theme, events, options = {}) {
         { id: "cf/@cf/cloudflare/clef", name: "Clef", provider: "cf", providerName: "Cloudflare", decides: true },
         { id: "ts/jev-latest", name: "Jev", provider: "ts", providerName: "TypeSafe", decides: true },
       ] : []),
+      // options.remote: a Remote magpie, Office, and its models
+      ...(options.remote ? [{ id: "office/codex/gpt-5.5", name: "GPT-5.5", provider: "office", providerName: "Office" }] : []),
     ], accounts: options.accounts === false ? [] : [
       { id: "relay/me@example.com", name: "me@example.com", provider: "relay", providerName: "Relay", account: true, plan: "Pro" },
       { id: "relay/spare@example.com", name: "spare@example.com", provider: "relay", providerName: "Relay", account: true },
       { id: "openai/k-1a2b3c", name: "k-1a2b3c", provider: "openai", providerName: "OpenAI", key: true },
+      // options.remote: this magpie's key for Office, and Office's own
+      // accounts (equinox0253 on Discord), "<remote>/<provider>/<id>"
+      ...(options.remote ? [
+        { id: "office/k-9f8e7d", name: "k-9f8e7d", provider: "office", providerName: "Office", key: true },
+        { id: "office/codex/acct-a1", name: "a1@example.com", provider: "office/codex", providerName: "Office · Codex", account: true, plan: "Pro", remote: "office" },
+        { id: "office/codex/acct-a2", name: "a2@example.com", provider: "office/codex", providerName: "Office · Codex", account: true, remote: "office" },
+      ] : []),
     ], providers: options.emptyProvider ? [{ id: "later/*", name: "Later", provider: "later", providerName: "Later" }] : [], groups: accountGroups });
     // the MCP servers and tools a key may be held to: magpie's own, then
     // the Library's (wakaka on Discord)
@@ -197,6 +208,8 @@ function fixture(lang, theme, events, options = {}) {
           const w = l.period === "account" && (options.accountWindows || []).find((w) => w.account === l.account && w.window === l.accountWindow);
           return { period: l.period, days: l.days, hours: l.hours, start: w ? w.start : new Date().toISOString(), reset: w ? w.reset : new Date(Date.now() + span).toISOString(),
             ...(l.period === "account" ? { account: l.account, accountWindow: l.accountWindow } : {}),
+            // a stop's share is the window's as the test lists it (its used)
+            ...(l.usedPct ? { usedPct: l.usedPct, accountUsed: w?.used || 0, stopped: (w?.used || 0) >= l.usedPct } : {}),
             calls: 0, tokens: 0, cost: 0, tokenLimit: l.tokens, costLimit: l.cost, tokensLeft: l.tokens, costLeft: l.cost, spent: false,
             ...(l.models ? { models: l.models } : {}) };
         };

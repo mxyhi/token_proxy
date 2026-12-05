@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -439,6 +441,77 @@ func TestKeepMovedCurrent(t *testing.T) {
 	}
 }
 
+// A moved built-in whose plugin the user turned off in Plugins is left
+// alone without a word: AlanWu-lab (plugins#1886) turned antigravity's
+// off, and "updating antigravity's plugin: ... is turned off in Plugins"
+// was logged every hour. One the user pinned below the version its move
+// needs is said once, not every hour.
+func TestKeepMovedCurrentQuietForTheUsersChoice(t *testing.T) {
+	claudeHome(t)
+	real := installPlugin
+	fakeMover(t)
+	installPlugin = real
+	movers["fakeco"].min = "0.2.0"
+	_ = setMigration("fakeco", func(m *Migration) { m.State = MovePlugin })
+	list := filepath.Join(filepath.Dir(plugin.Dir()), "plugins.json")
+	if err := os.MkdirAll(filepath.Dir(list), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(plugin.Dir(), "node_modules", "fake")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"name":"fake","version":"0.1.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldAdd, oldUp, oldRaise := addPlugin, upgradePlugin, raisePlugin
+	t.Cleanup(func() { addPlugin, upgradePlugin, raisePlugin = oldAdd, oldUp, oldRaise })
+	var asked []string
+	addPlugin = func(_ context.Context, spec string) (plugin.Entry, error) {
+		asked = append(asked, "add "+spec)
+		return plugin.Entry{}, nil
+	}
+	upgradePlugin = func(_ context.Context, name string) error {
+		asked = append(asked, "upgrade "+name)
+		return nil
+	}
+	raisePlugin = func(_ context.Context, name, version string) error {
+		asked = append(asked, "raise "+name+" "+version)
+		return nil
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { heldSaid.Delete("fakeco") })
+	hourly := func(body string, hours int) string {
+		t.Helper()
+		if err := os.WriteFile(list, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logged.Reset()
+		for range hours {
+			keepMovedCurrent(context.Background())
+		}
+		return logged.String()
+	}
+
+	if said := hourly(`{"plugins":[{"spec":"fake@latest","off":true}]}`, 3); said != "" {
+		t.Fatalf("a plugin the user turned off was said of: %q", said)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("a plugin the user turned off was installed: %v", asked)
+	}
+	said := hourly(`{"plugins":[{"spec":"fake@0.1.5"}]}`, 3)
+	if strings.Count(said, "updating fakeco's plugin: fake is pinned at fake@0.1.5; moving needs 0.2.0 or newer") != 1 {
+		t.Fatalf("a pin below the move's version, three hours: %q, want it said once", said)
+	}
+	// the user lets it go and pins it again: said again
+	hourly(`{"plugins":[{"spec":"fake@latest","off":true}]}`, 1)
+	if said := hourly(`{"plugins":[{"spec":"fake@0.1.5"}]}`, 1); !strings.Contains(said, "is pinned at") {
+		t.Fatalf("a pin made again was not said: %q", said)
+	}
+}
+
 // The plugin a move installs is installed at the spec the user pinned, not at
 // <pkg>@latest. Add installs what it is given and appends @latest to a bare
 // package name, so handing it a bare name replaced the pin with the newest
@@ -471,9 +544,13 @@ func TestInstallPluginKeepsTheUsersPin(t *testing.T) {
 	}
 	writeList(`{"plugins":[{"spec":"fake@0.1.5"}]}`)
 	writeInstalled("0.1.5")
-	oldAdd, oldUp := addPlugin, upgradePlugin
-	t.Cleanup(func() { addPlugin, upgradePlugin = oldAdd, oldUp })
+	oldAdd, oldUp, oldRaise := addPlugin, upgradePlugin, raisePlugin
+	t.Cleanup(func() { addPlugin, upgradePlugin, raisePlugin = oldAdd, oldUp, oldRaise })
 	var asked []string
+	raisePlugin = func(_ context.Context, name, version string) error {
+		asked = append(asked, "raise "+name+" "+version)
+		return nil
+	}
 	addPlugin = func(_ context.Context, spec string) (plugin.Entry, error) {
 		asked = append(asked, "add "+spec)
 		return plugin.Entry{}, nil
@@ -503,6 +580,30 @@ func TestInstallPluginKeepsTheUsersPin(t *testing.T) {
 	if strings.Join(asked, " ") != "upgrade fake" {
 		t.Fatalf("an unpinned plugin below the move's min: asked %v, want upgrade fake", asked)
 	}
+
+	// one whose automatic updates the user switched off (@ApocalypseYun
+	// on X) is raised to the version the move needs and no further: npm's
+	// newest waits for them; switched on, it is npm's newest as before
+	writeList(`{"plugins":[{"spec":"fake@latest","autoUpdate":"off"}]}`)
+	asked = nil
+	_ = installPlugin(context.Background(), "fake", "0.2.0")
+	if strings.Join(asked, " ") != "raise fake 0.2.0" {
+		t.Fatalf("a plugin held where it is, below the move's min: asked %v, want raise fake 0.2.0", asked)
+	}
+	writeList(`{"plugins":[{"spec":"fake@latest","autoUpdate":"on"}]}`)
+	asked = nil
+	_ = installPlugin(context.Background(), "fake", "0.2.0")
+	if strings.Join(asked, " ") != "upgrade fake" {
+		t.Fatalf("a plugin that updates by itself, below the move's min: asked %v, want upgrade fake", asked)
+	}
+	// at min already, held or not, nothing is installed
+	writeInstalled("0.2.0")
+	writeList(`{"plugins":[{"spec":"fake@latest","autoUpdate":"off"}]}`)
+	asked = nil
+	if err := installPlugin(context.Background(), "fake", "0.2.0"); err != nil || len(asked) != 0 {
+		t.Fatalf("a held plugin at the move's min: asked %v, %v", asked, err)
+	}
+	writeInstalled("0.1.5")
 
 	// a git one is reinstalled from its own repository, not swapped for
 	// npm's; the plugins folder's package.json is what names it

@@ -187,6 +187,26 @@ func TestArrange(t *testing.T) {
 	}
 }
 
+// A card shown inside another's on the Usage Overview (UsageBound) is kept
+// by its two providers' ids as given, trimmed; a pair missing either, or
+// naming one provider twice, says nothing and isn't kept, and none left
+// keeps no map at all, so the file reads as it did before there were any.
+func TestUsageBoundKept(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := Save(Settings{UsageBound: map[string]string{" relay-quota ": " relay", "self": "self", "": "x", "gone": " "}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load().UsageBound; !reflect.DeepEqual(got, map[string]string{"relay-quota": "relay"}) {
+		t.Fatalf("kept %v", got)
+	}
+	if err := Save(Settings{UsageBound: map[string]string{"self": " self "}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load().UsageBound; got != nil {
+		t.Fatalf("kept %#v, want none", got)
+	}
+}
+
 // setPerModel puts key, with a value of each field's own type, into every
 // per-model map of s and returns the fields it did so in. The fields come
 // from the settings' own walk of them (perModelFields), so a map added
@@ -558,5 +578,31 @@ func TestRedactModelDirKept(t *testing.T) {
 	}
 	if err := SetRedactModelDir(""); err != nil || Load().RedactModelDir != "" {
 		t.Fatalf("cleared: %v %q", err, Load().RedactModelDir)
+	}
+}
+
+// Where Privacy Filter runs is this computer's too: a GPU's id from
+// another computer's sync names a card this one may not have.
+func TestRedactModelDeviceKept(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := SetRedactModelDevice("Vulkan1"); err != nil {
+		t.Fatal(err)
+	}
+	cur := Load()
+	if cur.RedactModelDevice != "Vulkan1" {
+		t.Fatalf("not saved: %q", cur.RedactModelDevice)
+	}
+	from := Settings{RedactModelDevice: "cpu"}
+	from.KeepOwn(cur)
+	if from.RedactModelDevice != "Vulkan1" {
+		t.Fatalf("a sync took the device: %q", from.RedactModelDevice)
+	}
+	none := Settings{}
+	none.KeepOwn(Settings{})
+	if none.RedactModelDevice != "" {
+		t.Fatalf("unset became %q", none.RedactModelDevice)
+	}
+	if err := SetRedactModelDevice(""); err != nil || Load().RedactModelDevice != "" {
+		t.Fatalf("cleared: %v %q", err, Load().RedactModelDevice)
 	}
 }

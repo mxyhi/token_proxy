@@ -39,7 +39,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/memory"
 )
 
 // Run serves stdin and stdout until stdin ends.
@@ -164,11 +166,23 @@ func serveVision(in io.Reader, out io.Writer, base string) error {
 }
 
 // serveMemory passes each line to the gateway's memory server, with wd,
-// the folder the agent started this in, and the client name its
-// initialize gave.
+// the folder the agent started this in, the client name its initialize
+// gave, and wd's project as found here: a gateway on another computer
+// can't look in wd, and takes the project from these (#8880).
 func serveMemory(in io.Reader, out io.Writer, base, wd string) error {
-	b := &bridge{base: base, path: gateway.MemoryMCPPath, title: "Magpie Memory", client: &http.Client{Timeout: time.Minute}, out: out}
-	return relay(in, withFolder(b, wd))
+	b := withFolder(&bridge{base: base, path: gateway.MemoryMCPPath, title: "Magpie Memory", client: &http.Client{Timeout: time.Minute}, out: out}, wd)
+	if p := memory.ProjectOf(wd); p != nil {
+		folder := b.header
+		b.header = func(h http.Header) {
+			folder(h)
+			h.Set(gateway.MemoryProjectKeyHeader, p.Key)
+			h.Set(gateway.MemoryProjectNameHeader, p.Name)
+			if len(p.Roots) > 0 {
+				h.Set(gateway.MemoryProjectRootHeader, p.Roots[0])
+			}
+		}
+	}
+	return relay(in, b)
 }
 
 // withFolder sends b's messages with wd and the client name its
@@ -338,7 +352,12 @@ func (s *bridge) pass(m message, body []byte) {
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
-	r.Header.Set("Authorization", "Bearer "+gateway.ClientToken())
+	// A non-loopback MAGPIE_ADDR requires the LAN sharing key, just like an
+	// agent wired to that address. The built-in token is accepted only on
+	// loopback and made every stdio MCP call fail with 401 otherwise. Only
+	// this computer's own gateway gets the key: MAGPIE_GATEWAY naming
+	// another computer is never handed it (agent.ClientKeyAt)
+	r.Header.Set("Authorization", "Bearer "+agent.ClientKeyAt(s.base))
 	if s.session != "" {
 		r.Header.Set(gateway.BrowserSessionHeader, callerSession(body, s.session))
 	}

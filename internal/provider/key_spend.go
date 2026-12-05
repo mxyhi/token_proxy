@@ -26,14 +26,49 @@ import (
 	"time"
 )
 
-// SpendCap is a key's spend cap: USD over Period, which is SpendDay,
-// SpendMonth or SpendTotal (in all, counted from Since).
+// SpendMonthlyReset is a monthly spend cap's own reset time: day of the
+// month, local time, and IANA zone. Day 29-31 uses the month's last day
+// where that month is shorter. Zone empty follows Settings' time zone.
+type SpendMonthlyReset struct {
+	Day    int    `json:"day"`
+	Hour   int    `json:"hour"`
+	Minute int    `json:"minute"`
+	Zone   string `json:"zone,omitempty"`
+}
+
+// SpendCap is a key's spend cap over Period, which is SpendDay, SpendMonth
+// or SpendTotal (in all, counted from Since). Monthly is the month's own
+// reset, nil for the calendar month.
+//
+// The amount is USD: what the cap holds the key at, as magpie's usage
+// prices its calls. A cap may also be typed in yuan, the way a key's
+// balance is (key_balance_own.go): CNY keeps the amount as typed and Rate
+// the dollar's rate in yuan when it was set, while USD stays its value at
+// that rate, which is what routing holds the key at whatever the rate does
+// afterwards.
 type SpendCap struct {
-	USD    float64 `json:"usd"`
+	USD float64 `json:"usd"`
+	// CNY is the amount when it was typed in yuan; USD is then unused by a
+	// command that sets it (SetKeySpendCap fills USD at Rate), and is the
+	// amount's value at Rate once kept
+	CNY *float64 `json:"cny,omitempty"`
+	// Rate is the yuan a dollar was counted at when the cap was typed in
+	// yuan; 0 for one in USD
+	Rate   float64 `json:"rate,omitempty"`
 	Period string  `json:"period"`
+	// Monthly is the reset day, time and zone for a monthly cap (#8308).
+	Monthly *SpendMonthlyReset `json:"monthly,omitempty"`
 	// Since is when a cap in all was set, what it counts from; kept while
 	// the cap stays one in all, its amount changed or not
 	Since time.Time `json:"since,omitzero"`
+}
+
+// Amount is the cap as typed and its currency, "cny" or "usd".
+func (c SpendCap) Amount() (float64, string) {
+	if c.CNY != nil {
+		return *c.CNY, "cny"
+	}
+	return c.USD, "usd"
 }
 
 // The periods a spend cap counts over: a calendar day or month in local
@@ -50,6 +85,9 @@ const MaxSpendCap = 1_000_000
 // Window is the period c counts over at now: when it began and when the
 // next begins, zero for a cap in all, which never renews.
 func (c SpendCap) Window(now time.Time) (start, reset time.Time) {
+	if c.Period == SpendMonth && c.Monthly != nil {
+		return c.monthlyWindow(now)
+	}
 	// a day that starts after midnight (settings.DayStart) moves the day
 	// and the month with it. Asked in this computer's zone, the days are
 	// Settings' time zone's (JackyFill on X): the Usage page's.
@@ -76,6 +114,31 @@ func (c SpendCap) Window(now time.Time) (start, reset time.Time) {
 	return time.Date(y, m, d, 0, 0, 0, 0, loc), time.Date(y, m, d+1, 0, 0, 0, 0, loc)
 }
 
+// monthlyWindow is Window for a cap with its own monthly reset. It finds
+// the reset immediately before or at now and the following reset. A day
+// past the end of a month is that month's last day, so day 31 renews on
+// February's last day without skipping a month.
+func (c SpendCap) monthlyWindow(now time.Time) (start, reset time.Time) {
+	home := now.Location()
+	loc := settings.Shared().Location()
+	if named, ok := zoneOf(c.Monthly.Zone); ok && c.Monthly.Zone != "" {
+		loc = named
+	}
+	local := now.In(loc)
+	resetIn := func(year int, month time.Month) time.Time {
+		day := min(c.Monthly.Day, time.Date(year, month+1, 0, 0, 0, 0, 0, loc).Day())
+		return time.Date(year, month, day, c.Monthly.Hour, c.Monthly.Minute, 0, 0, loc)
+	}
+	y, m, _ := local.Date()
+	this := resetIn(y, m)
+	if local.Before(this) {
+		start, reset = resetIn(y, m-1), this
+	} else {
+		start, reset = this, resetIn(y, m+1)
+	}
+	return start.In(home), reset.In(home)
+}
+
 // KeySpendCap is the spend cap of p's key keyID, and whether it has one.
 func (p Provider) KeySpendCap(keyID string) (SpendCap, bool) {
 	c, ok := p.KeySpendCaps[strings.ToLower(keyID)]
@@ -86,10 +149,12 @@ func (p Provider) KeySpendCap(keyID string) (SpendCap, bool) {
 // the spend cap c, nil to take its cap off. A cap in all keeps the Since
 // it had while it stays one; else it counts from now.
 func SetKeySpendCap(id, ref string, c *SpendCap) error {
+	var v SpendCap
 	if c != nil {
-		if err := checkSpendCap(*c); err != nil {
+		if err := prepareSpendCap(c); err != nil {
 			return err
 		}
+		v = *c
 	}
 	p, err := Find(id)
 	if err != nil {
@@ -113,7 +178,6 @@ func SetKeySpendCap(id, ref string, c *SpendCap) error {
 		}
 		delete(m, k)
 	} else {
-		v := *c
 		v.Since = time.Time{}
 		if v.Period == SpendTotal {
 			v.Since = time.Now().UTC().Truncate(time.Second)
@@ -127,31 +191,144 @@ func SetKeySpendCap(id, ref string, c *SpendCap) error {
 	return Save(*p)
 }
 
-// checkSpendCap says what is wrong with c, nil when nothing is.
+// prepareSpendCap fills in what a cap typed by a caller leaves out: one in
+// yuan has USD worked out at the dollar's rate in yuan magpie last learned
+// (never a guess), and Rate kept with it so what it shows stays what it is
+// held at. A custom zone loses harmless whitespace. Either currency is then
+// checked with its period and monthly reset.
+func prepareSpendCap(c *SpendCap) error {
+	*c = normalizeSpendCap(*c)
+	if c.CNY != nil {
+		if c.USD != 0 {
+			return fmt.Errorf("a spend cap is in USD or in yuan, not both")
+		}
+		rate, known := cnyPerUSD()
+		if !known || rate <= 0 {
+			return fmt.Errorf("a spend cap in yuan needs the dollar's rate in yuan, which magpie hasn't learned yet; try again in a moment, or set the cap in USD")
+		}
+		c.Rate = rate
+		c.USD = *c.CNY / rate
+	}
+	return checkSpendCap(*c)
+}
+
+// normalizeSpendCap removes harmless whitespace from a custom zone.
+func normalizeSpendCap(c SpendCap) SpendCap {
+	if c.Monthly != nil {
+		r := *c.Monthly
+		r.Zone = strings.TrimSpace(r.Zone)
+		c.Monthly = &r
+	}
+	return c
+}
+
+// checkSpendCap says what is wrong with a cap as it is kept, nil when
+// nothing is: the period and an amount above 0 and up to MaxSpendCap, in
+// its own currency, with a cap in yuan also carrying the rate it was set
+// at and the USD it worked out to.
 func checkSpendCap(c SpendCap) error {
 	switch c.Period {
 	case SpendDay, SpendMonth, SpendTotal:
 	default:
 		return fmt.Errorf("a spend cap is per %s, per %s or in all (%s), not %q", SpendDay, SpendMonth, SpendTotal, c.Period)
 	}
+	if c.CNY != nil {
+		if !(*c.CNY > 0 && *c.CNY <= MaxSpendCap) || math.IsNaN(*c.CNY) {
+			return fmt.Errorf("a spend cap is an amount in yuan above 0 and up to %d, not %v", MaxSpendCap, *c.CNY)
+		}
+		if !(c.Rate > 0) || math.IsNaN(c.Rate) {
+			return fmt.Errorf("a spend cap in yuan needs the dollar's rate in yuan it was set at, not %v", c.Rate)
+		}
+		if !(c.USD > 0 && c.USD <= MaxSpendCap) || math.IsNaN(c.USD) {
+			return fmt.Errorf("a spend cap in yuan works out to %v USD, not above 0 and up to %d", c.USD, MaxSpendCap)
+		}
+		return checkSpendCapReset(c)
+	}
 	if !(c.USD > 0 && c.USD <= MaxSpendCap) || math.IsNaN(c.USD) {
 		return fmt.Errorf("a spend cap is an amount in USD above 0 and up to %d, not %v", MaxSpendCap, c.USD)
+	}
+	return checkSpendCapReset(c)
+}
+
+// checkSpendCapAmount says what is wrong with the period and the amount c
+// types, before a cap in yuan is worked out in USD.
+func checkSpendCapAmount(c SpendCap) error {
+	switch c.Period {
+	case SpendDay, SpendMonth, SpendTotal:
+	default:
+		return fmt.Errorf("a spend cap is per %s, per %s or in all (%s), not %q", SpendDay, SpendMonth, SpendTotal, c.Period)
+	}
+	if c.CNY != nil {
+		if c.USD != 0 {
+			return fmt.Errorf("a spend cap is in USD or in yuan, not both")
+		}
+		v := *c.CNY
+		if !(v > 0 && v <= MaxSpendCap) || math.IsNaN(v) {
+			return fmt.Errorf("a spend cap is an amount in yuan above 0 and up to %d, not %v", MaxSpendCap, v)
+		}
+		return checkSpendCapReset(c)
+	}
+	if !(c.USD > 0 && c.USD <= MaxSpendCap) || math.IsNaN(c.USD) {
+		return fmt.Errorf("a spend cap is an amount in USD above 0 and up to %d, not %v", MaxSpendCap, c.USD)
+	}
+	return checkSpendCapReset(c)
+}
+
+// checkSpendCapReset says what is wrong with a custom monthly reset, nil
+// when none is set or every part is in range for a monthly cap.
+func checkSpendCapReset(c SpendCap) error {
+	if c.Monthly == nil {
+		return nil
+	}
+	if c.Period != SpendMonth {
+		return fmt.Errorf("a custom reset is for a monthly spend cap, not %s", c.Period)
+	}
+	r := c.Monthly
+	if r.Day < 1 || r.Day > 31 {
+		return fmt.Errorf("a monthly spend cap resets on a day from 1 to 31, not %d", r.Day)
+	}
+	if r.Hour < 0 || r.Hour > 23 {
+		return fmt.Errorf("a monthly spend cap resets at an hour from 0 to 23, not %d", r.Hour)
+	}
+	if r.Minute < 0 || r.Minute > 59 {
+		return fmt.Errorf("a monthly spend cap resets at a minute from 0 to 59, not %d", r.Minute)
+	}
+	// "Local" is the gateway computer's clock, which Go loads and no
+	// browser's Intl does: an IANA name or none
+	if r.Zone != "" && (r.Zone == "Local" || !ValidZone(r.Zone)) {
+		return fmt.Errorf("a monthly spend cap's time zone is an IANA name such as Asia/Shanghai, not %q", r.Zone)
 	}
 	return nil
 }
 
 // ParseSpendCap reads a spend cap as the CLI takes it: an amount in USD
-// ("20", "$20", "12.5") and its period (day, month or total, per day by
-// default); off for none (nil).
+// ("20", "$20", "12.5") or in yuan ("¥140", "140cny", "140 rmb", "140元")
+// and its period (day, month or total, per day by default); off for none
+// (nil). A cap in yuan is worked out in USD when it is saved, at the rate
+// magpie last learned.
 func ParseSpendCap(amount, period string) (*SpendCap, error) {
 	a := strings.ToLower(strings.TrimSpace(amount))
 	switch a {
 	case "off", "none", "no", "-":
 		return nil, nil
 	}
-	usd, err := strconv.ParseFloat(strings.TrimPrefix(a, "$"), 64)
+	cny := false
+	for _, s := range []string{"¥", "￥", "cny", "rmb"} {
+		if strings.HasPrefix(a, s) {
+			a, cny = strings.TrimPrefix(a, s), true
+		}
+	}
+	for _, s := range []string{"元", "cny", "rmb", "yuan"} {
+		if strings.HasSuffix(a, s) {
+			a, cny = strings.TrimSuffix(a, s), true
+		}
+	}
+	if !cny {
+		a = strings.TrimSuffix(strings.TrimPrefix(a, "$"), "usd")
+	}
+	v, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(a), ",", ""), 64)
 	if err != nil {
-		return nil, fmt.Errorf("a spend cap is an amount in USD (20, 12.5) or off, not %q", amount)
+		return nil, fmt.Errorf("a spend cap is an amount in USD (20, 12.5), in yuan (¥140) or off, not %q", amount)
 	}
 	per := strings.ToLower(strings.TrimSpace(period))
 	switch per {
@@ -162,8 +339,11 @@ func ParseSpendCap(amount, period string) (*SpendCap, error) {
 	case "all", "in-all", "ever":
 		per = SpendTotal
 	}
-	c := SpendCap{USD: usd, Period: per}
-	if err := checkSpendCap(c); err != nil {
+	c := SpendCap{USD: v, Period: per}
+	if cny {
+		c = SpendCap{CNY: &v, Period: per}
+	}
+	if err := checkSpendCapAmount(c); err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -176,6 +356,7 @@ func normalKeySpendCaps(m map[string]SpendCap) map[string]SpendCap {
 	var out map[string]SpendCap
 	for k, c := range m {
 		k = strings.ToLower(strings.TrimSpace(k))
+		c = normalizeSpendCap(c)
 		if k == "" || checkSpendCap(c) != nil {
 			continue
 		}

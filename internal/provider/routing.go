@@ -242,7 +242,7 @@ func SetSwitchOnly(id string, on bool) error {
 		// account the user signed it in to by hand is held no longer
 		defer switchAskedFor(p.ID)
 	}
-	if !on {
+	if !on && agy {
 		// ticked again, it starts off: switching by itself is asked for
 		// each time (#1908)
 		p.AutoSwitch = false
@@ -253,15 +253,43 @@ func SetSwitchOnly(id string, on bool) error {
 	return Save(*p)
 }
 
-// SetAutoSwitch has magpie sign agy in to the next Antigravity CLI account
-// with room by itself when the one it is on runs low, or leave agy's
-// account to the user's pick, the default (Provider.AutoSwitch, #1908).
-// It acts under Only switch agy's sign-in alone, so it is turned on only
-// there.
+// AutoSwitchOn reports the automatic switch in force. Codex configurations
+// saved before #8542 had no explicit choice and keep #1907's automatic
+// switch. agy keeps its off-by-default choice (#1908).
+func (p Provider) AutoSwitchOn() bool {
+	if p.ID == "codex" {
+		return !p.AutoSwitchSet || p.AutoSwitch
+	}
+	return p.AutoSwitch
+}
+
+// codexAutoSwitchOn reports the automatic switch when Codex is in
+// SwitchOnly. Outside SwitchOnly, the ordinary failover and sign-in rules
+// are unchanged.
+func codexAutoSwitchOn() bool {
+	for _, p := range storedFile().Providers {
+		if p.ID == "codex" {
+			return !p.SwitchOnly || p.AutoSwitchOn()
+		}
+	}
+	return true
+}
+
+// SetAutoSwitch has magpie move Codex's sign-in, or sign agy in, to the
+// next account with room by itself. Codex's explicit choice also works as
+// an off switch under Only switch, while its account rows remain the
+// manual pick. agy keeps its #1908 off-by-default choice.
 func SetAutoSwitch(id string, on bool) error {
 	p, err := Find(id)
 	if err != nil {
 		return err
+	}
+	if p.ID == "codex" && p.Account != nil && p.Account.Agent == p.ID {
+		if on && !p.SwitchOnly {
+			return fmt.Errorf("turn on \"Only switch Codex's sign-in\" first: magpie switches Codex's account by itself only then")
+		}
+		p.AutoSwitch, p.AutoSwitchSet = on, true
+		return Save(*p)
 	}
 	if p.ID != agyCLIID || !p.IsPlugin() {
 		return fmt.Errorf("magpie switches no sign-in of %s's by itself this way", p.Name)
@@ -1106,6 +1134,7 @@ func readAllowances(agent string) map[string]Allowance {
 				c.read[key] = st
 			}
 			var renewed, restarts, credits []string
+			eased := map[string]func(string) bool{}
 			for user, a := range all {
 				key := agent + "/" + strings.ToLower(user)
 				if c.renewed[key] > began {
@@ -1118,6 +1147,8 @@ func readAllowances(agent string) map[string]Allowance {
 				if was, ok := c.seen[key]; ok {
 					if a.renewedFrom(was.a, was.at, share, now) {
 						renewed = append(renewed, user)
+					} else if a.eased(was.a, now) {
+						eased[user] = a.roomFor(share, now)
 					}
 					if a.startedAgain(was.a, was.at, share, now) {
 						restarts = append(restarts, user)
@@ -1160,6 +1191,9 @@ func readAllowances(agent string) map[string]Allowance {
 			}
 			for _, user := range restarts {
 				tellStarted(agent, user)
+			}
+			for user, room := range eased {
+				tellEased(agent, user, room)
 			}
 			for _, user := range credits {
 				if agent != "codex" || CodexCredits(user) {
@@ -1264,6 +1298,35 @@ func OnStarted(f func(agent, user string)) {
 var startedHooks struct {
 	sync.Mutex
 	fs []func(agent, user string)
+}
+
+// OnEased has f told when a reading finds an account's window clearly
+// roomier than the last did (Allowance.eased) while not telling it
+// renewed, or when a reading the user asked for finds room in an account
+// routing reads nothing of (agy-cli's, agyAskedCard): what the vendor
+// gave the time of is asked once again, its refusal standing otherwise.
+// agent and user are OnRenewed's; room says whether the reading leaves
+// model (or, for "", the whole account) room, so a rest of a model still
+// read full isn't asked for another's window.
+func OnEased(f func(agent, user string, room func(model string) bool)) {
+	easedHooks.Lock()
+	easedHooks.fs = append(easedHooks.fs, f)
+	easedHooks.Unlock()
+}
+
+var easedHooks struct {
+	sync.Mutex
+	fs []func(agent, user string, room func(model string) bool)
+}
+
+// tellEased tells those OnEased asked.
+func tellEased(agent, user string, room func(model string) bool) {
+	easedHooks.Lock()
+	fs := easedHooks.fs
+	easedHooks.Unlock()
+	for _, f := range fs {
+		f(agent, user, room)
+	}
 }
 
 // renewedNow tells those OnRenewed asked, and forgets the account's

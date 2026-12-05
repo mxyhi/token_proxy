@@ -90,7 +90,7 @@ func TestCarryClaudeToCodex(t *testing.T) {
 	if !ok {
 		t.Fatal("claude session not found")
 	}
-	if len(s.Carry) != 1 || s.Carry[0] != (Carry{Agent: "codex", Convert: true}) {
+	if carryNames(s.Carry) != "codex,opencode,grok,pi,omp" {
 		t.Fatalf("carry %+v", s.Carry)
 	}
 	r, err := CarryOver(s, "codex")
@@ -246,7 +246,7 @@ func TestCarryCodexToClaude(t *testing.T) {
 		t.Fatalf("listed %+v (found %v)", c, ok)
 	}
 	// and it is carried back the way it came
-	if len(c.Carry) != 1 || c.Carry[0].Agent != "codex" {
+	if carryNames(c.Carry) != "codex,opencode,grok,pi,omp" {
 		t.Fatalf("carry back %+v", c.Carry)
 	}
 }
@@ -256,27 +256,43 @@ func TestCarryCodexToClaude(t *testing.T) {
 func TestCarryConvertOffered(t *testing.T) {
 	carrySetup(t)
 	base := Session{Agent: "claude", ID: "c", Cwd: "/w", Path: "/w/c.jsonl"}
-	if c := carries(base); len(c) != 1 || c[0] != (Carry{Agent: "codex", Convert: true}) {
+	if c := carries(base); carryNames(c) != "codex,opencode,grok,pi,omp" {
 		t.Fatalf("carries %+v", c)
+	}
+	old := ompThere
+	ompThere = func() bool { return false }
+	t.Cleanup(func() { ompThere = old })
+	for agent, want := range map[string]string{"codex": "claude,opencode,grok,pi,omp", "opencode": "claude,codex,grok,pi,omp", "grok": "claude,codex,opencode,pi,omp", "pi": "claude,codex,opencode,grok", "omp": "claude,codex,opencode,grok,pi"} {
+		var got []string
+		for _, c := range carries(Session{Agent: agent, ID: "x", Cwd: "/w", Path: "/w/x"}) {
+			got = append(got, c.Agent)
+		}
+		if strings.Join(got, ",") != want {
+			t.Fatalf("%s carries to %v", agent, got)
+		}
 	}
 	for _, s := range []Session{
 		{Agent: "claude", ID: "c", Cwd: "/w", Path: "/w/c.jsonl", ReadOnly: true},
 		{Agent: "claude", ID: "c", Cwd: "/w", Path: "/w/c.jsonl", WSL: "Ubuntu"},
 		{Agent: "claude", ID: "c", Path: "/w/c.jsonl"},
-		{Agent: "opencode", ID: "o", Cwd: "/w", Path: "/w/o"},
+		{Agent: "cursor", ID: "o", Cwd: "/w", Path: "/w/o"},
 	} {
 		if c := carries(s); c != nil {
 			t.Fatalf("%+v carried: %+v", s, c)
 		}
 	}
-	agentThere = func(a string) bool { return a != "codex" }
+	agentThere = func(a string) bool { return a == "claude" }
 	if c := carries(base); c != nil {
-		t.Fatalf("carried with no codex: %+v", c)
+		t.Fatalf("carried with no other agent: %+v", c)
+	}
+	agentThere = func(a string) bool { return a == "grok" }
+	if c := carries(base); len(c) != 1 || c[0].Agent != "grok" {
+		t.Fatalf("carried with Grok Build alone: %+v", c)
 	}
 	if _, err := CarryOver(base, "codex"); err == nil {
 		t.Fatal("converted what wasn't offered")
 	}
-	if _, err := CarryOver(Session{Agent: "codex", ID: "x", Cwd: "/w", Path: "/w/x.jsonl"}, "omp"); err == nil {
+	if _, err := CarryOver(Session{Agent: "codex", ID: "x", Cwd: "/w", Path: "/w/x.jsonl"}, "cursor"); err == nil {
 		t.Fatal("converted for an agent with no writer")
 	}
 }
@@ -322,5 +338,56 @@ func TestCarryImagesAndCompaction(t *testing.T) {
 	back, err := claudeCarryItems(r.Path)
 	if err != nil || len(back) != 3 || back[0].Text != "kept" || len(back[1].Images) != 1 || back[1].Images[0] != "data:image/png;base64,"+img || back[2].Text != "after" {
 		t.Fatalf("claude read back %+v %v", back, err)
+	}
+}
+
+// Codex's own context is left behind, and a prompt of the user's that
+// starts with a tag of theirs is carried: Pi's <file name=…> of a file
+// they named, pasted HTML, and the words after an attached image (Codex
+// wraps it in <image name=…> and </image>).
+func TestCodexOwnWords(t *testing.T) {
+	dir := t.TempDir()
+	cx := filepath.Join(dir, "x.jsonl")
+	line := func(text string) string {
+		b, _ := json.Marshal(map[string]any{"timestamp": "2026-10-25T03:48:11.208Z", "type": "response_item",
+			"payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": text}}}})
+		return string(b) + "\n"
+	}
+	var body string
+	for _, s := range []string{
+		"<environment_context>\n  <cwd>/w</cwd>\n</environment_context>",
+		"# AGENTS.md instructions for /w\n\n<INSTRUCTIONS>x</INSTRUCTIONS>",
+		"<skill>\n<name>x</name>\n</skill>",
+		"<turn_aborted>\nThe user interrupted.\n</turn_aborted>",
+		"<user_shell_command>\nls\n</user_shell_command>",
+		"<subagent_notification>{}</subagent_notification>",
+		"<file name=\"/w/red.png\"></file>\nwhat colour is this",
+		"<div>pasted</div> why is this red?",
+		"<3 thanks",
+	} {
+		body += line(s)
+	}
+	// an attached image comes between Codex's own <image> and </image>
+	b, _ := json.Marshal(map[string]any{"timestamp": "2026-10-25T03:48:12.208Z", "type": "response_item",
+		"payload": map[string]any{"type": "message", "role": "user", "content": []any{
+			map[string]any{"type": "input_text", "text": "<image name=[Image #1]>"},
+			map[string]any{"type": "input_image", "image_url": carryRed},
+			map[string]any{"type": "input_text", "text": "</image>"},
+			map[string]any{"type": "input_text", "text": "what colour is this"}}}})
+	body += string(b) + "\n"
+	os.WriteFile(cx, []byte(body), 0o644)
+	items, err := codexCarryItems(cx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range items {
+		got = append(got, it.Text)
+	}
+	if strings.Join(got, "|") != "<file name=\"/w/red.png\"></file>\nwhat colour is this|<div>pasted</div> why is this red?|<3 thanks|what colour is this" {
+		t.Fatalf("carried %q", got)
+	}
+	if n := len(items[len(items)-1].Images); n != 1 {
+		t.Fatalf("the image went with %d", n)
 	}
 }

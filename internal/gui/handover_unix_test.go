@@ -52,6 +52,8 @@ func TestHandoverSuccessor(t *testing.T) {
 // as the app does, to restart; what it set is put back after.
 func handoverSandbox(t *testing.T, up string) *gateway.Server {
 	t.Helper()
+	resetReaching()
+	t.Cleanup(resetReaching)
 	if err := provider.Save(provider.Provider{ID: "plan", Name: "Plan", Key: "upstream", Chat: up + "/v1", Models: []string{"m1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +222,18 @@ func TestRestartHandsTheGatewayOver(t *testing.T) {
 		}
 	}()
 
+	// a loop that reaches other computers (#8280)
+	var loop aLoop
+	keepReaching(loop.run)
+	waitFor(t, "the loop never ran", func() bool { return loop.running.Load() == 1 })
+
 	if !beginHandover("", startExe, false, "", false) {
 		t.Fatal("the restart didn't hand over")
+	}
+	// ended as the handover begins, from the copy the update moved aside,
+	// not once the new one has taken the gateway
+	if ctx := *loop.ctx.Load(); ctx.Err() == nil {
+		t.Fatal("a loop reaching other computers runs on into the handover")
 	}
 	quit := make(chan struct{})
 	leave(func() { close(quit) })
@@ -395,6 +407,9 @@ func TestHandoverNeitherStartsStaysUpAndSaysSo(t *testing.T) {
 			relaunchBinary = func(string, string, bool, string) error {
 				return errors.New("the shell that opens the new version didn't run")
 			}
+			var loop aLoop
+			keepReaching(loop.run)
+			waitFor(t, "the loop never ran", func() bool { return loop.running.Load() == 1 })
 			if !beginHandover("", startExe, false, "", false) {
 				t.Fatal("the restart didn't try to hand over")
 			}
@@ -421,6 +436,53 @@ func TestHandoverNeitherStartsStaysUpAndSaysSo(t *testing.T) {
 			if j := updates.json(); !strings.Contains(j.Error, "couldn't be started") {
 				t.Errorf("nothing says why: %+v", j)
 			}
+			// it runs on as the app: its loops too (#8280)
+			waitFor(t, "the loops didn't run again once it stayed", func() bool {
+				return loop.starts.Load() == 2 && loop.running.Load() == 1
+			})
 		})
+	}
+}
+
+// #8280: the copy the magpie before ran from was removed up to 30 minutes
+// after it quit (KeepRetiredClear), so two versions of magpie stayed on
+// the disk that long after each update. The new one removes it as soon as
+// the one before has exited, and not while it runs.
+func TestRetiredCopyGoesOnceTheOneBeforeQuits(t *testing.T) {
+	before := exec.Command("sleep", "60")
+	if err := before.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var reaped atomic.Bool
+	defer func() {
+		if !reaped.Load() {
+			before.Process.Kill()
+			before.Wait()
+		}
+	}()
+	was := removeRetired
+	t.Cleanup(func() { removeRetired = was })
+	var removed atomic.Value
+	removeRetired = func(bundle string) { removed.Store(bundle) }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		clearOnceGone(before.Process.Pid, "/Applications/magpie.app")
+	}()
+
+	time.Sleep(time.Second) // five of awaitExit's looks
+	if removed.Load() != nil {
+		t.Fatal("the copy was removed while the magpie before still ran from it")
+	}
+	before.Process.Kill()
+	before.Wait()
+	reaped.Store(true)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("not removed once the magpie before had quit")
+	}
+	if got, _ := removed.Load().(string); got != "/Applications/magpie.app" {
+		t.Errorf("removed the copies of %q", got)
 	}
 }

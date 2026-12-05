@@ -23,6 +23,7 @@ export const WORDS = {
     flip: "Turn over", save: "Save image", copy: "Copy link", copied: "Copied", share: "Share on X",
     post: (no, t) => `I'm magpie contributor No. ${no}: ${t}.`,
     gone: "There's no card here. Find yours on the contributors page.",
+    deck: { title: "magpie's contributor deck", desc: "Every magpie contributor's card, in one deck: leaf through it, spin the file, spread it out or see them all at once.", book: "Leaf", wheel: "File", spread: "Spread", sky: "Sky", find: "Find someone", open: "Open card", down: "Put back", builds: (n) => `${n === 1 ? "1 release" : `${n} releases`}`, none: "This page needs WebGL, which this browser has turned off. Everyone is on the contributors page." },
   },
   zh: {
     html: "zh-CN", wall: "/docs/zh/contributors",
@@ -33,6 +34,7 @@ export const WORDS = {
     flip: "翻面", save: "保存图片", copy: "复制链接", copied: "已复制", share: "分享到 X",
     post: (no, t) => `我是 magpie 的第 ${no} 号贡献者：${t}。`,
     gone: "这里没有贡献卡。去贡献者页面找到你自己的吧。",
+    deck: { title: "magpie 贡献者卡组", desc: "magpie 每一位贡献者的卡片，放在一副卡组里：翻阅、转动卡夹、铺开，或者一次看全部。", book: "翻阅", wheel: "卡夹", spread: "铺开", sky: "星河", find: "找一个人", open: "打开卡片", down: "放回", builds: (n) => `${n} 个版本`, none: "这个页面需要 WebGL，这个浏览器把它关掉了。所有人都在贡献者页面上。" },
   },
   ja: {
     html: "ja", wall: "/docs/ja/contributors",
@@ -43,6 +45,7 @@ export const WORDS = {
     flip: "裏返す", save: "画像を保存", copy: "リンクをコピー", copied: "コピーしました", share: "X で共有",
     post: (no, t) => `magpie のコントリビューター No. ${no}、${t}です。`,
     gone: "このカードはありません。コントリビューターのページで探してください。",
+    deck: { title: "magpie コントリビューターのデッキ", desc: "magpie のコントリビューター全員のカードを一つのデッキに。めくる、ファイルを回す、広げる、全部を一度に見る。", book: "めくる", wheel: "ファイル", spread: "広げる", sky: "星空", find: "人を探す", open: "カードを開く", down: "戻す", builds: (n) => `${n} リリース`, none: "このページには WebGL が必要ですが、このブラウザでは無効になっています。全員はコントリビューターのページにいます。" },
   },
 };
 
@@ -102,12 +105,12 @@ export const number = (no) => String(no).padStart(4, "0");
 
 const PICS = "https://avatars.githubusercontent.com https://pbs.twimg.com";
 
-function headers(nonce, cache) {
+function headers(nonce, cache, connect = false) {
   return {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": cache,
     Vary: "Accept-Language",
-    "Content-Security-Policy": `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-${nonce}'; img-src 'self' data: blob: ${PICS}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-${nonce}';${connect ? " connect-src 'self';" : ""} img-src 'self' data: blob: ${PICS}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
   };
@@ -165,7 +168,8 @@ async function lookOf(env, url) {
 async function ogKey(env, url, text, lang) {
   const look = await lookOf(env, url);
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${text}\n${look}\n${lang}`));
-  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+  const key = Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+  return { key, look };
 }
 
 // headless Chrome on Cloudflare loads the card's ?og page, where card.js
@@ -175,21 +179,35 @@ export async function browserShot(env, at) {
   const browser = await puppeteer.launch(env.BROWSER);
   try {
     const tab = await browser.newPage();
+    const script = new URL("/card.js", at).href;
+    let look = "";
+    tab.on("response", (res) => {
+      if (res.url() === script && res.request().resourceType() === "script") look = res.headers().etag || "";
+    });
     await tab.setViewport({ width: 1000, height: 800, deviceScaleFactor: 1 });
     await tab.goto(at, { waitUntil: "load", timeout: 20000 });
     await tab.waitForFunction("typeof window.__og === 'string'", { timeout: 20000 });
     const got = await tab.evaluate("window.__og");
     const m = /^data:image\/jpeg;base64,(.+)$/.exec(got || "");
     if (!m) throw new Error("card.js gave no picture");
-    return Uint8Array.from(atob(m[1]), (ch) => ch.charCodeAt(0));
+    return { bytes: Uint8Array.from(atob(m[1]), (ch) => ch.charCodeAt(0)), look };
   } finally {
     await browser.close().catch(() => {});
   }
 }
 
+// sameLook is whether two ETags of card.js name the same bytes, the weak
+// form (W/"…", what a compressed reply carries) as the strong; unknown,
+// never the same, when either is missing.
+export function sameLook(a, b) {
+  const tag = (e) => (e || "").replace(/^W\//, "");
+  return !!tag(a) && tag(a) === tag(b);
+}
+
 // one drawing per picture at a time in this isolate
 const drawing = new Map();
-async function ensure(env, url, id, key, lang, shoot) {
+async function ensure(env, url, id, { key, look }, lang, shoot) {
+  if (!look) throw new Error("unknown card.js version");
   const at = `og/${key}.jpg`;
   const have = await env.CARDS.get(at);
   if (have) return have.body;
@@ -197,7 +215,13 @@ async function ensure(env, url, id, key, lang, shoot) {
   if (!drawing.has(at)) {
     drawing.set(at, (async () => {
       try {
-        const bytes = await shoot(env, `${url.origin}/c/${encodeURIComponent(id)}?og=1&lang=${lang}`);
+        const shot = await shoot(env, `${url.origin}/c/${encodeURIComponent(id)}?og=1&lang=${lang}`);
+        // the card.js the browser drew with is the one the key names
+        // (#8516): an instance on the other side of a deploy computes the
+        // key of one card.js while the browser loads the other. Edge
+        // compression weakens the browser's ETag (W/"…"), the bytes the same.
+        if (!sameLook(shot.look, look)) throw new Error("card.js changed while drawing the preview");
+        const bytes = shot.bytes;
         await env.CARDS.put(at, bytes, { httpMetadata: { contentType: "image/jpeg" } });
         return bytes;
       } finally { drawing.delete(at); }
@@ -252,9 +276,9 @@ export async function page(req, env, ctx, shoot = browserShot) {
   const list = card.lines.map((l) => `<li>${l.href ? `<a href="${esc(l.href)}"><code>${esc(l.v)}</code></a>` : `<code>${esc(l.v)}</code>`}<span>${esc(l.t)}</span></li>`).join("");
   const handle = card.github ? `https://github.com/${encodeURIComponent(card.github)}` : card.x ? `https://x.com/${encodeURIComponent(card.x)}` : "";
   const intent = `https://x.com/intent/post?text=${encodeURIComponent(w.post(number(card.no), role))}&url=${encodeURIComponent(link)}`;
-  const body = `<header class="cc-top"><a href="${w.wall}#${encodeURIComponent(card.id)}"><img class="bird" src="/img/magpie-small.svg" alt="" width="22" height="22">${esc(w.back)}</a></header>
+  const body = `<div class="cc-show"><canvas class="cc-pattern" aria-hidden="true"></canvas><header class="cc-top"><a href="${w.wall}#${encodeURIComponent(card.id)}"><img class="bird" src="/img/magpie-small.svg" alt="" width="22" height="22">${esc(w.back)}</a></header>
+<div class="cc-stage" hidden><span class="cc-ground" aria-hidden="true"></span><button class="cc-card" type="button" aria-label="${esc(w.flip)}" title="${esc(w.flip)}"><span class="cc-flip"><span class="cc-edge" style="--z:-.75"></span><span class="cc-edge" style="--z:-.5"></span><span class="cc-edge" style="--z:-.25"></span><span class="cc-edge" style="--z:0"></span><span class="cc-edge" style="--z:.25"></span><span class="cc-edge" style="--z:.5"></span><span class="cc-edge" style="--z:.75"></span><span class="cc-face cc-front"><canvas aria-hidden="true"></canvas><span class="cc-shade"></span><span class="cc-glare"></span></span><span class="cc-face cc-back"><canvas aria-hidden="true"></canvas><span class="cc-shade"></span><span class="cc-glare"></span></span></span><span class="cc-sheen" aria-hidden="true"></span></button></div></div>
 <main class="cc">
-<div class="cc-stage" hidden><button class="cc-card" type="button" aria-label="${esc(w.flip)}" title="${esc(w.flip)}"><span class="cc-ground" aria-hidden="true"></span><span class="cc-flip"><span class="cc-edge" style="--z:-.75"></span><span class="cc-edge" style="--z:-.5"></span><span class="cc-edge" style="--z:-.25"></span><span class="cc-edge" style="--z:0"></span><span class="cc-edge" style="--z:.25"></span><span class="cc-edge" style="--z:.5"></span><span class="cc-edge" style="--z:.75"></span><span class="cc-face cc-front"><canvas aria-hidden="true"></canvas><span class="cc-shade"></span><span class="cc-glare"></span></span><span class="cc-face cc-back"><canvas aria-hidden="true"></canvas><span class="cc-shade"></span><span class="cc-glare"></span></span></span><span class="cc-sheen" aria-hidden="true"></span></button></div>
 <div class="cc-acts"><button class="btn cc-save" type="button" hidden>${esc(w.save)}</button><button class="btn ghost cc-copy" type="button" hidden data-done="${esc(w.copied)}">${esc(w.copy)}</button><a class="btn ghost" href="${esc(intent)}" target="_blank" rel="noopener">${esc(w.share)}</a></div>
 <section class="cc-list"><h1>${handle ? `<a href="${esc(handle)}">${esc(card.name)}</a>` : esc(card.name)} <span>No. ${number(card.no)}</span></h1><p class="cc-sub"><strong>${esc(role)}</strong> · ${esc(w.desc(card.n, card.since && card.since.v))}</p><ul>${list}</ul></section>
 </main>
@@ -263,11 +287,11 @@ export async function page(req, env, ctx, shoot = browserShot) {
   // the preview's picture; drawn now, in the background, when it isn't yet,
   // so it is there by the time the link is shared (not for the drawing's
   // own load of this page)
-  const key = await ogKey(env, url, got.text, lang);
+  const preview = await ogKey(env, url, got.text, lang);
   if (req.method === "GET" && !url.searchParams.has("og") && env.CARDS && ctx && ctx.waitUntil) {
-    ctx.waitUntil(ensure(env, url, card.id, key, lang, shoot).catch((e) => console.log(`card picture for ${card.id} not drawn: ${e && e.message}`)));
+    ctx.waitUntil(ensure(env, url, card.id, preview, lang, shoot).catch((e) => console.log(`card picture for ${card.id} not drawn: ${e && e.message}`)));
   }
-  const pic = `${SITE}/c/${encodeURIComponent(card.id)}/og.jpg?lang=${lang}&amp;v=${key.slice(0, 12)}`;
+  const pic = `${SITE}/c/${encodeURIComponent(card.id)}/og.jpg?lang=${lang}&amp;v=${preview.key.slice(0, 12)}`;
   const og = `<meta property="og:image" content="${pic}">
 <meta property="og:image:width" content="2400">
 <meta property="og:image:height" content="1260">
@@ -276,6 +300,61 @@ export async function page(req, env, ctx, shoot = browserShot) {
 <meta name="twitter:image" content="${pic}">`;
   const html = shell({ w, nonce, title: esc(title), desc: esc(desc), url: link, og, body });
   return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=300") });
+}
+
+// /cards: the deck, every card at once (public/deck.js draws it in WebGL,
+// each card with card.js's own drawing, from contributors/deck.json). The
+// page itself is the deck's frame: the switch between its four layouts,
+// the search, and what a card in the hand can do; with no script, or no
+// WebGL, a line that sends the reader to the contributors page.
+const DECK_ROUTE = /^\/cards\/?$/;
+export async function deckPage(req) {
+  const url = new URL(req.url);
+  if (!DECK_ROUTE.test(url.pathname) || (req.method !== "GET" && req.method !== "HEAD")) return null;
+  const lang = langOf(req);
+  const w = WORDS[lang], d = w.deck;
+  const nonce = nonceOf();
+  const link = `${SITE}/cards`;
+  const modes = ["book", "wheel", "spread", "sky"].map((m, i) => `<button type="button" data-m="${m}" aria-pressed="${i ? "false" : "true"}">${esc(d[m])}</button>`).join("");
+  const words = { lang, contributor: w.contributor, built: w.built, since: w.since, releases: w.releases, more: w.more(0).replace("0", "{n}"), builds: [d.builds(1), d.builds(2).replace("2", "{n}")], none: d.none };
+  const html = `<!doctype html>
+<html lang="${w.html}" class="dk-page">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>${esc(d.title)}</title>
+<meta name="description" content="${esc(d.desc)}">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="stylesheet" href="/deck.css">
+<link rel="modulepreload" href="/deck.js">
+<link rel="preload" href="/contributors/deck.json" as="fetch" crossorigin>
+<meta property="og:title" content="${esc(d.title)}">
+<meta property="og:description" content="${esc(d.desc)}">
+<meta property="og:url" content="${link}">
+<meta property="og:image" content="${SITE}/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="${link}">
+</head>
+<body>
+<canvas id="dk-gl" tabindex="-1" aria-hidden="true"></canvas>
+<header class="dk-bar">
+<a class="dk-home" href="${w.wall}"><img src="/img/magpie-small.svg" alt="" width="22" height="22"><span>${esc(w.back)}</span></a>
+<div class="dk-modes" role="group" aria-label="${esc(d.title)}" hidden><span class="dk-pill" aria-hidden="true"></span>${modes}</div>
+<label class="dk-find" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6 14 14"/></svg><input type="search" placeholder="${esc(d.find)}" aria-label="${esc(d.find)}" autocomplete="off" spellcheck="false"></label>
+</header>
+<h1 class="dk-title">${esc(d.title)}</h1>
+<p class="dk-none"><a href="${w.wall}">${esc(d.none)}</a></p>
+<div class="dk-read" aria-live="polite"><span class="dk-no"></span><span class="dk-name"></span><span class="dk-n"></span></div>
+<div class="dk-acts"><button class="dk-ghost" type="button" data-a="turn">${esc(w.flip)}</button><a class="dk-main" href="/cards">${esc(d.open)}</a><button class="dk-ghost" type="button" data-a="down">${esc(d.down)}</button></div>
+<script type="application/json" id="dk-data">${JSON.stringify(words).replace(/</g, "\\u003c")}</script>
+<script src="/card.js" defer></script>
+<script type="module" src="/deck.js"></script>
+</body>
+</html>
+`;
+  return new Response(req.method === "HEAD" ? null : html, { headers: headers(nonce, "public, max-age=300", true) });
 }
 
 function shell({ w, nonce, title, desc, url, og = "", robots, body }) {

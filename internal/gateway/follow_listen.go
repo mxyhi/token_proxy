@@ -4,10 +4,15 @@ import (
 	"context"
 	"log"
 	"net"
+	"os"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/yetone/magpie/internal/beat"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/lastgood"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // listensAt is whether a listener at a is where to says: the same host and
@@ -29,40 +34,125 @@ func listensAt(a net.Addr, to string) bool {
 // it on every interface until it was restarted (rael_tao on X). The
 // process that changes the setting moves it at once when it serves
 // (gui's settings/lan); this one follows on the change, or on the next
-// look when changes can't be watched.
-func (s *Server) followSavedAddr(ctx context.Context) {
-	written := filememo.Written()
+// look (every) when changes can't be watched or one was missed.
+//
+// It looks before it waits: ListenAndServe opens the socket before it
+// starts this loop, and a change made in between woke nobody, so the
+// gateway stayed where it was until the next look, a minute away while
+// changes are watched (#8062).
+func (s *Server) followSavedAddr(ctx context.Context, every func() time.Duration) {
 	failed := ""
 	for {
+		// subscribed before the look, so a write during it wakes it again
+		written := filememo.Written()
+		failed = s.moveToSavedAddr(failed)
+		wait := every()
+		// listening nowhere after a move off the network it couldn't
+		// make: the port is likely freed in a moment, and agents wait
+		if s.isOffline() {
+			wait = offlineLook
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-beat.Next(filememo.OthersEvery()):
+		case <-beat.Next(wait):
 		case <-written:
 		}
-		// subscribed before reading, so a write during the look wakes it again
-		written = filememo.Written()
-		// handing over (handover.go): the socket is the next magpie's
-		if s.notAccepting.Load() {
-			continue
-		}
-		s.lnMu.Lock()
-		ln := s.ln
-		s.lnMu.Unlock()
-		to := listenAddr()
-		if ln == nil || listensAt(ln.Addr(), to) {
-			failed = ""
-			continue
-		}
-		if err := s.Relisten(); err != nil {
-			// said once a place, not on every look while it stays taken
-			if failed != to {
-				log.Printf("gateway: can't move to %s as settings say: %v", to, err)
-			}
-			failed = to
-			continue
-		}
-		failed = ""
-		log.Printf("gateway: listening on %s, as settings say now", to)
 	}
+}
+
+// moveToSavedAddr is one look of followSavedAddr: the gateway moved when
+// its socket isn't where settings say. failed is the place a move last
+// failed for, which it returns as it is now, so a place that stays taken
+// is logged once, not on every look.
+func (s *Server) moveToSavedAddr(failed string) string {
+	// handing over (handover.go): the socket is the next magpie's
+	if s.notAccepting.Load() {
+		return failed
+	}
+	// settings.json caught mid-write by another program (an editor, or
+	// os.WriteFile, truncates it first) is empty or cut short, and settings
+	// reads its last good generation or the defaults in its place: no say
+	// on where to listen (#9094). The write's end wakes the loop again.
+	if !settingsWhole() {
+		return failed
+	}
+	s.lnMu.Lock()
+	ln := s.ln
+	s.lnMu.Unlock()
+	to := listenAddr()
+	if ln == nil || listensAt(ln.Addr(), to) {
+		return ""
+	}
+	if err := s.Relisten(); err != nil {
+		if failed != to {
+			log.Printf("gateway: can't move to %s as settings say: %v", to, err)
+		}
+		return to
+	}
+	log.Printf("gateway: listening on %s, as settings say now", to)
+	return ""
+}
+
+// settingsWhole is whether settings.json holds one whole JSON value now,
+// or isn't there (removed on purpose: the defaults are its settings).
+func settingsWhole() bool {
+	b, err := os.ReadFile(settings.Path())
+	if os.IsNotExist(err) {
+		return true
+	}
+	return err == nil && lastgood.JSON(b)
+}
+
+// offlineLook is how often followSavedAddr tries again to listen where
+// settings say while the gateway listens nowhere.
+const offlineLook = time.Second
+
+// offlineListener stands in for the gateway's socket while it listens
+// nowhere: a move off the network (sharing turned off) whose bind was
+// refused closed the wider socket all the same (#9050), and the next look
+// of followSavedAddr listens where settings say. The server waits on it,
+// taking nothing, until Relisten puts a socket in its place or the
+// gateway ends; its address is none (sameAddr matches nothing to it).
+type offlineListener struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (o *offlineListener) Accept() (net.Conn, error) {
+	<-o.done
+	return nil, net.ErrClosed
+}
+
+func (o *offlineListener) Close() error {
+	o.once.Do(func() { close(o.done) })
+	return nil
+}
+
+func (o *offlineListener) Addr() net.Addr { return noAddr{} }
+
+// noAddr is an offlineListener's address.
+type noAddr struct{}
+
+func (noAddr) Network() string { return "tcp" }
+func (noAddr) String() string  { return "" }
+
+// goOffline closes the gateway's socket, if a move hasn't already, and has
+// it listen nowhere; under lnMu.
+func (s *Server) goOffline() {
+	s.ln.Close()
+	s.ln = &offlineListener{done: make(chan struct{})}
+}
+
+// offline is whether the gateway listens nowhere now; under lnMu.
+func (s *Server) offline() bool {
+	_, ok := s.ln.(*offlineListener)
+	return ok
+}
+
+// isOffline is offline, taking lnMu.
+func (s *Server) isOffline() bool {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	return s.offline()
 }

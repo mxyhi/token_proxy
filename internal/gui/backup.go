@@ -28,6 +28,10 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			Pass    string
 			Keys    bool
 			Library *bool // nil is yes
+			// Skills and MCP: the Library's skills and MCP servers, nil is
+			// yes; one left out keeps the importing computer's
+			Skills  *bool
+			MCP     *bool
 			Memory  *bool // nil is yes
 			Usage   *bool // nil is yes: the usage history
 			SignIns bool  // the subscriptions' and plugins' sign-ins too
@@ -47,6 +51,7 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 		if in.Library != nil && !*in.Library {
 			b.Library = nil
 		}
+		b.Library = b.Library.Leaving(backup.LibraryOff(in.Skills, in.MCP)...)
 		if in.Memory != nil && !*in.Memory {
 			b.Memory = nil
 		}
@@ -92,6 +97,10 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			Pass    string
 			Agents  bool
 			Library *bool // nil is yes
+			// Skills and MCP: the Library's skills and MCP servers, nil is
+			// yes; one left out keeps this computer's
+			Skills  *bool
+			MCP     *bool
 			Memory  *bool // nil is yes: merged with the memories here
 			Usage   *bool // nil is yes: merged with the usage history here
 			SignIns *bool // nil is yes: the backup's sign-ins, when it has them
@@ -113,6 +122,7 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
+		b.Library = b.Library.Leaving(backup.LibraryOff(in.Skills, in.MCP)...)
 		parts := backup.All
 		parts.Agents = in.Agents
 		parts.Library = in.Library == nil || *in.Library
@@ -139,11 +149,18 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			Hours *int
 			Keep  *int
 			Dir   *string // "" is the default folder
-			Name  string
+			// ICloud keeps the backups in iCloud Drive, in a folder for
+			// this computer (iTialx on X)
+			ICloud bool
+			Name   string
 			// SignIns puts the sign-ins in the backups, sealed with
 			// Passphrase ("" keeps the one set)
 			SignIns    *bool
 			Passphrase string
+			// Skills and MCP put the Library's skills and MCP servers in
+			// the backups
+			Skills *bool
+			MCP    *bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			fail(rw, err)
@@ -160,6 +177,11 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 		var err error
 		switch r.PathValue("action") {
 		case "set": // only what was sent: the rest stays as the user set it
+			if in.ICloud {
+				if err = backup.UseICloud(); err != nil {
+					break
+				}
+			}
 			err = set(func(c *backup.AutoConfig) {
 				if in.On != nil {
 					c.Off = !*in.On
@@ -179,6 +201,12 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 				if in.SignIns != nil {
 					c.SignIns = *in.SignIns
 				}
+				if in.Skills != nil {
+					c.NoSkills = !*in.Skills
+				}
+				if in.MCP != nil {
+					c.NoMCP = !*in.MCP
+				}
 			})
 		case "choose": // a folder from the system's picker, checked writable
 			var dir string
@@ -191,7 +219,9 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			_, err = backup.AutoNow(Version)
 		case "reveal":
 			dir := backup.AutoStatus().Dir
-			if err = os.MkdirAll(dir, 0o700); err == nil {
+			if backup.ICloudGone(dir) { // never a plain folder where iCloud Drive's was
+				err = errors.New("iCloud Drive isn't on on this Mac")
+			} else if err = os.MkdirAll(dir, 0o700); err == nil {
 				err = w.OpenFolder(dir)
 			}
 		case "restore": // what is here is backed up first, to undo it

@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -8,7 +10,10 @@ import (
 )
 
 // a key's balance typed by hand is shown less what this counts spent
-func init() { provider.KeySpent = KeySpent }
+func init() {
+	provider.KeySpent = KeySpent
+	provider.KeySpentShared = KeySpentShared
+}
 
 // spendMemo keeps what each API key has spent from a start on, read from
 // usage.jsonl once and counted up by Append after: routing asks it on
@@ -100,6 +105,78 @@ func KeySpent(keyID string, start time.Time) float64 {
 		spendMemo.Unlock()
 	}
 }
+
+// KeySpentShared is what the other computers' calls synced here (usage-others)
+// cost on the key keyID from start on, in USD at the Usage page's prices. It
+// is what a balance typed by hand counts besides KeySpent (#8491): a computer
+// with no local usage still deducts the calls another made on the same key.
+// A day that could hold calls since start but cannot be read makes ok false;
+// it is unknown spend, never a day with none. Calls an app reported or that
+// were turned away are no more this key's spend than they are in KeySpent.
+func KeySpentShared(keyID string, start time.Time) (float64, bool) {
+	srcs, _ := sharedSources(start)
+	// the days as they are now: a memo of the same days, unchanged, read
+	// less than spendFresh ago is the sum still (/api/providers and the
+	// Usage page's cards ask it on every poll)
+	var seen strings.Builder
+	for _, s := range srcs {
+		fmt.Fprintf(&seen, "%s|%d|%d\n", s.path, s.size, s.mod.UnixNano())
+	}
+	slot := spendSlot{keyID, start.UTC()}
+	sharedSpendMemo.Lock()
+	if v, ok := sharedSpendMemo.sums[slot]; ok && v.seen == seen.String() && time.Since(v.at) < spendFresh && !v.at.After(time.Now()) {
+		sharedSpendMemo.Unlock()
+		return v.usd, true
+	}
+	sharedSpendMemo.Unlock()
+	read := time.Now()
+	cost := NewCoster()
+	var spent float64
+	for _, s := range srcs {
+		d, ok := readSharedDay(s.path)
+		if !ok {
+			return 0, false
+		}
+		for _, c := range d.Calls {
+			if c.Time.Before(start) || c.ProviderKeyID != keyID || c.IsRejected() || c.IsReported() {
+				continue
+			}
+			v, _ := cost(c.Record)
+			spent += v
+		}
+	}
+	sharedSpendMemo.Lock()
+	if sharedSpendMemo.sums == nil {
+		sharedSpendMemo.sums = map[spendSlot]sharedSpendSum{}
+	}
+	// one start a key counts from is kept: an earlier one (typed again,
+	// refilled) is let go
+	for s := range sharedSpendMemo.sums {
+		if s.key == keyID {
+			delete(sharedSpendMemo.sums, s)
+		}
+	}
+	sharedSpendMemo.sums[slot] = sharedSpendSum{usd: spent, at: read, seen: seen.String()}
+	sharedSpendMemo.Unlock()
+	return spent, true
+}
+
+// sharedSpendMemo keeps KeySpentShared's sums with the synced days they
+// were read from (path, size, time written): a day synced since, or
+// dropped, reads them again. A day that couldn't be read is never kept.
+var sharedSpendMemo struct {
+	sync.Mutex
+	sums map[spendSlot]sharedSpendSum
+}
+
+type sharedSpendSum struct {
+	usd  float64
+	at   time.Time
+	seen string
+}
+
+// readSharedDay is readShared; a var for a test to count the reads
+var readSharedDay = readShared
 
 func readSpent(keyID string, start time.Time) float64 {
 	cost := NewCoster()

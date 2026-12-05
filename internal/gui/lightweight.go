@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -276,6 +277,44 @@ func (h *host) lighten() {
 	}
 }
 
+// panelUsed is the file that says the tray panel has been opened on this
+// computer (panelAhead).
+func panelUsed() string { return filepath.Join(settings.Dir(), "panel-opened") }
+
+// usedPanel notes that the panel has been opened, once a run; on any thread.
+func (h *host) usedPanel() {
+	h.panelUsedOnce.Do(func() {
+		go func() {
+			if _, err := os.Stat(panelUsed()); os.IsNotExist(err) {
+				os.WriteFile(panelUsed(), nil, 0o600)
+			}
+		}()
+	})
+}
+
+// makePanelAhead makes the Mac's panel, hidden, after magpie is ready and
+// waits after, so the click that opens it finds its page drawn
+// (panelAhead). Nothing is made when a click made it first, or once this
+// magpie has handed the gateway over: it is about to end.
+func (h *host) makePanelAhead(after time.Duration) {
+	_, err := os.Stat(panelUsed())
+	s := settings.Load()
+	if !panelAhead(runtime.GOOS, err == nil, s.Tray, s.LightweightOn()) {
+		return
+	}
+	h.whenReady(func() {
+		time.Sleep(after)
+		if handedOver.Load() {
+			return
+		}
+		application.InvokeSync(func() {
+			if h.panel == nil && !h.makingPanel {
+				h.panelWin()
+			}
+		})
+	})
+}
+
 // panelWin is the panel, made again if lightweight mode let it go; on the
 // main thread. again says it was. Returns nil while another creation is
 // already in flight inside WebView2's nested message pump.
@@ -305,6 +344,27 @@ func (h *host) lightShown(w *application.WebviewWindow) bool {
 // mainShown says whether the main window is up (windowUp), covered or not;
 // on the main thread.
 func (h *host) mainShown() bool { return h.main != nil && windowUp(h.main) }
+
+// mainAsLeft is the main window as a restart by itself finds it
+// (restartBySelf): open (shown on any Space, covered or not, and not
+// minimised) or minimised, read together on the main thread. One closed,
+// or hidden with magpie (Command-H), is neither.
+func (h *host) mainAsLeft() (open, minimised bool) {
+	application.InvokeSync(func() {
+		if h.main == nil {
+			return
+		}
+		open = windowOpen(h.main)
+		minimised = !open && windowUp(h.main) && h.main.IsMinimised()
+	})
+	return open, minimised
+}
+
+// mainFullscreen is whether the main window is full screen; a restart by
+// itself waits until it isn't (heldAt).
+func (h *host) mainFullscreen() bool {
+	return application.InvokeSyncWithResult(func() bool { return h.main != nil && h.main.IsFullscreen() })
+}
 
 // openMain shows the main window on url ("" where it is), making it again
 // if lightweight mode let it go; on the main thread.

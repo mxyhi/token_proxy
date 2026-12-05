@@ -868,6 +868,21 @@ func savedAgain(provider, account string) {
 	tellChanged()
 }
 
+// addedOrRemoved is changedBy(true) for the host's word that the account
+// at key of the plugin provider named was signed in to or out of: one
+// signed in to is asked its list (listScope.ask), though its provider
+// acts only when asked (ListingAskedOnly). A sign-out asks the provider's
+// other accounts nothing.
+func addedOrRemoved(provider, account string) {
+	var ask []string
+	filememo.Look(AuthPath())
+	if _, ok := authRaw()[account]; ok && provider != "" {
+		ask = append(ask, provider)
+	}
+	forgetListing(true, nil, ask...)
+	tellChanged()
+}
+
 func tellChanged() {
 	changedNow()
 	onChangeMu.Lock()
@@ -911,7 +926,14 @@ func tell(f func()) {
 // as they are now. A host answering calls (a reply streaming, a sign-in
 // waiting for its browser) finishes them first, while the calls made
 // from now on go to the new one: a plugin updating never cuts a reply.
-func Restart() {
+func Restart() { RestartFor() }
+
+// RestartFor is Restart for a change of the plugins in specs alone (an
+// install, an update, a removal, a switch): the next listing asks only
+// their providers, and every other plugin's keep the lists they told
+// (listScope). No spec is every plugin, as Restart. Each update had
+// every plugin listed again, every vendor asked.
+func RestartFor(specs ...string) {
 	// the next host loads the plugins as they are now: what this magpie
 	// installed is not another magpie's change (checkList)
 	seeList(true)
@@ -922,7 +944,11 @@ func Restart() {
 	if h != nil {
 		h.retire()
 	}
-	changed()
+	if len(specs) == 0 {
+		specs = nil
+	}
+	forgetListing(false, specs)
+	tellChanged()
 }
 
 // retireWait is how long a retired host may go on answering its calls.
@@ -1273,12 +1299,22 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		Gateway string         `json:"gateway,omitempty"`
 	}
 	var items []item
+	var held []Loaded
 	for _, e := range l.Plugins {
 		// a plugin that is only gateway middleware or an agent runs in
 		// magpie (internal/middleware, internal/agentplug), not here
-		if !e.Off && !InMagpieOnly(Target(e.Spec)) {
-			items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options), Gateway(Target(e.Spec))})
+		if e.Off || InMagpieOnly(Target(e.Spec)) {
+			continue
 		}
+		// one of the user's own whose files can't be read now (onPath)
+		// would hold Bun's import of it, and every plugin with it: it is
+		// left out until it can be read, which changes pathsStamp and
+		// starts the host again
+		if why := Held(Target(e.Spec)); why != "" {
+			held = append(held, Loaded{Spec: e.Spec, Error: why})
+			continue
+		}
+		items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options), Gateway(Target(e.Spec))})
 	}
 	var res struct {
 		Plugins []Loaded `json:"plugins"`
@@ -1313,7 +1349,9 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		h.stop()
 		return nil, crashed, fmt.Errorf("starting plugins: %w", err)
 	}
+	res.Plugins = append(res.Plugins, held...)
 	h.loaded = res.Plugins
+	noteLoaded(res.Plugins)
 	noteHanded(opts)
 	noteTools(res.Plugins)
 	noteSearches(res.Plugins)
@@ -1527,7 +1565,7 @@ func (h *host) dispatch(m message) {
 			if m.Again {
 				savedAgain(m.Provider, m.Account)
 			} else {
-				changedBy(true)
+				addedOrRemoved(m.Provider, m.Account)
 			}
 		case "recovered":
 			// the host read plugin-auth.json from its last good
@@ -1924,6 +1962,7 @@ func (h *host) releaseSlot(c *call) {
 	<-h.slots
 	if c.stream {
 		<-h.streams
+		noteFetch() // a request ended: the plugins are quiet from now (updatewait.go)
 	}
 }
 
@@ -2234,6 +2273,7 @@ func Fetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	noteFetch()
 	line, err := fetchLine(id, r)
 	if err != nil {
 		c.settle(err)

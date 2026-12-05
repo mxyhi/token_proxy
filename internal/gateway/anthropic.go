@@ -603,8 +603,18 @@ func claudeVersionOf(model string) (major, minor int, ok bool) {
 // asked for unless the request names its own display. A provider that
 // refuses display has it taken out after (withoutRefusedShapes).
 func adaptiveThinking(body []byte) []byte {
+	if !adaptiveOnly(topGet(body, "model").String()) {
+		return body
+	}
+	return asAdaptive(body)
+}
+
+// asAdaptive is body's thinking "enabled" made adaptive as adaptiveThinking
+// makes it, whatever the model's name: for a model its upstream said takes
+// thinking adaptively alone (adaptiveNeededRefusal).
+func asAdaptive(body []byte) []byte {
 	th := topGet(body, "thinking")
-	if th.Get("type").String() != "enabled" || !adaptiveOnly(topGet(body, "model").String()) {
+	if th.Get("type").String() != "enabled" {
 		return body
 	}
 	thinking := map[string]any{"type": "adaptive", "display": "summarized"}
@@ -865,8 +875,10 @@ func hasSampling(body []byte) bool {
 
 // samplingDeprecated is a Claude refusing a sampling parameter, as Haiku
 // 5.5 does: "`temperature` is deprecated for this model." (and `top_p`,
-// `top_k`).
-var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) for this model")
+// `top_k`), or an upstream in OpenAI's words, as Copilot answers its Auto
+// pick: "Unsupported parameter: 'temperature' is not supported with this
+// model." (plugins#2053).
+var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) (?:for|with) this model")
 
 // withoutSampling is body without temperature, top_p and top_k; false
 // when it has none of them.
@@ -1588,6 +1600,46 @@ type aUsage struct {
 	// model's call, billed at its rates and in no total above (#6977).
 	// It is read, never told: anthropic() leaves it out.
 	Iterations []aIteration `json:"iterations,omitempty"`
+	// Quota: as cUsage's. It is read, never told: anthropic() leaves it
+	// out.
+	Quota json.RawMessage `json:"quota,omitempty"`
+	// Estimated: how much of the counts above a plugin told the client
+	// without its vendor counting them for this reply, as cUsage's
+	// MagpieEstimated, the cache too: the agy-cli plugin's tool drained
+	// from a generation that already ran is told that generation's
+	// window as read, which Claude Code reads as how full its context
+	// is, while no model call ran for it (plugins#1917, #8773). Told,
+	// never booked (Usage.real). It is read, never told: anthropic()
+	// leaves it out.
+	Estimated *aCounts `json:"magpie_estimated,omitempty"`
+	// Deferred: what a plugin counted of its vendor's calls the counts
+	// above leave out, as cUsage's MagpieDeferred: agy-cli's reply that
+	// spans two native calls tells the latest call's prompt, the
+	// context's size, and the earlier call's comes here. Booked, never
+	// told (Usage.billed); anthropic() leaves it out.
+	Deferred *aCounts `json:"magpie_deferred,omitempty"`
+}
+
+// aCounts is a plugin's private count of a reply's tokens, in Anthropic's
+// names (aUsage's Estimated and Deferred).
+type aCounts struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
+// usage is c as magpie counts, nil when it counts nothing.
+func (c *aCounts) usage() *Usage {
+	if c == nil {
+		return nil
+	}
+	u := Usage{Input: max(c.InputTokens, 0), Output: max(c.OutputTokens, 0),
+		CacheRead: max(c.CacheReadInputTokens, 0), CacheWrite: max(c.CacheCreationInputTokens, 0)}
+	if u == (Usage{}) {
+		return nil
+	}
+	return &u
 }
 
 // aIteration is one entry of usage.iterations: "message" for the
@@ -1613,7 +1665,8 @@ type aOutputDetails struct {
 }
 
 func (u aUsage) usage() Usage {
-	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown}
+	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
+		Counted: quotaModel(u.Quota)}
 	if c := u.CacheCreation; c != nil {
 		out.cacheCreationReported = true
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0
@@ -1623,6 +1676,7 @@ func (u aUsage) usage() Usage {
 	if d := u.OutputTokensDetails; d != nil {
 		out.Reasoning = d.ThinkingTokens
 	}
+	out.Estimated, out.Deferred = u.Estimated.usage(), u.Deferred.usage()
 	// the list is cumulative, so one with no advisor call in it says
 	// nothing that replaces an earlier one's
 	if len(u.Iterations) > 0 {

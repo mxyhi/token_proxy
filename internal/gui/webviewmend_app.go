@@ -13,34 +13,46 @@ import (
 )
 
 // mendWebView has w's WebView2 failures handled (webviewmend.go) once its
-// first page has come, by then its controller is made. Off Windows there
-// is no WebView2 and onProcessFailed does nothing.
+// first page has come, by then its controller is made, and on Linux its
+// WebKitGTK web process ending, once its first page has loaded. Off each
+// one's OS, onProcessFailed and onWebProcessGone do nothing.
 func (h *host) mendWebView(w *application.WebviewWindow) {
-	var once sync.Once
 	var mu sync.Mutex
 	var last time.Time // the last reload or remake
+	failed := func(what string, m webViewMend) {
+		mu.Lock()
+		now := time.Now()
+		ok := mendAllowed(m, last, now)
+		if ok && (m == mendReload || m == mendRemake) {
+			last = now
+		}
+		mu.Unlock()
+		if !ok {
+			log.Printf("webview (%s window): %s again within %s; left as it is", w.Name(), what, mendGap)
+			return
+		}
+		log.Printf("webview (%s window): %s; %s", w.Name(), what, mendWords[m])
+		// out of the webview's own callback
+		application.InvokeAsync(func() { h.mend(w, m) })
+	}
+	var once sync.Once
 	w.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
 		once.Do(func() {
 			application.InvokeAsync(func() {
-				err := onProcessFailed(w, func(kind uint32) {
-					what, m := webViewMendFor(kind)
-					mu.Lock()
-					now := time.Now()
-					ok := mendAllowed(m, last, now)
-					if ok && (m == mendReload || m == mendRemake) {
-						last = now
-					}
-					mu.Unlock()
-					if !ok {
-						log.Printf("webview (%s window): %s again within %s; left as it is", w.Name(), what, mendGap)
-						return
-					}
-					log.Printf("webview (%s window): %s; %s", w.Name(), what, mendWords[m])
-					// out of WebView2's own callback
-					application.InvokeAsync(func() { h.mend(w, m) })
-				})
+				err := onProcessFailed(w, func(kind uint32) { failed(webViewMendFor(kind)) })
 				if err != nil {
 					log.Printf("webview (%s window): its process failures go unhandled: %v", w.Name(), err)
+				}
+			})
+		})
+	})
+	var onceGTK sync.Once
+	w.OnWindowEvent(events.Linux.WindowLoadFinished, func(*application.WindowEvent) {
+		onceGTK.Do(func() {
+			application.InvokeAsync(func() {
+				err := onWebProcessGone(w, func(reason int) { failed(webProcessMendFor(reason)) })
+				if err != nil {
+					log.Printf("webview (%s window): its web process ending goes unhandled: %v", w.Name(), err)
 				}
 			})
 		})
@@ -80,6 +92,10 @@ func redrawShown(w *application.WebviewWindow) {
 			}
 			if err := webViewVisible(w, true); err != nil {
 				log.Printf("webview (%s window): show: %v", w.Name(), err)
+				return
+			}
+			if err := focusWebView(w); err != nil {
+				log.Printf("webview (%s window): focus: %v", w.Name(), err)
 			}
 		})
 	})
@@ -135,6 +151,10 @@ func (h *host) mendOnWake() {
 	})
 	back := func(why string) { application.InvokeAsync(func() { h.redrawOpen(why) }) }
 	screenBack.Store(&back)
+	front := func(hwnd uintptr) { application.InvokeAsync(func() { h.redrawBroughtBack(hwnd) }) }
+	broughtBack.Store(&front)
+	up := func(hwnd uintptr) { application.InvokeAsync(func() { h.showCameUp(hwnd) }) }
+	cameUp.Store(&up)
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		application.InvokeAsync(watchScreenBack)
 	})
@@ -143,6 +163,50 @@ func (h *host) mendOnWake() {
 // screenBack is what the screen coming back does (mendOnWake), nil until
 // the app is up.
 var screenBack atomic.Pointer[func(why string)]
+
+// broughtBack is what one of the app's windows coming back to the front
+// after sitting behind others for behindLong does (mendOnWake, frontdraw.go),
+// given its handle; nil until the app is up. Windows only.
+var broughtBack atomic.Pointer[func(hwnd uintptr)]
+
+// cameUp is what one of the app's windows coming up does, restored from
+// the taskbar or brought to the front before behindLong (frontUp), given
+// its handle; nil until the app is up. Windows only.
+var cameUp atomic.Pointer[func(hwnd uintptr)]
+
+// showCameUp makes the controller of the main window or the panel,
+// whichever hwnd is, visible if it is open and the controller was left
+// hidden: restored from the taskbar after showMinimised put it there,
+// Wails doesn't show it (frontdraw.go). On the main thread.
+func (h *host) showCameUp(hwnd uintptr) {
+	for _, w := range []*application.WebviewWindow{h.main, h.panel} {
+		if w == nil || uintptr(w.NativeWindow()) != hwnd || !windowOpen(w) {
+			continue
+		}
+		if shown, err := webViewShowing(w); err != nil || shown {
+			continue
+		}
+		log.Printf("webview (%s window): came up with its page hidden; showing it", w.Name())
+		if err := webViewVisible(w, true); err != nil {
+			log.Printf("webview (%s window): show: %v", w.Name(), err)
+			continue
+		}
+		if err := focusWebView(w); err != nil {
+			log.Printf("webview (%s window): focus: %v", w.Name(), err)
+		}
+	}
+}
+
+// redrawBroughtBack draws the main window or the panel again, whichever
+// hwnd is, if it is open; on the main thread.
+func (h *host) redrawBroughtBack(hwnd uintptr) {
+	for _, w := range []*application.WebviewWindow{h.main, h.panel} {
+		if w != nil && uintptr(w.NativeWindow()) == hwnd && windowOpen(w) {
+			log.Printf("webview (%s window): brought back after %s or more behind other windows; drawing it again", w.Name(), behindLong)
+			redrawShown(w)
+		}
+	}
+}
 
 // redrawOpen draws each open window again (redrawShown), saying why in the
 // log; on the main thread.

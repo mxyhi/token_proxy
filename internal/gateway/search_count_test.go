@@ -128,8 +128,10 @@ func TestSearchCountReachesEveryAPI(t *testing.T) {
 		{"exa", `"numResults":12`},
 		{"firecrawl", `"limit":12`},
 		{"deepseek", `"count":12`},
+		{"ollama", `"max_results":10`},
 		{"volcengine", `"Count":12`},
 		{"wsa", `"Cnt":20`},
+		{"jina", `"num":12`},
 		{"you", `"count":12`},
 	} {
 		s.askSearchAPI(ctx, provider.SearchAPI{Vendor: c.vendor, Key: "k", URL: f.URL}, "latest go")

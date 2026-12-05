@@ -8,6 +8,7 @@ package provider
 // else that talks to the vendor reads it as before.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,10 @@ type KeyAccount struct {
 	Name string `json:"name,omitempty"`
 	Key  string `json:"key"`
 	Off  bool   `json:"off,omitempty"`
+	// OffUntil is when a key turned off for a while is used again by
+	// itself, RFC 3339 (key_off_until.go); "" for one off until turned on
+	// again. A string, as an account's is: one that doesn't read is due.
+	OffUntil string `json:"offUntil,omitempty"`
 	// Protocol, when set, is the only one the key works with: some relays
 	// give out one key for Anthropic and another for OpenAI. Empty is any.
 	Protocol Protocol `json:"protocol,omitempty"`
@@ -46,6 +51,9 @@ type KeyInfo struct {
 	Masked string `json:"masked"`
 	Active bool   `json:"active"` // the first, where requests go
 	On     bool   `json:"on"`     // in use: the first, or next in line
+	// OffUntil is when a key stopped for a while is used again by itself;
+	// nil while it is on, or off until turned on again
+	OffUntil *time.Time `json:"offUntil,omitempty"`
 
 	Protocol Protocol `json:"protocol,omitempty"` // the only one it works with
 	Weight   int      `json:"weight,omitempty"`   // its share when routing is Weighted
@@ -74,6 +82,10 @@ type KeyInfo struct {
 	// BalanceAuth is the balance query of its own account, where it isn't
 	// the provider's (key_balance_auth.go); nil with none.
 	BalanceAuth *KeyBalanceAuthInfo `json:"balanceAuth,omitempty"`
+	// AccessKey is the access key of its own account its plan is read
+	// with, where it isn't the provider's (key_access_key.go); nil with
+	// none.
+	AccessKey *KeyAccessKeyInfo `json:"accessKey,omitempty"`
 }
 
 // KeySpend is a key's spend cap as its row tells it: the cap, what magpie
@@ -109,8 +121,11 @@ type KeyRest struct {
 	// rest as soon as it answers (gateway/rest_probe.go)
 	Probed bool `json:"probed,omitempty"`
 	// By: what set how long (gateway.Rest.By): "resets" or "retry-after"
-	// when the vendor named the time
+	// when the vendor named the time, "disabled" for an account its
+	// vendor disabled, out until the user acts
 	By string `json:"by,omitempty"`
+	// Vendor: who disabled it, for a "disabled" rest (gateway.Rest.Vendor)
+	Vendor string `json:"vendor,omitempty"`
 	// Model: the one model resting, the account still answering its
 	// others; "" for the whole account or key
 	Model string `json:"model,omitempty"`
@@ -158,6 +173,92 @@ func (p Provider) severalOn() bool {
 	return false
 }
 
+// KeyShown is how a key is shown: by the name the user gave it, else
+// masked. Every list, card, log and message names a key through it (or
+// KeyInfo.Shown, KeyShownOf), so a key reads the same everywhere
+// (quentin_hsu on X: a named key still read as its mask in places).
+func KeyShown(name, key string) string {
+	if name != "" {
+		return name
+	}
+	return Mask(key)
+}
+
+// Shown is KeyShown of a listed key: its name, else masked, else its
+// fingerprint.
+func (k KeyInfo) Shown() string {
+	if k.Name != "" {
+		return k.Name
+	}
+	if k.Masked != "" {
+		return k.Masked
+	}
+	return k.ID
+}
+
+// KeyShownOf is how the key of fingerprint kid, one of the provider pid's,
+// is shown now: by its name as it is now, so a rename reaches what was
+// recorded before it; else kept, what the record kept of it (its name or
+// mask then); else kid.
+func KeyShownOf(pid, kid, kept string) string {
+	if p := lookIn(sharedAll(), pid); p != nil && kid != "" {
+		if p.Key != "" && keyID(p.Key) == kid {
+			return KeyShown(p.KeyName, p.Key)
+		}
+		for _, k := range p.Keys {
+			if k.Key != "" && keyID(k.Key) == kid {
+				return KeyShown(k.Name, k.Key)
+			}
+		}
+	}
+	return cmp.Or(kept, kid)
+}
+
+// RestParts are the parts of a rest or checkpoint id as the gateway makes
+// them (RestKey, ServedID): "pid@user" an account's, "pid#kid" a key's,
+// "pid" a provider's with one key, each with "/model" after it for a
+// rest of one model. A provider's id holds none of the marks, nor an
+// account or a fingerprint a "/", so the first mark ends the id and the
+// first "/" the account, whatever the model's id holds.
+func RestParts(id string) (pid, user, kid, model string) {
+	i := strings.IndexAny(id, "@#/")
+	if i < 0 {
+		return id, "", "", ""
+	}
+	pid, mark, rest := id[:i], id[i], id[i+1:]
+	if mark == '/' {
+		return pid, "", "", rest
+	}
+	who, model, _ := strings.Cut(rest, "/")
+	if mark == '#' {
+		return pid, "", who, model
+	}
+	return pid, who, "", model
+}
+
+// RestShown is a rest or checkpoint id (RestParts) as a message shows
+// it: the provider's name, and the account or key by how it is shown
+// now ("Claude Code (work)", "DeepSeek (team key) · deepseek-v4").
+func RestShown(id string) string {
+	pid, user, kid, model := RestParts(id)
+	name := pid
+	if p := lookIn(sharedAll(), pid); p != nil && p.Name != "" {
+		name = p.Name
+	} else if n, _ := KnownFace(pid); n != "" {
+		name = n
+	}
+	switch {
+	case user != "":
+		name += " (" + AccountShownOf(pid, user) + ")"
+	case kid != "":
+		name += " (" + KeyShownOf(pid, kid, "") + ")"
+	}
+	if model != "" {
+		name += " · " + model
+	}
+	return name
+}
+
 func keyID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:5])
@@ -170,10 +271,10 @@ func KeyID(key string) string { return keyID(key) }
 func (p Provider) KeyList() []KeyInfo {
 	var out []KeyInfo
 	if p.Key != "" {
-		out = append(out, KeyInfo{ID: keyID(p.Key), Name: p.KeyName, Masked: Mask(p.Key), Active: true, On: true, Protocol: p.KeyProtocol, Weight: p.KeyWeight, Plan: p.KeyPlan, BalanceAuth: p.keyBalanceAuthInfo(p.Key)})
+		out = append(out, KeyInfo{ID: keyID(p.Key), Name: p.KeyName, Masked: Mask(p.Key), Active: true, On: true, Protocol: p.KeyProtocol, Weight: p.KeyWeight, Plan: p.KeyPlan, BalanceAuth: p.keyBalanceAuthInfo(p.Key), AccessKey: p.keyAccessKeyInfo(p.Key)})
 	}
 	for _, k := range p.Keys {
-		out = append(out, KeyInfo{ID: keyID(k.Key), Name: k.Name, Masked: Mask(k.Key), On: !k.Off, Protocol: k.Protocol, Weight: k.Weight, Plan: k.Plan, BalanceAuth: p.keyBalanceAuthInfo(k.Key)})
+		out = append(out, KeyInfo{ID: keyID(k.Key), Name: k.Name, Masked: Mask(k.Key), On: !k.Off, OffUntil: keyOffUntil(k), Protocol: k.Protocol, Weight: k.Weight, Plan: k.Plan, BalanceAuth: p.keyBalanceAuthInfo(k.Key), AccessKey: p.keyAccessKeyInfo(k.Key)})
 	}
 	return out
 }
@@ -593,8 +694,14 @@ func promote(p *Provider) (old KeyAccount, ok bool) {
 	return KeyAccount{}, false
 }
 
-// SetKeyOn turns a key on or off. The last key that's on stays on.
-func SetKeyOn(id, keyRef string, on bool) error {
+// SetKeyOn turns a key on or off. The last key that's on stays on. Either
+// way a time it was off until is gone: on is on, off is off until turned
+// on again (SetKeyOffFor).
+func SetKeyOn(id, keyRef string, on bool) error { return setKeyOn(id, keyRef, on, "") }
+
+// setKeyOn is SetKeyOn, the key turned off until the time until (RFC 3339)
+// when there is one.
+func setKeyOn(id, keyRef string, on bool, until string) error {
 	p, err := Find(id)
 	if err != nil {
 		return err
@@ -606,12 +713,16 @@ func SetKeyOn(id, keyRef string, on bool) error {
 	switch {
 	case i >= 0:
 		p.Keys[i].Off = !on
+		p.Keys[i].OffUntil = ""
+		if !on {
+			p.Keys[i].OffUntil = until
+		}
 	case !on:
 		old, ok := promote(p)
 		if !ok {
 			return errors.New("that's the only key in use; turn another on first")
 		}
-		old.Off = true
+		old.Off, old.OffUntil = true, until
 		p.Keys = append([]KeyAccount{old}, p.Keys...)
 	default:
 		return nil
@@ -727,6 +838,7 @@ func ReplaceKey(id, keyRef, key string) (was, now string, err error) {
 	}
 	moveKeyed(p.AccountModels, keyRef, now)
 	moveKeyed(p.AccountModelsAll, keyRef, now)
+	moveKeyed(p.AccountModelsSeen, keyRef, now)
 	moveKeyed(p.AccountProxies, keyRef, now)
 	moveKeyed(p.AccountConcurrency, keyRef, now)
 	moveKeyed(p.KeySpendCaps, keyRef, now)
@@ -737,6 +849,7 @@ func ReplaceKey(id, keyRef, key string) (was, now string, err error) {
 	moveKeyed(p.KeyPriceRates, keyRef, now)
 	moveKeyed(p.KeyRateFactors, keyRef, now)
 	moveKeyed(p.KeyBalanceAuth, keyRef, now)
+	moveKeyed(p.KeyAccessKeys, keyRef, now)
 	for agent, ref := range p.AgentAccounts {
 		if strings.EqualFold(ref, keyRef) {
 			p.AgentAccounts[agent] = now // the agent set to the key keeps it

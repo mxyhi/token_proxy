@@ -1,0 +1,308 @@
+// Run with Node's test runner and Playwright on the module path; see README.md.
+// What the routing groups saved, turned off (chen on Discord, 12-04, who
+// runs the web GUI): a faint × at a small card's top right, there while
+// the pointer is over the card or focus is in it (always on a touch
+// screen; the sidebar card's sits on its corner, chen 12-05), hides the
+// small cards, the sidebar's and the tray line, and leaves the Routing
+// groups page's panel (chen, 12-05). It saves noSavingsCard (a setting,
+// so it goes with Sync and outlives a reinstall), and the status line
+// says Settings › General brings it back. Settings › General's Routing
+// savings (noSavings), On by default, hides all three when Off, and On
+// brings back all three, a card closed by its × too. A noSavings an older
+// × saved keeps all three away until then. Every language, Chromium and
+// WebKit.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { test } = require("node:test");
+const { chromium, webkit } = require("playwright");
+
+const assets = path.resolve(process.env.MAGPIE_ROUTING_ASSETS || path.join(__dirname, "../assets"));
+const models = [
+  { id: "a/cheap", name: "cheap", providerName: "A", icon: "generic" },
+  { id: "b/dear", name: "dear", providerName: "B", icon: "generic" },
+];
+const info = (ids) => ids.map((id) => ({ id, ready: true, provider: id.split("/")[0], name: id.split("/")[0].toUpperCase() }));
+const groups = [{ id: "mix", name: "Mix", members: ["a/cheap", "b/dear"], ready: true, memberInfo: info(["a/cheap", "b/dear"]) }];
+const dayOf = (back) => {
+  const d = new Date();
+  d.setDate(d.getDate() - back);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const saved = (p) => {
+  const days = Array.from({ length: 30 }, (_, i) => ({ day: dayOf(29 - i), cost: 0.4, alone: 2 }));
+  return { period: p || "30d", cost: 12, alone: 60, calls: 40, unpriced: 0, groups: [{ id: "mix", name: "Mix", cost: 12, alone: 60, member: "b/dear", calls: 40, daily: days.map((d) => [d.cost, d.alone]) }], days };
+};
+
+const words = {
+  en: { label: "Routing savings", note: "Card hidden; Routing savings in Settings › General brings it back" },
+  zh: { label: "智能路由已省", note: "已隐藏这张卡片，在 设置 › 常规 › 智能路由已省 选 开启 即可恢复" },
+  "zh-TW": { label: "智慧路由已省", note: "已隱藏這張卡片，在 設定 › 常規 › 智慧路由已省 選 開啟 即可恢復" },
+  ja: { label: "ルーティングで節約", note: "カードを隠しました。設定 › 一般 › ルーティングで節約 を オン にすると戻ります" },
+  de: { label: "Durch Routing gespart", note: "Karte ausgeblendet; „An“ bei Einstellungen › Allgemein › Durch Routing gespart holt sie zurück" },
+};
+
+// st: the saved settings, as the server keeps them (api.go's
+// settings/savings and settingsapi.Merge); log: what was posted
+function serve(lang, web, st, log) {
+  const settings = () => ({ lang, theme: "light", searchVendors: [], searchAPIs: [], ...st });
+  return async (r) => {
+    const url = new URL(r.request().url());
+    const json = (data) => r.fulfill({ json: data });
+    const posted = () => JSON.parse(r.request().postData() || "{}");
+    if (url.pathname === "/boot.js") return r.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = ${JSON.stringify({ lang, theme: "light", web, ...(st.noSavings ? { noSavings: true } : {}), ...(st.noSavingsCard ? { noSavingsCard: true } : {}) })};` });
+    if (url.pathname === "/wails/runtime.js") return r.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
+    if (url.pathname === "/api/state") return json({ agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }], profiles: [], settings: settings() });
+    if (url.pathname === "/api/settings") {
+      if (r.request().method() === "POST") {
+        const b = posted();
+        log.push(["settings", b]);
+        Object.assign(st, b);
+        if (b.noSavings === false) st.noSavingsCard = false;
+      }
+      return json(settings());
+    }
+    if (url.pathname === "/api/settings/savings") {
+      const b = posted();
+      log.push(["savings", b]);
+      if ("on" in b) {
+        st.noSavings = !b.on;
+        if (b.on) st.noSavingsCard = false;
+      }
+      if ("card" in b) st.noSavingsCard = !b.card;
+      return json(settings());
+    }
+    if (url.pathname === "/api/plugins") return json({ plugins: [] });
+    if (url.pathname === "/api/gateway/trace") {
+      if (url.searchParams.get("wait")) return new Promise(() => {});
+      return json({ mine: true, now: new Date().toISOString(), seq: 0, totals: { requests: 0, rerouted: 0, errors: 0 }, routes: [] });
+    }
+    if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
+    if (url.pathname === "/api/groups") return json({ models, pools: [], deciders: [], found: true, groups, templates: [] });
+    if (url.pathname === "/api/groups/saved") {
+      log.push(["saved"]);
+      return json(saved(url.searchParams.get("period")));
+    }
+    if (url.pathname === "/api/window/main") {
+      log.push(["window"]);
+      return json({});
+    }
+    if (url.pathname === "/api/window/fit") return r.fulfill({ status: 204 });
+    if (url.pathname === "/api/usage/quotas") return json([]);
+    if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
+    if (url.pathname.startsWith("/api/")) return json({});
+    const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
+    const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
+    await r.fulfill({ body: await fs.readFile(file), contentType });
+  };
+}
+
+// the page's boot under the whole suite's load (#3478)
+const boot = 15000;
+
+async function open(t, engine, { lang = "en", width = 1280, web = false, st = {}, at = "/?view=groups", touch = false } = {}) {
+  const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+  t.after(() => browser.close());
+  const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(60000);
+  const errors = [], log = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route("**/*", serve(lang, web, st, log));
+  await page.goto("http://magpie.test" + at);
+  return { page, errors, log };
+}
+
+// the × as it looks: shown, and whether a click can reach it
+const look = (x) => x.evaluate((b) => ({ opacity: +getComputedStyle(b).opacity, reach: getComputedStyle(b).pointerEvents !== "none" }));
+// shown: the box takes room on the page
+const shown = (page, q) => page.evaluate((q) => [...document.querySelectorAll(q)].some((e) => e.getClientRects().length > 0), q);
+// the pointer well off every card
+const away = (page) => page.mouse.move(700, 880);
+
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const [lang, w] of Object.entries(words)) {
+    test(`${engine} ${lang}: the sidebar card's × hides the small cards and keeps the page's panel, and Settings › General brings the card back`, async (t) => {
+      const st = {};
+      const { page, errors, log } = await open(t, engine, { lang, st });
+      const box = page.locator("#side .side-foot > .sv-sidebox");
+      const card = box.locator(".sv-side"), x = box.locator(".sv-x");
+      await card.locator(".sv-v").waitFor({ timeout: boot });
+      await page.locator("#view-groups .sv-hero .sv-fold").waitFor();
+      // on by default; the × out of sight and out of reach until the pointer comes
+      await away(page);
+      assert.deepEqual(await look(x), { opacity: 0, reach: false });
+      await card.hover();
+      await page.waitForFunction(() => +getComputedStyle(document.querySelector("#side .sv-x")).opacity === 1);
+      assert.equal((await look(x)).reach, true);
+      assert.equal(await x.getAttribute("aria-label"), await page.evaluate(() => t("Hide")));
+      // on the card's top right corner, over none of its words
+      const [cb, xb] = await Promise.all([card.boundingBox(), x.boundingBox()]);
+      // the label's words, not its box (it spans the card)
+      const kb = await card.locator(".sv-k").evaluate((k) => { const r = document.createRange(); r.selectNodeContents(k); const b = r.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; });
+      const corner = [xb.x + xb.width / 2 - (cb.x + cb.width), xb.y + xb.height / 2 - cb.y];
+      assert(corner.every((d) => Math.abs(d) <= 6), `the × on the card's top right corner: ${JSON.stringify({ cb, xb })}`);
+      // and whole on the page: the sidebar's foot doesn't cut it
+      assert.equal(await x.evaluate((b) => { const r = b.getBoundingClientRect(), f = b.closest(".side-foot").getBoundingClientRect(); return r.left >= f.left && r.right <= f.right && r.top >= f.top; }), true, "the × inside the sidebar's foot");
+      assert(kb.x + kb.width <= xb.x || kb.y >= xb.y + xb.height, `the label clear of the ×: ${JSON.stringify({ kb, xb })}`);
+      // and the card's fold chevron beside it, not under it
+      const fb = await card.locator(".sv-fold").boundingBox();
+      assert(fb.x + fb.width <= xb.x + 0.5, `the chevron left of the ×: ${JSON.stringify({ fb, xb })}`);
+
+      const before = log.filter(([k]) => k === "settings").length;
+      await x.click();
+      await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
+      assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
+      assert.equal(log.filter(([k]) => k === "settings").length, before, "saved by its own route, once");
+      assert.equal(await page.locator("#status").textContent(), w.note);
+      for (const q of ["#side .sv-sidebox", "#side .sv-side"]) assert.equal(await shown(page, q), false, `${q} gone`);
+      // the Routing groups page's panel stays, and Routing savings is on
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.savings), undefined);
+      for (const q of ["#view-groups .sv-hero", "#view-groups .sv-hero .sv-fold"]) assert.equal(await shown(page, q), true, `${q} kept`);
+      // the card isn't clicked through: the page stays where it was
+      assert.equal(await page.evaluate(() => document.querySelector("#view-groups").hidden), false);
+
+      // a reload with this browser's storage emptied: the choice comes
+      // back from the server's settings (/config in Docker), not the
+      // browser, so the card is gone from the first paint and the panel drawn
+      assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => /saving/i.test(k)).length), 0, "nothing of it kept in the browser");
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      await page.reload();
+      await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsCard), "off");
+      await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+      assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card still gone after a reload");
+
+      // another browser reads the same settings
+      const other = await (await page.context().browser().newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" })).newPage();
+      await other.route("**/*", serve(lang, false, st, []));
+      await other.goto("http://magpie.test/?view=groups");
+      await other.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+      assert.equal(await other.evaluate(() => document.documentElement.dataset.savingsCard), "off", "another browser has the card off too");
+      assert.equal(await shown(other, "#side .sv-sidebox"), false, "the card gone in another browser");
+      await other.close();
+
+      // Settings › General: Routing savings still On, as the page's panel
+      // is shown; pressing On brings the card back
+      await page.goto("http://magpie.test/?view=settings&tab=general");
+      const row = page.locator("#savingsRow");
+      await row.locator(".segs").waitFor({ timeout: boot });
+      assert.equal(await row.locator(".name").textContent(), w.label);
+      const on = row.locator(".opt").nth(1);
+      assert.match(await on.getAttribute("class"), /\bon\b/);
+      await on.click();
+      await page.waitForFunction(() => !document.documentElement.dataset.savingsCard);
+      assert.equal(log.filter(([k]) => k === "settings").at(-1)[1].noSavings, false);
+      await page.locator("#side .sv-sidebox .sv-side .sv-v").waitFor({ timeout: boot });
+      await page.evaluate(() => window.show("groups"));
+      await page.locator("#view-groups .sv-hero .sv-fold").waitFor();
+      assert.deepEqual(errors, []);
+    });
+  }
+
+  // the × of a magpie before 12-05 saved noSavings: after the upgrade
+  // both stay away, and On in Settings brings both
+  test(`${engine}: Routing savings an older × turned off stays off in both places until On`, async (t) => {
+    const st = { noSavings: true };
+    const { page, errors } = await open(t, engine, { st });
+    await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
+    await page.waitForTimeout(1200); // the first read's moment (saved.js waits 800ms)
+    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero"]) assert.equal(await shown(page, q), false, `${q} still away`);
+    await page.evaluate(() => window.show("settings"));
+    const row = page.locator("#savingsRow");
+    await row.locator(".segs").waitFor({ timeout: boot });
+    assert.match(await row.locator(".opt").nth(0).getAttribute("class"), /\bon\b/, "Off");
+    await row.locator(".opt").nth(1).click();
+    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
+    await page.evaluate(() => window.show("groups"));
+    await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+    assert.deepEqual(errors, []);
+  });
+
+  // a card closed by its ×, then Routing savings Off and On: all three back
+  test(`${engine}: Off then On in Settings brings back a card its × closed`, async (t) => {
+    const st = { noSavingsCard: true };
+    const { page, errors } = await open(t, engine, { at: "/?view=settings&tab=general", st });
+    const row = page.locator("#savingsRow");
+    await row.locator(".segs").waitFor({ timeout: boot });
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsCard), "off");
+    await row.locator(".opt").nth(0).click();
+    await page.waitForFunction(() => document.documentElement.dataset.savings === "off");
+    await row.locator(".opt").nth(1).click();
+    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
+    assert.equal(st.noSavingsCard, false);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: Off in Settings hides the sidebar card and the page's panel at once, On shows them`, async (t) => {
+    const st = {};
+    const { page, errors, log } = await open(t, engine, { at: "/?view=settings&tab=general", st });
+    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
+    const row = page.locator("#savingsRow");
+    await row.locator(".segs").waitFor();
+    assert.match(await row.locator(".opt").nth(1).getAttribute("class"), /\bon\b/, "On by default");
+    await row.locator(".opt").nth(0).click();
+    await page.waitForFunction(() => document.documentElement.dataset.savings === "off");
+    assert.equal(log.filter(([k]) => k === "settings").at(-1)[1].noSavings, true);
+    assert.equal(await shown(page, "#side .sv-sidebox"), false);
+    await page.evaluate(() => window.show("groups"));
+    await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor();
+    assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+    await page.evaluate(() => window.show("settings"));
+    await row.locator(".opt").nth(1).click();
+    await page.locator("#side .sv-sidebox .sv-v").waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: the tray line's × hides it, the chevron making room`, async (t) => {
+    const st = {};
+    const { page, errors, log } = await open(t, engine, { width: 380, web: true, at: "/?mode=panel", st });
+    const box = page.locator("#view-agents > .sv-stripbox"), strip = box.locator(".sv-strip"), x = box.locator(".sv-x");
+    await strip.locator(".sv-v").waitFor({ timeout: boot });
+    await away(page);
+    assert.deepEqual(await look(x), { opacity: 0, reach: false });
+    await strip.hover();
+    await page.waitForFunction(() => +getComputedStyle(document.querySelector("#view-agents .sv-x")).opacity === 1);
+    const chev = await strip.evaluate((s) => +getComputedStyle(s.querySelector(":scope > svg")).opacity);
+    assert.equal(chev, 0, "the chevron gives the × its place");
+    const [sb, xb, pb] = await Promise.all([strip.boundingBox(), x.boundingBox(), strip.locator(".sv-pct").boundingBox()]);
+    assert(xb.y >= sb.y && xb.y + xb.height <= sb.y + sb.height && xb.x + xb.width <= sb.x + sb.width, `the × inside the line: ${JSON.stringify({ sb, xb })}`);
+    assert(pb.x + pb.width <= xb.x, `the percent clear of the ×: ${JSON.stringify({ pb, xb })}`);
+    await x.click();
+    await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
+    assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
+    assert.equal(await shown(page, "#view-agents .sv-stripbox"), false);
+    assert.equal(log.filter(([k]) => k === "window").length, 0, "the window isn't opened");
+    assert.deepEqual(errors, []);
+  });
+}
+
+// a touch screen has no hover: the × is always there, on the card's
+// corner clear of its chevron, so a tap on the card folds it and a tap on
+// the × hides it (chen, 12-05: a tap on the old corner met both)
+test("chromium: on a touch screen the × shows, apart from the chevron", async (t) => {
+  const { page, errors, log } = await open(t, "chromium", { width: 1280, web: true, touch: true, at: "/?view=agents" });
+  const box = page.locator("#side .side-foot > .sv-sidebox");
+  await box.locator(".sv-v").waitFor({ timeout: boot });
+  const x = box.locator(".sv-x");
+  assert.deepEqual(await look(x), { opacity: 1, reach: true });
+  for (const folded of [false, true]) {
+    const [xb, fb] = await Promise.all([x.boundingBox(), box.locator(".sv-fold").boundingBox()]);
+    assert(fb.x + fb.width <= xb.x || fb.y >= xb.y + xb.height, `${folded ? "folded" : "open"}: the chevron clear of the ×: ${JSON.stringify({ fb, xb })}`);
+    // what a finger meets at the chevron is the card, at the × the ×
+    const hit = (b) => page.evaluate(([x, y]) => ((n) => n?.closest("#side .sv-x") ? "x" : n?.closest("#side .sv-go") ? "card" : String(n?.className?.baseVal ?? n?.className))(document.elementFromPoint(x, y)), [b.x + b.width / 2, b.y + b.height / 2]);
+    assert.equal(await hit(fb), "card");
+    assert.equal(await hit(xb), "x");
+    if (!folded) {
+      await page.touchscreen.tap(fb.x + fb.width / 2, fb.y + fb.height / 2);
+      await page.waitForFunction(() => document.querySelector("#side .sv-side")?.classList.contains("folded"));
+    }
+  }
+  assert.equal(log.filter(([k]) => k === "savings").length, 0, "folding hides nothing");
+  const xb = await x.boundingBox();
+  await page.touchscreen.tap(xb.x + xb.width / 2, xb.y + xb.height / 2);
+  await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
+  assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
+  assert.deepEqual(errors, []);
+});

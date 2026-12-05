@@ -50,16 +50,22 @@ func stubCodexApp(t *testing.T) *codexAppStub {
 		codexApp.back, codexApp.backAt = nil, time.Time{}
 		codexApp.crashSince, codexApp.crashBy, codexApp.snag, codexApp.snagPids = time.Time{}, time.Time{}, false, nil
 		codexApp.crashSpent, codexApp.desk = false, time.Time{}
+		codexApp.deskEnded, codexApp.deskRead, codexApp.deskNext = time.Time{}, "", ""
 		codexApp.Unlock()
 	}
 	oldCrashed, oldRelaunch, oldOff := CodexAppCrashed, CodexAppRelaunch, CodexTakeoverOff
+	oldWritten := codexConfigWritten
 	CodexTakeoverOff = nil
 	t.Cleanup(func() {
 		CodexAppRoute, codexAppServersOn, endCodexAppServer, codexTurnRunning = oldOn, oldList, oldEnd, oldTurn
 		CodexAppOpen, CodexAppReopen, codexSessionsQuiet, codexRestartsApp = oldOpen, oldReopen, oldQuiet, oldRestarts
 		CodexAppCrashed, CodexAppRelaunch, CodexTakeoverOff = oldCrashed, oldRelaunch, oldOff
+		codexConfigWritten = oldWritten
 		reset()
 	})
+	// config.toml's last write as tests find it: unknown, so no app-server
+	// counts as started under the takeover (codexReadTakeover)
+	codexConfigWritten = func(string) (time.Time, error) { return time.Time{}, errors.New("not in this test") }
 	// the app's logs as tests find them: no error page, and never reopened
 	CodexAppCrashed = func(time.Time) (time.Time, bool, bool) { return time.Time{}, false, true }
 	CodexAppRelaunch = func(context.Context) error {
@@ -79,7 +85,7 @@ func stubCodexApp(t *testing.T) *codexAppStub {
 	CodexAppRoute = func() (string, bool, bool) {
 		r := s.route
 		if s.on {
-			r += "|out"
+			r += CodexRouteOut
 		}
 		return r, s.on, s.known
 	}
@@ -1263,6 +1269,71 @@ func TestCodexAppFirstLookOnAUsedUpAccountRestarts(t *testing.T) {
 	}
 }
 
+// After magpie restarts mid-takeover (an update, a quit and open), its
+// first look leaves the app-servers that started after config.toml was
+// last written: they read the takeover as they started, and ending one
+// brings up the ChatGPT app's "hit a snag" page (#5550, #6140). One that
+// started before that write is ended as before, and so is one whose start
+// can't be read.
+func TestCodexAppFirstLookLeavesAnAppServerStartedUnderTheTakeover(t *testing.T) {
+	signIn(t)
+	s := stubCodexApp(t)
+	codexRestartsApp = func() bool { return false }
+	oldStart := codexServerStart
+	t.Cleanup(func() { codexServerStart = oldStart })
+	now := time.Now()
+	written := now.Add(-time.Hour)
+	codexConfigWritten = func(string) (time.Time, error) { return written, nil }
+	starts := map[int]time.Time{60: written.Add(time.Minute), 61: written.Add(-time.Minute)}
+	codexServerStart = func(pid int) (time.Time, error) {
+		if t, ok := starts[pid]; ok {
+			return t, nil
+		}
+		return time.Time{}, errors.New("no such process")
+	}
+	idle := func() (int, time.Time) { return 0, now.Add(-time.Minute) }
+	step := func() []int { return codexAppStep(context.Background(), now, idle) }
+
+	s.running, s.on = []int{60}, true
+	if got := step(); got != nil {
+		t.Fatalf("first look, app-server started after the takeover's write: ended %v", got)
+	}
+	if got := step(); got != nil {
+		t.Fatalf("after the first look: ended %v", got)
+	}
+
+	// the takeover written after the app-server started, or a start
+	// that can't be read: ended
+	for _, c := range []struct {
+		name    string
+		running []int
+		want    []int
+	}{
+		{"one started before the write", []int{60, 61}, []int{61}},
+		{"one whose start can't be read", []int{62}, []int{62}},
+	} {
+		codexApp.Lock()
+		codexApp.seen, codexApp.route, codexApp.stale, codexApp.spent = false, "", nil, false
+		codexApp.Unlock()
+		s.running = c.running
+		if got := step(); !slices.Equal(got, c.want) {
+			t.Fatalf("%s: ended %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// later, a takeover that starts while magpie runs restarts every
+	// app-server, however recently started
+	codexApp.Lock()
+	codexApp.seen, codexApp.route, codexApp.stale, codexApp.spent = false, "", nil, false
+	codexApp.Unlock()
+	s.on, s.running = false, []int{60}
+	step()
+	s.on = true
+	if got := step(); !slices.Equal(got, []int{60}) {
+		t.Fatalf("the takeover starting while magpie runs: ended %v, want [60]", got)
+	}
+}
+
 // With Restart the Codex app to follow off, magpie leaves the app's
 // app-server running when it gives Codex back its ChatGPT account at the
 // reset. That app-server started with magpie as Codex's provider and
@@ -1408,6 +1479,181 @@ func TestCodexAppRestartedWhenTheTakeoverIsTurnedOff(t *testing.T) {
 	}
 }
 
+// AlanWu-lab (plugins#1884): magpie's list for the Codex app kept
+// changing, and each change ended the idle app's app-server, ten times in
+// 24 minutes, the log saying "magpie's model list was named for the
+// Codex app after its app-server started" each time. After an end for a
+// naming, the next waits codexAppDeskGap and the app is ended once for
+// what changed in it; and a naming of the list the app-server started
+// on ends nothing.
+func TestCodexAppListNamedOftenEndsItOnce(t *testing.T) {
+	signIn(t)
+	s := stubCodexApp(t)
+	codexRestartsApp = func() bool { return false }
+	oldDesk, oldList, oldStart := CodexAppDesk, CodexAppDeskList, codexServerStart
+	t.Cleanup(func() { CodexAppDesk, CodexAppDeskList, codexServerStart = oldDesk, oldList, oldStart })
+	var desk time.Time
+	list := "a"
+	CodexAppDesk = func() time.Time { return desk }
+	CodexAppDeskList = func() string { return list }
+	starts := map[int]time.Time{}
+	codexServerStart = func(pid int) (time.Time, error) { return starts[pid], nil }
+	now := time.Now()
+	idle := func() (int, time.Time) { return 0, now.Add(-time.Hour) }
+	var ended []int
+	step := func() {
+		ended = append(ended, codexAppStep(context.Background(), now, idle)...)
+	}
+	// the app's app-server, started before magpie's list was named
+	s.running = []int{60}
+	starts[60] = now.Add(-time.Hour)
+	step()
+	desk = now
+	step()
+	if !slices.Equal(ended, []int{60}) {
+		t.Fatalf("the list named after the app-server started: ended %v, want [60]", ended)
+	}
+	// the app starts another on list a, which then changes back and
+	// forth every couple of minutes, with the app idle
+	s.running = []int{61}
+	starts[61] = now.Add(2 * time.Second)
+	for i, l := range []string{"b", "a", "b", "a", "b", "a", "b"} {
+		now = now.Add(2 * time.Minute)
+		desk, list = now, l
+		step()
+		step()
+		if len(ended) != 1 {
+			t.Fatalf("change %d of the list, %s after the end: ended %v, want [60] alone", i+1, 2*time.Minute*time.Duration(i+1), ended)
+		}
+	}
+	// past the gap: the app-server is ended once for the list it lacks
+	now = starts[61].Add(codexAppDeskGap)
+	desk = now.Add(-time.Second)
+	step()
+	step()
+	if !slices.Equal(ended, []int{60, 61}) {
+		t.Fatalf("past the gap with the list changed: ended %v, want [60 61]", ended)
+	}
+	// and its successor, started on list b, is left for a naming of b
+	// after the next gap: it read it
+	s.running = []int{62}
+	starts[62] = now.Add(time.Second)
+	now = now.Add(codexAppDeskGap + time.Minute)
+	desk = now
+	step()
+	step()
+	if !slices.Equal(ended, []int{60, 61}) {
+		t.Fatalf("the list the app-server started on, named again: ended %v, want [60 61]", ended)
+	}
+}
+
+// ashh on Discord: a provider added in magpie, or dragged to the top of
+// the Providers list, waited for the running Codex app's picker for up to
+// codexAppDeskGap, as magpie had ended its app-server for another naming
+// a few minutes before. A naming the user asked for (UserAsked) since
+// that end is taken up in the gap, once it has settled, and ends the app
+// once for a change named twice; a naming magpie made by itself still
+// waits, and so does one long after the user's change, or for a change
+// made before that end.
+func TestCodexAppListTheUserNamedEndsItInTheGap(t *testing.T) {
+	signIn(t)
+	s := stubCodexApp(t)
+	codexRestartsApp = func() bool { return false }
+	oldDesk, oldList, oldStart, oldAsked := CodexAppDesk, CodexAppDeskList, codexServerStart, codexAppAsked.Load()
+	t.Cleanup(func() {
+		CodexAppDesk, CodexAppDeskList, codexServerStart = oldDesk, oldList, oldStart
+		codexAppAsked.Store(oldAsked)
+	})
+	codexAppAsked.Store(0)
+	var desk time.Time
+	list := "a"
+	CodexAppDesk = func() time.Time { return desk }
+	CodexAppDeskList = func() string { return list }
+	starts := map[int]time.Time{}
+	codexServerStart = func(pid int) (time.Time, error) { return starts[pid], nil }
+	now := time.Now()
+	idle := func() (int, time.Time) { return 0, now.Add(-time.Hour) }
+	var ended []int
+	step := func() {
+		ended = append(ended, codexAppStep(context.Background(), now, idle)...)
+	}
+	ask := func() { codexAppAsked.Store(now.UnixNano()) }
+	// the list named after the app's app-server started: ended once
+	s.running = []int{60}
+	starts[60] = now.Add(-time.Hour)
+	step()
+	desk = now
+	step()
+	if !slices.Equal(ended, []int{60}) {
+		t.Fatalf("the list named after the app-server started: ended %v, want [60]", ended)
+	}
+	s.running = []int{61}
+	starts[61] = now.Add(2 * time.Second)
+	// magpie names another list by itself in the gap: it waits
+	now = now.Add(2 * time.Minute)
+	desk, list = now, "b"
+	step()
+	step()
+	if !slices.Equal(ended, []int{60}) {
+		t.Fatalf("a naming magpie made by itself in the gap: ended %v, want [60]", ended)
+	}
+	// the user adds a provider: named as it is saved, and again a moment
+	// later as its models come
+	now = now.Add(2 * time.Minute)
+	ask()
+	now = now.Add(time.Second)
+	desk, list = now, "c"
+	step()
+	now = now.Add(2 * time.Second)
+	desk, list = now, "d"
+	step()
+	now = now.Add(time.Second)
+	step()
+	if !slices.Equal(ended, []int{60}) {
+		t.Fatalf("the user's naming before it settled: ended %v, want [60]", ended)
+	}
+	now = desk.Add(codexAppDeskSettle)
+	step()
+	step()
+	if !slices.Equal(ended, []int{60, 61}) {
+		t.Fatalf("the user's naming in the gap, settled: ended %v, want [60 61]", ended)
+	}
+	// its successor starts on list d; magpie names other lists by itself,
+	// one of them right after the user's change was taken up: they wait
+	s.running = []int{62}
+	starts[62] = now.Add(time.Second)
+	for _, l := range []string{"e", "d", "e"} {
+		now = now.Add(time.Minute)
+		desk, list = now, l
+		step()
+		now = now.Add(codexAppDeskSettle)
+		step()
+	}
+	if !slices.Equal(ended, []int{60, 61}) {
+		t.Fatalf("namings magpie made by itself after the user's: ended %v, want [60 61]", ended)
+	}
+	// a change the user made long before the naming is not what it names
+	ask()
+	now = now.Add(codexAppAskWindow + time.Minute)
+	desk, list = now, "f"
+	step()
+	now = now.Add(codexAppDeskSettle)
+	step()
+	if !slices.Equal(ended, []int{60, 61}) {
+		t.Fatalf("a naming %v after the user's change: ended %v, want [60 61]", codexAppAskWindow+time.Minute, ended)
+	}
+	// the user drags a provider to the top: ended again, in the gap
+	now = now.Add(time.Minute)
+	ask()
+	desk, list = now, "g"
+	now = now.Add(codexAppDeskSettle)
+	step()
+	step()
+	if !slices.Equal(ended, []int{60, 61, 62}) {
+		t.Fatalf("the user's drag in the gap: ended %v, want [60 61 62]", ended)
+	}
+}
+
 // The chat open in the Codex app is moved to the provider Codex is on by
 // CodexBeforeAppEnd, and that happens before the app-server is ended, since
 // the next app-server resumes the chat at once.
@@ -1487,8 +1733,10 @@ func TestCodexAppRestartedForTheListNamed(t *testing.T) {
 	desk = later()
 	starts[100] = later()
 	ends("the list named after the app-server started", 60)
-	// named again (a Disconnect and a Connect): the app-server from
-	// before that naming lists the old way
+	// named again (a Disconnect and a Connect), after the gap a naming
+	// waits within (plugins#1884): the app-server from before that
+	// naming lists the old way
+	now = now.Add(codexAppDeskGap)
 	desk = later()
 	starts[101] = later()
 	ends("named again", 100)

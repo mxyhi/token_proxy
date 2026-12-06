@@ -24,12 +24,14 @@ import (
 //
 // What went through is read event by event to know where the next
 // stream's events go: an Anthropic stream's content blocks, a Responses
-// stream's output items and sequence numbers. Once an answer's text or a
-// call begins (spoke), a refusal is the agent's, as before (refusalAfter).
+// stream's output items and sequence numbers. A hosted Responses search
+// waits for an answer; once text or any other call begins (spoke), a
+// refusal is the agent's, as before (refusalAfter).
 type refusalHandover struct {
 	proto   provider.Protocol
 	pending []byte // an event not yet whole
 	spoke   bool   // the answer began: nothing is handed over any more
+	search  []byte // Responses: a hosted search and what follows, held until an answer
 
 	blocks int          // Anthropic: content blocks begun
 	open   map[int]bool // Anthropic: begun, not yet stopped
@@ -62,22 +64,31 @@ func (h *holdWriter) overActive() bool {
 }
 
 // passOver writes what a passing try said while nothing of its answer
-// has been: its reasoning and frames go as they come, an event at a time,
-// and a refusal among them is handed over (handOver), not sent. An SSE
-// comment goes at once. Once the answer begins, the rest goes as it comes
-// and is read for a refusal as any reply that has begun is.
+// has been: its reasoning and frames go as they come until a hosted
+// search, which is held with what follows. A retryable failure hands over
+// (handOver), dropping the held search. Once the answer begins, the held
+// events and the rest go through and are read for a refusal as before.
 func (h *holdWriter) passOver(b []byte) {
 	o := h.over
 	o.pending = append(o.pending, b...)
 	for !o.spoke && !h.handedOver {
+		if len(o.search) > holdMost || len(o.search) > 0 && h.alive.tooQuiet(0) {
+			o.spoke = true // the same byte and client-idle limits as held reasoning
+			break
+		}
 		p := o.pending
 		if len(p) > 0 && p[0] == ':' {
-			// a comment, keepalive's: no event, gone at once
+			// A comment isn't an event for Codex's idle timeout. While
+			// searches wait, keepQuiet sends its own keepalive comments.
 			i := bytes.IndexByte(p, '\n')
 			if i < 0 {
 				break
 			}
-			h.out(p[:i+1])
+			if o.search != nil {
+				o.search = append(o.search, p[:i+1]...)
+			} else {
+				h.out(p[:i+1])
+			}
 			o.pending = p[i+1:]
 			continue
 		}
@@ -89,9 +100,19 @@ func (h *holdWriter) passOver(b []byte) {
 			break
 		}
 		ev := p[:end]
-		switch kind, status, msg := streamEvent(ev); kind {
+		kind, status, msg := streamEvent(ev)
+		if kind == eventContent && o.proto == provider.Responses && responseSearch(ev) {
+			// A hosted search runs upstream, not in the client. Hold it
+			// and the events after it so an overload can still hand over
+			// without leaving an unfinished search or holes in numbering.
+			kind = eventLead
+			if o.search == nil {
+				o.search = make([]byte, 0, len(ev))
+			}
+		}
+		switch kind {
 		case eventRefusal, eventRefusalError:
-			o.pending = nil
+			o.pending, o.search = nil, nil
 			h.handOver(status, msg, true)
 			return
 		case eventError:
@@ -104,26 +125,47 @@ func (h *holdWriter) passOver(b []byte) {
 				o.spoke = true
 				break
 			}
-			o.pending = nil
+			o.pending, o.search = nil, nil
 			h.handOver(status, msg, false)
 			return
 		case eventThinking, eventLead, eventBuffering:
-			o.track(ev)
-			h.out(ev)
+			if o.search != nil {
+				o.search = append(o.search, ev...)
+			} else {
+				o.track(ev)
+				h.out(ev)
+			}
 			o.pending = p[end:]
 		default:
 			o.spoke = true
 		}
 	}
-	if o.spoke && len(o.pending) > 0 {
-		rest := o.pending
-		o.pending = nil
-		h.refusalAfter(rest)
-		if !h.handedOver { // the refusal in it handed the try over (handOffAfter)
-			h.out(rest)
+	if o.spoke {
+		h.out(o.search)
+		o.search = nil
+		if len(o.pending) > 0 {
+			rest := o.pending
+			o.pending = nil
+			h.refusalAfter(rest)
+			if !h.handedOver { // the refusal in it handed the try over (handOffAfter)
+				h.out(rest)
+			}
 		}
 	}
 	h.flush()
+}
+
+// Only the provider's web search is treated as read-only here. Other
+// hosted calls, MCP included, may have effects; client calls aren't replayed.
+func responseSearch(ev []byte) bool {
+	data := eventData(ev)
+	switch topGet(data, "type").String() {
+	case "response.output_item.added", "response.output_item.done":
+		return gjson.GetBytes(data, "item.type").String() == "web_search_call"
+	case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed":
+		return true
+	}
+	return false
 }
 
 // out writes b to the agent.

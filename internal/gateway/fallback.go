@@ -4425,6 +4425,13 @@ func (h *holdWriter) keepQuiet() {
 		h.endStuck(time.Since(h.heard))
 		return
 	}
+	if h.overActive() && len(h.over.search) > 0 && h.alive.tooQuiet(0) {
+		// Searches held for a possible handover must not keep Codex past
+		// its event-idle timeout while the upstream goes quiet.
+		h.over.spoke = true
+		h.passOver(nil)
+		return
+	}
 	if !h.passing && h.stream && h.failure == 0 && !h.whole && !h.wantWhole && h.held.Len() > 0 && h.alive.tooQuiet(0) {
 		// a stream held while its vendor is quiet: Codex would hang up
 		// before the next event let it through (agentQuietMost)

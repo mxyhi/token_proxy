@@ -174,9 +174,7 @@ func TestOpenCodeGoKeyCapLeavesFreeModels(t *testing.T) {
 	})
 	t.Cleanup(func() { http.DefaultClient.Transport = oldDefault })
 	s, p, reached := goWindowServer(t, false, nil)
-	old := keyAllowance
-	keyAllowance = provider.KeyAllowance // the key's windows as read, here
-	t.Cleanup(func() { keyAllowance = old })
+	readKeyAllowances(t)
 	if err := provider.SetAccountCap("go", provider.KeyID(p.Key), 80); err != nil {
 		t.Fatal(err)
 	}

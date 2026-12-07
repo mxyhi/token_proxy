@@ -18,6 +18,21 @@ func init() {
 	keyAllowance = func(provider.Provider) (provider.Allowance, bool) { return nil, false }
 }
 
+// readKeyAllowances enables real allowance reads against a test's fake vendor.
+// Even a read queued just before the test returns must end before the next
+// test replaces http.DefaultClient or the current test's home is restored.
+func readKeyAllowances(t *testing.T) {
+	t.Helper()
+	old := keyAllowance
+	keyAllowance = provider.KeyAllowance
+	t.Cleanup(func() {
+		if !provider.ReadsDoneForTest(time.Minute) {
+			t.Error("background allowance reads did not end within a minute")
+		}
+		keyAllowance = old
+	})
+}
+
 func restsOf(cs []candidate) string {
 	s := ""
 	for _, c := range cs {

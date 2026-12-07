@@ -446,6 +446,26 @@ func goRead(f func()) {
 	}()
 }
 
+// ReadsDoneForTest waits for background allowance and usage reads before a
+// test restores its HTTP client or gives its home to the next test.
+func ReadsDoneForTest(within time.Duration) bool {
+	deadline := time.NewTimer(within)
+	defer deadline.Stop()
+	for {
+		readsOut.Lock()
+		n, idle := readsOut.n, readsOut.idle
+		readsOut.Unlock()
+		if n == 0 {
+			return true
+		}
+		select {
+		case <-idle:
+		case <-deadline.C:
+			return false
+		}
+	}
+}
+
 // Allowance is an account's allowance windows as last known.
 type Allowance []Limit
 

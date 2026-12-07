@@ -19,3 +19,10 @@
 /.planning/
 /Token Proxy.app/
 /.amp/portals/*
+
+# Local workspace data and generated files
+.DS_Store
+/.agents/memory/
+/.codegraph/
+/.reference/
+/src-tauri/gen/schemas/

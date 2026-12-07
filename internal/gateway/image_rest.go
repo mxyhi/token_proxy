@@ -18,14 +18,20 @@ func init() { provider.ImageRest = imageRestOf }
 // (a rest per model) is the one that says when drawing is back.
 func imageRestOf(agent, user string, now time.Time) (time.Time, bool) {
 	restingUntil.Lock()
-	defer restingUntil.Unlock()
-	var last time.Time
+	var keys []string
 	for k, r := range restingUntil.note {
 		if r.agent != agent || !strings.EqualFold(r.user, user) || !strings.HasPrefix(r.Model, codexDrawerFamily) {
 			continue
 		}
-		if until := restingUntil.m[k]; until.After(now) && until.After(last) {
-			last = until
+		if restingUntil.m[k].After(now) {
+			keys = append(keys, k)
+		}
+	}
+	restingUntil.Unlock()
+	var last time.Time
+	for _, k := range keys {
+		if r, ok := restOf(k); ok && r.Until.After(last) {
+			last = r.Until
 		}
 	}
 	return last, !last.IsZero()

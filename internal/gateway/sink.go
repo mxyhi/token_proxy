@@ -73,11 +73,18 @@ func unsinkAll(key string) {
 // #2167), or its whole key or account.
 func sunkAt(c candidate) (sinking, bool) {
 	sunk.Lock()
-	defer sunk.Unlock()
-	if s, ok := sunk.m[c.restID()]; ok {
-		return s, true
+	s, ok := sunk.m[c.restID()]
+	if !ok {
+		s, ok = sunk.m[c.restKey()]
 	}
-	s, ok := sunk.m[c.restKey()]
+	sunk.Unlock()
+	if !ok {
+		return sinking{}, false
+	}
+	if c.p.NoRest() || provider.RestsOff(c.p.ID) {
+		unsinkAll(c.restKey())
+		return sinking{}, false
+	}
 	return s, ok
 }
 

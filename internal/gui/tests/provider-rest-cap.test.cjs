@@ -1,11 +1,11 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // A provider's Failure rest (provider.RestCap, the CLI's `provider
 // rest-cap`): its editor has the row after Queue wait, under Limits and
-// cost, with Default, No rest and Custom. A save that never touched it
+// cost, with Default, No rest, All rests off and Custom. A save that never touched it
 // sends no restCap, so what the CLI set stays; No rest posts -1, Custom
-// the minutes typed, Default 0. A signed-in account (Codex) set to no rest
-// opens on No rest with Advanced open. At the narrowest windows nothing
-// runs off the page. In English, Chinese, Japanese and German.
+// the minutes typed, Default 0, All rests off -2. A signed-in account (Codex)
+// opens on All rests off with Advanced open. At the narrowest windows nothing
+// runs off the page. In English, simplified/traditional Chinese, Japanese and German.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -27,7 +27,7 @@ const codex = {
   id: "codex", name: "Codex", icon: "codex-color", chat: "", responses: "", anthropic: "", catalog: "",
   models: [{ id: "gpt-6", name: "GPT-6", on: true }], agents: [], fallback: [], headers: {}, keyList: [],
   account: { agent: "codex", agentName: "Codex", user: "me@example.com", plan: "PLUS", logins: [{ user: "me@example.com", plan: "PLUS", active: true, on: true }] },
-  proxy: "", maxConcurrency: null, restCap: -1,
+  proxy: "", maxConcurrency: null, restCap: -2,
 };
 
 function serve(lang, posts) {
@@ -53,14 +53,15 @@ function serve(lang, posts) {
 }
 
 const words = {
-  en: { label: "Failure rest", off: "No rest" },
-  zh: { label: "失败冷却", off: "不冷却" },
-  ja: { label: "失敗時の休止", off: "休止しない" },
-  de: { label: "Pause nach Fehlern", off: "Keine Pause" },
+  en: { label: "Failure rest", off: "All rests off" },
+  zh: { label: "失败冷却", off: "全部不冷却" },
+  "zh-TW": { label: "失敗冷卻", off: "全部不冷卻" },
+  ja: { label: "失敗時の休止", off: "すべて休止なし" },
+  de: { label: "Pause nach Fehlern", off: "Alle Pausen aus" },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  for (const lang of ["en", "zh", "ja", "de"]) {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     const w = words[lang];
     const open = async (t, name, width = 900) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -100,7 +101,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(".editor .rest-cap").waitFor();
     };
 
-    test(`${engine} ${lang}: the row saves nothing untouched, -1 for no rest, the minutes for custom, 0 for default`, async (t) => {
+    test(`${engine} ${lang}: the row saves nothing untouched, -1 for no rest, -2 for all-off, minutes for custom, 0 for default`, async (t) => {
       const { page, errors, posts } = await open(t, "Relay");
       const label = await page.locator(".editor .rest-cap").evaluate((e) => e.parentElement.previousElementSibling?.textContent || "");
       assert.equal(label.trim(), w.label);
@@ -121,6 +122,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator(".editor .rest-cap").evaluate((e) => e.parentElement.querySelector(".hint.expl").textContent), await page.evaluate(() => t("The next request is sent to it as usual after such a failure. A refused key (401, 403), quota or credit used up, a rate limit or a model it doesn't serve still rests it")));
       body = await save(page, posts);
       assert.equal(body.restCap, -1);
+
+      await reopen(page, "Relay");
+      await mode(page, "all-off").click();
+      assert.equal(await page.locator(".editor .rest-cap").evaluate((e) => e.parentElement.querySelector(".hint.expl").textContent), await page.evaluate(() => t("No cooldown after any failure, including unavailable models, refused keys, quota, credit or rate limits. Existing cooldowns are ignored. Retries and fallbacks keep their usual rules")));
+      body = await save(page, posts);
+      assert.equal(body.restCap, -2);
+      assert(!body.passErrors, "all-off does not turn on error passthrough");
 
       await reopen(page, "Relay");
       await mode(page, "custom").click();
@@ -145,7 +153,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(body.restCap, 0);
 
       const missing = await page.evaluate(() => [
-        "Failure rest", "No rest",
+        "Failure rest", "No rest", "All rests off",
+        "No cooldown after any failure, including unavailable models, refused keys, quota, credit or rate limits. Existing cooldowns are ignored. Retries and fallbacks keep their usual rules",
         "After a failure that says nothing of why (a 5xx, a dropped connection), a key or account sits out a minute, twice as long for each failure in a row, at most 10 minutes; rate limited, at most 30",
         "The next request is sent to it as usual after such a failure. A refused key (401, 403), quota or credit used up, a rate limit or a model it doesn't serve still rests it",
         "As the default, but a key or account sits out at most the minutes set here, rate limited too; empty is the default",
@@ -155,10 +164,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
 
-    test(`${engine} ${lang}: a signed-in account set to no rest opens on it and saves with its picks`, async (t) => {
+    test(`${engine} ${lang}: a signed-in account set to all-off opens on it and saves with its picks`, async (t) => {
       const { page, errors, posts } = await open(t, "Codex");
       assert.equal(await page.locator(".editor details.advanced").evaluate((d) => d.open), true, "Advanced opens on a set rest");
-      assert.equal(await mode(page, "off").getAttribute("aria-pressed"), "true");
+      assert.equal(await mode(page, "all-off").getAttribute("aria-pressed"), "true");
       assert.equal(await page.locator(".editor .rest-cap .opt.on").textContent(), w.off);
       let body = await save(page, posts);
       assert(!Object.hasOwn(body, "restCap"), "untouched, nothing sent");

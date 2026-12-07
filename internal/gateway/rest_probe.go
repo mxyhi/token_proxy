@@ -219,10 +219,8 @@ func (s *Server) probeDue(ctx context.Context, asks *sync.WaitGroup, now time.Ti
 
 // restingAt says key still rests the rest that ends at until.
 func restingAt(key string, until time.Time) bool {
-	restingUntil.Lock()
-	defer restingUntil.Unlock()
-	u, ok := restingUntil.m[key]
-	return ok && u.Equal(until) && time.Now().Before(u)
+	r, ok := restOf(key)
+	return ok && r.Until.Equal(until)
 }
 
 // probed takes in what asking key's vendor came back with: answered, its

@@ -42,10 +42,13 @@ func codexHoldKey(base string, on *provider.Provider) string {
 		return ""
 	}
 	if on != nil {
-		if on.Account == nil || on.LimitRestOff {
+		if on.Account == nil || on.LimitRestOff || on.NoRest() || provider.RestsOff(on.ID) {
 			return ""
 		}
 		return strings.ToLower(on.Account.User)
+	}
+	if provider.RestsOff("codex") {
+		return ""
 	}
 	who, ok := provider.CodexSignedIn()
 	if !ok {

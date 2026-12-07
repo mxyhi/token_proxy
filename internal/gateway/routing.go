@@ -1015,8 +1015,8 @@ type Rest struct {
 	// vendor restricted the account: two hours, or until lifted by hand),
 	// "disabled" (the vendor disabled the account for its terms, Vendor
 	// names it: until the user acts, disabledRest),
-	// "off" (no rest: its provider is set not to rest after an unknown
-	// failure, provider.RestCapOff), "once" (no rest: an account a
+	// "off" (no rest: its provider disables this kind of failure rest,
+	// or all failure rests), "once" (no rest: an account a
 	// provider keeps at once failed a 5xx the first time in a row, its
 	// failure counted; keepAtOnce), "suspended" (an Azure key that
 	// answered before refused 401: a day, or until its probe answers).
@@ -1312,16 +1312,21 @@ func RestOf(key string) (Rest, bool) { return restOf(key) }
 // nothing there said so).
 func RestsUnder(prefix string) []Rest {
 	restingUntil.Lock()
-	defer restingUntil.Unlock()
 	now := time.Now()
-	var out []Rest
+	var keys []string
 	for k, until := range restingUntil.m {
 		if !strings.HasPrefix(k, prefix) || !now.Before(until) {
 			continue
 		}
-		r := restingUntil.note[k]
-		r.Key, r.Until = k, until
-		out = append(out, r)
+		keys = append(keys, k)
+	}
+	restingUntil.Unlock()
+	var out []Rest
+	for _, k := range keys {
+		if r, ok := restOf(k); ok {
+			r.Key = k
+			out = append(out, r)
+		}
 	}
 	slices.SortFunc(out, func(a, b Rest) int {
 		return cmp.Or(a.Until.Compare(b.Until), strings.Compare(a.Key, b.Key))
@@ -1842,6 +1847,12 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// the user leaves its errors to the client (errors=pass): none of
 		// its keys is set aside for one, and the next request is asked
 		// as this one was
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
+	if c.p.NoRest() || provider.RestsOff(c.p.ID) {
+		// All failures may still retry or fail over, but none leaves a rest,
+		// backoff count or sink for later requests. Read the saved setting
+		// too: this request may have started before the user changed it.
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
 	if header.Get(zdrHeader) != "" || zdrRefused(status, body) {
@@ -2602,7 +2613,7 @@ func remoteModelRest(c candidate, why string, header http.Header) bool {
 // rest after a failure that says nothing of why (RestCapOff) isn't
 // rested, nor its slow starts counted.
 func restSlow(c candidate, now time.Time) (Rest, bool) {
-	if c.p.NoFailRest() || c.off {
+	if c.p.NoFailRest() || c.p.NoRest() || c.off || provider.RestsOff(c.p.ID) {
 		return Rest{}, false
 	}
 	id := c.restID()

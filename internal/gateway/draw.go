@@ -1430,7 +1430,7 @@ func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, as
 // key, a request refused, a vendor down; nor does any on a provider set
 // never to rest for a limit (LimitRestOff).
 func restDrawer(c candidate, code int, msg string) {
-	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" || c.off {
+	if c.p.Account == nil || c.p.LimitRestOff || c.p.NoRest() || c.model == "" || c.off || provider.RestsOff(c.p.ID) {
 		return
 	}
 	now := time.Now()

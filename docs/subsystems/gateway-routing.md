@@ -624,6 +624,17 @@ rule. This changes the trace, not the candidates' routing order.
 
 ## Constraints and failure behavior
 
+The provider's **All rests off** (`RestCapAllOff`, `restCap: -2`) returns
+`By: "off"` for every failure, including unavailable models, authentication
+refusals, quota, credit, rate limits and slow starts. It records no new
+rest, backoff or sink. `restOf` and `sunkAt` read the saved setting when
+an existing rest or sink would apply, so GUI and CLI changes take effect
+without restarting; existing rests are discarded when read. The image
+and relayed Codex paths honor the setting too. Retry eligibility, retry
+waits, retry bounds and fallback remain unchanged. User-disabled entries,
+spend/usage caps and concurrency limits still apply. See
+[`rest_all_off_test.go`](../../internal/gateway/rest_all_off_test.go).
+
 For a streaming Responses client with another candidate available, a
 provider's `web_search_call` does not end automatic recovery. Before an
 answer or another kind of tool call begins, `passOver` in

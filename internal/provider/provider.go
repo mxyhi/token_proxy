@@ -308,6 +308,8 @@ type Provider struct {
 	// failure and 30 for a rate limit. The vendor's own "try again in"
 	// still stands over it. RestCapOff (-1): no rest at all after a
 	// failure that says nothing of why, a rate limit's as the gateway's own.
+	// RestCapAllOff (-2): no failure rests, including authentication, model
+	// and limit refusals; retries and fallbacks are still handled as usual.
 	RestCap int `json:"restCap,omitempty"`
 	// LimitRestOff keeps its keys and accounts asked when the vendor says
 	// they are out of quota or answers 429 (zoecats on Discord: a local
@@ -2444,7 +2446,7 @@ func normalize(p Provider) Provider {
 	p.MaxSessions = min(max(p.MaxSessions, 0), MaxSessionsLimit)
 	p.MaxImages = normalMaxImages(p.MaxImages)
 	p.QuotaRest = min(max(p.QuotaRest, 0), MaxQuotaRest)
-	if p.RestCap != RestCapOff {
+	if p.RestCap != RestCapOff && p.RestCap != RestCapAllOff {
 		p.RestCap = min(max(p.RestCap, 0), MaxQuotaRest)
 	}
 	if _, err := ParseResetAt(p.QuotaResetAt); err != nil {

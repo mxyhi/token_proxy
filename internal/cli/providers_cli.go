@@ -190,13 +190,13 @@ const providerUsage = `usage:
                                           without saying when it is back (default: 15 minutes; at most 8 days),
                                           or until the time of day a daily allowance comes back, on this
                                           computer's clock or at the vendor's offset from UTC
-  magpie provider rest-cap <id> [1m|30m|6h|1d|off|default]
+  magpie provider rest-cap <id> [1m|30m|6h|1d|off|all-off|default]
                                           the most a key or account sits out while it keeps failing or being
                                           rate limited, its rest doubling each time from a minute (default:
                                           10 minutes for a failure, 30 for a rate limit; at most 8 days);
                                           off: one that fails without saying why (a relay's 5xx) doesn't
                                           rest at all, while out of quota, its key refused or rate limited
-                                          still rests it
+                                          still rests it; all-off: no failure rests, with normal retries and fallbacks
   magpie provider listed <id> yes|no      no: its models serve only through routing groups, not in the list
   magpie provider this-device <id> yes|no
                                           yes: kept on this computer; sync neither sends it out nor lets
@@ -2894,7 +2894,7 @@ func quotaRestCmd(rest []string) error {
 // while they keep failing or being rate limited (#2008).
 func restCapCmd(rest []string) error {
 	if len(rest) < 1 || len(rest) > 2 {
-		return fmt.Errorf("magpie provider rest-cap <id> [1m|30m|6h|1d|off|default]")
+		return fmt.Errorf("magpie provider rest-cap <id> [1m|30m|6h|1d|off|all-off|default]")
 	}
 	p, err := provider.Find(rest[0])
 	if err != nil {
@@ -2912,7 +2912,9 @@ func restCapCmd(rest []string) error {
 			return err
 		}
 	}
-	if p.NoFailRest() {
+	if p.NoRest() {
+		fmt.Printf("%s · no failure rests, including refused keys, unavailable models, quota, credit and rate limits; retries and fallbacks keep their usual rules\n", p.Name)
+	} else if p.NoFailRest() {
 		fmt.Printf("%s · a key or account that fails without saying why doesn't rest: the next request asks it again. Out of quota or credit, its key refused or its model not served still rests it; rate limited, at most 30 minutes (magpie's own)\n", p.Name)
 	} else if p.RestCap > 0 {
 		fmt.Printf("%s · a key or account that keeps failing sits out at most %s\n", p.Name, restWords(time.Duration(p.RestCap)*time.Minute))
@@ -2924,10 +2926,12 @@ func restCapCmd(rest []string) error {
 
 // restCapMinutes reads a rest cap as restCapCmd takes it: as restMinutes
 // does, but off (or never) is provider.RestCapOff, no rest after an
-// unknown failure, and a cap under a minute is turned away with what to
-// set instead, as the first rest is a minute already.
+// unknown failure, and all-off disables every failure rest. A cap under
+// a minute is turned away, as the first rest is a minute already.
 func restCapMinutes(s string) (int, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "all-off":
+		return provider.RestCapAllOff, nil
 	case "off", "never", "no":
 		return provider.RestCapOff, nil
 	}

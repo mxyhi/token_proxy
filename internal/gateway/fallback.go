@@ -1929,15 +1929,34 @@ func (s *Server) resting(id string) bool {
 	return ok
 }
 
-// restOf is why a candidate is resting, while it is.
+// restsOff resolves the provider part of a key, account or model rest.
+// IDs are slugs; #, @ and / delimit their key, account and model parts.
+func restsOff(key string) bool {
+	if i := strings.IndexAny(key, "#@/"); i >= 0 {
+		key = key[:i]
+	}
+	return provider.RestsOff(key)
+}
+
+// restOf is why a candidate is resting, while it is. A newly saved all-off
+// setting also discards an existing rest, so no restart or Try now is needed.
 func restOf(id string) (Rest, bool) {
 	restingUntil.Lock()
-	defer restingUntil.Unlock()
 	until := restingUntil.m[id]
+	r := restingUntil.note[id]
+	restingUntil.Unlock()
 	if !time.Now().Before(until) {
 		return Rest{}, false
 	}
-	r := restingUntil.note[id]
+	if restsOff(id) {
+		clearRest(id)
+		unsink(id)
+		restingUntil.Lock()
+		liftedLocked(id, time.Now())
+		restingUntil.Unlock()
+		saveDropped()
+		return Rest{}, false
+	}
 	r.Until = until
 	return r, true
 }

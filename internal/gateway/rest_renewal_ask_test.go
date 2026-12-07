@@ -24,9 +24,7 @@ func TestRenewalAsksAVendorTimedRestOnce(t *testing.T) {
 	fresh(t)
 	provider.ForgetBalances()
 	t.Cleanup(provider.ForgetBalances)
-	old := keyAllowance
-	keyAllowance = provider.KeyAllowance // the key's windows as read, here
-	t.Cleanup(func() { keyAllowance = old })
+	readKeyAllowances(t)
 	reset := time.Now().Add(3 * time.Hour).Truncate(time.Second)
 	var mu sync.Mutex
 	used := 800

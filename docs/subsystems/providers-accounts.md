@@ -787,6 +787,17 @@ the price is the own id's first (`ListPrice`). `TestModelIDListedAndAskedForByOw
 
 ## Constraints and failure behavior
 
+The editor's **Advanced → Limits and cost → Failure rest → All rests off**
+and `magpie provider rest-cap <id> all-off` save `RestCapAllOff` (`-2`)
+through the existing `restCap` field, including subscription account
+settings. This disables every failure cooldown while preserving normal
+retry and fallback handling. It takes precedence over quota/rate-rest
+settings. Existing `off` (`-1`) still exempts only unknown failures;
+`0` and positive caps keep their meanings. Error passthrough is separate:
+it also disables retry and fallback. See the
+[routing contract](gateway-routing.md#constraints-and-failure-behavior)
+for existing cooldowns and limits unaffected by this setting.
+
 The vendor's model list can name `modalities` as an object (`input`/`output`
 or Ark's `input_modalities`/`output_modalities`) or as a flat string array
 (#7901). `catalog.fetchPage` reads the flat array as inputs only when no

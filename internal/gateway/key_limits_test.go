@@ -195,9 +195,7 @@ func TestKeyBackOnceItsWindowIsNotFull(t *testing.T) {
 	fresh(t)
 	provider.ForgetBalances()
 	t.Cleanup(provider.ForgetBalances)
-	old := keyAllowance
-	keyAllowance = provider.KeyAllowance // the keys' windows as read, here
-	t.Cleanup(func() { keyAllowance = old })
+	readKeyAllowances(t)
 	week := time.Now().Add(72 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
 	var mu sync.Mutex
 	limit := map[string]int{"Bearer sk-a": 800, "Bearer sk-b": 800, "Bearer sk-c": 800}
@@ -268,9 +266,7 @@ func TestRestingKeyReadAgainInAnOrderedGroup(t *testing.T) {
 	fresh(t)
 	provider.ForgetBalances()
 	t.Cleanup(provider.ForgetBalances)
-	old := keyAllowance
-	keyAllowance = provider.KeyAllowance // the key's windows as read, here
-	t.Cleanup(func() { keyAllowance = old })
+	readKeyAllowances(t)
 	week := time.Now().Add(72 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
 	var mu sync.Mutex
 	limit, reads, raised := 800, 0, 0

@@ -45,7 +45,8 @@ func TestSaveKeepsQuotaResetAt(t *testing.T) {
 }
 
 // The editor's Failure rest row (restcap.js) sends restCap once it is
-// changed: -1 for no rest, 0 for the gateway's own, minutes for a cap. A
+// changed: -1 for unknown failures off, -2 for all off, 0 for the gateway's
+// own, minutes for a cap. A
 // save without it keeps what was set, and one out of range is refused
 // with nothing written.
 func TestSaveSetsRestCap(t *testing.T) {
@@ -78,9 +79,11 @@ func TestSaveSetsRestCap(t *testing.T) {
 	}{
 		{`,"restCap":-1`, 200, provider.RestCapOff},
 		{``, 200, provider.RestCapOff},
+		{`,"restCap":-2`, 200, provider.RestCapAllOff},
+		{``, 200, provider.RestCapAllOff},
 		{`,"restCap":15`, 200, 15},
 		{`,"restCap":99999`, 500, 15},
-		{`,"restCap":-2`, 500, 15},
+		{`,"restCap":-3`, 500, 15},
 		{``, 200, 15},
 		{`,"restCap":0`, 200, 0},
 	} {

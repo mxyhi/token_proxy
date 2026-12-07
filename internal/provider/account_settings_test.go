@@ -52,6 +52,12 @@ func TestAccountSettingsKept(t *testing.T) {
 		if got.QuotaRest != 90 || got.RestCap != 20 || !got.LimitRestOff || got.Patience != 30 || got.FirstToken != 45 {
 			t.Errorf("%s: rests %d %d %v, patience %d, first token %d", id, got.QuotaRest, got.RestCap, got.LimitRestOff, got.Patience, got.FirstToken)
 		}
+		if err := SetRestCap(id, RestCapAllOff); err != nil {
+			t.Fatal(err)
+		}
+		if allOff, err := Find(id); err != nil || !allOff.NoRest() {
+			t.Fatalf("%s: all-off was not kept: %v", id, err)
+		}
 		// set back, each is the default again
 		r := *got
 		r.AdditionalTools, r.ExtraBody, r.ReplyHeaders = false, nil, nil

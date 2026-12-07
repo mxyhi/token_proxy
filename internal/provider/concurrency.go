@@ -435,6 +435,20 @@ func SetQuotaResetAt(id, at string) error {
 // its key refused (401, 403), its model not served, its window full.
 const RestCapOff = -1
 
+// RestCapAllOff disables every failure rest, including model, authentication
+// and limit refusals. Retry and fallback rules remain unchanged.
+const RestCapAllOff = -2
+
+// NoRest says none of p's failures sets its keys or accounts aside.
+func (p Provider) NoRest() bool { return p.RestCap == RestCapAllOff }
+
+// RestsOff reads the saved setting without discovering accounts. Existing
+// rests must stop holding requests when the GUI or CLI changes this setting.
+func RestsOff(id string) bool {
+	p, ok := storedPicks(id)
+	return ok && p.NoRest()
+}
+
 // NoFailRest says p's keys and accounts don't rest after an unknown
 // failure (RestCapOff).
 func (p Provider) NoFailRest() bool { return p.RestCap == RestCapOff }
@@ -450,18 +464,19 @@ func (p Provider) RestCapOr(def time.Duration) time.Duration {
 }
 
 // CheckRestCap says whether minutes is a RestCap SetRestCap and the
-// editor's save take: RestCapOff, 0 for the gateway's own, or up to
+// editor's save take: RestCapOff, RestCapAllOff, 0 for the gateway's own, or up to
 // MaxQuotaRest.
 func CheckRestCap(minutes int) error {
-	if minutes != RestCapOff && (minutes < 0 || minutes > MaxQuotaRest) {
-		return fmt.Errorf("the longest rest is from 0 (magpie's own) to %d minutes (8 days), or off, not %d", MaxQuotaRest, minutes)
+	if minutes != RestCapOff && minutes != RestCapAllOff && (minutes < 0 || minutes > MaxQuotaRest) {
+		return fmt.Errorf("the longest rest is from 0 (magpie's own) to %d minutes (8 days), or off or all-off, not %d", MaxQuotaRest, minutes)
 	}
 	return nil
 }
 
 // SetRestCap sets the most, in minutes, the provider's keys and accounts
 // sit out while they keep failing or being rate limited, 0 for the
-// gateway's own, RestCapOff for no rest after an unknown failure.
+// gateway's own, RestCapOff for no rest after an unknown failure, or
+// RestCapAllOff for no failure rests at all.
 func SetRestCap(id string, minutes int) error {
 	if err := CheckRestCap(minutes); err != nil {
 		return err

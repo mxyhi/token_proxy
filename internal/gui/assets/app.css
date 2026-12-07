@@ -4230,7 +4230,7 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .editor .proxy-row .proxy-saved[hidden] + .proxy-test { display: none; }
 /* the Failure rest row (restcap.js): its modes, then the minutes when Custom */
 .editor .rest-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.editor .rest-cap .rest-cap-mode { flex: none; }
+.editor .rest-cap .rest-cap-mode { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; }
 .editor .rest-cap .rest-cap-custom { display: inline-flex; align-items: center; gap: 6px; }
 .editor .rest-cap .rest-cap-custom.off { display: none; }
 .editor .rest-cap input.rest-cap-min { flex: none; width: 7em; }

@@ -85,6 +85,12 @@ func TestRestCapCmd(t *testing.T) {
 	if p, _ := provider.Find("xk"); !p.NoFailRest() {
 		t.Fatal("off not read back as no rest")
 	}
+	if err := restCapCmd([]string{"xk", "all-off"}); err != nil || cap() != provider.RestCapAllOff {
+		t.Fatalf("all-off: %v %d", err, cap())
+	}
+	if p, _ := provider.Find("xk"); !p.NoRest() || p.PassesErrors() {
+		t.Fatal("all-off must disable rests without passing errors through")
+	}
 	if err := restCapCmd([]string{"xk", "1m"}); err != nil || cap() != 1 {
 		t.Fatalf("1m: %v %d", err, cap())
 	}

@@ -40,6 +40,12 @@ func init() {
 			fmt.Fprint(w, `<script>function panelQuotaFocus(id) { fetch('/seen?id=' + encodeURIComponent(id)); }</script><script type="module" src="/wails/runtime.js"></script>`)
 		})},
 	})
+	// This checks clicks and recreation. A desktop focus change must not
+	// hide the panel between the page's reply and the assertion below;
+	// TestPanelHiddenByWailsMarksPageOutOfSight covers focus-loss hiding.
+	app.Window.OnCreate(func(w application.Window) {
+		w.RegisterHook(events.Common.WindowLostFocus, func(e *application.WindowEvent) { e.Cancel() })
+	})
 	h := &host{app: app, tray: &application.SystemTray{}}
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		application.InvokeAsync(func() { h.trayCellClick("codex|first@test") })

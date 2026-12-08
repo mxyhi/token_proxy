@@ -19,11 +19,7 @@ import (
 // nothing written. The vendors sent to the page say which read, and a
 // save of the whole page keeps the choice.
 func TestSettingsPageReaderSetOnItsOwn(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	pluginsSandbox(t)
 	if err := os.MkdirAll(settings.Dir(), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -119,13 +119,19 @@ func TestPluginSOCKSProxy(t *testing.T) {
 			t.Fatalf("%s through %s, which is down: %q, %v; want it to say %q", x.url, x.proxy, b, err, x.says)
 		}
 	}
-	// A plain HTTP request receives the bridge's 502. HTTPS fails at
-	// CONNECT before any vendor response, so the same reason is an error.
-	if code, b, err := fetch(deadSOCKS, "http://vendor.invalid/v1/chat/completions"); err != nil || code != 502 || !strings.HasPrefix(b, "socks connect tcp 127.0.0.1:") {
-		t.Fatalf("HTTP through a SOCKS proxy that is down: %d %q, %v", code, b, err)
-	}
-	if _, b, err := fetch(deadSOCKS, "https://vendor.invalid/v1/chat/completions"); err == nil ||
-		!strings.HasPrefix(err.Error(), "proxyconnect tcp: 502 Bad Gateway: socks connect tcp 127.0.0.1:") {
-		t.Fatalf("HTTPS through a SOCKS proxy that is down: %q, %v", b, err)
+	// Bun exposes a refused CONNECT as either the bridge's 502 response
+	// (Linux) or a proxyconnect error (macOS). Both must retain the SOCKS
+	// failure; a vendor response or an unrelated error is not a pass.
+	for _, scheme := range []string{"http", "https"} {
+		code, b, err := fetch(deadSOCKS, scheme+"://vendor.invalid/v1/chat/completions")
+		if err != nil {
+			if scheme == "https" && strings.HasPrefix(err.Error(), "proxyconnect tcp: 502 Bad Gateway: socks connect tcp 127.0.0.1:") {
+				continue
+			}
+			t.Fatalf("%s through a SOCKS proxy that is down: %d %q, %v", scheme, code, b, err)
+		}
+		if code != http.StatusBadGateway || !strings.HasPrefix(b, "socks connect tcp 127.0.0.1:") {
+			t.Fatalf("%s through a SOCKS proxy that is down: %d %q, %v", scheme, code, b, err)
+		}
 	}
 }

@@ -19,6 +19,8 @@ macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyh
 
 窄屏的会话卡片允许工具栏换行，隐藏词条的操作按钮限制在所在行内；折叠的上下文卡片隐藏名称和模型后，尾部图标不再继续收缩。这些边界由 `sessions-bar-names`、`redact-words-hidden`、`redact-words-import`、`ctx-head-narrow` 和 `ctx-route-align` 覆盖。
 
+侧栏的长标签、用量图表的分组筛选在空间不足时换行，避免较宽的系统字体把文字裁掉或撑宽页面；账户行的空白占位不重复占用两个间距。这些行为由 `nav-sub-icons`、`usage-ledger-ttft`、`usage-ttft-chart` 和 `account-weight` 覆盖。
+
 账户导入表单在 `startImport` 打开时懒加载 `acctimport.js`；表单与提交、结果处理逻辑位于同一模块，普通页面只保留打开表单的入口，导入开始前不增加核心脚本负担。
 
 ## Responsibilities and sources of truth

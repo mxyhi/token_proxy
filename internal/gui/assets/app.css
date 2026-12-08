@@ -629,14 +629,15 @@ body.side-nav #nav .nav-gl-fold:active { transform: none; }
 /* rows keep their size while the list unrolls or folds: squeezed, a strip
    drawn again then (Installed gets its count) marked the selection a third
    of a row up, over Discover (#1787) */
-.nav-sub > button { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; color: var(--ctl-fg); text-align: left; white-space: nowrap; transition: color .2s var(--ease); }
+.nav-sub > button { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 6px; height: auto; min-height: 26px; padding: 3px 10px; border-radius: 6px; font-size: 12.5px; color: var(--ctl-fg); text-align: left; white-space: normal; transition: color .2s var(--ease); }
 .nav-sub > button > :is(svg, .nav-s-ic) { flex: none; width: 14px; height: 14px; margin-left: -2px; color: var(--muted); transition: color .2s var(--ease); }
 .nav-s:hover:not(.cur) > :is(svg, .nav-s-ic), .nav-s.cur > :is(svg, .nav-s-ic) { color: inherit; }
 /* an agent's own logo in the glyph's place (navicons.js navSubIc): a
    glyph's strokes reach 2.5 to 13.5 of its 16, so the logo is drawn in the
    middle 11 of the 14px box, not across all of it */
 .nav-s-ic > .ic { display: flex; width: 100%; height: 100%; padding: 1.5px; box-sizing: border-box; }
-.nav-sub > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Long tab names keep their words beside the icon, even in wider fonts. */
+.nav-sub > button > span { min-width: 0; overflow-wrap: anywhere; }
 .nav-sub > button > em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* an update waiting, in the sidebar's dot colour, as the words the dot means */
 .nav-sub > button > em.up { color: var(--accent); font-weight: calc(500 + var(--ui-shift, 0)); }
@@ -1850,7 +1851,8 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-bar .grow { flex: 1; }
 .led-by { font-size: 11.5px; color: var(--muted); }
 /* "Split by" and its choices wrap together, under the metrics when narrow */
-.led-split { display: flex; align-items: center; gap: 8px; }
+.led-split { display: flex; align-items: center; gap: 8px; max-width: 100%; flex-wrap: wrap; }
+.led-split .segs { flex-wrap: wrap; }
 /* six metrics: they wrap in a narrow window, never scrolling it sideways */
 #ledMetric { max-width: 100%; flex-wrap: wrap; }
 .led-body { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 18px; }
@@ -3725,6 +3727,8 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    same edge. What is set shows on it; the rest waits under ⋯ on a line
    of its own, so nothing on it takes room it doesn't show */
 .acc-line { flex: 1 0 100%; display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 22px; }
+/* A collapsed spacer should leave one gap, not two, before the actions. */
+.acc-line > .grow { margin-left: -9px; }
 .acc-line > .plan { flex: 0 3 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
 .acc-line > :not(.acct-who, .n, .plan, .grow, .amodels, .acap, .alane, .text, .using) { flex-shrink: 0; }
 .acc-line > .using, .acc-line > .text { white-space: nowrap; }

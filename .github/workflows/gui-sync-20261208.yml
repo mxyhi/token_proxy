@@ -10,23 +10,25 @@ permissions:
   contents: read
 
 env:
-  GUI_SOURCE_SHA: 91b9fb8fdcf94878599bd995ffa55e2e844bfce3
+  GUI_SOURCE_SHA: bcad97531747f8548b780cd5105061dc4ea89cf4
   BASE_REF: b43e6602efec1608b7d4861dbd70a99532202990
+  LANG: en_US.UTF-8
+  LC_ALL: en_US.UTF-8
   GUI_EXPECTED_FILE_COUNT: "2132"
   # 仓库相对路径按 ASCII 排序，每行一个路径，最后一行也有 LF。
   GUI_EXPECTED_MANIFEST_SHA256: f1d1f8a880ec2d5c5bd322f37f362065ff298f6f9d16f14f6cf0401c268ec208
 
 jobs:
   gui:
-    name: GUI 分片 ${{ matrix.shard }}/32
+    name: GUI 分片 ${{ matrix.shard }}/64
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 20
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
     env:
       GUI_SHARD: ${{ matrix.shard }}
     defaults:
@@ -36,7 +38,7 @@ jobs:
       - name: 检出固定待交付提交
         uses: actions/checkout@v5
         with:
-          ref: 91b9fb8fdcf94878599bd995ffa55e2e844bfce3
+          ref: bcad97531747f8548b780cd5105061dc4ea89cf4
           fetch-depth: 0
           persist-credentials: false
 
@@ -142,17 +144,17 @@ jobs:
           export XDG_DATA_HOME="$gui_test_home/.local/share" XDG_STATE_HOME="$gui_test_home/.local/state"
           mapfile -t gui_test_files < "$RUNNER_TEMP/gui-test-files.txt"
           test "${#gui_test_files[@]}" -eq "$GUI_EXPECTED_FILE_COUNT"
-          printf 'gui_shard=%s/32\n' "$GUI_SHARD"
+          printf 'gui_shard=%s/64\n' "$GUI_SHARD"
           env -u BROWSER -u ARTIFACT_DIR -u LANGS -u WIDTHS \
             -u GUI_LANG -u MAGPIE_LANGS -u FRONTMATTER_LANG \
             -u PAGES -u QUIET_PART -u THEME \
             -u MAGPIE_OPEN_WHEEL_HEARD \
             -u PLAYWRIGHT_CHANNEL -u CHROMIUM_CHANNEL \
-            node --test --test-concurrency=2 --test-timeout=1800000 --test-force-exit --test-reporter=tap \
+            node --test --test-concurrency=1 --test-timeout=1800000 --test-force-exit --test-reporter=tap \
               --test-reporter="$RUNNER_TEMP/gui-result-reporter.mjs" \
               --test-reporter-destination=stdout \
               --test-reporter-destination="$RUNNER_TEMP/gui-results.jsonl" \
-              --test-shard="$GUI_SHARD/32" \
+              --test-shard="$GUI_SHARD/64" \
               "${gui_test_files[@]}"
 
       - name: 留存完整逐条结果

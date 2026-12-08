@@ -41,6 +41,20 @@ async function inView(page, locator) {
 // was on a control out of sight (#2370).
 async function reach(page, locator) {
   await locator.waitFor({ state: "visible" });
+  // An opening sheet clips its contents while its height grows. Its
+  // children already have boxes, but the view still has no room to
+  // scroll; three immediate stalls then mistook the animation for the
+  // end of the page. Let those enclosing animations finish first.
+  await locator.evaluate(async (e) => {
+    const opening = [];
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      for (const a of p.getAnimations()) {
+        if (a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity) opening.push(a.finished.catch(() => {}));
+      }
+      if (p.classList.contains("view")) break;
+    }
+    await Promise.all(opening);
+  });
   const id = await viewOf(page, locator);
   if (!id) return;
   const v = await page.locator("#" + id).boundingBox();

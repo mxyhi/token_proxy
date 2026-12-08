@@ -45,6 +45,8 @@ function serve(lang, posts) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    // A draft plan previews routing without saving the group.
+    if (url.pathname === "/api/groups/plan") return json({ rows: [], out: [] });
     // the card's savings line is a read (GET), not a save (#8263)
     if (url.pathname === "/api/groups/savings") return json({});
     if (url.pathname === "/api/groups/saved") return json({}); // what every group saved, over the page (saved.js)

@@ -16,12 +16,13 @@ const assets = path.resolve(__dirname, "../assets");
 const relay = {
   id: "relay", name: "Relay", preset: "relay", icon: "generic", chat: "https://relay.example.com/v1", responses: "", anthropic: "", catalog: "",
   models: [{ id: "gpt-5.1", name: "gpt-5.1", on: true }], agents: [], fallback: [], headers: { "X-Team": "a" },
-  key: { set: true, masked: "sk-…one" }, keyList: [{ id: "k1", name: "", masked: "sk-…one", on: true, active: true }],
+  key: { set: true, masked: "sk-…one" }, keyList: [],
   balanceToken: { takes: false, set: false }, proxy: "",
 };
 
 function serve(lang, calls) {
-  const providers = { providers: [relay], presets: [{ id: "relay", name: "Relay", icon: "generic", chat: relay.chat, added: true }], excluded: [], gateway: { running: true, window: true } };
+  const multi = { ...relay, id: "multi", name: "Multi", keyList: [{ id: "k1", name: "", masked: "sk-…one", on: true, active: true }] };
+  const providers = { providers: [relay, multi], presets: [{ id: "relay", name: "Relay", icon: "generic", chat: relay.chat, added: true }], excluded: [], gateway: { running: true, window: true } };
   const state = { agents: [], profiles: [], settings: { lang, theme: "light" } };
   return async (route) => {
     const url = new URL(route.request().url());
@@ -65,9 +66,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       const missing = await page.evaluate((w) => Object.values(w).filter((s) => /[a-z]/i.test(s) && !I18N.zh[s] && !["optional"].includes(s)), words.en);
       if (lang === "en") assert.deepEqual(missing, [], "every string has its Chinese");
-      await page.locator(".row.provider", { hasText: "Relay" }).click();
+      await page.locator('.row.provider[data-id="relay"]').click();
       const ed = page.locator(".editor");
-      const key = ed.locator('input[type="password"]').first();
+      const key = ed.locator('input[type="password"]:not(.proxy-credential)').first();
       await key.fill("sk-new-typed");
       const wait = async (n) => { for (let i = 0; i < 60 && calls.length < n; i++) await page.waitForTimeout(50); };
       const form = (b) => ({ typed: b.typed, key: b.key, chat: b.chat, headers: b.headers });
@@ -79,7 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(form(calls[0][1]), want, "Fetch models asks with the form");
       await page.waitForTimeout(200);
       assert.ok(await ed.isVisible(), "the editor stays open");
-      assert.equal(await ed.locator('input[type="password"]').first().inputValue(), "sk-new-typed", "the key stays typed");
+      assert.equal(await ed.locator('input[type="password"]:not(.proxy-credential)').first().inputValue(), "sk-new-typed", "the key stays typed");
 
       await ed.locator(".mfoot").getByRole("button", { name: w.all, exact: true }).click();
       await wait(2);
@@ -98,6 +99,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(calls.map((c) => c[0]), ["models", "test", "test", "test"], "nothing saved");
       assert.ok(await ed.isVisible());
 
+      // A provider with account rows adds keys there; the top-level key
+      // field above is only used by a provider without those rows.
+      await page.goto("http://magpie.test/?view=providers");
+      await page.locator('.row.provider[data-id="multi"]').click();
       // a provider's new key: the key is focused, the name is optional
       await ed.getByRole("button", { name: w.addKey }).click();
       const box = page.locator(".editor .acc.adding");

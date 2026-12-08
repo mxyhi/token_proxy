@@ -122,7 +122,14 @@ async function wheeled(page, id, dy) {
   if (target === was) return false;
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, dy);
-  await page.waitForFunction(([id, target]) => Math.abs(document.getElementById(id).scrollTop - target) < 1, [id, target], { timeout: 1000 });
+  // A saved form can leave room holding the old scroll position. The first
+  // real wheel releases that room, reducing the scroll limit (80 to 0 in
+  // Sync). Wait for the requested delta clamped to the current bounds.
+  await page.waitForFunction(([id, wanted]) => {
+    const view = document.getElementById(id);
+    const target = Math.max(0, Math.min(view.scrollHeight - view.clientHeight, wanted));
+    return Math.abs(view.scrollTop - target) < 1;
+  }, [id, was + dy], { timeout: 1000 });
   return true;
 }
 

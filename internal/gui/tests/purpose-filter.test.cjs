@@ -100,6 +100,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await click(page, page.locator(id));
         const wanted = routing ? await page.evaluate((v) => v ? purposeOptions([v], v)[0].name : t("All purposes"), value) : value;
         const item = page.locator(".proto-menu .pm-item");
+        await item.first().waitFor(); // the filter imports its menu on first use
         const matches = await item.evaluateAll((els, { wanted, routing }) => els.map((e, i) =>
           (routing ? e.querySelector(".pm-name").textContent : e.title) === wanted ? i : -1).filter((i) => i >= 0), { wanted, routing });
         assert.equal(matches.length, 1, `one menu choice for ${value}`);

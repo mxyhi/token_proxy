@@ -15647,6 +15647,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   // a group heading (o.group, its values) is ticked when all of them are
   const isOn = (v, o) => o?.group ? o.group.every((g) => picked.includes(g)) : typeof o?.ticked === "boolean" ? o.ticked : !multi ? v === value : v === "" ? !picked.length : picked.includes(v);
   const box = el("div", "pop proto-menu" + (cls ? " " + cls : ""));
+  box.classList.toggle("with-go", opts.some((o) => o.go));
   box.setAttribute("role", "menu");
   box.append(el("div", "pm-head", t(head)));
   let filter = null;

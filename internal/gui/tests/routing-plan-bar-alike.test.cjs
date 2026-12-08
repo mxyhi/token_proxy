@@ -88,12 +88,11 @@ function serve(lang, quotaLeft, ocCard) {
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/gateway/trace") {
       if (url.searchParams.get("wait")) return new Promise(() => {}); // nothing more comes
-      return json({ mine: true, now: new Date().toISOString(), seq: 7, totals: { requests: 1, rerouted: 0, errors: 0 }, routes: [route] });
+      return json({ mine: true, now: iso(now), seq: 7, totals: { requests: 1, rerouted: 0, errors: 0 }, routes: [route] });
     }
-    // the 5 hours' reset made when it is read, 3 h 30 min and 20 s off,
-    // so the page says "3 h 30 min" for its first 50 s however late in a
-    // loaded run it opens (the trace's now is the real clock too)
-    if (url.pathname === "/api/usage/quotas") return json(JSON.parse(JSON.stringify(cards).replaceAll(five, iso(Date.now() + (3 * 60 + 30) * 60e3 + 20e3))));
+    // Trace, quotas and the browser share one instant. Advancing just the
+    // quotas made the two pages disagree once the suite crossed a minute.
+    if (url.pathname === "/api/usage/quotas") return json(cards);
     if (url.pathname === "/api/usage/quotas/history") return json([]);
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json({ models, pools: [], deciders: [], found: true, groups, templates: [] });
@@ -135,6 +134,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
         try {
           const page = await ctx.newPage();
+          await page.clock.setFixedTime(new Date(now));
           page.setDefaultTimeout(5000);
           page.setDefaultNavigationTimeout(60000);
           const errors = [];

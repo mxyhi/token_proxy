@@ -210,10 +210,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(asked.some((a) => a.startsWith("/api/usage/requests?") && a.includes("period=7d")), "asked: " + asked.join(" "));
         await shot(page, "panel");
         // a period that isn't the panel's does nothing
-        const n = asked.length;
+        // The valid pick's other reads may still arrive. Count requests
+        // for the rejected period, not unrelated in-flight reads.
         await page.evaluate(() => panelUseFocus("3d"));
         await page.waitForTimeout(200);
-        assert.equal(asked.length, n);
+        assert.equal(asked.filter((a) => new URL(a, "http://magpie.test").searchParams.get("period") === "3d").length, 0);
+        assert.equal(await page.evaluate(() => panelUsePeriod), "7d");
         assert.deepEqual(errors, []);
         await context.close();
       });

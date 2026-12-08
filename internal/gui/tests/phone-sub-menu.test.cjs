@@ -33,6 +33,7 @@ function serve(lang, agentless) {
     if (url.pathname === "/api/providers") return json(providers);
     if (url.pathname === "/api/settings") return json({ lang, theme: "light", web: true });
     if (url.pathname === "/api/library") return json(lib(agentless ? [] : [claude]));
+    if (url.pathname === "/api/library/ctxmode") return json({ node: "24.22.3", nodeMin: "20", nodeOK: true, agents: [] });
     // RTK and billion-context, not installed: the list's last tabs
     if (/^\/api\/library\/(rtk|bili)$/.test(url.pathname)) return json({ path: "", version: "", url: "", agents: [{ id: "claude", name: "Claude Code", icon: "", on: false }] });
     if (url.pathname === "/api/groups") return json({ groups: [] });

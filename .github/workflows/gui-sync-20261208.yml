@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  GUI_SOURCE_SHA: b14e4e7d06c9d6ebaff0157a3aa3dbc90c33da3b
+  GUI_SOURCE_SHA: 91b9fb8fdcf94878599bd995ffa55e2e844bfce3
   BASE_REF: b43e6602efec1608b7d4861dbd70a99532202990
   GUI_EXPECTED_FILE_COUNT: "2132"
   # 仓库相对路径按 ASCII 排序，每行一个路径，最后一行也有 LF。
@@ -36,7 +36,7 @@ jobs:
       - name: 检出固定待交付提交
         uses: actions/checkout@v5
         with:
-          ref: b14e4e7d06c9d6ebaff0157a3aa3dbc90c33da3b
+          ref: 91b9fb8fdcf94878599bd995ffa55e2e844bfce3
           fetch-depth: 0
           persist-credentials: false
 
@@ -107,6 +107,7 @@ jobs:
           node -e 'if (process.versions.node !== "24.22.3") throw new Error(`Node 版本不符: ${process.versions.node}`); console.log(`node_version=${process.versions.node}`)'
 
       - name: 安装浏览器与 shell 依赖
+        timeout-minutes: 15
         run: |
           sudo apt-get update
           sudo apt-get install -y zsh curl fonts-noto-cjk fonts-noto-color-emoji

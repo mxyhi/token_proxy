@@ -120,6 +120,13 @@ key of theirs keeps it (`TestProjectCursorHookIsScoped`,
 
 ## Constraints and failure behavior
 
+- The agent chips of a grouped skill keep their intrinsic width, including
+  All, so they cannot paint over the adjacent Remove button. Below 560px
+  the unused group-chevron space yields first, then the skill name can
+  shrink to 24% of its row. `skill-put-back.test.cjs` exercises the actual
+  Remove click at 400px in every language; `library-skill-narrow.test.cjs`
+  and `library-groups.test.cjs` cover the neighboring layout.
+
 - Project sync removes complete Magpie blocks in `.gitignore` and
   `info/exclude`, keeping user lines and their original line endings.
   Files with no matching block are left untouched unless sync needs to

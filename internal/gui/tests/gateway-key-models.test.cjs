@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { fixture } = require("./fixtures/caller-keys.cjs");
+const { wheelTo } = require("./reader.cjs");
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
@@ -35,9 +36,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert(lefts.every((s) => s === "none"), "a badge has a left border");
       const view = page.locator("#view-gateway");
       const scrolled = async () => [await view.evaluate((v) => v.scrollTop), await page.evaluate(() => window.scrollY)];
-      await page.mouse.move(500, 300);
-      await page.mouse.wheel(0, 120);
-      await page.waitForTimeout(100);
+      await wheelTo(page, badge("work"), 150);
       const at = await scrolled();
       // the app's menu, not a native select
       await row("work").hover();

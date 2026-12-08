@@ -285,10 +285,13 @@ const WIDTHS = process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : 
 const ONLY = process.env.PAGES ? process.env.PAGES.split(",") : null;
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(engine + ": an icon beside taller words meets their top, beside one line their middle", async (t) => {
-    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    t.after(() => browser.close());
     for (const lang of LANGS) for (const width of WIDTHS) {
       await t.test(lang + " " + width, async (st) => {
+        // This case opens every page. Release its browser as well as its
+        // contexts before the next language/width: WebKit on macOS stopped
+        // accepting navigations after eight such batches in one process.
+        const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+        st.after(() => browser.close());
         const bad = [], seen = new Set(), errors = [];
         let tall = 0, short = 0;
         for (const [view, at, ready, act, own] of PAGES) {

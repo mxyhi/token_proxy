@@ -122,14 +122,16 @@ const widths = [1100, 980, 900, 860, 820, 780, 740, 700, 660, 620, 580, 540, 500
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`${engine}: the context window's head keeps its parts apart at every width`, async (t) => {
-    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-    t.after(() => browser.close());
     for (const lang of langs) {
       // the reporter's (no agent, live, the window not known) and its neighbours
       for (const [agent, live, window] of [[null, true, 0], ["claude", true, 0], ["claude", false, 0], ["claude", false, 272000], [null, true, 272000]]) {
-        await t.test(`${lang} ${agent || "no agent"} ${live ? "live" : "counted"} ${window ? "window " + window : "window not known"}`, async () => {
+        await t.test(`${lang} ${agent || "no agent"} ${live ? "live" : "counted"} ${window ? "window " + window : "window not known"}`, async (st) => {
+          // Each case drives many viewport resizes; keep its renderer's
+          // resources within the same lifetime as the case.
+          const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+          st.after(() => browser.close());
           const context = await browser.newContext({ viewport: { width: widths[0], height: 900 } });
-          t.after(() => context.close());
+          st.after(() => context.close());
           const page = await context.newPage();
           await page.addInitScript(() => { try { localStorage.setItem("magpie.ctxShut", "0"); } catch {} });
           page.setDefaultTimeout(5000);

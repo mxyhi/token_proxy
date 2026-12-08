@@ -6850,3 +6850,58 @@ function curveHover(box, g, W, H) {
     tip.style.top = r.top - bx.top + "px";
   });
 }
+
+// Scroll to a requested card, or resume its highlight after a redraw.
+function flashCard(card, target = card, elapsed = 0) {
+  if (target) {
+    card.quotaFlashTarget = target.dataset.card ? `[data-card="${CSS.escape(target.dataset.card)}"]` : "";
+    // The native menu-bar click has no DOM event; permit this requested scroll.
+    readerScrolls(1000);
+    target.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }
+  card.classList.remove("flash");
+  void card.offsetWidth; // restart even if this card is still highlighted
+  card.classList.add("flash");
+  const animation = card.getAnimations().find((a) => a.animationName === "flash");
+  if (animation) animation.currentTime = elapsed;
+  card.onanimationend = (e) => {
+    if (e.target !== card || e.animationName !== "flash") return;
+    card.classList.remove("flash");
+    card.onanimationend = null;
+  };
+}
+
+// A focus refresh rebuilds quota cards. Carry the active animation's time
+// to its replacement, preserving scroll position and the remaining duration.
+function keepQuotaFlash(box) {
+  const view = box.closest(".view"), scroll = view?.scrollTop;
+  const flashes = [...box.querySelectorAll(".subscription-card.flash, .pq-card.flash")].flatMap((card) => {
+    const animation = card.getAnimations().find((a) => a.animationName === "flash");
+    if (!animation) return [];
+    const selector = card.matches(".pq-card") ? `.pq-card[data-card="${CSS.escape(card.dataset.card)}"]`
+      : `.subscription-card[data-provider="${CSS.escape(card.dataset.provider)}"]`;
+    const focus = card.quotaFlashTarget || "";
+    const target = focus && (card.matches(focus) ? card : card.querySelector(focus)) || card;
+    const r = target.getBoundingClientRect(), v = view?.getBoundingClientRect();
+    return [{ selector, focus, elapsed: animation.currentTime || 0, top: v ? r.top - v.top : 0, visible: !!v && r.top >= v.top - 1 && r.bottom <= v.bottom + 1 }];
+  });
+  return () => {
+    for (const { selector, focus, elapsed } of flashes) {
+      const card = box.querySelector(selector);
+      if (card) { card.quotaFlashTarget = focus; flashCard(card, null, elapsed); }
+    }
+    if (flashes.length && view) {
+      view.scrollTop = scroll;
+      // A late quota card above the requested one changes its place in the
+      // list. Keep a highlighted card that was in sight at the same place
+      // on screen; keeping only scrollTop let it fall below a short panel.
+      const pin = flashes.find((f) => f.visible && box.querySelector(f.selector));
+      if (pin) {
+        const card = box.querySelector(pin.selector);
+        const target = pin.focus && (card.matches(pin.focus) ? card : card.querySelector(pin.focus)) || card;
+        view.scrollTop += target.getBoundingClientRect().top - view.getBoundingClientRect().top - pin.top;
+      }
+      readerLeaves(view);
+    }
+  };
+}

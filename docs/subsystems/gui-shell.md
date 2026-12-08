@@ -80,7 +80,8 @@ See `internal/agent/install.go`, `loadInstalls` and `installNoteFor` in
 ### A requested quota account stays in sight through a refresh
 
 `flashCard` and `keepQuotaFlash` in
-[`app.js`](../../internal/gui/assets/app.js) keep the requested account's
+[`plugins/usage/page.js`](../../internal/gui/assets/plugins/usage/page.js)
+(loaded in the window and tray panel) keep the requested account's
 position within the view while its highlight runs. A quota response can
 insert another card above it; restoring only `scrollTop` then pushed the
 requested account out of a short panel. In the main window the position

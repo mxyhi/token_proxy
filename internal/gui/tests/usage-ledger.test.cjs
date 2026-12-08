@@ -138,13 +138,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const shots = process.env.ARTIFACT_DIR;
     if (shots) await fs.mkdir(shots, { recursive: true });
 
-    const open = async (lang, theme, asked, width = 1180, height = 640) => {
+    const open = async (lang, theme, asked, width = 1180, height = 640, trace, routing = false) => {
       const errors = [];
       const page = await (await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" })).newPage();
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", server(lang, theme, asked));
+      if (trace) await page.route("**/api/gateway/trace?*", trace);
+      if (routing) await page.route("**/api/providers", route => route.fulfill({ json: { providers: [], presets: [], excluded: [], models: [], gateway: { running: true, window: true } } }));
       await page.goto("http://magpie.test/");
       await page.locator('nav [data-view="usage"], [data-view="usage"]').first().click();
       await page.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
@@ -419,12 +421,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       await t.test(lang + ": newest live route needs no return-to-live button", async () => {
         const asked = [];
-        const { page, errors } = await open(lang, "light", asked);
-        await page.route("**/api/gateway/trace?*", async route => {
-          await page.waitForTimeout(100);
-          await route.fulfill({json:{mine:true, seq:1, routes:[{id:123,time:ROWS[0].t,agent:"codex",model:"gpt-6-sol",provider:"relay",order:[],tries:[],done:true,status:200}],totals:{requests:1,rerouted:0,errors:0},now:new Date().toISOString()}}).catch(()=>{});
-        });
-        await page.waitForTimeout(5500);
+        const { page, errors } = await open(lang, "light", asked, 1180, 640, async route => {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const seat = { id: "relay", provider: "relay", name: "Relay", kind: "provider", model: "gpt-6-sol" };
+          await route.fulfill({json:{mine:true, seq:1, routes:[{id:123,seq:1,time:ROWS[0].t,agent:"codex",model:"gpt-6-sol",provider:"relay",order:[seat],tries:[{id:"relay",model:"gpt-6-sol",start:ROWS[0].t,done:true,status:200,ms:50}],done:true,status:200,ms:50}],totals:{requests:1,rerouted:0,errors:0},now:new Date().toISOString()}}).catch(()=>{});
+        }, true);
+        // A hidden Routing page does not poll after its opening read. Give
+        // that read the live route and bring it into sight before visiting Usage.
+        await reader.openPage(page, "routing");
+        await page.locator(".rt-req").first().waitFor();
+        await reader.openPage(page, "usage");
         await wheelTo(page, page.locator(".led tbody tr").first());
         const link = (await reader.openRequest(page, page.locator(".led tbody tr").first())).getByText(lang === "en" ? "View routing" : "查看路由", { exact: true });
         await link.click();

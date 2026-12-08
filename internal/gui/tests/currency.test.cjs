@@ -9,7 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { openPart } = require("./reader.cjs");
+const { openPart, wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -109,17 +109,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // scrolled well down (a real wheel, so the reader's-scroll guard lets
         // it stick — a script setting scrollTop outright is put back), picking
         // ¥ CNY moves nothing
-        await page.locator("#currencySegs").hover();
-        for (let i = 0; i < 20 && !(await view(page)); i++) { await page.mouse.wheel(0, 200); await page.waitForTimeout(20); }
-        // and back until the row is clear of the header, as a reader would
-        // before clicking it: a button partly under the header is scrolled
-        // into view by the browser as it takes focus
-        for (let i = 0; i < 40; i++) {
-          const box = await segs.nth(1).boundingBox();
-          if (box && box.y >= 60) break;
-          await page.mouse.wheel(0, -60);
-          await page.waitForTimeout(30);
-        }
+        await wheelTo(page, segs.nth(1), 120);
         const before = await view(page);
         assert(before > 0, "the settings list must be long enough to scroll");
         const tall = () => page.locator("#view-settings").evaluate((v) => v.getBoundingClientRect().height);

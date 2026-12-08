@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { wheelTo } = require("./reader.cjs");
 // what the bar is under: Advanced below the list, folded while every
 // setting in it is its default (jtbbtnt54249 on X)
 const openMore = async (page) => {
@@ -148,13 +149,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual(await pastEdge(page), [], "nothing past the window's edge");
           // at a phone's width the bar is below the fold: scrolled to as a
           // reader does, with the wheel, till its note is in view
-          await page.mouse.move(width / 2, 500);
-          for (let i = 0; i < 10; i++) {
-            const b = await bar.locator(".note").boundingBox();
-            if (b.y + b.height <= 740) break;
-            await page.mouse.wheel(0, 200);
-            await page.waitForTimeout(150);
-          }
+          await wheelTo(page, segs.nth(1), 180);
           const before = await labelAt(page);
 
           await press(page, segs.nth(1));

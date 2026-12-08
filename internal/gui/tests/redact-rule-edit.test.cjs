@@ -13,7 +13,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const words = {
@@ -83,13 +83,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const click = async (loc) => {
           // the app undoes a script's scroll, so scroll as a reader does
           // until the target clears the foot
-          await page.mouse.move(200, 300);
-          for (let i = 0; i < 20; i++) {
-            const [b, top] = await Promise.all([loc.boundingBox(), page.evaluate(() => document.querySelector("footer.foot")?.getBoundingClientRect().top ?? innerHeight)]);
-            if (b.y >= 0 && b.y + b.height <= top - 4) break;
-            await page.mouse.wheel(0, b.y < 0 ? -200 : 200);
-            await page.waitForTimeout(80);
-          }
+          await reach(page, loc);
+          await settled(page);
           const before = await scroll();
           const b = await loc.boundingBox();
           await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);

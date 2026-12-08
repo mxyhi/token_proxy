@@ -15,7 +15,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn, reach, settled } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach, settled, wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -69,6 +69,7 @@ function server(lang, posts, over) {
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname === "/api/groups") return json({ groups: [], models: [] });
+    if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true } });
     if (url.pathname.startsWith("/api/")) return json({});
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
@@ -166,13 +167,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         const view = page.locator("#view-settings");
         const scroll = () => view.evaluate((v) => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(v.scrollTop)))));
-        await view.hover();
-        for (let i = 0; i < 40; i++) {
-          const r = await field.boundingBox();
-          if (r && r.y > 60 && r.y + r.height < 500 && (await scroll()) > 0) break;
-          await page.mouse.wheel(0, 120);
-          await page.waitForTimeout(30);
-        }
+        await wheelTo(page, field, 180);
 
         // added from the field, two at once: saved as the gateway cleaned them
         await field.fill("203.0.113.50, 10.1.2.3/8");
@@ -252,6 +247,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await fits(box);
       const view = page.locator("#view-settings");
       const scroll = () => view.evaluate((v) => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(v.scrollTop)))));
+      await reach(page, fix);
+      await settled(page, fix);
       const before = await scroll();
       await fix.click();
       await page.waitForFunction(() => !document.querySelector("#allowList .rule-row .sub.err"));

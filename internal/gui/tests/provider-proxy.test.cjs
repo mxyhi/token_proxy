@@ -152,7 +152,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await mode(page), w.custom, "Codex's own proxy is shown");
       assert.equal(await addr(page).inputValue(), "http://10.0.0.2:7890");
       assert.equal(await page.locator(".editor .proxy-pick .opt.on").count(), 1);
+      const body = page.locator(".editor .ebody");
+      const padding = await body.evaluate((e) => getComputedStyle(e).paddingBottom);
       await pick(page, w.direct);
+      await pick(page, w.custom);
+      assert.equal(await body.evaluate((e) => getComputedStyle(e).paddingBottom), padding, "the longer form leaves no extra room");
+      await pick(page, w.direct);
+      await body.hover();
+      await page.mouse.wheel(0, -160);
+      await page.waitForFunction((padding) => getComputedStyle(document.querySelector(".editor .ebody")).paddingBottom === padding, padding);
       const saved = await save(page, posts);
       assert.equal(saved.action, "save");
       assert.equal(saved.body.id, "codex");

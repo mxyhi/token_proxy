@@ -285,6 +285,8 @@ in place (`smartSettle`), its height springs to the new one; a new
 draft's parts come in one after another, and a change slides the members
 it keeps to their new places, lights up those it adds and fades out
 those it drops. Reduced motion keeps the fades only.
+Smart create 和 Import 打开期间，组页暂时关闭浏览器的滚动锚定，避免表单增长把工具栏触发的回到顶部动画拉回下方。关闭后恢复默认行为，由 `group-toolbar-dock` 验证。
+
 `TestGroupDraftRoute`, `TestGroupDraftRouteFails`, `TestGroupDraftJob`,
 `TestDraftGroup*`, `group-smart-create.test.cjs`.
 

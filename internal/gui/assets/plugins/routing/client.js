@@ -8189,6 +8189,9 @@ function routingPage(part) {
     if (!groups) return;
     // not under a row being dragged: it is drawn when let go
     if (groupArranging) { groupRenderPending = true; return; }
+    // These forms open above the list. Native anchoring must not pull the
+    // page back down while gReveal scrolls up and the form grows.
+    gView().style.overflowAnchor = gSmart || gImport ? "none" : "";
     steady(() => drawGroups(filterOnly), gView());
   }
   // gSel: the groups picked to be removed together, while picking (lc on

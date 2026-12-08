@@ -618,6 +618,7 @@ Like downloads it is served only in the shell.
 `dictation` gives a page the viewer's speech as text
 ([internal/gateway/artifacts_dictation.go](../../internal/gateway/artifacts_dictation.go)),
 served only in the shell, in a browser with `MediaRecorder`.
+`artifact-dictation` 在真实本地页面检查录音接口：有接口的浏览器实跑录音，没有接口的浏览器验证能力不可用并跳过录音案例；另外始终覆盖接口缺失时的返回行为。
 - The shell holds the microphone, at magpie's origin, so the page's
   iframe needs no `allow="microphone"` and the page never gets the sound.
   The page's `start()` must come from the viewer's click or key

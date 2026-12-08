@@ -156,6 +156,7 @@ async function open(t, engine, opts) {
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: opts.viewport || { width: 1200, height: 800 } });
   await page.addInitScript(MIC);
+  if (opts.noRecorder) await page.addInitScript(() => Object.defineProperty(window, "MediaRecorder", { value: void 0, configurable: true }));
   if (opts.inert) await page.addInitScript(INERT);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -164,6 +165,15 @@ async function open(t, engine, opts) {
   if (opts.grant) await page.reload();
   const frame = await (await page.waitForSelector("#page")).contentFrame();
   await frame.waitForFunction(() => window.out && (window.out.ready || window.out.crash || window.out.served === false), null, { timeout: 15000 });
+  // Some WebKit builds have no recorder even on localhost. Check the real
+  // frame's capability; keep recording real where the browser supports it.
+  if (!opts.noRecorder && (!opts.caps || opts.caps.dictation) && !await frame.evaluate(() => typeof MediaRecorder === "function")) {
+    assert.equal(await frame.evaluate(() => out.served), false);
+    assert.equal(await frame.evaluate(() => p.state("dictation")), "unavailable");
+    assert.equal(await page.evaluate(() => __mic.calls), 0);
+    t.skip("This browser build has no MediaRecorder in the artifact frame");
+    return { page, frame: null, errors, site };
+  }
   return { page, frame, errors, site };
 }
 const bar = (page) => page.locator(".reading.listening.in");
@@ -194,8 +204,19 @@ async function speakUntilIdle(page, frame) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`a browser without a recorder gets no dictation (${engine})`, async (t) => {
+    const { page, frame, errors, site } = await open(t, engine, { noRecorder: true });
+    assert.equal(await frame.evaluate(() => out.served), false);
+    assert.equal(await frame.evaluate(() => p.state("dictation")), "unavailable");
+    assert.deepEqual(await frame.evaluate(() => p.request(["dictation"])), { dictation: "unavailable" });
+    assert.equal(await page.evaluate(() => __mic.calls), 0);
+    assert.deepEqual(site.pieces, []);
+    assert.deepEqual(errors, []);
+  });
+
   test(`a page takes the viewer's words, asked once (${engine})`, async (t) => {
     const { page, frame, errors, site } = await open(t, engine);
+    if (!frame) return;
     const out = await frame.evaluate(() => window.out);
     assert.equal(out.crash, undefined);
     assert.deepEqual([out.served, out.frozen, out.verbs], [true, true, ["active", "onFinal", "onPartial", "onState", "start", "stop"]]);
@@ -250,6 +271,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`Escape stops it, unless a field or the page claims it (${engine})`, async (t) => {
     const { page, frame } = await open(t, engine, { grant: "granted" });
+    if (!frame) return;
     await start(frame);
     await bar(page).waitFor();
     await frame.locator("#box").focus();
@@ -267,6 +289,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`Don't allow is kept, and Permissions changes it (${engine})`, async (t) => {
     const { page, frame } = await open(t, engine);
+    if (!frame) return;
     await start(frame);
     await ask(page).waitFor();
     await page.waitForTimeout(450);
@@ -306,6 +329,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`a bad call is refused, and nothing listens before a click (${engine})`, async (t) => {
     const { page, frame, site } = await open(t, engine, { grant: "granted", inert: true });
+    if (!frame) return;
     assert.equal((await frame.evaluate(() => window.ans(d.start()))).code, "no_gesture");
     await frame.locator("#box").click();
     const codes = await frame.evaluate(async () => [
@@ -321,6 +345,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`magpie's refusals and the microphone's reach the page (${engine})`, async (t) => {
     const { page, frame, site } = await open(t, engine, { grant: "granted" });
+    if (!frame) return;
     site.fail = [503, "unavailable"];
     await start(frame);
     await bar(page).waitFor();
@@ -346,6 +371,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`the bar and the question fit a narrow window (${engine})`, async (t) => {
     const { page, frame } = await open(t, engine, { viewport: { width: 320, height: 568 } });
+    if (!frame) return;
     await start(frame);
     await ask(page).waitFor();
     await page.waitForTimeout(250);
@@ -370,6 +396,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   for (const [lang, [question, allow, what, stop]] of Object.entries(WORDS)) {
     test(`the question and the bar speak ${lang} (${engine})`, async (t) => {
       const { page, frame } = await open(t, engine, { lang });
+      if (!frame) return;
       await start(frame);
       await ask(page).waitFor();
       assert.equal(await ask(page).locator(".ask").textContent(), question);

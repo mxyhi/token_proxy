@@ -8945,7 +8945,8 @@ function settleRows(recs) {
     c.classList.toggle("by-json", !!nx && (nx.matches(".extra-body") || !!nx.querySelector(":scope > .extra-body")));
   }
 }
-new MutationObserver(settleRows).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class"] });
+const rowObserver = new MutationObserver(settleRows);
+rowObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class"] });
 settleRows([{ type: "childList", target: document.body, addedNodes: [document.body] }]);
 async function skelBird() {
   skelFlying = true;
@@ -9046,6 +9047,9 @@ document.addEventListener("mouseover", (e) => {
 let modalOrigin = null, modalDone = null;
 // originRect: where the dialog came from, as it is now, or null when it's gone
 function originRect(o) {
+  // A redraw's row marks trim its text and change its height. Apply them
+  // before measuring the row, including the rows above it.
+  settleRows(rowObserver.takeRecords());
   const at = o && (o.el.isConnected ? o.el : o.find ? document.querySelector(o.find) : null);
   if (!at || at.closest("[hidden]")) return null;
   const r = at.matches(".row.provider") ? rowOwnRect(at, o.x) : at.getBoundingClientRect();
@@ -9202,6 +9206,14 @@ function modalScrolled(a) {
   return s;
 }
 const modalCap = () => modalHold.cap == null ? `calc(100% - ${modalHold.off}px)` : `min(calc(100% - ${modalHold.off}px), ${modalHold.cap}px)`;
+// A shorter form may clamp its scroll before the pressed control can be
+// held. Keep only the missing room at the foot, releasing it as the reader
+// scrolls back or the form grows again.
+function modalRoom(body, add = 0) {
+  const room = parseFloat(body.style.getPropertyValue("--modal-room")) || 0;
+  const next = Math.max(0, room + add - (add ? 0 : body.scrollHeight - body.clientHeight - body.scrollTop));
+  if (next !== room) body.style.setProperty("--modal-room", next + "px");
+}
 function holdModal(later) {
   const m = $("#modal"), d = m.firstElementChild;
   if (m.hidden || !m.classList.contains("held")) return;
@@ -9239,10 +9251,10 @@ function holdModal(later) {
   // grown to the window's foot it stays, capped there, its fields scrolling;
   // it moves up only for a window grown too short to show half of it
   modalHold.off = Math.max(0, Math.min(want, Math.max(space - h, modalHold.off), space / 2));
-  if (y != null && want < -0.5) {
-    // no room above: the fields over a button below them give way
+  if (y != null && y > modalHold.y + 0.5) {
+    // Moving the dialog up must not grow it back down over the held footer.
     const body = d.querySelector(".ebody");
-    if (body && !body.contains(modalHold.at)) modalHold.cap = Math.max(0, h + want);
+    if (body && !body.contains(modalHold.at)) modalHold.cap = Math.max(0, h + Math.min(0, want));
   }
   d.style.top = modalHold.off + "px";
   const cap = () => {
@@ -9255,6 +9267,14 @@ function holdModal(later) {
     const now = modalDepth(at, d);
     if (now == null) return;
     const at0 = modalHold.off + now + modalScrolled(at);
+    const body = at.closest(".ebody");
+    if (!stood && body && want < -0.5 && Math.abs(at0 - modalHold.screen) < 0.5) {
+      const top = body.scrollTop + modalHold.off - want;
+      const short = top - body.scrollHeight + body.clientHeight;
+      if (short > 0) modalRoom(body, short);
+      body.scrollTop = top;
+    }
+    if (body) modalRoom(body);
     if (!stood || modalHold.screen == null) { modalHold.screen = at0; return; }
     const by = at0 - modalHold.screen;
     if (Math.abs(by) < 0.5) return;
@@ -9298,7 +9318,10 @@ function holdModal(later) {
   // a scroll moves the marked element, never the dialog: one held low with
   // its fields cut short stays there, its fields scrolling (the owner,
   // 11-27: a sheet rising as it was scrolled read as absurd)
-  m.addEventListener("scroll", () => { modalMark(modalHold.at); }, true);
+  m.addEventListener("scroll", (e) => {
+    if (e.target.classList?.contains("ebody")) modalRoom(e.target);
+    modalMark(modalHold.at);
+  }, true);
 }
 function openModal(content, quiet) {
   const m = $("#modal"), d = m.firstElementChild;
@@ -9372,7 +9395,7 @@ function openModal(content, quiet) {
   pressed = null;
   m.animate([{ ...VEIL_OFF, offset: 0 }], { duration: 280, easing: "ease-out" });
   if (calm()) { d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160 }); return; }
-  const to = d.getBoundingClientRect(), from = originRect(modalOrigin);
+  const from = originRect(modalOrigin), to = d.getBoundingClientRect();
   const grow = d.animate(from ? [morphFrom(from, to), { transform: "none", clipPath: MORPH_REST }] : [{ transform: "translateY(24px) scale(.94)" }, { transform: "none" }], { duration: 440, easing: SPRING });
   d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: from ? 140 : 240, easing: "ease-out" });
   if (!from) return;
@@ -9430,7 +9453,7 @@ function closeModal() {
   // where it would sit at rest, whatever an opening cut short left it at
   const was = d.style.transform;
   d.style.transform = "none";
-  const to = d.getBoundingClientRect(), from = calm() ? null : originRect(modalOrigin);
+  const from = calm() ? null : originRect(modalOrigin), to = d.getBoundingClientRect();
   d.style.transform = was;
   const clip = d.style.clipPath || MORPH_REST;
   const shape = { duration: from ? 300 : 200, easing: IOS_EASE, fill: "forwards" };
@@ -11651,7 +11674,12 @@ const tHint = (e) => { const i = (e || "").lastIndexOf(" — "); return i < 0 ? 
 const testErr = (e) => e.stopped ? status(t("Test stopped")) : statusErr(e);
 function testBtns(id) {
   const on = testsOn[id]?.size;
-  for (const b of document.querySelectorAll("[data-tests]")) if (b.dataset.tests === id) b.textContent = on ? t("Stop") : b.dataset.label, b.title = on ? "" : b.dataset.tip;
+  for (const b of document.querySelectorAll("[data-tests]")) if (b.dataset.tests === id) {
+    // Stop must not unwrap a row above the pressed button and clamp its scroll.
+    b.style.minWidth = on ? (b.style.minWidth || b.offsetWidth + "px") : "";
+    b.textContent = on ? t("Stop") : b.dataset.label;
+    b.title = on ? "" : b.dataset.tip;
+  }
 }
 function testButton(p, label, tip, run) {
   const b = el("button", "text action", label), on = () => testsOn[p.id];
@@ -15947,6 +15975,12 @@ function editorError(msg, kind = "err") {
   }
   box.className = "editor-error " + kind;
   box.textContent = msg;
+  // WebKit can reveal a validation field's caret after the next layout,
+  // despite preventScroll. Keep the field focused without moving the form.
+  const focus = document.activeElement, body = focus?.closest(".ebody"), top = body?.scrollTop, turn = purposeFrames;
+  if (body && ed.contains(body)) requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (body.isConnected && document.activeElement === focus && purposeFrames === turn) body.scrollTop = top;
+  }));
   return true;
 }
 

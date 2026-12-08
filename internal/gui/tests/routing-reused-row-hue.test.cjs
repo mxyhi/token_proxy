@@ -23,7 +23,8 @@ const order = [
   { id: "ag#a1", provider: "ag", name: "Other", who: "ag-1", kind: "key", model: M },
 ];
 const ago = (s) => new Date(Date.now() - s * 1e3).toISOString();
-const route = (id, agent, tries) => ({ id, seq: id, time: ago(3 - id), agent, model: M, provider: tries[0].id.split("#")[0],
+// Both requests use the same route; its provider is not the chosen fallback.
+const route = (id, agent, tries) => ({ id, seq: id, time: ago(3 - id), agent, model: M, provider: "solo",
   done: tries.every((x) => x.done), status: 200, ms: 900, tokens: 1200, order, tries });
 const at = (seat, done) => ({ id: seat, model: M, start: ago(2), done, ...(done ? { status: 200, ms: 900 } : {}) });
 

@@ -33,6 +33,8 @@ function server(lang, posts, web) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
+    // Opening Advanced previews the draft without saving any settings.
+    if (url.pathname === "/api/groups/plan") return json({ rows: [], out: [] });
     if (req.method() !== "GET" && url.pathname !== "/api/update/using" && url.pathname !== "/api/page-away" && url.pathname !== "/api/egress/check") posts.push(url.pathname);
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:${web},textSize:100};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });

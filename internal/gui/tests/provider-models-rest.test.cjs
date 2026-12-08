@@ -66,6 +66,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const chips = editor.locator(".mchips").first();
       const names = (sel) => chips.locator(sel).evaluateAll((cs) => cs.map((c) => c.firstChild.textContent));
 
+      // The editor starts with the picked models alone. Open the rest before
+      // checking the 80-model cap, which still keeps every picked model.
+      assert.equal(await chips.locator(".mchip").count(), chosen.length);
+      await chips.getByRole("button", { name: lang === "en" ? "Show the other 74" : "显示其余 74 个", exact: true }).click();
       // all ten picked are drawn, the three past 80 too; one unpicked is left out
       assert.deepEqual(await names(".mchip.on"), chosen);
       assert.equal(await chips.locator(".mchip").count(), 83);

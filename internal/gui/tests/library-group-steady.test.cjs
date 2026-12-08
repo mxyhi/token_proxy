@@ -76,20 +76,29 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await t.test(lang + " " + width, async () => {
         const height = 760;
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        const page = await ctx.newPage();
-        page.setDefaultTimeout(8000);
-        page.setDefaultNavigationTimeout(60000);
+        let page;
         const errors = [];
-        page.on("pageerror", (e) => errors.push(e.message));
-        await page.route("**/*", server(lang));
-        const v = page.locator("#view-library");
+        const error = (e) => errors.push(e.message);
+        await ctx.route("**/*", server(lang));
+        let v;
         let tab = "skills";
         const open = async (id) => {
           tab = id;
-          await page.goto("http://magpie.test/");
-          await page.evaluate((id) => { localStorage.clear(); localStorage.setItem("magpie.libTab", id); }, id);
-          await page.reload();
-          await page.locator('button[data-view="library"]').click();
+          // Each scenario starts with its tab already chosen. Reloading a
+          // still-loading document made WebKit report its cancelled mock
+          // responses as access-control errors on the next scenario.
+          if (page) {
+            assert.deepEqual(errors, []);
+            page.off("pageerror", error);
+            await page.close();
+          }
+          page = await ctx.newPage();
+          page.setDefaultTimeout(8000);
+          page.setDefaultNavigationTimeout(60000);
+          page.on("pageerror", error);
+          await page.addInitScript((id) => { localStorage.clear(); localStorage.setItem("magpie.libTab", id); }, id);
+          v = page.locator("#view-library");
+          await page.goto("http://magpie.test/?view=library");
         };
         const top = (head) => head.evaluate((h) => h.getBoundingClientRect().top);
         const settle = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));

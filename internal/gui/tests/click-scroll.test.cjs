@@ -361,10 +361,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(view).evaluate((v) => { v.scrollTop -= 200; });
       await frames();
       assert.equal(await scrollTop(), was, "code's scroll is put back");
-      // the wheel made well after it: what was put back from 50ms before a
-      // wheel is taken as that wheel's own (givesBack); a busy machine only
-      // widens this gap
-      await page.waitForTimeout(100);
+      // A subsequent wheel must not replay a scroll restored before that
+      // input, even when it follows immediately (as after filling a field).
       await wheel(-40);
       assert(Math.abs((await scrollTop()) - (was - 40)) <= 1, "the wheel moves the view by its own step only");
       await page.evaluate(() => { window.__lateWheel = false; });

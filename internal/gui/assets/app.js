@@ -17425,6 +17425,7 @@ function setPanelTab(tab) {
 // Scroll to a requested card, or resume its highlight after a redraw.
 function flashCard(card, target = card, elapsed = 0) {
   if (target) {
+    card.quotaFlashTarget = target.dataset.card ? `[data-card="${CSS.escape(target.dataset.card)}"]` : "";
     // The native menu-bar click has no DOM event; permit this requested scroll.
     readerScrolls(1000);
     target.scrollIntoView({ block: "nearest", behavior: "instant" });
@@ -17450,15 +17451,27 @@ function keepQuotaFlash(box) {
     if (!animation) return [];
     const selector = card.matches(".pq-card") ? `.pq-card[data-card="${CSS.escape(card.dataset.card)}"]`
       : `.subscription-card[data-provider="${CSS.escape(card.dataset.provider)}"]`;
-    return [{ selector, elapsed: animation.currentTime || 0 }];
+    const focus = card.quotaFlashTarget || "";
+    const target = focus && (card.matches(focus) ? card : card.querySelector(focus)) || card;
+    const r = target.getBoundingClientRect(), v = view?.getBoundingClientRect();
+    return [{ selector, focus, elapsed: animation.currentTime || 0, top: v ? r.top - v.top : 0, visible: !!v && r.top >= v.top - 1 && r.bottom <= v.bottom + 1 }];
   });
   return () => {
-    for (const { selector, elapsed } of flashes) {
+    for (const { selector, focus, elapsed } of flashes) {
       const card = box.querySelector(selector);
-      if (card) flashCard(card, null, elapsed);
+      if (card) { card.quotaFlashTarget = focus; flashCard(card, null, elapsed); }
     }
     if (flashes.length && view) {
       view.scrollTop = scroll;
+      // A late quota card above the requested one changes its place in the
+      // list. Keep a highlighted card that was in sight at the same place
+      // on screen; keeping only scrollTop let it fall below a short panel.
+      const pin = flashes.find((f) => f.visible && box.querySelector(f.selector));
+      if (pin) {
+        const card = box.querySelector(pin.selector);
+        const target = pin.focus && (card.matches(pin.focus) ? card : card.querySelector(pin.focus)) || card;
+        view.scrollTop += target.getBoundingClientRect().top - view.getBoundingClientRect().top - pin.top;
+      }
       readerLeaves(view);
     }
   };
@@ -22648,7 +22661,9 @@ function waitsBack(v) {
 // way it goes: not a scroll by code from before it.
 function givesBack(e, dir) {
   if (!e.isTrusted || !dir) return;
-  const now = performance.now(), mine = (p) => p.at >= e.timeStamp - 50 && now - p.at < 1000 && Math.sign(p.by) === dir && !p.v.hidden;
+  // A caret scroll restored before this gesture belongs to the field.
+  // Including the preceding 50ms made a 20px wheel replay that scroll too.
+  const now = performance.now(), mine = (p) => p.at >= e.timeStamp && now - p.at < 1000 && Math.sign(p.by) === dir && !p.v.hidden;
   const back = putBack.filter(mine);
   putBack = putBack.filter((p) => !mine(p));
   const steps = new Map();

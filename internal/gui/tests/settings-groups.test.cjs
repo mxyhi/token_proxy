@@ -14,7 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { provPrefsProviders, openProvPrefs, inEditor } = require("./reader.cjs");
+const { provPrefsProviders, openProvPrefs, inEditor, recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
@@ -106,12 +106,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       pages.push(page);
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
-      page.on("pageerror", (e) => {
-        // a goto in WebKit can cut off a fetch "due to access control
-        // checks" (#1350): not this test's
-        if (engine === "webkit" && /due to access control checks/.test(e.message)) return;
-        errors.push(e.message);
-      });
+      recordNavigationErrors(page, engine, errors);
       await page.route("**/*", server(lang, posts, over));
       // edit: the service's editor opened, its lists drawn
       const edit = async (k) => {
@@ -143,8 +138,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await page.locator("#setPage-usage").locator(id).count(), 0, id + " is out of Settings");
         }
 
-        // each editor shows its own service's rows alone
-        const visibleRows = () => page.locator(".editor .prov-prefs .row.pref:visible .who .name").allTextContents();
+        // each editor shows its own service's rows alone, by name: a row
+        // that can cost the account carries a risk mark in its name, which
+        // isn't part of it (#9107)
+        const visibleRows = () => page.locator(".editor .prov-prefs .row.pref:visible .who .name").evaluateAll((ns) => ns.map((n) => {
+          const c = n.cloneNode(true);
+          c.querySelectorAll(".badge.risk").forEach((b) => b.remove());
+          return c.textContent;
+        }));
         // each pill shown has its thumb under the option picked, drawn
         // while its list was in the hidden holder or not. A ResizeObserver
         // refits a thumb after the editor sizes its pill, so wait for that

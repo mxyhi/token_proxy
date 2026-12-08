@@ -62,25 +62,32 @@ const FallbackHeader = "X-Magpie-Fallback"
 // (plugins#827). Like every X-Magpie- header it goes no further.
 const WaitHeader = "X-Magpie-Wait"
 
-// SessionToPluginHeader and SubagentToPluginHeader tell a plugin's fetch
-// the session the agent named (sessionOf: Claude Code's
-// x-claude-code-session-id and the rest; for an OpenCode 1 subagent that
-// names no separate root session, its x-opencode-parent-session-id unless
-// the caller set X-Magpie-Session) and the subagent the request is of:
-// Claude Code's x-claude-code-agent-id, Codex's spawn thread id
-// (collab_spawn / thread_spawn / agent_job), or OpenCode's
-// x-opencode-session-id when x-opencode-parent-session-id is set. The
-// agent's own headers never
-// reach a plugin, so a plugin that keeps state per conversation (Devin's
-// cache keepalive) had only the request's text to go by, and Claude Code
-// Auto's permission check, whose history grows in its one merged user
-// message, looked like a new conversation each time
+// SessionToPluginHeader, SubagentToPluginHeader, and
+// ParentSubagentToPluginHeader tell a plugin's fetch the session the
+// agent named (sessionOf: Claude Code's x-claude-code-session-id and the
+// rest; for an OpenCode 1 subagent that names no separate root session,
+// its x-opencode-parent-session-id unless the caller set
+// X-Magpie-Session), the subagent the request is of (Claude Code's
+// x-claude-code-agent-id, Codex's spawn thread id for collab_spawn /
+// thread_spawn / agent_job, or OpenCode's x-opencode-session-id when
+// x-opencode-parent-session-id is set), and, for a nested subagent, the
+// subagent that spawned it (Claude Code's x-claude-code-parent-agent-id,
+// Codex's parent_thread_id / x-codex-parent-thread-id when distinct from
+// the root session, or OpenCode's x-opencode-parent-session-id when
+// distinct from the native session). The agent's own headers never reach a
+// plugin, so a plugin that keeps state per conversation (Devin's cache
+// keepalive) had only the request's text to go by, and Claude Code Auto's
+// permission check, whose history grows in its one merged user message,
+// looked like a new conversation each time
 // (magpie-community/plugins#620). Each is left off when the agent named
-// none. The plugin host takes them off whatever the plugin sends on, as it
-// does the ones above.
+// none, and ParentSubagentToPluginHeader is left off for the lead, direct
+// children of the lead, non-spawn helper calls, and whenever
+// SubagentToPluginHeader is left off. The plugin host takes them off
+// whatever the plugin sends on, as it does the ones above.
 const (
-	SessionToPluginHeader  = "X-Magpie-Session"
-	SubagentToPluginHeader = "X-Magpie-Subagent"
+	SessionToPluginHeader        = "X-Magpie-Session"
+	SubagentToPluginHeader       = "X-Magpie-Subagent"
+	ParentSubagentToPluginHeader = "X-Magpie-Parent-Subagent"
 )
 
 // CallerAgentHeader, CallerNameHeader and CallerViaHeader tell a plugin's
@@ -218,6 +225,11 @@ func (p Provider) PluginProvider() string {
 	}
 	return p.Account.plugin.ID
 }
+
+// DropsOutputCap says whether p's requests go without the reply limit
+// the client named: a ChatGPT sign-in's backend refuses max_output_tokens
+// (codexBody, siwcBody), so a reply asked for one token runs whole.
+func (p Provider) DropsOutputCap() bool { return p.Account != nil && p.Account.uncapped }
 
 // OpenAIBase is where p takes the OpenAI-shaped requests that are no chat
 // (embeddings, rerank, speech, transcriptions): its Chat base, and a
@@ -488,8 +500,14 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 		// (Raccoon's sn-kimi-k3 for kimi-k3) counted as known
 		// (levelsUnknown) with nothing borrowed, so Codex had no effort to
 		// pick (laomao04_65777 on Discord); a custom provider's same id
-		// borrows them (effortsOf)
-		if len(c.Efforts) == 0 && (m.Reasoning || PluginServes(pp.ID) || pp.ID == "cline") {
+		// borrows them (effortsOf).
+		// And one it says nothing of thinking about that thinks as most
+		// of the providers serving it say (catalog.Thinks): its entry
+		// tells every agent it thinks (sharedEntry, #402), and with no
+		// levels an agent offered its own whole ladder. CodeArts'
+		// kimi-k3.1-pro, which Moonshot gives low, high and max, showed
+		// the agent's own low to max (MisesStudio on X)
+		if len(c.Efforts) == 0 && (m.Reasoning || catalog.Thinks(m.ID) || PluginServes(pp.ID) || pp.ID == "cline") {
 			c.Efforts, c.EffortsBorrowed = borrowedEfforts(m.ID), true
 		}
 		// OpenCode's price of a model it has none for is 0, as the
@@ -695,7 +713,7 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 	}
 	a.sign = func(ctx context.Context, req *http.Request, body []byte) error { return nil }
 	a.transport = func(req *http.Request) (*http.Response, error) { return pluginFetch(pp, acct.Key, req) }
-	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Account: a}
+	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Website: pp.Website, Account: a}
 	if c, ok := movedCards[pp.ID]; ok && PluginServes(pp.ID) {
 		p.Name, p.Icon, p.Website = c.name, c.icon, c.site // as the built-in was
 		m, _ := MigrationOf(pp.ID)

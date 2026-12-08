@@ -145,6 +145,13 @@ type groupJSON struct {
 	Shared []string `json:"shared"`
 	// Picked: the member a manual group sends every request to
 	Picked string `json:"picked,omitempty"`
+	// Windows: the context windows of the models requests to it reach,
+	// smallest first, as the gateway counts them (provider.MemberWindows):
+	// none switched off in it, nor a model or provider turned off. Its
+	// editor reads them for a group that is a member of another, whose
+	// smallest is that of every model reached through it (GokoShiki on
+	// Discord)
+	Windows []int `json:"windows,omitempty"`
 	// Patterns: its patterns, each with how many models it matches now
 	// (#766), so one that matches nothing is said on its card
 	Patterns []provider.PatternHit `json:"patterns"`
@@ -170,6 +177,10 @@ type groupJSON struct {
 	// last 7 days (gateway.GroupMoves), which its card says beside what
 	// routing saved
 	Moves *gateway.Moves `json:"moves,omitempty"`
+	// Refind: a group magpie found that the user changed, which magpie
+	// still finds, so its menu can give it back to magpie
+	// (provider.RefindGroup)
+	Refind bool `json:"refind,omitempty"`
 }
 
 type classifierFailedJSON struct {
@@ -552,8 +563,9 @@ func groupsState() groupsJSON {
 	// every provider's models read once for the groups, not once a group
 	// (#1762)
 	find := provider.GroupFinder()
+	refind := provider.FoundChanged()
 	for _, g := range all {
-		gj := groupJSON{Group: g, Info: []memberJSON{}, Holds: []string{}, Offers: []string{}, Shared: []string{}, Patterns: []provider.PatternHit{}}
+		gj := groupJSON{Group: g, Info: []memberJSON{}, Holds: []string{}, Offers: []string{}, Shared: []string{}, Patterns: []provider.PatternHit{}, Refind: refind[g.ID]}
 		if gj.Members == nil {
 			// a group of patterns that match nothing now — a plugin's
 			// models not listed — has none, said as [] rather than null,
@@ -584,6 +596,7 @@ func groupsState() groupsJSON {
 			}
 		}
 		if _, ms, ok := find(provider.GroupPrefix + g.ID); ok {
+			gj.Windows = provider.MemberWindows(ms)
 			for _, m := range ms {
 				for _, v := range m.Groups() {
 					if !slices.Contains(gj.Holds, v) {
@@ -720,8 +733,10 @@ func groupsState() groupsJSON {
 
 func groupRoutes(mux *http.ServeMux) {
 	groupSavingsRoutes(mux)
+	groupTokensRoutes(mux)
 	groupDraftRoute(mux)
 	groupReplayRoute(mux)
+	groupPlanRoute(mux)
 	mux.HandleFunc("GET /api/groups", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, groupsState())
 	})
@@ -812,6 +827,10 @@ func groupRoutes(mux *http.ServeMux) {
 			}
 		case "show":
 			err = provider.ShowGroup(in.ID)
+		case "refind":
+			// a found group the user changed, magpie's again: the one it
+			// finds now, their version kept in its history
+			err = provider.RefindGroup(in.ID)
 		case "copy":
 			// a group as it is, under name (provider.CopyGroup)
 			_, err = provider.CopyGroup(in.ID, in.Name)

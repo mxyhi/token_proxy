@@ -54,7 +54,7 @@ function serve(lang, posts, st) {
       assert.equal(r.request().method(), "GET");
       return json({ groups: [] });
     }
-    if (url.pathname.startsWith("/api/groups/")) {
+    if (url.pathname.startsWith("/api/groups/") && r.request().method() !== "GET") {
       const body = JSON.parse(r.request().postData() || "{}");
       posts.push({ path: url.pathname, body });
       if (url.pathname === "/api/groups/defaults") st.defaults = { sink: !!body.sink, firstToken: body.firstToken || 0, patience: body.patience || 0, routing: body.routing || "", affinity: body.affinity || "" };

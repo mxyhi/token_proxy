@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -25,17 +26,47 @@ func init() { provider.ReckonHolds = WithWindowHolds }
 
 // WithWindowHolds is qs with each window's Holds reckoned from the log, as
 // it stood at now. qs itself, which the caller may share, is left as it is.
+//
+// A window whose whole Holds doesn't tell, where its vendor gives only a
+// share used, has its whole in money (Spend) from magpie's spend against
+// the share's fall instead, where the readings bear it out
+// (window_spend.go); the log is read once for both.
 func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.SubscriptionQuota {
+	hist := func(prov string) []provider.QuotaHistory {
+		return provider.QuotaHistories(now.Add(-spendKept), prov, "")
+	}
 	since, ok := holdsSince(qs, now)
 	if !ok { // none can be reckoned: each one only says why
-		return carryHolds(windowHolds(qs, now, time.Time{}, nil, provider.Renames{}, nil, nil, func(func(Record)) {}), now)
+		spends := planSpends(qs, now, time.Time{}, hist)
+		out := carryHolds(windowHolds(qs, now, time.Time{}, nil, provider.Renames{}, nil, nil, func(func(Record)) {}), now)
+		from, wait := spends.since()
+		if !wait {
+			return spends.apply(out, time.Time{})
+		}
+		s := readLogSnapshot()
+		priceOf, renamed, same := apiPricer(), provider.UsageRenames(), provider.SamePlanAccounts()
+		s.visit(from, func(r Record) { spends.see(qs, r, priceOf, renamed, same) })
+		return spends.apply(out, s.firstOwn)
 	}
 	s := readLogSnapshot()
-	hist := provider.QuotaHistories(since, "", "")
-	started := withRecordedWindowStarts(qs, hist, now)
-	dry := dryRuns(started, hist, now)
-	out := windowHolds(started, now, s.firstOwn, apiPricer(), provider.UsageRenames(), provider.SamePlanAccounts(), dry, func(fn func(Record)) { s.visit(since, fn) })
-	return carryHolds(withSpansOf(out, qs), now)
+	h := provider.QuotaHistories(since, "", "")
+	started := withRecordedWindowStarts(qs, h, now)
+	dry := dryRuns(started, h, now)
+	spends := planSpends(started, now, s.firstOwn, hist)
+	priceOf, renamed, same := apiPricer(), provider.UsageRenames(), provider.SamePlanAccounts()
+	from := since
+	if t, wait := spends.since(); wait && t.Before(from) {
+		from = t
+	}
+	out := windowHolds(started, now, s.firstOwn, priceOf, renamed, same, dry, func(fn func(Record)) {
+		s.visit(from, func(r Record) {
+			spends.see(started, r, priceOf, renamed, same)
+			if !r.Time.Before(since) { // holds reads what it always read
+				fn(r)
+			}
+		})
+	})
+	return spends.apply(carryHolds(withSpansOf(out, qs), now), s.firstOwn)
 }
 
 // holdsSince is the earliest start of a window that could be reckoned.
@@ -67,7 +98,7 @@ func readAtOf(q provider.SubscriptionQuota, now time.Time) time.Time {
 // it can be, else the provider.Holds* reason it can't, or "-" for a window
 // whose whole is never told (no reason worth a line on the card).
 func holdsBounds(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.Time) (start, end time.Time, why string) {
-	if q.Error != "" || q.From != "" || q.User == "" || q.Balance != "" {
+	if q.Error != "" || q.From != "" || q.User == "" {
 		return time.Time{}, time.Time{}, "-"
 	}
 	// An Antigravity pool's window is told, by its models' calls (max2020 on
@@ -79,11 +110,19 @@ func holdsBounds(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.T
 	if w.Unlimited || w.Aside && !pool || w.Family != "" || w.Pool != "" && !pool || w.Balance != nil || math.IsNaN(w.Used) {
 		return time.Time{}, time.Time{}, "-"
 	}
+	if paidApart(q) {
+		return time.Time{}, time.Time{}, provider.HoldsBalance
+	}
 	if w.Used < provider.HoldsFloor {
 		return time.Time{}, time.Time{}, provider.HoldsLow
 	}
 	start, end, ok := w.Bounds(at)
 	if !ok {
+		// a reset without a length (Command Code's Credits, chen in
+		// #help) is not a window with no reset: its card says when
+		if w.ResetsAt != nil || w.ResetSecs > 0 {
+			return time.Time{}, time.Time{}, provider.HoldsNoSpan
+		}
 		return time.Time{}, time.Time{}, provider.HoldsNoClock
 	}
 	if !end.After(at) || !start.Before(at) {
@@ -91,6 +130,49 @@ func holdsBounds(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.T
 	}
 	return start, end, ""
 }
+
+// paidApart is whether q tells a balance of its own beside its windows,
+// one its calls may have been paid from instead (Codex's credits, a
+// ClinePass key's beside its limits): then no window of it is reckoned,
+// and the window says so (HoldsBalance). A balance that is what one of
+// its windows has left, in that window's unit, is that window told
+// again, not a purse beside it: Meoo's "0 积分" beside its 积分用量 of
+// 5,533 of 5,533 积分 (chen on Discord, v0.1.5874), which left all four
+// of its accounts out of a group's Tokens row with no reason.
+func paidApart(q provider.SubscriptionQuota) bool {
+	if q.Balance == "" {
+		return false
+	}
+	n, ok := provider.BalanceNumber(q.Balance)
+	unit := balanceUnit(q.Balance)
+	if !ok || unit == "" {
+		return true
+	}
+	for _, w := range q.Windows {
+		if w.Limit <= 0 || math.IsInf(w.Limit, 0) || w.Balance != nil || !strings.EqualFold(strings.TrimSpace(w.Unit), unit) {
+			continue
+		}
+		// read with the card, so the same number but for how either was
+		// rounded ("1.2k credits")
+		if left := max(0, w.Limit-max(0, w.Amount)); math.Abs(left-n) <= max(0.5, 0.01*w.Limit) {
+			return false
+		}
+	}
+	return true
+}
+
+// balanceUnit is what a balance is counted in, as told after its number
+// ("0 积分", "12.3k credits"); "" where something comes before the number
+// (a currency's sign) or nothing after it.
+func balanceUnit(s string) string {
+	m := balanceAmount.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m[1])
+}
+
+var balanceAmount = lazyre.New(`^\s*-?\d[\d,]*(?:\.\d+)?\s*[kKM]?\s+(\S.*)$`)
 
 // dryRun is a stretch in which one of an account's windows had nothing
 // left (#2010, NorethSea): from the last reading that still had some (zero

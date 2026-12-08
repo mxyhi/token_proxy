@@ -169,7 +169,7 @@ func nextStays(g *provider.Group) error {
 func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := len(m.groups)
 	key := msg.String()
-	if key != "d" {
+	if key != "d" && key != "u" {
 		m.confirm = ""
 	}
 	switch key {
@@ -215,6 +215,24 @@ func (m model) updateGroups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeGroup
 	case "o":
 		return m, saveGroup(g.ID, nextRouting, trf("%s routing changed", g.Name))
+	case "u":
+		// a found group the user changed, magpie's again (chen on Discord;
+		// the GUI's "Restore magpie's auto-discovered group"), asked first
+		if !provider.FoundChanged()[g.ID] {
+			return m, nil
+		}
+		if m.confirm != "refind/"+g.ID {
+			m.confirm = "refind/" + g.ID
+			m.flash, m.flashOK = trf("press u again to give %s back to magpie · history keeps your version", g.Name), false
+			return m, nil
+		}
+		m.confirm = ""
+		return m, func() tea.Msg {
+			if err := provider.RefindGroup(g.ID); err != nil {
+				return flashMsg{text: err.Error()}
+			}
+			return flashMsg{text: trf("%s is magpie's auto-discovered group again", g.Name), ok: true}
+		}
 	case "d":
 		if m.confirm != "group/"+g.ID {
 			m.confirm = "group/" + g.ID
@@ -693,6 +711,10 @@ func (m model) viewGroup() string {
 	if len(g.Levels) > 0 {
 		head = append(head, trf("levels %s", strings.Join(g.Levels, "/")))
 	}
+	if g.Speed != "" {
+		// the group's own, which its members with a fast mode follow
+		head = append(head, trf("speed %s", tr(map[string]string{provider.SpeedFast: "fast", provider.SpeedUltra: "Ultrafast"}[g.Speed])))
+	}
 	if g.Family != "" {
 		head = append(head, trf("family %s", g.Family))
 	}
@@ -719,6 +741,8 @@ func (m model) viewGroup() string {
 			name += sMuted.Render(" · " + tr("Ultrafast"))
 		} else if g.IsFast(id) {
 			name += sMuted.Render(" · " + tr("fast"))
+		} else if g.Speed != "" && slices.Contains(g.Standard, id) {
+			name += sMuted.Render(" · " + tr("standard speed"))
 		}
 		if slices.Contains(g.Matched, id) {
 			name += sMuted.Render(" · " + tr("by pattern"))

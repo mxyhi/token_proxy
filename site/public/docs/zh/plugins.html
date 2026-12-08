@@ -369,6 +369,18 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <p>如果插件转发的是 Anthropic 或 OpenAI 官方 API（它们自己执行托管的联网搜索工具），在 <code>config</code> 钩子里给提供商设 <code>searches: true</code>。之后客户端的联网搜索（Claude Code 的 WebSearch、Codex 的 <code>web_search</code>）会原样发到你的 <code>fetch</code>，只作用于该提供商走 Anthropic 或 Responses 的模型，不再经过 magpie 自己的代搜；Chat 模型不受影响。magpie 不会自动用它替其他模型搜索，但可以在设置里手动指定它为搜索模型。</p>
     <p>如果只有部分模型能执行联网搜索工具，就只标这些模型：在模型上设 <code>searchTool: true</code>（写在 <code>config</code> 钩子里或 <code>models</code> 钩子的列表上都行）。发给标记模型的联网搜索会原样发到你的 <code>fetch</code>，走该模型的 Anthropic 或 Responses API（它的 <code>npm</code> 或 <code>also</code>）；其他模型以及 Chat 接口仍由 magpie 代搜。magpie 也可以用标记的模型替其他模型搜索。</p>
 
+        <h3 id="passthrough">要求按 agent 原样发送的上游</h3>
+    <p>如果插件转发到的服务会检查 agent 发出的内容（Claude Code 的请求头、<code>?beta=true</code>、body 的原始字节），在 <code>config</code> 钩子里给提供商设 <code>passthrough: true</code>：</p>
+      <pre>cfg.provider[<span class="s">"acme"</span>] = { ...cfg.provider[<span class="s">"acme"</span>], passthrough: <span class="k">true</span> }</pre>
+    <p>之后，以 agent 自己的 API 发给该提供商的请求（Claude Code 的 Messages 发给你的 Anthropic 模型，Codex 的 Responses 发给你的 Responses 模型），会按 agent 发出的原样交给你的 <code>fetch</code>：</p>
+    <ul>
+      <li>body 是原始字节，只把 <code>model</code> 换成你的模型名：不重排字段，不增不删；</li>
+      <li>保留 agent 的 query，包括 <code>?beta=true</code>；</li>
+      <li>带上 agent 的请求头，包括 <code>User-Agent</code>、<code>anthropic-beta</code>、<code>x-app</code> 和 <code>x-stainless-*</code>；但不会带 agent 给 magpie 的 key、cookie 和 <code>X-Forwarded-*</code>；</li>
+      <li><a href="#caller">说明是谁发起请求的请求头</a>照常提供。</li>
+    </ul>
+    <p>回复按你的 <code>fetch</code> 返回的原样交回 agent，magpie 只读取用量。magpie 必须改动的请求仍按平常方式发送：被脱敏改过的、被 gateway 钩子或 middleware 改过的、与 agent 不是同一种 API 的，以及 Gemini 的请求。</p>
+
         <h3 id="decide">决策 API（System One）</h3>
     <p>插件可以为自己的提供商提供 TypeSafe 的 System One API，这样它的模型就能当<a href="/docs/zh/intent">路由组的分类器</a>。在 <code>config</code> 钩子里给提供商设 <code>decide: true</code>，并给每个只回答问题、不用来对话的模型设 <code>decides: true</code>（写在 <code>config</code> 钩子里或 <code>models</code> 钩子的列表上都行）。之后 magpie 会把每个问题以 <code>POST {baseURL}/systemone</code> 发给 loader 的 <code>fetch</code>，带上账号的登录信息，和其他请求一样。请求体是 <code>{"model", "questions", "state"}</code>；回答 <code>{"model", "answers": {"&lt;问题&gt;": {"choice", "score", "confidence"}}}</code>。</p>
     <p>标了 <code>decides</code> 的模型，以及名为 <code>jev-*</code> 的模型，会作为分类器提供，并对智能体隐藏：发给它的对话请求会被拒绝。提供商没有 <code>decide: true</code> 时，<code>decides</code> 不起作用，所有模型照常用于对话。</p>
@@ -435,6 +447,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
       <li>抛出异常；</li>
       <li>返回自己的列表，并设置 <code>list[Symbol.for("magpie.fellBack")] = true</code>。</li>
     </ul>
+    <p>编辑器随后会在账号的模型下面说明原因：抛出的错误的消息，或者在标记旁边设置的 <code>list[Symbol.for("magpie.fellBackWhy")]</code>，一句用户能照着做的话，例如 <code>"agy isn't signed in, so it can't list this account's models. Sign in again."</code>。两者都没有时，说的是你最后一次请求得到的结果，或者插件没能拿到厂商的列表。标记仍要设为 <code>true</code>：旧版 magpie 只读标记。</p>
     <p>如果失败的原因是登录失效，就抛出带 <code>signIn: "expired"</code> 的错误，这个账号会被标记为需要重新登录（见<a href="#signin-state">登录状态</a>）。</p>
 
     <h2 id="signin"><a class="anchor" href="#signin">登录</a></h2>
@@ -505,7 +518,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
           <li><code>client.auth.set({ path: { id: "acme" }, body })</code> 保存到这个账号。</li>
         </ul>
         所以每个账号的状态要按拿到的 auth 来保存，不要放进以供应商为键的模块变量。</li>
-      <li><b>刷新。</b>提供 <code>auth.refresh</code>，magpie 就会替你续期（见<a href="#renew">续期登录</a>）。否则 token 过期时，在 <code>fetch</code> 里刷新，再用 <code>client.auth.set</code> 保存完整对象。你给的内容会替换原有内容，不做合并。</li>
+      <li><b>刷新。</b>提供 <code>auth.refresh</code>，magpie 就会替你续期（见<a href="#renew">续期登录</a>）。否则 token 过期时，在 <code>fetch</code> 里刷新，再用 <code>client.auth.set</code> 保存完整对象。你给的内容会替换原有内容，不做合并。如果厂商的 refresh token 只能用一次，这次续期要放在 <code>client.auth.lock</code> 里做（见<a href="#input">插件能拿到什么</a>）：magpie 可能同时跑着两个插件进程，两边都拿同一个 token 去续期，账号就会被登出。</li>
     </ul>
     <h3 id="renew">续期登录</h3>
     <p>从 magpie 0.1.684 起，插件可以用 <code>auth.refresh</code> 把 token 续期交给 magpie。这是 magpie 自己的钩子（OpenCode 会忽略它）：</p>
@@ -707,10 +720,12 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <div class="table-wrap"><table>
       <tr><th>字段</th><th>含义</th></tr>
       <tr><td><code>id</code></td><td>传给 <code>auth.action</code> 的值：小写字母、数字、<code>_</code> 和 <code>-</code>，最多 40 个字符。</td></tr>
-      <tr><td><code>label</code></td><td>按钮上的文字，原样显示，不分语言：最多 40 个字符。</td></tr>
+      <tr><td><code>label</code></td><td>按钮上的文字，原样显示：最多 40 个字符。<code>labels</code> 没写到的语言都显示它。</td></tr>
+      <tr><td><code>labels</code></td><td>可选：按钮在其他语言里的文字，按应用的语言代码（<code>zh</code>、<code>zh-TW</code>、<code>ja</code>、<code>de</code>），每个最多 40 个字符。<code>zh-TW</code> 窗口没有 <code>zh-TW</code> 时用 <code>zh</code>。</td></tr>
       <tr><td><code>confirm</code></td><td>操作运行前，magpie 在自己的面板里问的问题，用于会花掉东西的操作。最多 300 个字符。不写时，点击即运行。</td></tr>
+      <tr><td><code>confirms</code></td><td>可选：<code>confirm</code> 在其他语言里的文字，同 <code>labels</code>。</td></tr>
     </table></div>
-    <p><code>auth.action(getAuth, provider, { id, signal })</code> 和 <code>usage</code> 一样在账号的作用域里运行，返回 <code>{ message?, url? }</code>。magpie 显示 <code>message</code>（最多 300 个字符），没有时显示“完成”。<code>https://</code> 的 <code>url</code> 会在点击后用用户的浏览器打开，其他的会被丢掉。hook 抛出异常即为失败，显示它的消息。之后卡片会重新读取，由 <code>usage</code> 说明变化。</p>
+    <p><code>auth.action(getAuth, provider, { id, signal })</code> 和 <code>usage</code> 一样在账号的作用域里运行，返回 <code>{ message?, messages?, url? }</code>。<code>messages</code> 里有窗口语言的文字时 magpie 显示它（选法同 <code>labels</code>），否则显示 <code>message</code>（最多 300 个字符），都没有时显示“完成”。<code>https://</code> 的 <code>url</code> 会在点击后用用户的浏览器打开，其他的会被丢掉。hook 抛出异常即为失败，显示它的消息。之后卡片会重新读取，由 <code>usage</code> 说明变化。</p>
     <p>magpie 保留前 4 个 <code>id</code> 合法且有 <code>label</code> 的操作，重复的 <code>id</code> 会被丢掉。只有插件有 <code>auth.action</code> 时才保留，也只运行账号上一次读取列出的 <code>id</code>。从另一台电脑的 magpie 读来的卡片，或因上一次读取失败而沿用旧读数的卡片，不显示操作。magpie 不处理付款：充值是供应商自己的页面，由 <code>url</code> 打开。</p>
     <p>早于 v0.1.5169 的 magpie 不显示操作，也不会调用 <code>auth.action</code>。列出操作前先检查插件输入里的 <code>magpie?.cardActions</code>。它不是 <code>true</code> 时不写 <code>actions</code>：卡片照样显示 <code>resets</code>，而没有 <code>magpie</code> 输入的 OpenCode 也照旧运行插件。</p>
 
@@ -753,6 +768,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <div class="table-wrap"><table>
       <tr><th>字段</th><th>在 magpie 里</th></tr>
       <tr><td><code>client.auth.set</code> / <code>.remove</code></td><td>保存或删除当前作用域账号的登录信息。</td></tr>
+      <tr><td><code>client.auth.lock({ path: { id } }, fn)</code></td><td>拿着这个账号的续期锁运行 <code>fn(stored)</code>，并返回它的结果。magpie 自己的续期和其他 magpie 进程也用这把锁。<code>stored</code> 是现在保存着的登录信息：如果它的 refresh token 不是你正要用的那个，说明别的进程已经续过了，直接用它。在 <code>fn</code> 里保存。旧版 magpie 会直接回 <code>{ data: undefined }</code>，不运行 <code>fn</code>，所以要记下它有没有运行。</td></tr>
       <tr><td><code>client.app.log</code></td><td>写入 magpie 的日志，格式为 <code>plugin [level]: [service] message</code>。</td></tr>
       <tr><td><code>client.tui.showToast</code></td><td>写入 magpie 的日志。</td></tr>
       <tr><td><code>client.config.get</code></td><td>所有插件的 <code>config</code> 钩子运行之后的配置。</td></tr>
@@ -828,7 +844,7 @@ m plugin logout acme</pre>
     <p>可选的异步 <code>onResponse(reply, ctx)</code> 在输出完成后接收尽力投递的通知，不修改回复，也不阻塞实时流。工具声明和工具循环由客户端负责。</p>
     <p>可选的异步 <code>onSignIn(event, ctx)</code> 在订阅账号需要重新登录时收到通知：<code>event</code> 为 <code>{provider, providerName, account, state, endsAt?}</code>，<code>state</code> 是 <code>signed-out</code>，或 Claude 登录三天内到期时的 <code>ending</code>。每次失效只通知一次，直到账号恢复可用，不含任何令牌。钩子文件可以只导出 <code>onSignIn</code>。</p>
 <p>它在 Bun 中运行，每个 Agent 请求调用一次，位于 JS 网关中间件之前，对所有供应商生效，包括 Codex 自己的 ChatGPT 登录。body 是 Agent API 请求对象；ctx 包含 <code>protocol</code>、<code>model</code>、<code>stream</code>、<code>path</code>、<code>agent</code>、<code>caller</code>、<code>key</code>、<code>session</code>、<code>cwd</code>、<code>query</code>、<code>options</code>、<code>signal</code>。<code>caller</code> 是 <code>{agent, name, via}</code>，与<a href="#middleware">中间件</a>的 <code>ctx.caller</code> 相同，<code>onRequest</code> 和 <code>onResponse</code> 里都有。<code>key</code> 是 <code>{id, name}</code>，请求所用的网关密钥，和网关密钥页列出的一样；没有密钥时不存在，也从不包含密钥本身。请求钩子不能拒绝请求；中间件的 <code>ctx.reject</code> 可以，而且在问任何供应商之前。query 是最后一条用户文本，不含工具结果和图片；缺失身份信息为空，HTTP Authorization 不传入。</p>
-<p>返回对象替换请求，undefined 保留此前请求。改动模型、流式、客户端工具或工具选择的钩子会被回滚，算作失败，这次请求不会调用它的 <code>onResponse</code>。每个钩子收到独立副本，失败或返回 undefined 时丢弃其原地修改。成功修改按启用顺序传给后续插件。每个钩子默认 1 秒；选项 <code>gatewayTimeoutMs</code> 可设为 100 到 30000 毫秒的整数，超出范围时取较近的边界。整条链按预算求和，限制为 2 到 10 秒；若最长的单个钩子超时更长，则以它为准。宿主启动最多 11 秒，启动及 RPC 共为链预算加 1 秒（至少 11 秒）。设置 → 插件提供选项编辑及调用次数、耗时、失败与最近结果。<code>ctx.report(code, bytes)</code> 只接受 ready/empty/unbound/unauthorized/unavailable/invalid/skipped 和字节数；不保存私有文本，重载后统计清零。fetch 应使用 <code>ctx.signal</code>。异常、畸形返回、超时、宿主正忙于启动时保留原请求。Bun 插件具有宿主权限，只安装可信代码。</p>
+<p>返回对象替换请求，undefined 保留此前请求。改动模型、流式、客户端工具或工具选择的钩子会被回滚，算作失败，这次请求不会调用它的 <code>onResponse</code>。每个钩子收到独立副本，失败或返回 undefined 时丢弃其原地修改。成功修改按启用顺序传给后续插件。每个钩子默认 1 秒；选项 <code>gatewayTimeoutMs</code> 可设为 100 到 30000 毫秒的整数，超出范围时取较近的边界。整条链按预算求和，限制为 2 到 10 秒；若最长的单个钩子超时更长，则以它为准。宿主启动最多 11 秒；启动之后的 RPC 为链预算加 1 秒（至少 11 秒），启动再慢也不占钩子的时间。设置 → 插件提供选项编辑及调用次数、耗时、失败与最近结果。<code>ctx.report(code, bytes)</code> 只接受 ready/empty/unbound/unauthorized/unavailable/invalid/skipped 和字节数；不保存私有文本，重载后统计清零。fetch 应使用 <code>ctx.signal</code>。异常、畸形返回、超时、宿主正忙于启动时保留原请求。Bun 插件具有宿主权限，只安装可信代码。</p>
 <p>用 <code>magpie plugin add ./my-plugin</code> 安装，<code>magpie plugin options my-plugin '&lbrace;"serverUrl":"http://127.0.0.1:8000"&rbrace;'</code> 设置选项。on/off 和选项变更触发宿主重载；仅修改源码需主动触发配置重载。内部标题和分类请求跳过此钩子。</p>
 
     <h2 id="middleware"><a class="anchor" href="#middleware">网关中间件</a></h2>

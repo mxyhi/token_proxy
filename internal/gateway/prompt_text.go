@@ -7,9 +7,11 @@ package gateway
 // The routing history keeps a prompt's sizes and names only. The text is
 // read again from the request's body, which the trace holds for the last
 // few requests: in memory only, never written to disk or sent anywhere,
-// and masked as the vendor got it (redacted), the same body the Recent
-// calls keep. When magpie quits, or a request is older than the last
-// promptBodies, its text is gone.
+// and masked (redacted), the same body the Recent calls keep: the
+// request as the agent sent it, before a try's own changes for its
+// provider (a model's system prompt, a translation, a plugin's fetch).
+// When magpie quits, or a request is older than the last promptBodies,
+// its text is gone.
 
 import (
 	"bytes"
@@ -258,7 +260,7 @@ func promptTextOf(from provider.Protocol, body []byte, id int64, kind string, wi
 			e.N = it.N
 		}
 		if withText {
-			for _, pc := range b.pieces[kind+"\x00"+key] {
+			for _, pc := range b.pieces[kind+"\x00"+itemKey(key.tag, key.name)] {
 				e.Pieces = append(e.Pieces, pc.read())
 			}
 		}

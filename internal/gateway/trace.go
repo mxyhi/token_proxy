@@ -414,8 +414,11 @@ type Weighed struct {
 	// DueBy: "reset" when Due is when an auto-used Codex reset about to
 	// run out starts the windows again, sooner than they renew (#717);
 	// "expiry" when it is when credits in them expire, sooner than they
-	// renew (Allowance.Pace)
-	DueBy string `json:"dueBy,omitempty"`
+	// renew (Allowance.Pace); "short" when it is when a short window
+	// beside the week renews, whose share left (DueLeft) caps what of the
+	// week can be spent before then (Allowance.PaceShort)
+	DueBy   string  `json:"dueBy,omitempty"`
+	DueLeft float64 `json:"dueLeft,omitempty"`
 	// Unreached: how many of Renews' windows, the biggest first, Smart
 	// passes over, as what they have left can't be used up before they
 	// renew unless the next one's is used first: the next one ranks it
@@ -483,6 +486,13 @@ type Weighed struct {
 	SpendAmount float64    `json:"spendAmount,omitempty"`
 	SpendCur    string     `json:"spendCur,omitempty"`
 	SpendRate   float64    `json:"spendRate,omitempty"`
+	// Budget: the SpendCap is the provider's budget for SpendPeriod (day,
+	// week or month, #1410), not a key's; SpendFlight is what its
+	// requests under way are held at besides Spent, BudgetUnread that
+	// what it spent can't be read, so it is held rather than guessed
+	Budget       bool    `json:"budget,omitempty"`
+	BudgetUnread bool    `json:"budgetUnread,omitempty"`
+	SpendFlight  float64 `json:"spendFlight,omitempty"`
 	// Credits: an account that goes on past its allowance on its credits
 	// (spendsCredits: a Codex account let spend them, a plugin's holding a
 	// trial's): all but used up, it still answers, and goes before those
@@ -688,6 +698,9 @@ type planned struct {
 	// own, or the calling key's (keyRouted)
 	routing string
 	grouped bool
+	// dry: planned for a preview (PlanGroup), every pool's state left as
+	// it was
+	dry bool
 }
 
 // shown is the account or key w is of as a message names it: an account
@@ -746,6 +759,8 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 				w.DueBy = "reset"
 			case l.dueExpiry:
 				w.DueBy = "expiry"
+			case l.dueShort:
+				w.DueBy, w.DueLeft = "short", l.dueLeft
 			}
 		}
 		if rs := l.restarts; !rs.IsZero() && len(l.soon) > 0 && rs.Equal(l.soon[0]) {
@@ -801,6 +816,43 @@ type trace struct {
 	// liftSeq is the seq a rest was last lifted by hand at (lifted): a
 	// page waiting hears of it, though no route changed
 	liftSeq int64
+	// told is when the last pages that wait were answered, by the seq
+	// each answer said (Trace's pace): a page's next ask names it
+	told [traceTold]toldAt
+	// toldN is how many answers were noted in told, the next one's place
+	toldN int
+}
+
+// traceTold is how many answers the trace remembers the time of: a few
+// for each page open at once.
+const traceTold = 16
+
+// toldAt is when a page was answered with the trace at seq.
+type toldAt struct {
+	seq int64
+	at  time.Time
+}
+
+// toldWhen is when a page was first answered with the trace at seq, if
+// one was among the last answers. Called with mu held.
+func (t *trace) toldWhen(seq int64) (time.Time, bool) {
+	var first time.Time
+	for _, a := range t.told {
+		if a.seq == seq && !a.at.IsZero() && (first.IsZero() || a.at.Before(first)) {
+			first = a.at
+		}
+	}
+	return first, !first.IsZero()
+}
+
+// noteTold notes that a page was answered with the trace at seq now,
+// unless another page already was. Called with mu held.
+func (t *trace) noteTold(seq int64, now time.Time) {
+	if _, ok := t.toldWhen(seq); ok {
+		return
+	}
+	t.told[t.toldN%traceTold] = toldAt{seq, now}
+	t.toldN++
 }
 
 // lifted tells the pages waiting that a rest was lifted (Unrest).
@@ -1210,10 +1262,32 @@ func OwnerLanes() (map[string]Lane, bool) {
 
 // Trace is the routes changed after seq, oldest first. With none, it waits
 // up to wait for one.
+//
+// A page that waits (wait > 0) is answered at most once a traceGather:
+// asked again after an answer it was given less than that ago, it hears
+// of the changes once that much time has passed since. A streamed reply
+// changes its route with every chunk (liveBytes), so there was always a
+// change by the time the page asked again, and the Routing page was
+// answered 35 to 50 times a second for each stream, each answer priced
+// and compressed anew (3-4% of a core a tab). Asked again later than
+// that, after a quiet while, it is answered as before.
 func (s *Server) Trace(ctx context.Context, after int64, wait time.Duration) TraceState {
 	t := &s.trace
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
+	if wait > 0 && after > 0 {
+		t.mu.Lock()
+		at, ok := t.toldWhen(after)
+		t.mu.Unlock()
+		if left := traceGather - time.Since(at); ok && left > 0 {
+			pace := time.NewTimer(left)
+			select {
+			case <-pace.C:
+			case <-ctx.Done():
+				pace.Stop()
+			}
+		}
+	}
 	for {
 		t.mu.Lock()
 		if t.seq < after {
@@ -1232,6 +1306,9 @@ func (s *Server) Trace(ctx context.Context, after int64, wait time.Duration) Tra
 			}
 		}
 		if len(st.Routes) > 0 || wait <= 0 || t.liftSeq > after {
+			if wait > 0 {
+				t.noteTold(st.Seq, time.Now())
+			}
 			t.mu.Unlock()
 			st.Lifted = liftedRests()
 			return st

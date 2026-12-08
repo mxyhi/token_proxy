@@ -45,7 +45,7 @@ const DrawAgent = "magpie-image/1"
 // X: a slow image endpoint needs more than the 5 minutes it was fixed at),
 // read as each request comes, in drawUnits.
 func drawTimeout() time.Duration {
-	return settings.Load().ImageWait() / time.Minute * drawUnit
+	return settings.Shared().ImageWait() / time.Minute * drawUnit
 }
 
 // drawUnit is a minute of drawTimeout: a test makes it shorter, rather than
@@ -408,7 +408,7 @@ func DrawersOf(p provider.Provider, avail func() []catalog.Model) []catalog.Mode
 		// Google AI Studio plugin).
 		var out []catalog.Model
 		for _, m := range avail() {
-			if p.ModelKind(m.ID) == provider.KindVideo {
+			if k := p.ModelKind(m.ID); k != "" && k != provider.KindImage {
 				continue
 			}
 			// or one the plugin says gives images alone, whatever its name
@@ -470,14 +470,17 @@ func drawersOf(p provider.Provider) []catalog.Model {
 		}
 	}
 	// those the user said draw, whatever their list or name says, and
-	// none they said makes videos (#1399)
+	// none they said makes videos or speech (#1399)
 	for _, id := range p.KindModels(provider.KindImage) {
 		if !have[id] {
 			have[id] = true
 			out = append(out, kindModel(p, id))
 		}
 	}
-	return slices.DeleteFunc(out, func(m catalog.Model) bool { return p.ModelKind(m.ID) == provider.KindVideo })
+	return slices.DeleteFunc(out, func(m catalog.Model) bool {
+		k := p.ModelKind(m.ID)
+		return k != "" && k != provider.KindImage
+	})
 }
 
 // OfferedDrawers are Drawers less those the user unticked in p's editor
@@ -1561,11 +1564,13 @@ func (s *Server) drawAsked(ctx context.Context, p provider.Provider, model strin
 
 // pointsAway is whether a vendor turned a drawing away on one API with
 // words that send it to the other: a 400 on chat completions saying "Use
-// /v1/images/generations" (Agnes, #1837), or one on the images API naming
-// chat completions. The model is then asked there, as when the API it was
-// asked on isn't served at all (404, 405).
+// /v1/images/generations" (Agnes, #1837), a relay's 403 whose keys reach
+// the images API alone and says so (#8958), or one on the images API
+// naming chat completions. The model is then asked there, as when the API
+// it was asked on isn't served at all (404, 405). A 403 that names no
+// other API stays the answer.
 func pointsAway(via drawVia, code int, err error) bool {
-	if code != http.StatusBadRequest && code != http.StatusUnprocessableEntity {
+	if code != http.StatusBadRequest && code != http.StatusUnprocessableEntity && code != http.StatusForbidden {
 		return false
 	}
 	if via == viaChat {
@@ -1794,9 +1799,14 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	var ct, url string
 	m := strings.ToLower(model)
 	size := imagesAPISize(p, model, d)
+	// the body names the model as the vendor knows it (its wire name, or
+	// the id a rename kept); what is chosen above and below reads the
+	// model's own id
+	sent := provider.UpstreamName(p, model)
 	if drawsGrok(p) {
 		// Grok's Imagine API takes an aspect ratio, not a size or a quality
 		req := grokImagesReq(model, d)
+		req["model"] = sent
 		if len(d.Images) > 0 {
 			var imgs []map[string]string
 			for _, pic := range d.Images {
@@ -1809,7 +1819,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		}
 		body, _ = json.Marshal(req)
 	} else if len(d.Images) == 0 {
-		req := map[string]any{"model": model, "prompt": d.Prompt, "n": d.N}
+		req := map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N}
 		fields := map[string]string{"size": size, "quality": d.Quality, "background": d.Background, "output_format": d.Format}
 		if drawsCopilot(p) {
 			// Copilot CLI sends model, prompt, size and quality
@@ -1839,7 +1849,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		// ChatGPT's backend takes an edit only as JSON, each image a data URL;
 		// so does SenseNova's for its U1 models, which answer in a URL unless
 		// asked for base64
-		req := map[string]any{"model": model, "prompt": d.Prompt, "n": d.N}
+		req := map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N}
 		if senseNovaDrawer(m) {
 			req["response_format"] = imagesFormat(d.Want)
 			senseNovaFields(req, d)
@@ -1865,7 +1875,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	} else {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
-		for k, v := range map[string]string{"model": model, "prompt": d.Prompt, "n": strconv.Itoa(d.N), "size": size, "quality": d.Quality, "complexity": d.Complexity, "background": d.Background, "output_format": d.Format} {
+		for k, v := range map[string]string{"model": sent, "prompt": d.Prompt, "n": strconv.Itoa(d.N), "size": size, "quality": d.Quality, "complexity": d.Complexity, "background": d.Background, "output_format": d.Format} {
 			if v != "" {
 				mw.WriteField(k, v)
 			}
@@ -1966,6 +1976,7 @@ func (s *Server) drawOpenRouterImages(ctx context.Context, p provider.Provider, 
 		return drawn{}, http.StatusBadRequest, errors.New("OpenRouter's images API does not support a markup layer")
 	}
 	body, _ := json.Marshal(openRouterImagesReq(model, d))
+	body = rewriteModel(body, provider.UpstreamName(p, model))
 	url := strings.TrimRight(p.Base(provider.Chat), "/") + "/images"
 	b, code, err := s.send(ctx, p, url, "application/json", body, true)
 	if err != nil {
@@ -2226,7 +2237,7 @@ func (s *Server) drawChat(ctx context.Context, p provider.Provider, model string
 	for _, pic := range d.Images {
 		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": pic.dataURL()}})
 	}
-	req := map[string]any{"model": model, "stream": false, "modalities": []string{"image", "text"},
+	req := map[string]any{"model": provider.UpstreamName(p, model), "stream": false, "modalities": []string{"image", "text"},
 		"messages": []map[string]any{{"role": "user", "content": content}}}
 	if c := chatImageConfig(model, d); c != nil {
 		req["image_config"] = c
@@ -2331,12 +2342,14 @@ func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model stri
 	}
 	body, _ := json.Marshal(map[string]any{"contents": []map[string]any{{"role": "user", "parts": parts}}, "generationConfig": cfg})
 	base := strings.TrimSuffix(strings.TrimRight(p.Base(provider.Chat), "/"), "/openai")
-	url := base + "/models/" + provider.GeminiModelPath(model) + ":generateContent"
+	sent := provider.UpstreamName(p, model)
+	url := base + "/models/" + provider.GeminiModelPath(sent) + ":generateContent"
 	sign := false // AI Studio's key, in x-goog-api-key
-	if bare, ok := vertexGeminiDrawer(p, model); ok {
+	if _, ok := vertexGeminiDrawer(p, model); ok {
 		// Vertex AI's project (or express mode's global endpoint), signed
 		// as its chat is: a Google token, or the express key in
 		// x-goog-api-key (#7263)
+		bare := strings.TrimPrefix(strings.TrimPrefix(sent, "google/"), "models/")
 		url, sign = p.Base(provider.Gemini)+provider.VertexWholePath(bare), true
 	}
 	return s.eachDrawing(ctx, d.N, func(ctx context.Context) (drawn, int, error) {

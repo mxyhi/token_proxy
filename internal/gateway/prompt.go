@@ -16,11 +16,14 @@ package gateway
 // requests' bodies the trace holds in memory (keepBody).
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/lazyre"
@@ -96,17 +99,132 @@ const promptItems = 24
 // for ASCII, a token a character for the rest (CJK, mostly).
 func tokensOf(s string) int {
 	ascii, other := 0, 0
-	for i := 0; i < len(s); {
+	i, n := 0, len(s)
+	for i+8 <= n {
+		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		if w&0x8080808080808080 != 0 {
+			break
+		}
+		ascii += 8
+		i += 8
+	}
+	for i < n {
 		if s[i] < utf8.RuneSelf {
 			ascii++
 			i++
 			continue
 		}
-		_, n := utf8.DecodeRuneInString(s[i:])
+		_, sz := utf8.DecodeRuneInString(s[i:])
 		other++
-		i += n
+		i += sz
 	}
 	return (ascii+3)/4 + other
+}
+
+func promptHex4(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	var r rune
+	for _, c := range b[2:6] {
+		r <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			r |= rune(c - '0')
+		case 'a' <= c && c <= 'f':
+			r |= rune(c - 'a' + 10)
+		case 'A' <= c && c <= 'F':
+			r |= rune(c - 'A' + 10)
+		default:
+			return -1
+		}
+	}
+	return r
+}
+
+// tokensAndLenJSONString returns tokensOf(decoded) and len(decoded) for a valid
+// JSON string token raw (with quotes) without allocating the unquoted string.
+func tokensAndLenJSONString(raw []byte) (tokens, byteLen int, ok bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, 0, false
+	}
+	s := raw[1 : len(raw)-1]
+	if plainASCII(s) {
+		return (len(s) + 3) / 4, len(s), true
+	}
+	ascii, other := 0, 0
+	for r := 0; r < len(s); {
+		for r+8 <= len(s) {
+			w := uint64(s[r]) | uint64(s[r+1])<<8 | uint64(s[r+2])<<16 | uint64(s[r+3])<<24 |
+				uint64(s[r+4])<<32 | uint64(s[r+5])<<40 | uint64(s[r+6])<<48 | uint64(s[r+7])<<56
+			if stopsPlainASCII(w) {
+				break
+			}
+			ascii += 8
+			byteLen += 8
+			r += 8
+		}
+		if r >= len(s) {
+			break
+		}
+		c := s[r]
+		if c < utf8.RuneSelf && c >= ' ' && c != '\\' && c != '"' {
+			ascii++
+			byteLen++
+			r++
+			continue
+		}
+		if c == '\\' {
+			r++
+			if r >= len(s) {
+				return 0, 0, false
+			}
+			switch s[r] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				ascii++
+				byteLen++
+				r++
+			case 'u':
+				rr := promptHex4(s[r-1:])
+				if rr < 0 {
+					return 0, 0, false
+				}
+				r += 5
+				if utf16.IsSurrogate(rr) {
+					if dec := utf16.DecodeRune(rr, promptHex4(s[r:])); dec != unicode.ReplacementChar {
+						r += 6
+						other++
+						byteLen += utf8.RuneLen(dec)
+						break
+					}
+					rr = unicode.ReplacementChar
+				}
+				if rr < utf8.RuneSelf {
+					ascii++
+					byteLen++
+				} else {
+					other++
+					byteLen += utf8.RuneLen(rr)
+				}
+			default:
+				return 0, 0, false
+			}
+			continue
+		}
+		if c == '"' || c < ' ' {
+			return 0, 0, false
+		}
+		rr, sz := utf8.DecodeRune(s[r:])
+		other++
+		if rr == utf8.RuneError && sz == 1 {
+			byteLen += 3
+		} else {
+			byteLen += sz
+		}
+		r += sz
+	}
+	return (ascii+3)/4 + other, byteLen, true
 }
 
 func rawTokens(b json.RawMessage) int { return (len(b) + 3) / 4 }
@@ -121,8 +239,12 @@ const imageTokens = 1600
 // pieces read out before PromptText returns). Each item's content and
 // output copied out was 0.8 of the 14.9 MB a 680 KB Codex request
 // allocated (#3383).
+type itemKeyPair struct {
+	tag, name string
+}
+
 type promptBuilder struct {
-	parts map[string]map[string]*PromptItem
+	parts map[string]map[itemKeyPair]*PromptItem
 	turn  int
 	held  bool
 	calls map[string]toolCall // call id → what was called, for its result
@@ -187,7 +309,7 @@ type toolCall struct {
 }
 
 func newPromptBuilder() *promptBuilder {
-	return &promptBuilder{parts: map[string]map[string]*PromptItem{}, calls: map[string]toolCall{}}
+	return &promptBuilder{parts: map[string]map[itemKeyPair]*PromptItem{}, calls: map[string]toolCall{}}
 }
 
 func (b *promptBuilder) add(kind, name, tag string, tokens int, pc PromptPiece) {
@@ -196,14 +318,15 @@ func (b *promptBuilder) add(kind, name, tag string, tokens int, pc PromptPiece) 
 	}
 	m := b.parts[kind]
 	if m == nil {
-		m = map[string]*PromptItem{}
+		m = map[itemKeyPair]*PromptItem{}
 		b.parts[kind] = m
 	}
-	key := itemKey(tag, name)
-	it := m[key]
+	pk := itemKeyPair{tag: tag, name: name}
+	it := m[pk]
 	if it == nil {
-		it = &PromptItem{Name: name, Tag: tag}
-		m[key] = it
+		cn, ct := strings.Clone(name), strings.Clone(tag)
+		it = &PromptItem{Name: cn, Tag: ct}
+		m[itemKeyPair{tag: ct, name: cn}] = it
 	}
 	it.N++
 	it.Tokens += tokens
@@ -220,7 +343,8 @@ func (b *promptBuilder) add(kind, name, tag string, tokens int, pc PromptPiece) 
 		}
 	}
 	if b.keep {
-		b.pieces[kind+"\x00"+key] = append(b.pieces[kind+"\x00"+key], pc)
+		k := kind + "\x00" + itemKey(tag, name)
+		b.pieces[k] = append(b.pieces[k], pc)
 	}
 }
 
@@ -694,45 +818,71 @@ func filesOfCommand(cmd string) []string {
 // it reads, and the name its results go by.
 func callOf(name string, input []byte) toolCall {
 	c := toolCall{name: name}
-	var args map[string]json.RawMessage
-	_ = decodeJSONView(input, &args)
-	str := func(k string) string {
-		var s string
-		if decodeJSONView(args[k], &s) == nil {
-			return s
-		}
-		return ""
-	}
-	if readTools[name] {
-		for _, k := range pathKeys {
-			if s := str(k); s != "" {
-				c.files = []string{s}
-				return c
+	trimmed := trimJSON(input)
+	if len(trimmed) > 0 && trimmed[0] == '{' && (inHeldBody(trimmed) || jsonValid(trimmed)) {
+		read := readTools[name]
+		var pathVals [8][]byte
+		var cmdRaw, cmdShortRaw []byte
+		eachMember(trimmed, func(k, v []byte) bool {
+			if read {
+				for i, pk := range pathKeys {
+					if keyIs(k, pk) {
+						pathVals[i] = v
+						return true
+					}
+				}
+			}
+			switch {
+			case keyIs(k, "command"):
+				cmdRaw = v
+			case keyIs(k, "cmd"):
+				cmdShortRaw = v
+			}
+			return true
+		})
+		if read {
+			for _, v := range pathVals {
+				if len(v) > 2 && v[0] == '"' {
+					if s, ok := unquoteJSON(v); ok && s != "" {
+						c.files = []string{s}
+						return c
+					}
+				}
 			}
 		}
-	}
-	cmd := str("command")
-	if cmd == "" {
-		cmd = str("cmd")
-	}
-	if cmd == "" {
-		var argv []string
-		if decodeJSONView(args["command"], &argv) == nil {
-			cmd = strings.Join(argv, " ")
+		var cmd string
+		if len(cmdRaw) > 2 && cmdRaw[0] == '"' {
+			cmd, _ = unquoteJSON(cmdRaw)
 		}
+		if cmd == "" && len(cmdShortRaw) > 2 && cmdShortRaw[0] == '"' {
+			cmd, _ = unquoteJSON(cmdShortRaw)
+		}
+		if cmd == "" && len(cmdRaw) > 0 && cmdRaw[0] == '[' {
+			var argv []string
+			if decodeJSONView(cmdRaw, &argv) == nil {
+				cmd = strings.Join(argv, " ")
+			}
+		}
+		if cmd != "" {
+			c.files = filesOfCommand(cmd)
+		}
+		return c
 	}
-	if cmd == "" && args == nil {
+	var args map[string]json.RawMessage
+	_ = decodeJSONView(input, &args)
+	if args == nil {
 		// Codex's exec takes JavaScript: text(await tools.exec_command({cmd:"cat x"}))
 		s := string(input)
 		if m := toolOfJS.FindStringSubmatch(s); m != nil {
 			c.name = m[1]
 		}
+		var cmd string
 		if m := cmdOfExec.FindStringSubmatch(s); m != nil {
 			cmd, _ = strconv.Unquote(`"` + m[1] + `"`)
 		}
-	}
-	if cmd != "" {
-		c.files = filesOfCommand(cmd)
+		if cmd != "" {
+			c.files = filesOfCommand(cmd)
+		}
 	}
 	return c
 }
@@ -798,12 +948,123 @@ type rawBlock struct {
 
 // blocksOf reads content that is a string or a list of blocks.
 func blocksOf(c json.RawMessage) []rawBlock {
-	var s string
-	if decodeJSONView(c, &s) == nil {
-		return []rawBlock{{Type: "text", Text: s}}
+	return blocksOfIn(c, false)
+}
+
+// blocksOfIn reads content without reflection. When view is true, plain ASCII
+// string fields alias c's bytes and must not outlive the caller's body slice.
+func blocksOfIn(c json.RawMessage, view bool) []rawBlock {
+	trimmed := trimJSON(c)
+	if len(trimmed) == 0 {
+		return nil
 	}
-	var bs []rawBlock
-	_ = decodeJSONView(c, &bs)
+	readStr := unquoteJSON
+	if view {
+		readStr = factStringView
+	}
+	if trimmed[0] == '"' {
+		if s, ok := readStr(trimmed); ok {
+			return []rawBlock{{Type: "text", Text: s}}
+		}
+		return nil
+	}
+	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+		return nil
+	}
+	bs := make([]rawBlock, 0, 2)
+	fallback := false
+	eachElement(trimmed, func(el []byte) bool {
+		if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+			bs = append(bs, rawBlock{})
+			return true
+		}
+		if el[0] != '{' {
+			fallback = true
+			return false
+		}
+		var rb rawBlock
+		eachMember(el, func(k, v []byte) bool {
+			if len(v) == 0 {
+				fallback = true
+				return false
+			}
+			switch {
+			case keyIs(k, "type"):
+				if v[0] == '"' {
+					rb.Type, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "text"):
+				if v[0] == '"' {
+					rb.Text, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "thinking"):
+				if v[0] == '"' {
+					rb.Thinking, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "data"):
+				if v[0] == '"' {
+					rb.Data, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "id"):
+				if v[0] == '"' {
+					rb.ID, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "name"):
+				if v[0] == '"' {
+					rb.Name, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "input"):
+				rb.Input = v
+			case keyIs(k, "tool_use_id"):
+				if v[0] == '"' {
+					rb.ToolUseID, _ = readStr(v)
+				} else if v[0] != 'n' {
+					fallback = true
+					return false
+				}
+			case keyIs(k, "content"):
+				rb.Content = v
+			case keyIs(k, "source"):
+				rb.Source = v
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"),
+				isFoldOnlyKey(k, "thinking"), isFoldOnlyKey(k, "data"),
+				isFoldOnlyKey(k, "id"), isFoldOnlyKey(k, "name"),
+				isFoldOnlyKey(k, "input"), isFoldOnlyKey(k, "tool_use_id"),
+				isFoldOnlyKey(k, "content"), isFoldOnlyKey(k, "source"):
+				fallback = true
+				return false
+			}
+			return true
+		})
+		if fallback {
+			return false
+		}
+		bs = append(bs, rb)
+		return true
+	})
+	if fallback {
+		var slow []rawBlock
+		_ = decodeJSONView(c, &slow)
+		return slow
+	}
 	return bs
 }
 
@@ -821,7 +1082,8 @@ func (b *promptBuilder) anthropic(body []byte) bool {
 		return false
 	}
 	b.from, b.model = provider.Anthropic, req.Model
-	for _, s := range blocksOf(req.System) {
+	view := !b.keep
+	for _, s := range blocksOfIn(req.System, view) {
 		if strings.HasPrefix(s.Text, "x-anthropic-billing-header") {
 			b.add(PartSystem, "billing", "", tokensOf(s.Text), txt("system", s.Text))
 			continue
@@ -829,14 +1091,26 @@ func (b *promptBuilder) anthropic(body []byte) bool {
 		b.systemText(s.Text, "prompt")
 	}
 	for _, t := range req.Tools {
-		var d struct {
-			Name string `json:"name"`
+		var name string
+		if len(t) > 0 && t[0] == '{' {
+			if nv, ok := memberOf(t, "name"); ok && len(nv) > 2 && nv[0] == '"' {
+				if view {
+					name, _ = factStringView(nv)
+				} else {
+					name, _ = unquoteJSON(nv)
+				}
+			}
 		}
-		_ = decodeJSONView(t, &d)
-		b.tool(d.Name, rawTokens(t), t)
+		b.tool(name, rawTokens(t), t)
 	}
 	for _, m := range req.Messages {
-		bs := blocksOf(m.Content)
+		if view && m.Role == "assistant" && b.anthropicAssistantFast(m.Role, m.Content) {
+			continue
+		}
+		if view && m.Role == "user" && b.anthropicUserResultsFast(m.Content) {
+			continue
+		}
+		bs := blocksOfIn(m.Content, view)
 		switch m.Role {
 		case "system", "developer":
 			for _, x := range bs {
@@ -853,6 +1127,313 @@ func (b *promptBuilder) anthropic(body []byte) bool {
 		}
 		for _, x := range bs {
 			b.anthropicBlock(m.Role, x)
+		}
+	}
+	return true
+}
+
+func (b *promptBuilder) anthropicToolResultCounts(content json.RawMessage) (tokens, textBytes, textCount int, ok bool) {
+	trimmed := trimJSON(content)
+	if len(trimmed) == 0 {
+		return 0, 0, 0, true
+	}
+	if trimmed[0] == '"' {
+		tk, bl, tok := tokensAndLenJSONString(trimmed)
+		if !tok {
+			return 0, 0, 0, false
+		}
+		return tk, bl, 1, true
+	}
+	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+		return 0, 0, 0, false
+	}
+	// Check for any image/document/fold-only block before emitting side effects.
+	ok = true
+	eachElement(trimmed, func(el []byte) bool {
+		if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+			textCount++
+			return true
+		}
+		if el[0] != '{' {
+			ok = false
+			return false
+		}
+		var typ, textRaw []byte
+		eachMember(el, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				if len(v) > 0 && v[0] == '"' {
+					if s, sok := stringBytes(v); sok {
+						typ = s
+					} else {
+						ok = false
+						return false
+					}
+				}
+			case keyIs(k, "text"):
+				if len(v) > 0 && v[0] == '"' {
+					textRaw = v
+				} else if !bytes.Equal(v, []byte("null")) {
+					ok = false
+					return false
+				}
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"), isFoldOnlyKey(k, "source"):
+				ok = false
+				return false
+			}
+			return true
+		})
+		if !ok || string(typ) == "image" || string(typ) == "document" {
+			ok = false
+			return false
+		}
+		if len(textRaw) > 0 {
+			tk, bl, tok := tokensAndLenJSONString(textRaw)
+			if !tok {
+				ok = false
+				return false
+			}
+			tokens += tk
+			textBytes += bl
+		}
+		textCount++
+		return true
+	})
+	return tokens, textBytes, textCount, ok
+}
+
+func (b *promptBuilder) anthropicAssistantFast(role string, content json.RawMessage) bool {
+	trimmed := trimJSON(content)
+	if len(trimmed) == 0 {
+		return true
+	}
+	if trimmed[0] == '"' {
+		tk, bl, ok := tokensAndLenJSONString(trimmed)
+		if !ok {
+			return false
+		}
+		b.chat(tk, PromptPiece{Role: role, Size: bl})
+		return true
+	}
+	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+		return false
+	}
+	// Fast validation + emit: abort only before mutating by checking shape only when needed.
+	type fastItem struct {
+		typ      string
+		raw      []byte
+		id, name string
+		input    json.RawMessage
+		source   json.RawMessage
+		tk, size int
+	}
+	var stack [8]fastItem
+	items := stack[:0]
+	ok := true
+	eachElement(trimmed, func(el []byte) bool {
+		if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+			items = append(items, fastItem{})
+			return true
+		}
+		if el[0] != '{' {
+			ok = false
+			return false
+		}
+		var typ, textRaw, thinkRaw, dataRaw, idRaw, nameRaw, inputRaw, sourceRaw []byte
+		eachMember(el, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				if len(v) > 0 && v[0] == '"' {
+					if s, sok := stringBytes(v); sok {
+						typ = s
+					} else {
+						ok = false
+						return false
+					}
+				}
+			case keyIs(k, "text"):
+				textRaw = v
+			case keyIs(k, "thinking"):
+				thinkRaw = v
+			case keyIs(k, "data"):
+				dataRaw = v
+			case keyIs(k, "id"):
+				idRaw = v
+			case keyIs(k, "name"):
+				nameRaw = v
+			case keyIs(k, "input"):
+				inputRaw = v
+			case keyIs(k, "source"):
+				sourceRaw = v
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"),
+				isFoldOnlyKey(k, "thinking"), isFoldOnlyKey(k, "data"),
+				isFoldOnlyKey(k, "id"), isFoldOnlyKey(k, "name"),
+				isFoldOnlyKey(k, "input"), isFoldOnlyKey(k, "tool_use_id"),
+				isFoldOnlyKey(k, "content"), isFoldOnlyKey(k, "source"):
+				ok = false
+				return false
+			}
+			return true
+		})
+		if !ok {
+			return false
+		}
+		switch string(typ) {
+		case "text", "":
+			var tk, bl int
+			if len(textRaw) > 0 && !bytes.Equal(textRaw, []byte("null")) {
+				if tk, bl, ok = tokensAndLenJSONString(textRaw); !ok {
+					return false
+				}
+			}
+			items = append(items, fastItem{typ: "text", tk: tk, size: bl})
+		case "thinking":
+			var tk, bl int
+			if len(thinkRaw) > 0 && !bytes.Equal(thinkRaw, []byte("null")) {
+				if tk, bl, ok = tokensAndLenJSONString(thinkRaw); !ok {
+					return false
+				}
+			}
+			items = append(items, fastItem{typ: "thinking", tk: tk, size: bl})
+		case "redacted_thinking":
+			var tk, bl int
+			if len(dataRaw) > 0 && !bytes.Equal(dataRaw, []byte("null")) {
+				if tk, bl, ok = tokensAndLenJSONString(dataRaw); !ok {
+					return false
+				}
+			}
+			items = append(items, fastItem{typ: "redacted_thinking", tk: tk, size: bl})
+		case "tool_use", "server_tool_use":
+			var id, name string
+			if len(idRaw) > 0 && !bytes.Equal(idRaw, []byte("null")) {
+				if id, ok = factStringView(idRaw); !ok {
+					return false
+				}
+			}
+			if len(nameRaw) > 0 && !bytes.Equal(nameRaw, []byte("null")) {
+				if name, ok = factStringView(nameRaw); !ok {
+					return false
+				}
+			}
+			items = append(items, fastItem{typ: "tool_use", id: id, name: name, input: inputRaw})
+		case "image", "document":
+			items = append(items, fastItem{typ: string(typ), source: sourceRaw})
+		default:
+			if string(typ) == "tool_result" || string(typ) == "web_search_tool_result" || string(typ) == "web_fetch_tool_result" {
+				ok = false
+				return false
+			}
+			var tk, bl int
+			if len(textRaw) > 0 && !bytes.Equal(textRaw, []byte("null")) {
+				if tk, bl, ok = tokensAndLenJSONString(textRaw); !ok {
+					return false
+				}
+			}
+			items = append(items, fastItem{typ: "text", tk: tk, size: bl})
+		}
+		return true
+	})
+	if !ok {
+		return false
+	}
+	for _, it := range items {
+		switch it.typ {
+		case "text", "":
+			b.chat(it.tk, PromptPiece{Role: role, Size: it.size})
+		case "thinking":
+			b.chat(it.tk, PromptPiece{Role: "thinking", Size: it.size})
+		case "redacted_thinking":
+			b.chat(it.tk/4, sealedPiece(it.size))
+		case "tool_use":
+			b.calls[it.id] = callOf(it.name, it.input)
+			b.chat(tokensOf(it.name)+rawTokens(it.input), rawPiece("call", it.name, it.input))
+		case "image", "document":
+			if it.typ == "document" && len(it.source) > 0 && !bytes.Contains(it.source, []byte(`"base64"`)) {
+				b.add(PartFiles, "document", "image", rawTokens(it.source), rawPiece("", "", it.source))
+				continue
+			}
+			b.add(PartFiles, it.typ, "image", b.sourceTokens(it.typ, it.source), imgPiece(it.source))
+		}
+	}
+	return true
+}
+
+func (b *promptBuilder) anthropicUserResultsFast(content json.RawMessage) bool {
+	trimmed := trimJSON(content)
+	if len(trimmed) == 0 || trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+		return false
+	}
+	type resItem struct {
+		toolUseID string
+		content   json.RawMessage
+		tk        int
+		size      int
+	}
+	var stack [8]resItem
+	items := stack[:0]
+	ok := true
+	hasResult := false
+	eachElement(trimmed, func(el []byte) bool {
+		if len(el) == 0 || el[0] != '{' {
+			ok = false
+			return false
+		}
+		var typ, idRaw, contentRaw []byte
+		eachMember(el, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				if len(v) > 0 && v[0] == '"' {
+					if s, sok := stringBytes(v); sok {
+						typ = s
+					} else {
+						ok = false
+						return false
+					}
+				}
+			case keyIs(k, "tool_use_id"):
+				idRaw = v
+			case keyIs(k, "content"):
+				contentRaw = v
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "tool_use_id"), isFoldOnlyKey(k, "content"):
+				ok = false
+				return false
+			}
+			return true
+		})
+		if !ok || string(typ) != "tool_result" {
+			ok = false
+			return false
+		}
+		hasResult = true
+		var id string
+		if len(idRaw) > 0 && !bytes.Equal(idRaw, []byte("null")) {
+			if id, ok = factStringView(idRaw); !ok {
+				return false
+			}
+		}
+		if len(contentRaw) > 0 && contentRaw[0] != '"' && contentRaw[0] != '[' {
+			items = append(items, resItem{toolUseID: id, content: contentRaw, tk: -1})
+			return true
+		}
+		tk, tb, tc, cok := b.anthropicToolResultCounts(contentRaw)
+		if !cok {
+			ok = false
+			return false
+		}
+		if tc > 1 {
+			tb += tc - 1
+		}
+		items = append(items, resItem{toolUseID: id, tk: tk, size: tb})
+		return true
+	})
+	if !ok || !hasResult {
+		return false
+	}
+	for _, it := range items {
+		if it.tk < 0 {
+			b.result(it.toolUseID, rawTokens(it.content), rawPiece("result", "", it.content))
+		} else {
+			b.result(it.toolUseID, it.tk, PromptPiece{Role: "result", Size: it.size})
 		}
 	}
 	return true
@@ -952,18 +1533,45 @@ func (b *promptBuilder) anthropicBlock(role string, x rawBlock) {
 		b.calls[x.ID] = callOf(x.Name, x.Input)
 		b.chat(tokensOf(x.Name)+rawTokens(x.Input), rawPiece("call", x.Name, x.Input))
 	case "tool_result", "web_search_tool_result", "web_fetch_tool_result":
+		if !b.keep {
+			if len(x.Content) > 0 && x.Content[0] != '"' && x.Content[0] != '[' {
+				b.result(x.ToolUseID, rawTokens(x.Content), rawPiece("result", "", x.Content))
+				return
+			}
+			if tk, tb, tc, ok := b.anthropicToolResultCounts(x.Content); ok {
+				if tc > 1 {
+					tb += tc - 1
+				}
+				b.result(x.ToolUseID, tk, PromptPiece{Role: "result", Size: tb})
+				return
+			}
+		}
 		n := 0
 		var texts []string
-		for _, c := range blocksOf(x.Content) {
+		textBytes, textCount := 0, 0
+		for _, c := range blocksOfIn(x.Content, !b.keep) {
 			switch c.Type {
 			case "image", "document":
 				b.add(PartFiles, c.Type, "image", b.sourceTokens(c.Type, c.Source), imgPiece(c.Source))
 			default:
 				n += tokensOf(c.Text)
-				texts = append(texts, c.Text)
+				if b.keep {
+					texts = append(texts, c.Text)
+				} else {
+					textBytes += len(c.Text)
+					textCount++
+				}
 			}
 		}
-		pc := txt("result", strings.Join(texts, "\n"))
+		var pc PromptPiece
+		if b.keep {
+			pc = txt("result", strings.Join(texts, "\n"))
+		} else {
+			if textCount > 1 {
+				textBytes += textCount - 1
+			}
+			pc = PromptPiece{Role: "result", Size: textBytes}
+		}
 		if len(x.Content) > 0 && x.Content[0] != '"' && x.Content[0] != '[' {
 			n = rawTokens(x.Content)
 			pc = rawPiece("result", "", x.Content)
@@ -1048,7 +1656,7 @@ func (b *promptBuilder) responsesTool(t json.RawMessage) {
 			tag, name = "mcp", strings.TrimRight(strings.SplitN(rest, "__", 2)[0], "_")
 		}
 		b.add(PartTools, name, tag, rawTokens(t), rawPiece("tool", name, t))
-		if p := b.parts[PartTools][tag+"\x00"+name]; p != nil {
+		if p := b.parts[PartTools][itemKeyPair{tag: tag, name: name}]; p != nil {
 			p.N += len(d.Tools) - 1
 		}
 		return
@@ -1494,9 +2102,10 @@ func livePrompt(p *Prompt, window int) *Prompt {
 // inspectPrompt reads the request's prompt beside it, putting the estimate
 // (anchored to its conversation's last count) in the trace as soon as it
 // is read; wait returns it, for the route's
-// end to scale to what was counted. masked is the body as the vendor would
-// get it with masking on, kept a while for the card's text (PromptText);
-// plain when it went unmasked, so is masked only when the card asks.
+// end to scale to what was counted. masked is the body as the agent sent
+// it, masked with masking on, before a try's own changes for its
+// provider; kept a while for the card's text (PromptText). plain when it
+// went unmasked, so is masked only when the card asks.
 func (s *Server) inspectPrompt(tr *Route, from provider.Protocol, body, masked []byte, plain bool) (wait func() *Prompt) {
 	ch := make(chan *Prompt, 1)
 	go func() {

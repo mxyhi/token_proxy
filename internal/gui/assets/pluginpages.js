@@ -13,8 +13,8 @@
 // a page broken, in a built-in one's place, opened by an action, shared.
 (() => {
   if (mode !== "window") return;
-  // the Plugins group folded under its heading (pluginfold.js), from the first paint
-  if (window.bootPrefs?.pluginPagesFolded) $("#nav").classList.add("pp-shut");
+  // the sidebar's headings made to fold their groups (pluginfold.js)
+  import("./pluginfold.js").catch(() => {});
   // how long a page has to say hello before it is taken as broken
   const HELLO_MS = 10e3;
   // how long a page the reader left keeps its frame: one left longer is
@@ -35,9 +35,19 @@
     const css = getComputedStyle(document.documentElement);
     const tokens = {};
     for (const k of TOKENS) tokens[k] = css.getPropertyValue("--" + k).trim();
+    // a surface in the page's flow, as a page's own cards are: see-through
+    // over a picture (wallCSS's .view), else the card (Antony Starr on
+    // Discord: day-card's toolbar was opaque over the picture). card stays
+    // opaque, for what floats over the page
+    const view = document.querySelector(".view");
+    tokens.pane = (view && getComputedStyle(view).getPropertyValue("--card").trim()) || tokens.card;
     const dark = document.documentElement.dataset.theme === "dark"
       || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-    return { dark, lang: locale, tokens };
+    // a picture behind the window's pages (appearance.go wallCSS): the
+    // page's own ground is left clear over it, as a built-in page's is
+    // (Antony Starr on Discord: a page plugin was a black sheet on it)
+    const wall = getComputedStyle(document.body).getPropertyValue("--wall-veil").trim() !== "";
+    return { dark, lang: locale, tokens, wall };
   }
 
   function post(win, msg) { win?.postMessage({ magpie: 1, ...msg }, "*"); }
@@ -48,6 +58,11 @@
     for (const p of [...pages.values(), ...panels.values()]) if (p.hello) post(p.frame?.contentWindow, { event: "theme", data });
   }
   new MutationObserver(pushTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "lang", "class", "style"] });
+  // the look's stylesheet taken again (appearance.js lookPaint): a picture
+  // set or removed, an accent picked
+  const looked = (n) => n?.id === "lookCSS";
+  new MutationObserver((rs) => { if (rs.some((r) => looked(r.target) || [...r.addedNodes, ...r.removedNodes].some(looked))) pushTheme(); })
+    .observe(document.head, { childList: true, subtree: true });
   matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", pushTheme);
 
   function broke(key, why) { ctx?.broke(key, new Error(why)); }
@@ -116,6 +131,23 @@
     }, IDLE_MS);
   }
 
+  // A page that goes on to its local service, in the desktop window: a
+  // service whose frame-ancestors keeps this window out (`*` doesn't
+  // take wails://) leaves the frame blank, with nothing the window can
+  // see, so the server reads the service's headers (pageframed.go) and
+  // the page says why instead (maohy915 on X: 窗口预热 was empty on a
+  // Mac). A browser's page reaches its service through the server.
+  async function framedCheck(p) {
+    if (p.entry.service) return;
+    const f = p.frame;
+    let r;
+    try { r = await api("plugin-pages/framed", { spec: p.entry.spec }); } catch { return; }
+    if (!r?.refused || p.frame !== f || !f?.isConnected) return;
+    const why = t("{name}'s page can't be shown in magpie's window: its local service allows only other windows to frame it ({policy}). Update the plugin; if it is up to date, tell its author.", { name: titled(p.entry), policy: r.refused });
+    console.error(`[magpie] ${p.entry.name}: page ${p.entry.key}: ${why}`);
+    broke(p.entry.key, why);
+  }
+
   async function answer(p, m) {
     const e = p.entry;
     switch (m.method) {
@@ -123,6 +155,7 @@
         p.hello = true;
         clearTimeout(p.timer);
         p.said?.();
+        if (!p.context) framedCheck(p);
         // a panel is told where it is: the provider whose editor it is in;
         // a page served to a browser, where its local service is through
         // this server (pageservice.go), relative to the page

@@ -70,6 +70,37 @@ func refreshWriteList(t *testing.T, spec string) {
 	}
 }
 
+// A stale provider list must not start a host when every plugin is off.
+func TestCachedAllOffStaysIdle(t *testing.T) {
+	var asks atomic.Int64
+	refreshSandbox(t, func(context.Context, uint64) error {
+		asks.Add(1)
+		return nil
+	})
+	spec := refreshAbsPath(t, "testdata/fake/index.js")
+	b, err := json.Marshal(List{Plugins: []Entry{{Spec: spec, Off: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ps := Cached(); len(ps) != 0 {
+		t.Fatalf("switched-off providers listed: %+v", ps)
+	}
+	Refreshed()
+	if n := asks.Load(); n != 0 {
+		t.Fatalf("all plugins off started %d provider refreshes", n)
+	}
+	// Turning the plugin back on still refreshes its stale providers.
+	refreshWriteList(t, spec)
+	Cached()
+	Refreshed()
+	if n := asks.Load(); n != 1 {
+		t.Fatalf("plugin switched on started %d provider refreshes, want one", n)
+	}
+}
+
 func refreshCacheGood() bool {
 	provMu.Lock()
 	defer provMu.Unlock()

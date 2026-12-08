@@ -79,11 +79,16 @@ export const FakePlugin = async ({ client, magpie }) => ({
       // plugin's https://api.mistral.ai/v1, #5464); the loader's fetch
       // still sends to $FAKE_BASE
       api: process.env.FAKE_API || "https://fake.invalid/v1",
+      website: process.env.FAKE_WEBSITE,
       models: {
         "fake-1": { name: "Fake One", limit: { context: 1000, output: 100 } },
         "fake-claude": { name: "Fake Claude", provider: { npm: "@ai-sdk/anthropic" }, modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 2000, output: 200 } },
         "fake-gemini": { name: "Fake Gemini", tag: "  <b>Thinks</b>  ", provider: { npm: "@ai-sdk/google" }, reasoning: true, modalities: { input: ["text"], output: ["text"] }, limit: { context: 3000, output: 300 } },
       },
+    }
+    // $FAKE_CHAT_ONLY: only chat completions, as Cursor's plugin declares it
+    if (process.env.FAKE_CHAT_ONLY) {
+      cfg.provider[ID].models = { "fake-1": { name: "Fake One", limit: { context: 1000, output: 100 } } }
     }
     // $FAKE_SPLIT: a provider declared as WorkBuddy's plugin declares it,
     // its chat at <root>/v2 and its Claude model on Messages at <root>/v1,
@@ -213,6 +218,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // provider that acts only when asked to search by itself
     // (magpie.askedOnlySearches), as agy-cli says it (tmr11235 on X)
     if (process.env.FAKE_SEARCHES_ASKED && magpie?.askedOnlySearches === true) cfg.provider[ID].searches = true
+    // $FAKE_CHAT_SEARCHES: a chat-only plugin that sets searches only when
+    // magpie says it honours searches on chat-only plugins (magpie.chatSearches)
+    if (process.env.FAKE_CHAT_SEARCHES && magpie?.chatSearches === true) cfg.provider[ID].searches = true
     // $FAKE_SEARCH_TOOL: the models (by id, comma-separated) whose upstream
     // runs the web search tool, the rest not, as Command Code's plan marks
     // its searching models (#1836)
@@ -264,6 +272,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
   auth: {
     provider: ID,
     single: process.env.FAKE_KEYLESS === "1",
+    // FAKE_SAME: one account is one uid, whatever it is named by now, as
+    // WorkBuddy's plugin says (its nickname names it, or its phone)
+    same: process.env.FAKE_SAME === "1" ? (a, b) => (a.uid && b.uid ? a.uid === b.uid : undefined) : undefined,
     methods: [
       { type: "api", label: "API key", ...(process.env.FAKE_KEYLESS === "1" ? { keyless: true, authorize: async (inputs) => ({ type: "success", key: inputs.credential || "public-fixture" }) } : {}) },
       {
@@ -319,7 +330,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // where magpie said the agent works, as the plugin read it; its own
         // headers go on too, as a plugin that sends on what it got sends
         // them, for the host to take off
-        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
+        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
         // $FAKE_QUEUE: that model is queued at the vendor, as Qoder's free
         // models are: waited out (here until magpie gives up) unless magpie
         // said it needn't be, then said at once with the queue's 503
@@ -414,7 +425,8 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // a plugin to feature-detect (magpie.cardActions)
         actions: magpie?.cardActions === true && (process.env.FAKE_ACTIONS || process.env.FAKE_ACTIONS_LIST)
           ? [
-              { id: "use-reset", label: "  Use a banked reset  ", confirm: "Spends one of " + a.accountId + "'s banked resets." },
+              { id: "use-reset", label: "  Use a banked reset  ", confirm: "Spends one of " + a.accountId + "'s banked resets.",
+                labels: { zh: "用一张重置卡", "": "none", de: "  ", ja: 7 }, confirms: { zh: "用掉 " + a.accountId + " 的一张重置卡。" } },
               { id: "Bad ID!", label: "bad" },
               { id: "top-up", label: "Top up" },
               { id: "nolabel" },
@@ -476,7 +488,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
             if (id === "boom") throw new Error("FakeCo's resets are down")
             if (id === "top-up") return { url: "https://fake.example/top-up?acct=" + encodeURIComponent(a.accountId ?? "") }
             if (id === "plain") return { message: "opened", url: "http://fake.example/plain" }
-            return { message: "used one; " + "y".repeat(400) }
+            return { message: "used one; " + "y".repeat(400), messages: { zh: "已用一张；" + "y".repeat(400), ja: "" } }
           },
         }
       : {}),
@@ -571,6 +583,11 @@ export const FakePlugin = async ({ client, magpie }) => ({
       if (p.models["fake-claude"]) p.models["fake-claude"].tag = " Long\n\tcontext \u202ewin\u200bdow, and more "
       if (p.models["fake-1"]) p.models["fake-1"].tag = { text: "not a string" }
       if (auth?.key === "few") return { "fake-1": p.models["fake-1"] }
+      // $FAKE_REGION: a file saying where the vendor is asked from, as
+      // Kiro lists by it: from "cn" no Claude model (ajyxqo8 on Discord)
+      if (process.env.FAKE_REGION && (await import("node:fs")).readFileSync(process.env.FAKE_REGION, "utf8").trim() === "cn") {
+        for (const id of Object.keys(p.models)) if (id.includes("claude")) delete p.models[id]
+      }
       // $FAKE_ZEN: a model as opencode-zen-free 0.1.3's models hook lists
       // it, its capabilities as it gives them (#1595): audio and video in,
       // thinking with no levels to pick
@@ -643,6 +660,10 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // Command Code's Go and ZCode do
         if (r === null && process.env.FAKE_MODELS_THROW === "own")
           return { "fake-1": { ...p.models["fake-1"] }, [Symbol.for("magpie.fellBack")]: true }
+        // "why": and says why beside the mark, as agy-cli does; $FAKE_WHY
+        // is what it says ("" or none: nothing)
+        if (r === null && process.env.FAKE_MODELS_THROW === "why")
+          return { "fake-1": { ...p.models["fake-1"] }, [Symbol.for("magpie.fellBack")]: true, [Symbol.for("magpie.fellBackWhy")]: process.env.FAKE_WHY }
         if (r) p.models["fake-" + r] = { ...p.models["fake-1"], id: "fake-" + r, name: r }
       }
       return p.models

@@ -199,6 +199,9 @@ type fieldJSON struct {
 	Unserved []unservedJSON `json:"unserved,omitempty"`
 	// Setting is a plugin agent's own setting's row (agent.Field.Setting)
 	Setting *settingJSON `json:"setting,omitempty"`
+	// Gone is the user's pick a sync took off the field, its model no
+	// longer given to the agent (agent.Field.Gone), for the row to say
+	Gone string `json:"gone,omitempty"`
 }
 
 // settingJSON is how the Settings box draws a plugin agent's own setting:
@@ -313,6 +316,15 @@ type agentJSON struct {
 	// (agent.Along), for its ask to say so first (eerttreeeert on X)
 	Runs  []string `json:"runs,omitempty"`
 	Along []string `json:"along,omitempty"`
+	// MenuIn: the agent of the many it runs whose model menu has
+	// magpie's models, the others' not (agent.Agent.MenuIn: Paseo's
+	// Claude Code); MenuOff: it has that one turned off (#9088)
+	MenuIn  string `json:"menuIn,omitempty"`
+	MenuOff bool   `json:"menuOff,omitempty"`
+	// MenuConnect: that agent's id while it is here and not connected
+	// itself (agent.MenuNotOn), so its models answer /login until it is;
+	// the row says so and connects it (BoYanZh on Discord)
+	MenuConnect string `json:"menuConnect,omitempty"`
 	// CLIMissing: its settings are here, its CLI isn't (#843), which
 	// the row says with none of its settings offered (#2177), and Install
 	// another agent offers it again where magpie knows how
@@ -673,6 +685,18 @@ type settingsJSON struct {
 	VideoGenAuto    string     `json:"videoGenAuto,omitempty"`
 	VideoGenMissing string     `json:"videoGenMissing,omitempty"`
 	VideoGenModels  []modelRef `json:"videoGenModels"`
+	// Settings › Models › Speech, as Images' (Hank on Discord): the model
+	// speech is turned into text with when SpeechToText names none, and
+	// text read aloud with when TextToSpeech does (gateway.FirstServing),
+	// the pick when magpie can't find it any more, and those that can be
+	// picked (gateway.ServingAll), with the routing groups that have such a
+	// member
+	SpeechToTextAuto    string     `json:"speechToTextAuto,omitempty"`
+	SpeechToTextMissing string     `json:"speechToTextMissing,omitempty"`
+	SpeechToTextModels  []modelRef `json:"speechToTextModels"`
+	TextToSpeechAuto    string     `json:"textToSpeechAuto,omitempty"`
+	TextToSpeechMissing string     `json:"textToSpeechMissing,omitempty"`
+	TextToSpeechModels  []modelRef `json:"textToSpeechModels"`
 	// the web search APIs a model's search goes to when no provider can
 	// search (#419), their keys masked; the ones that can be added; and
 	// the provider that searches first, if one does
@@ -1219,6 +1243,10 @@ func settingsState() settingsJSON {
 		}
 	}
 	shownRefs(s.Settings, s.VideoGenModels)
+	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissing(catalog.ServesTranscription), audioRefs(catalog.ServesTranscription)
+	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissing(catalog.ServesSpeech), audioRefs(catalog.ServesSpeech)
+	shownRefs(s.Settings, s.SpeechToTextModels)
+	shownRefs(s.Settings, s.TextToSpeechModels)
 	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
 	// Codex where its own multi_agent_v2 is on in the config magpie routes, and
 	// magpie writes nothing there — the setting is the user's to turn off
@@ -1458,10 +1486,16 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.NoSavingsCard {
 			boot["noSavingsCard"] = true
 		}
-		// and the sidebar's Plugins group folded, so its pages are away
-		// from the first paint (pluginpages.js)
-		if s.PluginPagesFolded {
-			boot["pluginPagesFolded"] = true
+		if s.NoSavingsPanel {
+			boot["noSavingsPanel"] = true
+		}
+		if s.NoGroupSavings {
+			boot["noGroupSavings"] = true
+		}
+		// and the sidebar's groups folded, Plugins' among them, so their
+		// pages are away from the first paint (layout.js)
+		if f := navFolded(s); len(f) > 0 {
+			boot["navFolded"] = f
 		}
 		// and what this magpie is called (Settings' Name, else MAGPIE_NAME),
 		// which a browser tab's title names from the first paint (starballl
@@ -1481,6 +1515,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// a browser tab keeps its own font choice (fonts.js)
 		if !isWeb(w) {
 			boot["uiFont"], boot["codeFont"] = s.UIFont, s.CodeFont
+			if s.FallbackFont != "" {
+				boot["fallbackFont"] = s.FallbackFont
+			}
 		}
 		// and whether this app's webview would crash on a <video> (Linux
 		// without gst-plugins-good, webkitPlaysVideo), so the pages show
@@ -2042,7 +2079,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		if onFonts != nil && (!sameFont(in.UIFont, cur.UIFont) || !sameFont(in.CodeFont, cur.CodeFont)) {
+		if onFonts != nil && (!sameFont(in.UIFont, cur.UIFont) || !sameFont(in.CodeFont, cur.CodeFont) || in.FallbackFont != cur.FallbackFont) {
 			onFonts()
 		}
 		if (in.Dock != cur.Dock || in.DockWindow != cur.DockWindow || in.DockNever != cur.DockNever) && onDock != nil {
@@ -2073,14 +2110,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// an update check that failed, without the proxy set just now, is
 		// tried again through it, not in six hours (#294), and marked so
 		// before this answers: the page stops asking on the old error
-		if strings.TrimSpace(in.Proxy) != strings.TrimSpace(cur.Proxy) && updates.json().State == "error" && updates.begin() {
+		if strings.TrimSpace(in.Proxy) != strings.TrimSpace(cur.Proxy) && updates.json().State == "error" && updates.beginAsked() {
 			go updates.run()
 		}
 		// another update channel: the feed is asked again on it, so the
 		// version row and the header's Update follow (a download from
 		// every version is dropped on Stable, run), unless automatic
 		// updates are off and nothing was found
-		if in.UpdateChannel != cur.UpdateChannel && (!in.NoAutoUpdate || updates.json().Latest != "") && updates.begin() {
+		if in.UpdateChannel != cur.UpdateChannel && (!in.NoAutoUpdate || updates.json().Latest != "") && updates.beginAsked() {
 			go updates.run()
 		}
 		writeJSON(rw, settingsState())
@@ -2367,15 +2404,20 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// what the routing groups saved, shown or not: {"on"} is Routing
 	// savings everywhere (NoSavings), and On brings the small cards back
 	// too; {"card"} is the small cards alone (NoSavingsCard), which their
-	// × turns off and leaves the Routing groups page's panel be (chen, 12-05)
+	// × turns off and leaves the Routing groups page's panel be (chen, 12-05);
+	// {"panel"} is that panel alone (NoSavingsPanel), its Hide (chen, 12-06),
+	// and On brings it back as well; {"groups"} is the line under each
+	// group's Tokens row (NoGroupSavings, chen, 12-07), with a row of its
+	// own, and On brings it back too: On shows everything Off hid
+	// (OnurBennm on X)
 	mux.HandleFunc("POST /api/settings/savings", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ On, Card *bool }
+		var in struct{ On, Card, Panel, Groups *bool }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		if in.On == nil && in.Card == nil {
-			http.Error(rw, `send "on" or "card"`, http.StatusBadRequest)
+		if in.On == nil && in.Card == nil && in.Panel == nil && in.Groups == nil {
+			http.Error(rw, `send "on", "card", "panel" or "groups"`, http.StatusBadRequest)
 			return
 		}
 		s, err := settings.LoadChecked()
@@ -2386,11 +2428,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.On != nil {
 			s.NoSavings = !*in.On
 			if *in.On {
-				s.NoSavingsCard = false
+				s.NoSavingsCard, s.NoSavingsPanel, s.NoGroupSavings = false, false, false
 			}
 		}
 		if in.Card != nil {
 			s.NoSavingsCard = !*in.Card
+		}
+		if in.Panel != nil {
+			s.NoSavingsPanel = !*in.Panel
+		}
+		if in.Groups != nil {
+			s.NoGroupSavings = !*in.Groups
 		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
@@ -3997,11 +4045,13 @@ func held(h http.Handler) http.Handler {
 			// 5x the CPU.
 			defer tightenGC()()
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/update/using" && r.URL.Path != "/api/page-away" && r.URL.Path != "/api/egress/check" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/update/using" && r.URL.Path != "/api/page-away" && r.URL.Path != "/api/egress/check" && r.URL.Path != "/api/page" {
 			// anything that may have written drops what was held, once it
 			// has answered with it (a page's word of input writes nothing,
 			// nor does a way-out lookup, which Claude's editor makes as it
-			// opens and whose result the providers' rows read live: #8072).
+			// opens and whose result the providers' rows read live: #8072,
+			// nor the Plugins page's opening counted, which no list reads:
+			// #7605).
 			// A GET writes nothing, under /api or not: the page's own
 			// files, icons and logos each dropped every provider's, agent's
 			// and catalog's lists, ~90 a page open, and the next read
@@ -4039,6 +4089,21 @@ func agentNames(as []*agent.Agent) []string {
 		out = append(out, a.Name)
 	}
 	return out
+}
+
+// menuConnect keeps a row's MenuConnect only while that agent is here and
+// not connected, as agent.MenuNotOn judges it, from the Wired its own row
+// was read with rather than reading its config again on every poll
+func menuConnect(rows []agentJSON) {
+	wired := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		wired[r.ID] = r.Wired
+	}
+	for i, r := range rows {
+		if on, here := wired[r.MenuConnect]; !here || on {
+			rows[i].MenuConnect = ""
+		}
+	}
 }
 
 // withLinked adds to s's notice what the change to a switched in the
@@ -4112,6 +4177,10 @@ func state() stateJSON {
 		if a.Runs != nil {
 			aj.Runs = agentNames(a.Runs())
 		}
+		if a.MenuIn != nil && aj.Wired {
+			aj.MenuIn, aj.MenuOff = a.MenuIn()
+			aj.MenuConnect = agent.MenuOfHere(a) // kept below only if that one isn't connected
+		}
 		if aj.Wired {
 			aj.Along = agentNames(agent.Along(a, ranBy))
 		}
@@ -4182,6 +4251,7 @@ func state() stateJSON {
 		}
 		s.Agents = append(s.Agents, aj)
 	}
+	menuConnect(s.Agents)
 	if ps, err := profile.Load(); err == nil {
 		for _, n := range profile.Names(ps) {
 			pj := profileJSON{Name: n, Summary: profile.Summary(ps[n]), Agents: profile.DetailsIn(ps[n], all), InUse: profile.InUse(ps[n], detected, now)}

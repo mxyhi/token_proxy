@@ -96,13 +96,20 @@ func TestGroupWaitsOutEveryMemberOverloaded(t *testing.T) {
 		t.Fatalf("%d %s (a %d, b %d)", code, body, a.n, b.n)
 	}
 	r := s.trace.routes[len(s.trace.routes)-1]
-	var replanned *Try
-	for i := range r.Tries {
-		if r.Tries[i].Replan > 0 {
-			replanned = &r.Tries[i]
+	// each round counts the members back by its pause: one still resting
+	// is asked in a round of its own, after its rest (#9367), not as the
+	// last of a round it can only be held in
+	rounds := 0
+	for _, try := range r.Tries {
+		if try.Replan == 0 {
+			continue
+		}
+		rounds++
+		if try.Replan > 2 || try.Again == 0 || try.Patience != provider.PatienceDefault {
+			t.Fatalf("the trace doesn't say the members were asked again: %+v", r.Tries)
 		}
 	}
-	if replanned == nil || replanned.Replan != 2 || replanned.Again == 0 || replanned.Patience != provider.PatienceDefault {
+	if rounds == 0 {
 		t.Fatalf("the trace doesn't say the members were asked again: %+v", r.Tries)
 	}
 	if last := r.Tries[len(r.Tries)-1]; last.Status != 200 {
@@ -381,17 +388,19 @@ func TestStreamEventUnknownOnlyFrames(t *testing.T) {
 // asked group's Waits, so an inner 10s under an outer 4s gave up at 4s.
 // The pauses are 2s, 4s, 8s (retryPause 1s); each budget is 2s or more
 // from where a pause ends, so a loaded runner's slower asks don't move a
-// round across it.
+// round across it. The members are busy (a full queue), not overloaded:
+// an overloaded one rests on its own ladder and is asked at most
+// overloadAsks times a request (TestOverloadedGroupAsksEachMemberTwiceAtMost).
 func TestNestedGroupPatienceThroughOuter(t *testing.T) {
-	overloaded := reply{529, "", `{"error":{"message":"Our servers are currently overloaded. Please try again later.","code":"server_is_overloaded"}}`}
+	full := reply{503, "", `{"error":{"message":"Request queue is full, please retry later","type":"server_error"}}`}
 	setup := func(t *testing.T, inner, outer int) *scripted {
 		t.Helper()
 		fresh(t)
 		k := retryPause
 		retryPause = time.Second
 		t.Cleanup(func() { retryPause = k })
-		a := &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
-		b := &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
+		a := &scripted{replies: []reply{full, full, full, full}}
+		b := &scripted{replies: []reply{full, full, full, full}}
 		scriptedOn(t, "a", provider.Chat, a)
 		scriptedOn(t, "b", provider.Chat, b)
 		if err := provider.SaveGroup(provider.Group{Name: "In", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, Patience: inner}); err != nil {
@@ -413,7 +422,7 @@ func TestNestedGroupPatienceThroughOuter(t *testing.T) {
 	if a.n != 3 {
 		t.Fatalf("asks: a.n=%d, want 3 — the inner group's 10s budget was not read", a.n)
 	}
-	if code != 529 {
+	if code != 503 {
 		t.Fatalf("code=%d", code)
 	}
 	r := s.trace.routes[len(s.trace.routes)-1]
@@ -432,15 +441,15 @@ func TestNestedGroupPatienceThroughOuter(t *testing.T) {
 	k := retryPause
 	retryPause = time.Second
 	t.Cleanup(func() { retryPause = k })
-	a = &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
-	b := &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
+	a = &scripted{replies: []reply{full, full, full, full}}
+	b := &scripted{replies: []reply{full, full, full, full}}
 	scriptedOn(t, "a", provider.Chat, a)
 	scriptedOn(t, "b", provider.Chat, b)
 	if err := provider.SaveGroup(provider.Group{Name: "In", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered, Patience: 10}); err != nil {
 		t.Fatal(err)
 	}
 	code, _ = postAs(t, New(), "", `{"model":"group/in","messages":[{"role":"user","content":"hi"}]}`)
-	if a.n != 3 || code != 529 {
+	if a.n != 3 || code != 503 {
 		t.Fatalf("direct inner: a.n=%d code=%d", a.n, code)
 	}
 }
@@ -472,9 +481,9 @@ func TestNestedGroupPatienceFallsBackToOuter(t *testing.T) {
 	k := retryPause
 	retryPause = time.Second
 	t.Cleanup(func() { retryPause = k })
-	overloaded := reply{529, "", `{"error":{"message":"Our servers are currently overloaded. Please try again later.","code":"server_is_overloaded"}}`}
-	a := &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
-	b := &scripted{replies: []reply{overloaded, overloaded, overloaded, overloaded}}
+	full := reply{503, "", `{"error":{"message":"Request queue is full, please retry later","type":"server_error"}}`}
+	a := &scripted{replies: []reply{full, full, full, full}}
+	b := &scripted{replies: []reply{full, full, full, full}}
 	scriptedOn(t, "a", provider.Chat, a)
 	scriptedOn(t, "b", provider.Chat, b)
 	if err := provider.SaveGroup(provider.Group{Name: "In", Members: []string{"a/m", "b/m"}, Routing: provider.Ordered}); err != nil {
@@ -485,8 +494,8 @@ func TestNestedGroupPatienceFallsBackToOuter(t *testing.T) {
 	}
 	s := New()
 	code, _ := postAs(t, s, "", `{"model":"group/g","messages":[{"role":"user","content":"hi"}]}`)
-	if a.n != 2 || code != 529 {
-		t.Fatalf("unset inner, outer 4s: a.n=%d code=%d (want 2, 529)", a.n, code)
+	if a.n != 2 || code != 503 {
+		t.Fatalf("unset inner, outer 4s: a.n=%d code=%d (want 2, 503)", a.n, code)
 	}
 	r := s.trace.routes[len(s.trace.routes)-1]
 	var got int

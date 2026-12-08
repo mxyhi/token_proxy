@@ -1,5 +1,17 @@
 # Dropdown browser regression
 
+`library-bring-in-pinned.test.cjs` checks that Bring in stays at the foot
+of the agents menu, in sight, however many agents it lists (try2relax_top on
+X: with many agents the Library's Bring in was below the menu's fold). With
+16 agents and 40 found servers, the MCP row's Bring in, the Select bar's
+and a skill's open a menu that scrolls; Bring in is seen (by
+`elementFromPoint`) with the ticks scrolled to the top, middle and end, the
+last agent sits above it, and the focus stepped down with the arrow keys
+never goes under it. Both paths still bring the server in. In all five
+languages at 1100px and 420px on Chromium and WebKit; `MAGPIE_ASSETS`
+selects older assets to see it fail, `BROWSER`, `LANGS`, `WIDTHS` and
+`THEME` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
+
 `usage-range-pins.test.cjs` checks that the Usage page's Custom spans can be
 tabs (iXerol on X: why are This month and Last month only presets under
 Custom?). The pin at the end of the Custom menu's spans, or a right-click
@@ -12,6 +24,16 @@ before. In all five languages at 1100px and 390px on Chromium and WebKit,
 with the browser in the run's own zone (run it under a few `TZ`s);
 `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS` and
 `WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
+
+`group-context-off.test.cjs` checks that a routing group's Context window
+hint counts the models the gateway sends to (GokoShiki on Discord): with
+its 128K member switched off and 256K the smallest one on it says 256,000,
+switching the member back on says 128,000, a Manual group counts its pick
+alone, and a group inside another counts every model it reaches (its
+`windows`), not the one length it is told. A nested group's chips say
+whether its window is its smallest or largest model's. In all five
+languages at 1100px and 400px on Chromium and WebKit; `MAGPIE_ASSETS`
+selects older assets to see it fail.
 
 `provider-model-context.test.cjs` checks the provider editor's exact context
 counts in model tooltips, including 128K, 200K, 256K, 300K, 960K and 1M,
@@ -858,6 +880,17 @@ beside its reasoning and one without none, toggling moves nothing on the page,
 a member whose reasoning changes stays fast under its new id, one taken out
 leaves it, and the save sends the members sent fast as fast.
 
+`group-speed.test.cjs` gives a group a speed of its own (connor_yang on
+Discord: a group of GPT models from several providers was set fast one member
+at a time). Under Advanced, beside Levels, Speed is the agent's, Fast or
+Ultrafast; a group with no model that has a fast mode has no such row. A
+member that follows it says "Group's speed", unlit, and one of its own or held
+at the usual speed is lit; with a group speed the member's menu has Follow the
+group and Standard speed apart, without one it is as it was. The card says
+"· fast" of a member the group's speed sends fast, not of one held, and the
+save sends `speed` and `standard`. In all five languages at 420px and 1100px
+on Chromium and WebKit.
+
 `group-member-name-room.test.cjs` draws the group editor with the fourteen
 members of onezion12344's screenshot on X (long names and providers, free,
 reasoning, images, context and Any account chips) and checks that no name or
@@ -888,6 +921,15 @@ only found groups were used). New group is in sight on arrival, with a plus
 and a tooltip saying what a group is; its click opens an empty group's
 editor, brings it into view and focuses its name, and a draft is replaced
 only after Discard. No left-border accent.
+
+`group-toolbar-dock.test.cjs` checks that the Routing groups page's toolbar
+buttons follow the reader down (chen on Discord): beside the sidebar,
+scrolled out of sight, they show in the title bar between the page's name
+and its icons, and Hide plans, Select (its Remove and Done held in sight)
+and Smart create (the page goes up to its box) work from there; a narrow
+window holds the toolbar at the top. In all five languages at 1100px and
+420px, reduced motion too, on Chromium and WebKit; `MAGPIE_ASSETS` selects
+older assets to see it fail, `ARTIFACT_DIR` keeps screenshots.
 
 `routing-groups-page.test.cjs` checks that routing groups have a page of
 their own, after Routing in the sidebar: its toolbar holds the filter, how
@@ -1090,6 +1132,17 @@ Discord: in a 440px panel Codex began 78px and Claude Code 42px in). With
 panel-routing.test.cjs's requests at 380, 440 and 520px; the window's
 agent is still 2px from its stage's edge. Chromium and WebKit, in every
 language; `MAGPIE_ASSETS` selects older assets to see it fail.
+
+`panel-routing-balance.test.cjs` checks that the tray panel's Routing
+stage gives its agents a column as wide as its widest agent, with magpie
+one gap past it as the providers are one gap past magpie (Will on Discord:
+with Codex and Memory the agents' wires were about three times the
+providers', and "Remote Magpie (Mac mini)" was cut at its bracket at
+440px). The providers get the rest; a provider's name, with its computer's,
+is kept whole at 440px and wider, and narrower it is cut only once its
+account is gone. At 380, 440 and 520px; the window's Routing stage at 1100
+and 420px is as before. Chromium and WebKit, in every language; `MEASURE`
+prints the numbers, `MAGPIE_ASSETS` selects older assets to see it fail.
 
 `panel-routing-pick.test.cjs` switches a Manual routing group's model from
 the tray panel's Routing tab (#2489): only a Manual group of two or more
@@ -1835,12 +1888,14 @@ WebKit, in English and Chinese, with `/api/plugins` faked.
 
 `own-skill-all.test.cjs` lists four agents' own skills by the library's
 names (zysicyj on X: ten agents, a click each): the warning's heading has
-one "All agents" menu, whose "Use the library's" and "Keep each agent's
-own" post `skills/use-library-all` and `skills/keep-own-all` with every
-agent's names; Claude Desktop's still stand after "use", with no menu.
-One agent's own Keep says what it did, not the other agents' own skills
-still listed. One agent alone, or a write that failed beside them, gets
-no menu. All five languages, Chromium and WebKit, at 980px and 360px; the API is faked.
+two buttons, no menu (aromxLee on X read the old "All agents" menu as a
+filter): "Use the library's for all" and "Keep each agent's own" post
+`skills/use-library-all` and `skills/keep-own-all` with every agent's
+names, each button as tall as an agent's own and inside the card; Claude
+Desktop's still stand after "use", with no buttons. One agent's own Keep
+says what it did, not the other agents' own skills still listed. One
+agent alone, or a write that failed beside them, gets neither. All five
+languages, Chromium and WebKit, at 980px and 360px; the API is faked.
 
 `same-name-skill.test.cjs` has Claude Code's own aside-browser beside the
 library's aside-browser given to Codex alone (629911dw on X): with Claude
@@ -3374,4 +3429,18 @@ panel and the Usage page's request, in all five languages at 1100px and
 
 ```sh
 node --test internal/gui/tests/routing-fwd-client.test.cjs
+```
+
+`routing-card-rows.test.cjs` draws chen's routing group on the stage
+(Opencode's one account, Command Code's three, WorkBuddy's four on credits,
+WorkBuddy AI's four) and checks every member is the same card: its name and
+one figure on the first line, the bar, its other windows, and a third line
+only on the card the latest request was picked for, which keeps it while
+idle and loses it when the next request goes elsewhere. No card says a
+window, a figure or a reset twice. All five languages at 1600px and 420px
+on Chromium and WebKit; the API is faked, `MAGPIE_ASSETS` selects older
+assets to see it fail, and `ARTIFACT_DIR` keeps screenshots.
+
+```sh
+node --test internal/gui/tests/routing-card-rows.test.cjs
 ```

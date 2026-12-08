@@ -409,14 +409,27 @@ func resumeDialog(words string) bool {
 func headingDialog(words, ask string) bool { return dialog.Heading(words, ask) }
 
 // late is why the run ends at its caller's deadline (DeadlineEnv), d
-// after it started: what Claude Code hadn't done by then, and what it
-// last drew.
+// after it started: what Claude Code hadn't done by then, and the rows
+// under its prompt (status), as messageUntaken says them, or that nothing
+// was drawn. Never the screen's words (LastScreen): at a deadline the
+// prompt and the transcript hold the message pasted and the answer under
+// way, and this line, unlike the screen| rows say writes after it, is in
+// the stderr tail the gateway puts into the 502 (#9355, after e07ea01f37).
 func (s *shim) late(d time.Duration) string {
 	doing, _ := s.doing.Load().(string)
 	if doing == "" {
 		doing = "showed no prompt"
 	}
-	return fmt.Sprintf("Claude Code %s in the %s its caller waits for it: %s", doing, d.Round(100*time.Millisecond), s.LastScreen())
+	why := fmt.Sprintf("Claude Code %s in the %s its caller waits for it", doing, d.Round(100*time.Millisecond))
+	if s.Term == nil || strings.TrimSpace(s.Plain()+s.Now()) == "" {
+		// nothing drawn: LastScreen says so, with the bytes read and
+		// why (Undrawn), and holds no one's words
+		return why + ": " + s.LastScreen()
+	}
+	if st := s.status(); st != "" {
+		why += "; under the prompt: " + st
+	}
+	return why
 }
 
 var errUntrusted = errors.New(Untrusted + ", which only its user answers")
@@ -776,10 +789,12 @@ func (s *shim) take(in *inLines) error {
 			s.dropImages()
 			var unpasted *imageUnpasted
 			var cut *messageCut
-			if errors.As(err, &unpasted) || errors.As(err, &cut) {
-				// the prompt holds the path as words: the turn is told
-				// it failed, for the bridge to ask it as claude -p, and
-				// this Claude Code ends with it
+			var untaken *messageUntaken
+			if errors.As(err, &unpasted) || errors.As(err, &cut) || errors.As(err, &untaken) {
+				// the prompt holds the path as words, the message didn't
+				// arrive whole, or it wasn't sent: the turn is told it
+				// failed, for the bridge to ask it as claude -p, and this
+				// Claude Code ends with it
 				s.tell(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": s.sid,
 					"result": Unpastable + err.Error()})
 			}
@@ -1514,7 +1529,8 @@ func (s *shim) send(pieces []piece) error {
 		}
 	}
 	time.Sleep(150 * time.Millisecond)
-	for try := 0; try < 4; try++ {
+	tries, start := sentTries(pasted.Len()), time.Now()
+	for try := 0; try < tries; try++ {
 		if _, err := io.WriteString(s.Term, "\r"); err != nil {
 			return err
 		}
@@ -1531,12 +1547,72 @@ func (s *shim) send(pieces []piece) error {
 				continue
 			case <-by:
 			case <-s.Exited():
-				return fmt.Errorf("Claude Code ended (%v): %s", s.Exit(), s.LastScreen())
+				return &messageUntaken{size: pasted.Len(), enters: try + 1, waited: time.Since(start), ended: true, exit: s.Exit()}
 			}
 			break
 		}
 	}
-	return fmt.Errorf("Claude Code did not take the message: %s", s.LastScreen())
+	return &messageUntaken{size: pasted.Len(), enters: tries, waited: time.Since(start), status: s.status()}
+}
+
+// sentTries is how many Enters send presses, sentWait apart, before a
+// message of n bytes is taken as not sent: 15 (45s) and one more for
+// every 24KB, a second for every 8KB. An Enter that lands while Claude
+// Code still takes a paste in is part of it, and a long one is taken in
+// slowly: four Enters, 12s whatever the size, ran out on a 256KB
+// whole-conversation paste Claude Code took in 26-30s on Windows, and on
+// a 7-line one on a slow ARM64 box (#6126). The reporter measured this
+// window let 256KB and 1MB pastes reach the transcript (7-104s); a short
+// turn still ends on its first row.
+func sentTries(n int) int {
+	return 15 + n/(24<<10)
+}
+
+// messageUntaken is a message Claude Code's prompt didn't send: no row of
+// it reached the transcript in the enters send pressed over waited, or
+// Claude Code ended (exit) while it was pasted or sent. The turn is asked
+// again as claude -p (Unpastable), which is sent it whole. It says what
+// happened, never what the screen shows: the prompt there holds the
+// message's own words, which reached the Routing page's error as the
+// end of a 502 (alien_jambob on X, a diff's lines).
+type messageUntaken struct {
+	size   int // the bytes pasted
+	image  bool
+	enters int
+	waited time.Duration
+	ended  bool
+	exit   error
+	status string // the screen's rows under the prompt (status)
+}
+
+func (e *messageUntaken) Error() string {
+	size := fmt.Sprintf("%d KB", (e.size+1023)/1024)
+	if e.ended {
+		what := "a " + size + " message"
+		if e.image {
+			what = "an image"
+		}
+		return fmt.Sprintf("Claude Code ended (%v) while %s was pasted into its prompt", e.exit, what)
+	}
+	why := fmt.Sprintf("Claude Code did not take the message: %s pasted, Enter pressed %d times over %s, and no row of it reached the transcript",
+		size, e.enters, e.waited.Round(time.Second))
+	if e.status != "" {
+		why += "; under the prompt: " + e.status
+	}
+	return why
+}
+
+// status is the rows the screen shows under the prompt's box (prompt),
+// their words one space apart: Claude Code's mode, effort and hints,
+// never the prompt's own words. "" with no box drawn.
+func (s *shim) status() string {
+	rows := strings.Split(s.Now(), "\n")
+	for i := len(rows) - 1; i >= 0; i-- {
+		if promptRule.MatchString(rows[i]) {
+			return strings.Join(strings.Fields(strings.Join(rows[i+1:], " ")), " ")
+		}
+	}
+	return ""
 }
 
 var imageShown = lazyre.New(`\[Image #(\d+)\]`)
@@ -1614,7 +1690,7 @@ func (s *shim) pasteImage(path string, after int) (int, error) {
 		case <-by:
 			return 0, &imageUnpasted{s.LastScreen()}
 		case <-s.Exited():
-			return 0, fmt.Errorf("Claude Code ended (%v): %s", s.Exit(), s.LastScreen())
+			return 0, &messageUntaken{image: true, ended: true, exit: s.Exit()}
 		}
 	}
 }
@@ -1714,7 +1790,7 @@ func (s *shim) shown(text string, after int, wait time.Duration) (int, error) {
 		case <-shownBy:
 			return after, nil
 		case <-s.Exited():
-			return 0, fmt.Errorf("Claude Code ended (%v): %s", s.Exit(), s.LastScreen())
+			return 0, &messageUntaken{size: len(text), ended: true, exit: s.Exit()}
 		}
 	}
 }

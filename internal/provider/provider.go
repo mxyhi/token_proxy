@@ -28,7 +28,6 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
-	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
@@ -236,7 +235,12 @@ type Provider struct {
 	// ThisDevice keeps the provider on this computer: sync never sends it
 	// out, and what another computer's sync brings neither replaces nor
 	// removes it. For a local model that exists only here (treydtw on X).
+	// A provider served on this computer's loopback is kept here without
+	// it, unless SyncLocal (OnThisDevice).
 	ThisDevice bool `json:"thisDevice,omitempty"`
+	// SyncLocal syncs a provider served on loopback all the same: the user
+	// turned Only on this device off for it (OnThisDevice).
+	SyncLocal bool `json:"syncLocal,omitempty"`
 
 	// MaxConcurrency is how many requests may be out at the vendor at once
 	// on each of its keys or accounts (Discord, Lemon: a Codex account is
@@ -479,7 +483,8 @@ type Provider struct {
 	// on X), as a group's FirstToken does: from 1 to FirstTokenLongest, 0
 	// for none of its own, which leaves its tries timed as before, by the
 	// group they go through or not at all. Set, it is what its tries are
-	// timed by in any group. The last one left is always waited for.
+	// timed by in any group. The last one left is let go once and asked
+	// again on a new connection, then waited for.
 	FirstToken int `json:"firstToken,omitempty"`
 
 	// Socket has a Responses API provider's turns go over the Responses
@@ -597,12 +602,16 @@ type Provider struct {
 	// TakesResolve is; a plugin's requests are made by its host, which has
 	// no way to be told. See netproxy.WithResolve and CheckResolve.
 	Resolve map[string][]string `json:"resolve,omitempty"`
-	// Addresses are a Remote magpie's other addresses: the same
-	// computer's magpie reached another way (evjohnicu on X: at home its
-	// LAN address, from outside through Tailscale or EasyTier). A request
-	// goes to the one that last answered first, and to the next when it
-	// takes no connection; an answer, a refusal too, is the remote's own.
-	// Each is a root as the base URL is (remoteMagpieEndpoints). See
+	// Addresses are the provider's other addresses: a Remote magpie's,
+	// the same computer's magpie reached another way (evjohnicu on X: at
+	// home its LAN address, from outside through Tailscale or EasyTier),
+	// and those of one the user added with a base URL of their own, its
+	// backup base URLs (acezan on Discord). A request goes to the one that
+	// last answered first, and to the next when it takes no connection; an
+	// answer, a refusal or a 5xx too, is the provider's own. A Remote
+	// magpie's are each a root as the base URL is (remoteMagpieEndpoints);
+	// a custom provider's are kept as typed and mapped onto its URLs when
+	// asked (customRoots). Taken where TakesAddresses is. See
 	// netproxy.WithFailover.
 	Addresses []string `json:"addresses,omitempty"`
 
@@ -680,6 +689,11 @@ type Provider struct {
 	// or in all, by its KeyID: past it, routing takes the key for used up
 	// until the period renews (see key_spend.go).
 	KeySpendCaps map[string]SpendCap `json:"keySpendCaps,omitempty"`
+	// Budgets is, for a provider of API keys, how much the whole provider
+	// may spend a day, a week or a month, at most one a period, as the
+	// Usage page prices its calls (#1410): past one, routing takes the
+	// provider for used up until that period renews (see budget.go).
+	Budgets []SpendCap `json:"budgets,omitempty"`
 	// KeyOwnBalances is, for a provider of API keys whose vendor tells no
 	// balance, what the user typed is left on each key, by its KeyID: the
 	// key's card shows it less what magpie priced its calls at since
@@ -799,7 +813,7 @@ type Provider struct {
 	// no Models picked, of the vendor's list only the newest model of each
 	// family is served (catalog.BestInFamily), so Opus 5.6, once listed,
 	// takes Opus 5.5's place by itself. A request that names another of its
-	// models is still served, as one that names a model left unpicked is. A
+	// models is still served: no box was left unticked (Unticked). A
 	// pick or Select none clears it (normalize); a file without it reads as
 	// the vendor's list, as before.
 	BestInFamily bool `json:"bestInFamily,omitempty"`
@@ -1192,6 +1206,7 @@ func (p Provider) clone() Provider {
 	p.AccountCaps = maps.Clone(p.AccountCaps)
 	p.AccountNames = maps.Clone(p.AccountNames)
 	p.KeySpendCaps = maps.Clone(p.KeySpendCaps)
+	p.Budgets = slices.Clone(p.Budgets)
 	p.KeyOwnBalances = maps.Clone(p.KeyOwnBalances)
 	p.KeyPriceRates = maps.Clone(p.KeyPriceRates)
 	p.KeyRateFactors = maps.Clone(p.KeyRateFactors)
@@ -1513,11 +1528,76 @@ func readElsewhere() string {
 	return fmt.Sprintf("\n  this magpie reads its files from %s, as XDG_CONFIG_HOME says; the app opened from the Dock or Start menu keeps them in %s. Run it with XDG_CONFIG_HOME unset (env -u XDG_CONFIG_HOME magpie …) to use those", appdir.Config(), def)
 }
 
-var idRe = lazyre.New(`[^a-z0-9]+`)
-
 // Slug derives an id from a name: "My Relay" → "my-relay".
 func Slug(name string) string {
-	return strings.Trim(idRe.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	// Fast check: already a canonical lowercase [a-z0-9-] slug with no
+	// leading, trailing, or consecutive '-'.
+	n := len(name)
+	if n == 0 {
+		return ""
+	}
+	nonASCII := false
+	clean := name[0] != '-' && name[n-1] != '-'
+	prevDash := false
+	for i := range n {
+		c := name[i]
+		if c >= 0x80 {
+			nonASCII = true
+			clean = false
+			break
+		}
+		if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+			prevDash = false
+		} else if c == '-' && !prevDash {
+			prevDash = true
+		} else {
+			clean = false
+		}
+	}
+	if clean {
+		return name
+	}
+	var stack [64]byte
+	var b []byte
+	if !nonASCII {
+		if n <= len(stack) {
+			b = stack[:0]
+		} else {
+			b = make([]byte, 0, n)
+		}
+		pending := false
+		for i := range n {
+			c := name[i]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+				if pending {
+					b = append(b, '-')
+					pending = false
+				}
+				b = append(b, c)
+			} else if len(b) > 0 {
+				pending = true
+			}
+		}
+		return string(b)
+	}
+	low := strings.ToLower(name)
+	b = make([]byte, 0, len(low))
+	pending := false
+	for _, r := range low {
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			if pending {
+				b = append(b, '-')
+				pending = false
+			}
+			b = append(b, byte(r))
+		} else if len(b) > 0 {
+			pending = true
+		}
+	}
+	return string(b)
 }
 
 // Save adds or replaces a provider.
@@ -2028,7 +2108,7 @@ func freeName(name string) string {
 var accountIDs = []string{"antigravity", "claude", "codex", CommandCodePlanID, "copilot", "cursor", "devin", "factory", "gemini", "grok", "kiro", MiMoID, ChatGPTAPIID, "qoder", QoderCNID, "workbuddy", WorkBuddyAIID, "zcode", "zed"}
 
 func stored(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return true
 		}
@@ -2037,7 +2117,7 @@ func stored(id string) bool {
 }
 
 func hiddenAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Hidden
 		}
@@ -2046,7 +2126,7 @@ func hiddenAccount(id string) bool {
 }
 
 func quietAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Quiet
 		}
@@ -2055,7 +2135,7 @@ func quietAccount(id string) bool {
 }
 
 func tuckedAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Tucked
 		}
@@ -2262,6 +2342,35 @@ func anthropicBase(u string) string {
 	return t
 }
 
+// DecideBase is u, a System One base, as POST …/systemone is asked under
+// it. One given as the endpoint itself (…/v1/systemone, as a vendor's docs
+// show it), any case, would have /systemone asked twice, a 404 on every
+// question and on every model's test (bbdzdll15 on X: OpenRouter's Jev,
+// "右键测试模型的时候提示404"). OpenRouter's API is under /api/v1 alone:
+// its bare host, its /api (its Anthropic base) or a /v1 the editor added
+// to the bare host is that. Every other base is as given, trimmed.
+func DecideBase(u string) string {
+	t := trimBase(u)
+	const end = "/systemone"
+	if len(t) > len(end) && strings.EqualFold(t[len(t)-len(end):], end) {
+		// …/systemone cut off a path, never off the host (https://systemone)
+		if b := trimBase(t[:len(t)-len(end)]); hasHost(b) && HostOf(b) == HostOf(t) {
+			t = b
+		}
+	}
+	if HostOf(t) == "openrouter.ai" {
+		if i := strings.Index(t, "://"); i >= 0 {
+			rest := t[i+3:]
+			host, path, _ := strings.Cut(rest, "/")
+			switch strings.ToLower("/" + path) {
+			case "/", "/api", "/v1":
+				return t[:i+3] + host + "/api/v1"
+			}
+		}
+	}
+	return t
+}
+
 // trimBase is u without the slashes it ends in, unless they are all the
 // address has after its scheme ("https://" stays as it is).
 func trimBase(u string) string {
@@ -2304,6 +2413,7 @@ func normalize(p Provider) Provider {
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
 	p.AccountNames = normalAccountNames(p.AccountNames)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
+	p.Budgets = normalBudgets(p.Budgets)
 	p.KeyOwnBalances = normalKeyOwnBalances(p.KeyOwnBalances)
 	p.KeyPriceRates = normalKeyPriceRates(p.KeyPriceRates)
 	p.KeyRateFactors = normalKeyRateFactors(p.KeyRateFactors)
@@ -2361,11 +2471,15 @@ func normalize(p Provider) Provider {
 	p.Chat, p.Responses = openAIBase(p.Chat), openAIBase(p.Responses)
 	p.Anthropic = anthropicBase(p.Anthropic)
 	p.Gemini = GeminiBase(p.Gemini)
+	p.Decide = DecideBase(p.Decide)
 	p.MediaAPI = MediaAPIOf(p.MediaAPI)
 	p.aiStudioNative()
 	// a pick whose URL is gone (cleared from the CLI) is no pick
 	if p.BaseAPI != "" && p.baseOf(p.BaseAPI) == "" {
 		p.BaseAPI = ""
+	}
+	if !p.IsRemoteMagpie() {
+		p.customAddresses() // against its base URL as written above
 	}
 	p.Models = cleanList(p.Models)
 	if p.ID == "devin" {
@@ -2403,10 +2517,10 @@ func normalize(p Provider) Provider {
 			p.Decide = pr.Decide
 		}
 	}
-	// an oMLX, MLX-Serve or Ollama provider saved before its preset had
+	// an oMLX, MLX-Serve, Ollama or llama.cpp provider saved before its preset had
 	// System One (#1641; Nanka on Discord) asks it where its chat
 	// completions are, at whatever address it was given
-	if (p.Preset == OMLXPreset || p.Preset == MLXServePreset || p.Preset == "ollama" || p.Preset == "ollama-cloud") && p.Decide == "" && p.Chat != "" {
+	if (p.Preset == OMLXPreset || p.Preset == MLXServePreset || p.Preset == "ollama" || p.Preset == "ollama-cloud" || p.Preset == LlamaCppPreset) && p.Decide == "" && p.Chat != "" {
 		p.Decide = p.Chat
 	}
 	// one asked at Volcengine Ark's pay as you go, its preset's or a

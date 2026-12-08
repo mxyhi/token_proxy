@@ -1027,7 +1027,9 @@ func (h *host) alive() bool {
 // stopWait is how long a stopped host has to finish its calls; while it
 // is renewing a sign-in it has up to stopRenewing in all, since a vendor
 // that rotates its refresh token has already spent the old one, and the
-// account is signed out unless the new one is saved.
+// account is signed out unless the new one is saved. A renewal a plugin
+// makes in a request under client.auth.lock counts too (host.js'
+// tellRenewing).
 var (
 	stopWait     = 2 * time.Second
 	stopRenewing = 15 * time.Second
@@ -1339,7 +1341,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		"listMillis":    pluginListWait.Milliseconds(),
 		"lineMax":       h.lineLimit(),
 		"heavy": map[string]any{
-			"mb":          heavyMB,
+			"mb":          heavyBound(),
 			"afterMillis": heavyAfter.Milliseconds(),
 			"everyMillis": heavyEvery.Milliseconds(),
 		},
@@ -1433,6 +1435,27 @@ var (
 	heavyAfter = 10 * time.Minute
 	heavyEvery = time.Minute
 )
+
+// heavyBound is the host's memory bound, in MiB: heavyMB, or half of what
+// magpie's processes may use when that is less (a container's limit,
+// proc.MemLimit), heavyFloorMB at least. heavyMB alone is the whole of a
+// 512 MiB container, so a host growing in one was ended by the kernel's
+// OOM killer, magpie with it, before it was ever replaced (precis1onz on
+// X). Half leaves the other half to magpie and the Claude Code it runs.
+func heavyBound() int {
+	limit, _ := heavyMemLimit()
+	if limit <= 0 {
+		return heavyMB
+	}
+	return min(heavyMB, max(int(limit>>21), heavyFloorMB))
+}
+
+// heavyFloorMB is the least heavyBound gives: a host with a few plugins
+// holds ~60 MiB before its first request.
+const heavyFloorMB = 128
+
+// heavyMemLimit is what heavyBound reads the limit from; a var for tests.
+var heavyMemLimit = proc.MemLimit
 
 // recycle replaces h, when it is still the host calls go to, as a plugin
 // update does (Restart): the calls h is answering finish on it, and the

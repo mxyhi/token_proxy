@@ -168,6 +168,13 @@ body {
   font: var(--ui-style, normal) var(--ui-weight, 400) 13px/1.4 var(--ui-font, var(--font)); font-stretch: var(--ui-stretch, 100%);
   color: var(--fg);
   background: var(--bg);
+  /* the page's own ground, for what is painted over a page to hide what
+     scrolls under it (a bar at its foot, a stuck head): the theme's
+     background, or with a picture behind the pages that picture under
+     its veil, fixed to the window as the page's is (appearance.go
+     wallCSS, Antony Starr on Discord: the Providers page's add bar was a
+     dark band over it) */
+  --ground: var(--bg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -425,7 +432,7 @@ body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="artifacts"]
     position: fixed; z-index: 15; left: 0; right: 0; top: auto; bottom: 0; transform: none;
     display: flex; height: var(--tabbar); padding: 0 max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
     border-radius: 0; border-top: .5px solid var(--line);
-    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    background: var(--frost, color-mix(in srgb, var(--bg) 86%, transparent));
     -webkit-backdrop-filter: saturate(1.6) blur(20px); backdrop-filter: saturate(1.6) blur(20px);
   }
   body.web:not(.panel) .top #nav > :is(.thumb, .tb-over), body.web:not(.side-nav, .panel) .top #nav > :is([data-view="groups"], [data-view="artifacts"]) { display: none; }
@@ -589,11 +596,17 @@ body.side-nav #nav button.can-fold[aria-expanded="true"] > .nav-fold { transform
 body.side-nav #prefs.can-fold[aria-expanded="true"] > .nav-fold { transform: rotate(-90deg); }
 body.side-nav #nav button.has-dot.can-fold::after { right: 28px; }
 @media (prefers-reduced-motion: reduce) { .nav-fold { transition: none !important; } }
-/* the Plugins group folds under its heading (pluginfold.js): the heading is
-   a button as wide as the sidebar, with a chevron after its word only while
-   the group is folded, and the group's pages away */
-body.side-nav #nav.pp-shut > button[data-grouped] { display: none; }
-body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
+/* each group folds under its heading (pluginfold.js): the heading's word is
+   a button, a chevron after it only while the group is folded, and the
+   group's pages are away, the open page's row kept. Work, Models, Insights
+   and Extend fold while the pages are in their home order (navorder.js
+   puts .nav-own on, the headings away, for the reader's own) */
+:root[data-nav-shut~="plugins"] body.side-nav #nav > button[data-grouped]:not(.on),
+:root[data-nav-shut~="work"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="work"], button[data-gl="work"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="models"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="models"], button[data-gl="models"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="insights"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="insights"], button[data-gl="insights"] + button[data-plugin-page]):not(.on),
+:root[data-nav-shut~="extend"] body.side-nav #nav:not(.nav-own) > :is(button[data-gl="extend"], button[data-gl="extend"] + button[data-plugin-page]):not(.on) { display: none; }
+body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: fit-content; max-width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
 body.side-nav #nav .nav-gl-fold:active { transform: none; }
 @media (hover: hover) and (pointer: fine) { body.side-nav #nav .nav-gl-fold:hover { color: var(--fg-2); } }
 .nav-gl-chev { display: flex; flex: none; opacity: 0; visibility: hidden; transition: opacity .15s ease, visibility 0s .15s; }
@@ -717,6 +730,10 @@ body.side-nav .crumb { display: flex; align-items: baseline; gap: 7px; min-width
 .crumb > span { color: var(--muted); }
 .crumb > i { font-style: normal; color: var(--faint); }
 .crumb > b { font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+/* the tab a sub-page is under (app.js renderCrumb): back to it, a click
+   away however far the page is scrolled */
+.crumb > .crumb-up { padding: 0; color: var(--muted); cursor: pointer; transition: color .15s ease; --wails-draggable: no-drag; }
+@media (hover: hover) and (pointer: fine) { .crumb > .crumb-up:hover { color: var(--fg); } }
 body.side-nav :is(#usageTab, #view-library .lib-tabs, #view-plugins .lib-tabs, #setTabs) { display: none !important; }
 /* the sidebar's button (app.js toggleSideNav), in the title bar where a Mac
    app has it: the drawing's left pane filled while the sidebar shows */
@@ -1052,6 +1069,9 @@ body.panel .ag-fix span { display: none; }
 body.panel .ag-fix.ag-restart { position: static; width: auto; height: 18px; padding: 0 5px; background: color-mix(in srgb, var(--amber) 13%, transparent); color: var(--amber); box-shadow: none; }
 body.panel .ag-fix.ag-restart:hover { filter: none; background: color-mix(in srgb, var(--amber) 22%, transparent); }
 .row.drifted .field[data-key="model"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--drift) 38%, transparent); }
+/* Pi's subagent pick on a model magpie stopped giving it, which a sync
+   took off until it is back (kimisub.js): the same quiet ring */
+.field.gone { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--drift) 38%, transparent); }
 
 /* the line over each kind of folded agent: hidden by hand, or nothing set */
 .agent-fold-cap { padding: 8px 11px 2px; font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); letter-spacing: .02em; border-top: 1px solid var(--line-2); }
@@ -1262,6 +1282,13 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .subscription-bound > .subscription-account .ic { width: 14px; height: 14px; }
 .subscription-bound > .subscription-account b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
 .subscription-bound + .quota-spend { margin-top: 9px; }
+/* a remote's card (remoteGroups): its heading across, its providers'
+   boxes side by side where they fit at 260px, one column when narrow.
+   The columns are capped at its providers' count, as the heading spanning
+   them keeps auto-fit's empty tracks open */
+.subscription-remote { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(260px, calc((100% + 7px) / var(--remote-providers) - 7px))), 1fr)); gap: 9px 7px; align-content: start; align-items: start; }
+.subscription-remote > .subscription-head { grid-column: 1 / -1; margin-bottom: 0; }
+.subscription-remote > .subscription-bound { margin-top: 0; }
 .subscription-account .user { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* an account the user named (#1515): the name, then the account and the
    key plan it stands in for, muted, giving their room up first */
@@ -1868,8 +1895,6 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led-rank .rk { display: block; width: 100%; padding: 6px 8px 7px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .led-rank .rk:hover { background: var(--pill); }
 .led-rank .rk.on { background: var(--accent-soft); }
-.led-rank .rk.plain { cursor: default; }
-.led-rank .rk.plain:hover { background: transparent; }
 /* a name keeps its model whole beside the figure, " · provider" cut first;
    a model too long for both keeps the line, and the figure goes under it
    (tmr11235 on X: the model was cut to "claud…"). The provider's part is
@@ -1984,7 +2009,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
    sight (#799): this one stands in for it, held at the bottom of the window
    while the table is in it, and drawn always, the Mac's overlay one too */
 .led-wrap::-webkit-scrollbar { height: 0; }
-.led-hscroll { position: sticky; bottom: 0; z-index: 2; overflow-x: auto; overflow-y: hidden; height: 12px; margin-top: 2px; background: var(--bg); }
+.led-hscroll { position: sticky; bottom: 0; z-index: 2; overflow-x: auto; overflow-y: hidden; height: 12px; margin-top: 2px; background: var(--ground); }
 .led-hscroll[hidden] { display: none; }
 .led-hscroll > div { height: 1px; }
 .led-hscroll::-webkit-scrollbar { height: 10px; background: transparent; }
@@ -2552,6 +2577,11 @@ body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its 
    line; a balance's name line too */
 .pq-sub.pq-line, .pq-sub.pq-bn { padding-right: 2px; }
 .pq-sub.err.pq-line > .pq-say { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* a notice whose words start its plan's sign-in (quotafix.js): underlined
+   as a link, the accent under the pointer */
+.pq-fix { cursor: pointer; text-decoration-line: underline; text-decoration-style: dotted; text-underline-offset: 2px; transition: color .15s ease; }
+.pq-fix[aria-disabled="true"] { cursor: default; text-decoration-line: none; }
+@media (hover: hover) and (pointer: fine) { .pq-fix:not([aria-disabled="true"]):hover { color: var(--accent); } }
 .pq-rings { grid-row: 1 / 3; grid-column: 2; display: flex; gap: 12px; }
 .pq-rings.many { gap: 7px; }
 /* past five rings (a model's own pools beside Gemini's and Claude's), a
@@ -3137,6 +3167,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 #view-providers .pv-ghead .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-providers .pv-ghead .fold svg { transition-timing-function: cubic-bezier(.23, 1, .32, 1); }
 #view-providers .pv-ghead .rename-in { flex: 0 1 220px; min-width: 0; height: 24px; padding: 0 7px; font-size: 12.5px; }
+#view-providers .pv-ghead .rename-in[aria-invalid="true"] { border-color: var(--red); }
 #view-providers .pv-gmore { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--faint); transition: background .12s ease, color .12s ease, opacity .12s ease; }
 #view-providers .pv-gmore.open { background: var(--pill); color: var(--muted); }
 @media (hover: hover) and (pointer: fine) {
@@ -3144,6 +3175,26 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
   #view-providers .pv-ghead:not(:hover, :focus-within) .pv-gmore:not(.open) { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) { #view-providers .pv-ghead .fold svg { transition: none; } }
+/* the providers in no group under an Ungrouped header among the groups
+   (pv-gnone, chen on Discord). A group's grip, in the margin before its
+   name, is drawn as a row's is, with the pointer on the header (always on
+   a touch screen); it or the name (from a mouse) held, the header stays under the pointer with its rows
+   tucked away, and a row can be taken into another group or onto a folded
+   one's header (pv-drop) */
+#view-providers .pv-ghead { position: relative; }
+#view-providers .pv-ggrip { position: absolute; left: -11px; top: 50%; width: 11px; height: 24px; margin-top: -12px; padding: 6.5px 2.5px; border: 0; border-radius: 4px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px content-box; background-origin: content-box; cursor: var(--grab); touch-action: none; transition: opacity .15s ease; }
+#view-providers .pv-ggrip:focus-visible { outline: 1.5px solid var(--fg-2); outline-offset: 0; }
+@media (hover: hover) and (pointer: fine) {
+  #view-providers .pv-ghead:not(:hover, .dragging) .pv-ggrip:not(:focus-visible) { opacity: 0; }
+}
+#view-providers.pv-picking .pv-ggrip { display: none; }
+#view-providers .pv-ghead.dragging { border-radius: 6px; background: var(--card); box-shadow: 0 0 0 6px var(--card), 0 0 0 7px var(--line), 0 8px 20px 4px rgba(20, 22, 30, .12); }
+#view-providers.pv-lifting, #view-providers.pv-lifting :is(.pv-ggrip, .pv-ghead .fold) { cursor: var(--grabbing); user-select: none; -webkit-user-select: none; }
+#view-providers.pv-lifting .list { overflow: visible; }
+#view-providers.pv-lifting .list:not(:has(> :not(.dragging, [hidden]))) { border-color: transparent; background: none; }
+#view-providers.pv-lifting :is(#pvGroups > *, #providers, #offHead, #offProviders, .list > .row.provider) { transition: transform .2s cubic-bezier(.23, 1, .32, 1); }
+#view-providers .pv-ghead.pv-drop .fold { background: var(--pill); color: var(--muted); }
+#view-providers .pv-slot { min-height: 0; padding: 0; border: 0; box-sizing: border-box; background: none; box-shadow: none; pointer-events: none; }
 #view-providers .pv-sel .pv-move { flex: none; }
 @media (max-width: 520px) { #view-providers .pv-q { flex: 1 1 100%; } }
 /* the Models head folds the list away: the label, how many, then the chevron (the owner, 12-02: 带旋转的 icon 放在文字后面) */
@@ -3342,6 +3393,13 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .badge.wsl { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; text-transform: none; }
 /* how a provider bills, plan or pay as you go (EV_John_Liu on X): grey, a fact */
 .badge.bill { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; }
+/* a provider's budgets (#1410, budget.js): used/limit, red once one is spent */
+.badge.budget { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; font-variant-numeric: tabular-nums; }
+.badge.budget.held { background: var(--red-soft); color: var(--red); }
+.editor .budgets { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.editor .budgets > .rt-cond { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.editor .budgets > .budget-pill.held { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); background: var(--red-soft); }
+.editor .budgets > .budget-in { width: 12ch; }
 /* a model's credit rate (0.5×): grey, a fact to pick by; a discount's price before it struck through */
 .badge.rate { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; font-variant-numeric: tabular-nums; display: inline-flex; gap: 3px; }
 .badge.rate s { font-weight: calc(500 + var(--ui-shift, 0)); opacity: .75; }
@@ -3611,6 +3669,9 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc :is(.aspend-in, .abal-in) { width: 72px; }
 .acc :is(.abal-cur, .aspend-cur) { flex: none; display: inline-flex; align-items: center; gap: 1px; height: 24px; margin-left: -5px; padding: 0 3px 0 7px; font: inherit; font-size: 11px; color: var(--muted); border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
 .acc :is(.abal-cur, .aspend-cur):hover, .acc :is(.abal-cur, .aspend-cur).open { color: var(--fg); background: var(--pill-hover); }
+/* a monthly refill's day, between the words that say so */
+.acc .abal-day { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.acc input.abal-in.abal-dn { width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
 .acc .abal .abal-exp { margin-left: .3em; }
 .acc .abal .abal-exp.soon { color: var(--amber); }
 .sess-menu .pm-note.soon { color: var(--amber); }
@@ -3786,6 +3847,10 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .row.pref .tray-windows { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; min-width: 0; max-width: 55%; }
 .row.pref .tray-windows .proto.pick { max-width: 100%; margin-left: 0; }
 .row.pref .tray-windows .proto.pick > span { overflow: hidden; text-overflow: ellipsis; }
+/* card details: three of four parts named run past a phone's row; the name keeps its room, the pick ends in … */
+#cardDetailsPick { display: flex; justify-content: flex-end; min-width: 0; max-width: 60%; }
+#cardDetailsPick .proto.pick { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+#cardDetailsPick .proto.pick > span { overflow: hidden; text-overflow: ellipsis; }
 /* Accent color and Background image (appearance.js): a row of swatches,
    the chosen one ringed; the last is a colour of the reader's own. The
    edge and the ring take a little of the text's ink, so black stays
@@ -3827,6 +3892,14 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* a font typed in a browser tab that it can't draw (webfonts.js) */
 .proto-menu .pm-item:disabled { background: none; }
 .proto-menu .pm-item:disabled .pm-name { color: var(--muted); }
+/* what a menu of ticks does with them, under them (openProtoMenu's go) */
+/* it stays at the menu's foot while the ticks scroll over it, so a long
+   list of agents never hides it (try2relax_top on X): opaque, as they
+   pass under it, and the focus stepped down the list stops above it */
+.proto-menu .pm-item.pm-go { position: sticky; bottom: -4px; z-index: 1; margin-top: 4px; box-shadow: 0 -1px 0 var(--line-2); border-radius: 0 0 7px 7px; background: linear-gradient(var(--pop-bg), var(--pop-bg)), var(--card); }
+.proto-menu .pm-item.pm-go:hover, .proto-menu .pm-item.pm-go:focus { background: var(--pill); }
+.pop.proto-menu:has(> .pm-go) { scroll-padding-bottom: 40px; }
+.proto-menu .pm-go .pm-name { color: var(--mark); font-weight: calc(600 + var(--ui-shift, 0)); }
 .proto-menu .pm-tick { width: 14px; height: 16px; flex: none; display: grid; place-items: center; color: var(--fg); }
 /* a menu of actions, where nothing is or can be ticked, keeps no room for
    a tick: its items line up with its heading */
@@ -4004,7 +4077,11 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    in the content box (a negative margin-end was sideways scroll in macOS
    15's WebKit: see .lib-head, #1236) */
 #view-providers .after-list { position: sticky; bottom: -8px; z-index: 2; margin: 0 0 -8px; padding: 14px 4px 12px; transition: opacity .18s ease, visibility 0s; }
-#view-providers .after-list::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--bg) 12px); } /* the bar's room is out of the padding */
+#view-providers .after-list::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px); mask-image: linear-gradient(to bottom, transparent, #000 12px); } /* the bar's room is out of the padding */
+/* the fade is there only while rows are under the stuck bar (app.js marks
+   it .over): at the list's end the bar is the label alone, with or without
+   a picture, never a band of its own (Antony Starr on Discord) */
+#view-providers .after-list.over::before { background: var(--ground); }
 /* stepping aside it fades, then goes; back, it is there at once, so the
    focus can go to it as the sheet closes */
 #view-providers .after-list.away { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }
@@ -4171,7 +4248,7 @@ body.window:not(.side-nav) #addSheet > .row-head { top: -2px; }
 body:not(.side-nav) #addSheet > .row-head::before {
   content: ""; position: absolute; z-index: -1; pointer-events: none;
   top: -6px; bottom: -6px; left: -6px; right: -6px; border-radius: 0 0 13px 13px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
   -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
   box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
 }
@@ -4251,6 +4328,19 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .proxy-advanced textarea.proxy-key:focus { border-color: var(--accent); }
 .proxy-hostkey { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .proxy-hostkey .sub { min-width: 0; overflow-wrap: anywhere; font: var(--code-style, normal) var(--code-weight, 400) 11.5px/1.45 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); }
+/* a failover group's form: its proxies in the order they are tried, each
+   taken by its grip (drawn with the pointer on it) or Alt+arrows */
+.proxy-form .proxy-members { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; }
+.proxy-member { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 4px 0 10px; border-radius: 8px; cursor: var(--grab); user-select: none; -webkit-user-select: none; }
+.proxy-member .grip { flex: none; width: 6px; height: 11px; margin-right: -4px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s ease; }
+.proxy-member:is(:hover, .dragging, :focus-visible) .grip { opacity: 1; }
+@media (hover: none) { .proxy-member .grip { opacity: 1; } }
+.proxy-member .ix { flex: none; min-width: 16px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; text-align: right; }
+.proxy-member .n { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-members.sorting .proxy-member { transition: transform .22s cubic-bezier(.23, 1, .32, 1); cursor: var(--grabbing); }
+.proxy-members .proxy-member.dragging { position: relative; z-index: 2; transition: none; background: var(--pop-bg); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); }
+.proxy-form .proxy-group-add { flex: none; }
+@media (prefers-reduced-motion: reduce) { .proxy-members.sorting .proxy-member { transition: none; } }
 .editor :is(input.concurrency, input.queue-limit, input.queue-wait, input.first-token)[type] { width: 12em; max-width: 100%; }
 .editor input[type="number"] { -moz-appearance: textfield; }
 .editor input[type="number"]::-webkit-inner-spin-button, .editor input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -4411,6 +4501,9 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 .cli-shell button.text { font-size: 12px; height: 20px; line-height: 20px; padding-top: 0; padding-bottom: 0; }
 .cli-note { margin-top: 4px; font-size: 11px; color: var(--faint); }
 .opt:hover:not(.on) { color: var(--fg-2); }
+/* a choice drawn as a logo (Menu bar Claude logo) is the size of a word
+   beside it, not a row's 22px icon */
+.segs > .opt > .ic, .row .segs > .opt > .ic { width: 14px; height: 14px; vertical-align: middle; }
 .thumb {
   position: absolute; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 6px;
   background: var(--mark-fill, var(--card)); box-shadow: 0 1px 2px rgba(0, 0, 0, .12), 0 0 0 .5px rgba(0, 0, 0, .06);
@@ -4782,7 +4875,7 @@ body:not(.side-nav) #view-settings { scroll-padding-top: calc(var(--head-h, 26px
 body:not(.side-nav) #view-settings .set-head::before {
   content: ""; position: absolute; z-index: -1; pointer-events: none;
   top: -6px; bottom: -6px; left: -13px; right: -6px; border-radius: 0 0 13px 13px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
   -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
   box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
 }
@@ -4951,6 +5044,10 @@ img.nav-ic { border-radius: 3px; object-fit: contain; }
 .font-preview { grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); padding: 2px 9px; user-select: text; }
 #uiFontRow .font-preview { font: var(--ui-style, normal) var(--ui-weight, 400) 13px/1.5 var(--ui-font, var(--font)); font-stretch: var(--ui-stretch, 100%); }
 #codeFontRow .font-preview { font: var(--code-style, normal) var(--code-weight, 400) 13px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); }
+/* General › Advanced's fallback font: a long family name is cut, not the row */
+#fallbackFontRow .pick { min-width: 0; max-width: 60%; }
+#fallbackFontRow .pick span { overflow: hidden; text-overflow: ellipsis; }
+#fallbackFontRow .pick svg { flex: none; }
 .pop.font-menu { width: min(330px, calc(100vw - 16px)); max-width: calc(100vw - 16px); }
 .font-menu .sc-top { top: -4px; }
 .font-menu .pm-head { white-space: normal; }
@@ -5662,17 +5759,22 @@ body.panel .modal { padding: 16px 12px; }
    its list's: at -8px, with the card's 12px padding, it stood on the border
    (real-jacket, #1581) */
 .subscription-head .us-handle { position: relative; width: 24px; height: 24px; margin: -4px -3px; }
-.subscription-head .us-handle::before { content: ""; position: absolute; left: -5px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
-.subscription-card:is(:hover, .dragging) .us-handle::before { opacity: 1; }
+/* a remote's provider's (remoteUsageHandle): its box's 9px padding, so
+   the grip stands 4px inside the box's border too */
+.subscription-bound > .subscription-account .us-handle { position: relative; width: 20px; height: 20px; margin: -3px; }
+.us-handle::before { content: ""; position: absolute; left: -5px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
+.subscription-bound .us-handle::before { left: -2px; }
+.subscription-card:is(:hover, .dragging) > .subscription-head .us-handle::before, .subscription-bound:is(:hover, .dragging) .us-handle::before { opacity: 1; }
 /* apart: Safari before 15.4 drops a whole selector list with :focus-visible in it */
 .us-handle:focus-visible::before { opacity: 1; }
-.subscription-usage.sorting { user-select: none; -webkit-user-select: none; }
+.subscription-usage.sorting, .subscription-remote.sorting { user-select: none; -webkit-user-select: none; }
 .subscription-usage.sorting > .subscription-card { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-.subscription-usage.sorting .us-handle { cursor: var(--grabbing); }
-.subscription-usage > .subscription-card.dragging { position: relative; z-index: 2; box-shadow: 0 8px 22px rgba(20, 22, 30, .14), 0 0 0 1px var(--line); transition: none; }
+.subscription-remote.sorting > .subscription-bound { transition: transform .22s cubic-bezier(.23, 1, .32, 1); }
+:is(.subscription-usage, .subscription-remote).sorting .us-handle { cursor: var(--grabbing); }
+.subscription-usage > .subscription-card.dragging, .subscription-remote > .subscription-bound.dragging { position: relative; z-index: 2; box-shadow: 0 8px 22px rgba(20, 22, 30, .14), 0 0 0 1px var(--line); transition: none; }
 /* where a dragged card lands (dragCards): a dashed slot its size, gliding
    to the next place as the others make room */
-.subscription-usage.sorting, .pq-alist.sorting { position: relative; }
+.subscription-usage.sorting, .subscription-remote.sorting, .pq-alist.sorting { position: relative; }
 .drag-slot {
   position: absolute; left: 0; top: 0; box-sizing: border-box; pointer-events: none;
   border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 10px;
@@ -5680,7 +5782,7 @@ body.panel .modal { padding: 16px 12px; }
   transition: transform .22s cubic-bezier(.23, 1, .32, 1); animation: fade-in .15s cubic-bezier(.23, 1, .32, 1);
 }
 @media (prefers-reduced-motion: reduce) {
-  .accts.sorting > [data-account-id], #agents.sorting > .row, .subscription-usage.sorting > .subscription-card, .pq-alist.sorting > .pq-arow, .drag-slot { transition: none; }
+  .accts.sorting > [data-account-id], #agents.sorting > .row, .subscription-usage.sorting > .subscription-card, .subscription-remote.sorting > .subscription-bound, .pq-alist.sorting > .pq-arow, .drag-slot { transition: none; }
 }
 /* the show while the session files are indexed: the words on the left, a
    field of dots that light up as the files land on the right, a hairline

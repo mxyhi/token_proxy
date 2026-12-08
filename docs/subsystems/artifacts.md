@@ -66,6 +66,19 @@ the client name its `initialize` gave, as Magpie Memory's does
 (`withFolder`). It is listed among the gateway's own servers (`ownMCP`),
 so the MCP router offers it too.
 
+Behind the router, the bridge is run once for every agent, in magpie's
+own folder, so the folder and client name it sends are magpie's.
+`publish_artifact` is a Roots tool of the router's
+([MCP router](mcp-router.md), `wantsCaller`): each call is made with
+`_meta` `magpie/client` (the agent's User-Agent, else the agent the
+router's address is for) and `magpie/roots` (the roots it answers, none
+when it answers none), which the server takes before the bridge's
+headers (`newArtifactCaller`, `artifactCaller.dir`). A version Pi
+publishes through the router is kept as Pi's with no folder, not as
+nobody's in magpie's folder, so a comment goes to Pi's session
+(`TestArtifactPublishedThroughTheRouterGoesBackToItsAgent`, czr on
+Discord).
+
 An agent on another computer reaches it only through the router, with a
 gateway key (#7890: magpie in Docker, the agent in another container).
 The router runs `magpie mcp artifacts` in magpie's own folder and calls
@@ -101,6 +114,7 @@ An agent on this computer is told no base and answered as before.
 | `artifact_data` | The page's data, as its owner: `get`, `list`, `query`, `set`, `update`, `str_replace`, `delete`, `batch`, with the same paths, limits and errors as the page. A write is told to every open view of the page. |
 | `list_artifacts` | Newest first, with `query` over title and description and a `limit`. |
 | `open_artifact` | Opens it in the user's browser (`proc.OpenBrowser`). |
+| `share_artifact` | Shares its newest version on usemagpie.ai, as Work › Artifacts' Share… does (`ShareLatest`), or with `stop` takes the link down (`Unshare`), only when the user asks; it answers the link. Shared already, it brings the link up to the newest version. It refuses an `@<n>`, and a link taken down on the site says so and isn't shared again by the same call ([Sharing](#sharing)). |
 | `delete_artifact` | Deletes it with every version, for good. |
 
 The server's `instructions` and the publish tool's description tell the
@@ -529,6 +543,13 @@ Sending to the agent:
   resume` (workspace-write), `opencode run --session`, `pi -p
   --session`. None found: a new session, in the publisher's folder or
   one of the artifact's own under `.runs`.
+- The run signs in on its own. Claude Desktop marks the whole tree it
+  starts as signed in by the host (`CLAUDE_CODE_HOST_AUTH_ENV_VAR`,
+  `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`) and hands the credential only
+  to its own child; magpie takes those marks out of its environment as
+  it starts ([hostauth.go](../../internal/proc/hostauth.go),
+  `LeaveHostAuth`), so neither this run nor anything else it starts
+  inherits them, and nothing is put in their place.
 - The prompt (`sendPrompt`) names no product. The thread's spot, label
   and quote come from the page, so they are quoted as data; the comments
   are the viewer's. One run at a time per artifact, a later send waiting
@@ -576,10 +597,11 @@ Like downloads it is served only in the shell.
 - The route takes the shell's token alone, for a version that declares
   `tts`. It reads the line as plain text (`plainOfMarkdown`, 1 to 2000
   characters), maps the contract's voices onto OpenAI's (buttery nova,
-  airy shimmer, glassy alloy, rounded onyx), and asks the first speech
-  model (`FirstServing(catalog.ServesSpeech)`) through `speak` as the
+  airy shimmer, glassy alloy, rounded onyx), and asks Settings › Models
+  › Speech's text-to-speech model (`AudioModel(catalog.ServesSpeech)`,
+  Automatic the first one a provider serves) through `speak` as the
   `artifacts` agent, so masking, routing and Usage are the speech
-  route's. With no speech model it answers `unavailable`, and at most 60
+  route's. With no speech model, or with it off, it answers `unavailable`, and at most 60
   lines a minute per artifact (`rate_limited`, Retry-After).
 - While it reads, the shell shows "Reading aloud" and Stop at the bottom.
   Stop, Escape in the shell, or an Escape in the page that nothing there
@@ -620,10 +642,11 @@ served only in the shell, in a browser with `MediaRecorder`.
 - The route takes the shell's token alone, for a version that declares
   `dictation`, a recording of 1 byte to 8 MiB in a browser's format
   (webm, ogg, mp4, wav), and a language of two letters with an optional
-  region. It asks the first speech-to-text model
-  (`FirstServing(catalog.ServesTranscription)`) through `transcribe` as
+  region. It asks Settings › Models › Speech's
+  speech-to-text model (`AudioModel(catalog.ServesTranscription)`,
+  Automatic the first one a provider serves) through `transcribe` as
   the `artifacts` agent, so masking, routing and Usage are the
-  transcription route's. With no such model it answers `unavailable`,
+  transcription route's. With no such model, or with it off, it answers `unavailable`,
   and at most 120 pieces a minute per artifact (`rate_limited`).
 - While it listens, the shell shows "Listening" and Stop at the bottom.
   Stop, Escape in the shell, or an Escape in the page that nothing there
@@ -920,10 +943,12 @@ magpie itself listens on loopback (#7665,
 
 ## Sharing
 
-Only the user shares an artifact, from Work › Artifacts or
-`magpie artifacts share`; no tool lets an agent do it, and the publish
-tool's description says so. A shared artifact opens for anyone with its
-link on usemagpie.ai ([internal/artifact/share.go](../../internal/artifact/share.go),
+The user shares an artifact from Work › Artifacts or `magpie artifacts
+share`, or asks an agent to, which calls `share_artifact`. Its
+description and the server's instructions say to share or stop sharing
+only when the user asks, and what goes public (the page, its files and
+assets, and a db page's data). Publish never shares. A shared artifact
+opens for anyone with its link on usemagpie.ai ([internal/artifact/share.go](../../internal/artifact/share.go),
 [site/shares.js](../../site/shares.js)).
 
 The site:
@@ -1070,7 +1095,7 @@ usemagpie.ai, so its visitors use it together
 
 ```sh
 go test -tags nogui ./internal/artifact
-go test -tags nogui ./internal/gateway -run 'TestArtifact|TestAssets|TestSample|TestSendAgentOf|TestHubTellsArtifacts'   # TestArtifactPage* hold the page runtime's API, TestArtifactComment* comments, TestArtifactLive* the room, TestArtifactApp installing
+go test -tags nogui ./internal/gateway -run 'TestArtifact|TestAssets|TestSample|TestSendAgentOf|TestHubTellsArtifacts|TestHubNamelessClient'   # TestArtifactPage* hold the page runtime's API, TestArtifactComment* comments, TestArtifactLive* the room, TestArtifactApp installing
 go test -tags nogui ./internal/library -run 'TestArtifacts|TestHubTellsMagpieArtifacts'
 go test -tags nogui ./internal/gui -run 'TestArtifactsAPI|TestArtifactsShareAPI|TestBuiltin|TestBootArtifactWebBase'
 go test -tags nogui ./internal/cli -run 'TestArtifacts|TestEveryRouteHasACommandOrIsNamed'

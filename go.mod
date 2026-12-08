@@ -125,6 +125,10 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
+replace github.com/asaskevich/govalidator => ./third_party/govalidator
+
+replace github.com/atotto/clipboard => ./third_party/clipboard
+
 replace github.com/santhosh-tekuri/jsonschema/v6 => ./third_party/jsonschema
 
 replace gopkg.in/yaml.v3 => ./third_party/yaml.v3

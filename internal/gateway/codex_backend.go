@@ -494,7 +494,7 @@ func sealedTaskError(model, lead, earlier string) string {
 // it; on, a thread still sealing its tasks is on V2 all the same: begun
 // before it was on, or held there by Codex's own features.multi_agent_v2.
 func sealedWayOut() string {
-	if settings.Load().CodexAgentsV1 {
+	if settings.Shared().CodexAgentsV1 {
 		return ` "Codex subagents on any model" is on in Codex's settings on magpie's Agents page, but this thread runs Codex's multi-agent V2, whose tasks are sealed: it began before the setting was turned on, or Codex's own features.multi_agent_v2 is on in its config. Start a new thread, with features.multi_agent_v2 off.`
 	}
 	return ` For subagents on any model while the lead is on a ChatGPT model, turn on "Codex subagents on any model" in Codex's settings on magpie's Agents page and start a new thread: the lead then hands its subagents their tasks as text.`
@@ -1665,7 +1665,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				// and the Codex app was moved off a used-up account only at
 				// the next look, minutes on, Send greyed until it was
 				// restarted (unsplashz on Discord)
-				heardCodexLimits(acct, res)
+				heardCodexLimits(r.Context(), acct, res)
 				relayedAcct = acct.Account.User
 			}
 			// a web page or nothing at all, served 200, is the 502 it stands
@@ -4245,13 +4245,16 @@ var compactWithin = 4 * time.Minute
 // (compactFails, #2274).
 func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byte) {
 	key, model := compactKey(body), modelOf(body)
-	// Codex's compaction on the model a thread is leaving, under magpie's
-	// provider: one that fails is compacted locally, as Codex would have
-	// the turn's own model do it (previousModelCompaction), never the
-	// turn's failure. On CodexPath Codex's provider is its own "OpenAI",
-	// which asks the turn's model itself, a summary where magpie's local
-	// one is only what was asked and the last reply
-	prev := !strings.HasPrefix(r.URL.Path, CodexPath+"/") && previousModelCompaction(r, body)
+	// Codex's compaction on the model a thread is leaving: one that fails
+	// is compacted locally, as Codex would have the turn's own model do
+	// it (previousModelCompaction), never the turn's failure. On CodexPath
+	// too (canlee886 on X): Codex's own "OpenAI" provider asks the turn's
+	// model again only on some paths, and when that fails too it shows
+	// the old model's refusal. A ChatGPT account held at the cap the user
+	// set in magpie failed every turn of a thread switched to Grok, then
+	// to Azure, with "You've hit your usage limit", as the old model
+	// stays Codex's previous one until a compaction gets through
+	prev := previousModelCompaction(r, body)
 	if msg, held := s.compactFails.held(key, model); held && !prev {
 		log.Printf("codex compaction: %s", msg)
 		writeError(w, provider.Responses, http.StatusBadRequest, msg)
@@ -4787,9 +4790,11 @@ func itemUserWords(it map[string]any, text string) string {
 }
 
 type compactOutput struct {
-	Type    string `json:"type"`
-	Name    string `json:"name"` // a call's tool
-	Content []struct {
+	Type      string `json:"type"`
+	Name      string `json:"name"`      // a call's tool
+	CallID    string `json:"call_id"`   // a function_call's, the id its answer names (#4942)
+	Arguments string `json:"arguments"` // a function_call's, as the model wrote them
+	Content   []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`

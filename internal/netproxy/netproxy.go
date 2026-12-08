@@ -279,6 +279,15 @@ func (d *dispatch) RoundTrip(req *http.Request) (*http.Response, error) {
 			return res, err
 		}
 	}
+	if g, ms, ok := groupFor(req); ok {
+		return throughGroup(req, g, ms, d.sendAt)
+	}
+	return d.sendAt(req)
+}
+
+// sendAt is send at each of a remote's addresses in turn (failingOver),
+// or at its one.
+func (d *dispatch) sendAt(req *http.Request) (*http.Response, error) {
 	if res, ok, err := failingOver(req, d.send); ok {
 		return res, err
 	}
@@ -296,6 +305,16 @@ func (d *dispatch) send(req *http.Request) (*http.Response, error) {
 	if r != (route{}) {
 		t = d.transport(r)
 	}
+	if FreshAsked(req.Context()) {
+		one := d.oneShot(t, r)
+		res, err := d.sendOn(one, r, req)
+		return dropAfter(one, res, err)
+	}
+	return d.sendOn(t, r, req)
+}
+
+// sendOn is send through t, the transport for r.
+func (d *dispatch) sendOn(t *http.Transport, r route, req *http.Request) (*http.Response, error) {
 	if r.resolve != "" {
 		// a rule is for a connection made direct: through a proxy, the
 		// proxy connects to the name itself

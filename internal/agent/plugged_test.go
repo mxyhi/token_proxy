@@ -12,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/testenv"
 	"github.com/yetone/magpie/internal/usage"
 	"gopkg.in/yaml.v3"
 )
@@ -21,7 +22,7 @@ import (
 // package.json naming it.
 func pluggedHome(t *testing.T, srcs ...string) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testenv.TempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -44,6 +45,7 @@ func pluggedHome(t *testing.T, srcs ...string) string {
 	}
 	agentplug.Reload()
 	t.Cleanup(agentplug.Reload)
+	t.Cleanup(plugin.Settle) // finish the host's writes before HOME and its files go
 	return home
 }
 

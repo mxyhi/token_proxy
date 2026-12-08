@@ -1,9 +1,8 @@
 package gateway
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,10 +66,7 @@ func TestClaudeTUIChosen(t *testing.T) {
 // The helper's line saying why it became -p is logged; the rest of Claude
 // Code's stderr isn't.
 func TestClaudeTUIFallbackLogged(t *testing.T) {
-	var logs bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&logs)
-	defer log.SetOutput(old)
+	logs := keepLog(t)
 	w := &lockedWriter{run: &subscriptionRun{}}
 	_, _ = w.Write([]byte("warming up\nclaude-tui: Claude Code ended before it showed its prompt (exit status 1): B; this run is -p\n"))
 	_, _ = w.Write([]byte("Error: something else\n"))
@@ -87,10 +83,7 @@ func TestClaudeTUIFallbackLogged(t *testing.T) {
 // go to the log without the user's folders or secrets, as a one-off run's
 // do (logOneOff): the screen is the user's own, a folder and a token on it.
 func TestClaudeTUIScreenLoggedSafe(t *testing.T) {
-	var logs bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&logs)
-	defer log.SetOutput(old)
+	logs := keepLog(t)
 	token := "sk-ant-oat01-" + strings.Repeat("Q7x", 20)
 	w := &lockedWriter{run: &subscriptionRun{}}
 	_, _ = w.Write([]byte("claude-tui: Claude Code did not take the message: ⎿ Error · Please run /login\n" +
@@ -105,6 +98,28 @@ func TestClaudeTUIScreenLoggedSafe(t *testing.T) {
 	for _, gone := range []string{"fremont", strings.Repeat("Q7x", 20)} {
 		if strings.Contains(got, gone) {
 			t.Errorf("the log has %q:\n%s", gone, got)
+		}
+	}
+}
+
+// A run of the interactive mode that ends before it answered says why
+// with its stderr's tail, never Claude Code's screen: the helper writes
+// the screen row by row before its last line, and its prompt held the
+// user's message, so a 502 on the Routing page ended in a diff the user
+// had pasted (alien_jambob on X). The rows still go to the log.
+func TestClaudeTUIEndedSaysNoScreen(t *testing.T) {
+	r := &subscriptionRun{exit: errors.New("exit status 1")}
+	r.stderr.WriteString("claude-tui: Claude Code ended (exit status 1) while a 92 KB message was pasted into its prompt\n" +
+		"claude-tui: screen| ❯ [Pasted text #1 +2412 lines] diff --git a/internal/maintenance/backup/section_test.go\n" +
+		"claude-tui: screen| ⏸ manual mode on · ? for shortcuts\n" +
+		"magpie: Claude Code ended (exit status 1) while a 92 KB message was pasted into its prompt\n")
+	got := r.endedBefore("answered").Error()
+	if !strings.HasSuffix(got, "magpie: Claude Code ended (exit status 1) while a 92 KB message was pasted into its prompt") {
+		t.Errorf("the error lacks the helper's last line: %s", got)
+	}
+	for _, gone := range []string{"screen|", "section_test", "Pasted text"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("the error has %q: %s", gone, got)
 		}
 	}
 }

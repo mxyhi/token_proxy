@@ -24,7 +24,7 @@ func init() {
 func qoderMover(id string) *mover {
 	return &mover{
 		pkg:    "@magpie-community/opencode-qoder-auth",
-		min:    "0.2.90", // 0.2.90: a free account listed the daily campaign but not offered it is ineligible, not retried all day (plugins #1926, onezion12344); the reasons for earlier mins are in this line's git history
+		min:    "0.2.92", // 0.2.92: a renewal a request makes is made under magpie's renewal lock (client.auth.lock), so two plugin hosts no longer spend one refresh token (plugins#332); the reasons for earlier mins are in this line's git history
 		agents: []string{id},
 		out: func() ([]Moving, error) {
 			// nothing else writes the pairs while they are read

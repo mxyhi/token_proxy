@@ -2,6 +2,7 @@ package provider
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -463,6 +464,15 @@ func setModelAPI(ref, api string) (bool, error) {
 		if !modelAPI(proto) {
 			return false, fmt.Errorf("a model's API is chat, responses, anthropic, gemini or decide (System One), not %q", api)
 		}
+		// a Mistral key's kind decides whether it has Responses: asked
+		// here when not known yet, as after a restart, and said plainly
+		// when it isn't a Studio key's (mistral_responses.go); whoami's
+		// wait (mistralKindWait) bounds it
+		if proto == Responses {
+			if err := p.MistralResponsesRefused(context.Background()); err != nil {
+				return false, err
+			}
+		}
 		if p.Base(proto) == "" {
 			return false, fmt.Errorf("%s has no %s URL to ask %s on: add it under More endpoints first", p.ID, proto, model)
 		}
@@ -608,7 +618,8 @@ type ModelPref struct {
 	Price      *catalog.Price `json:"price,omitempty"`
 	OwnPrice   bool           `json:"ownPrice,omitempty"`
 	// Kind is what the model makes, as SetModelKind takes it: "image",
-	// "video", or "" for what its vendor's list and name say (#1399)
+	// "video", "speech", "transcription", or "" for what its vendor's
+	// list and name say (#1399)
 	Kind *string `json:"kind,omitempty"`
 	// ID is the id the model is listed by at its provider, as SetModelID
 	// takes it: "" for the provider's own. It is applied after every

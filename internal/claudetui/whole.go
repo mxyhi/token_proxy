@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -183,7 +184,7 @@ func pasteWrappers(s string) []pasteSpan {
 const pasteAngles = "<˂ᐸᚲ‹≮≺⊀⋖〈❬❮❰⟨⦑⦓⧼⩹⪦〈︿﹤＜𝈶≪⋘⪡⫷⟪︽"
 const closeAngles = ">˃ᐳ›≯≻⊁⋗〉❭❯❱⟩⧽〉﹀﹥＞𝈷"
 
-var pasteName = func() *regexp.Regexp {
+var pasteName = sync.OnceValue(func() *regexp.Regexp {
 	var pattern strings.Builder
 	pattern.WriteString("^[^a-zA-Z0-9_" + pasteAngles + closeAngles + "-]*")
 	for i, c := range "pasted_content" {
@@ -198,7 +199,7 @@ var pasteName = func() *regexp.Regexp {
 	}
 	pattern.WriteString(`(?:[^a-zA-Z0-9_-]|$)`)
 	return regexp.MustCompile(pattern.String())
-}()
+})
 
 // sameWordsBut is whether a, the words sent, and b, a row's, have the same
 // words, with any of taken, each once, left out of a where b doesn't hold
@@ -220,7 +221,7 @@ func sameWordsBut(a, b string, taken []string, wrappers []pasteSpan) (bool, int)
 		}
 		r, t := x.next(), y.next()
 		if t == '<' && strings.HasPrefix(y.s[y.i:], `\`) && strings.ContainsRune(pasteAngles, r) &&
-			!strings.HasPrefix(x.s[x.i:], `\`) && pasteName.MatchString(x.s[x.i:]) {
+			!strings.HasPrefix(x.s[x.i:], `\`) && pasteName().MatchString(x.s[x.i:]) {
 			y.i++
 			continue
 		}
@@ -372,14 +373,14 @@ func pathsIn(sent string, taken []string) int {
 }
 
 // cutHint is what a message Claude Code didn't get whole is told of where
-// it was lost: on Windows 10's own pseudo console, how to use another
-// (#5205); nothing elsewhere.
+// it was lost: on Windows' own pseudo console of a build before 24H2
+// (tuidrive.OldConsole), how to use another (#5205); nothing elsewhere.
 func cutHint() string {
 	if !tuidrive.OldConsole() {
 		return ""
 	}
 	// short, for the bridge's log line to hold it whole
-	return "; on Windows 10, a conpty folder beside magpie.exe fixes it (#5205)"
+	return "; on this Windows, a conpty folder beside magpie.exe fixes it (#5205)"
 }
 
 // checkWhole is wholeIn for a message just sent, given wholeWait for the
@@ -401,7 +402,9 @@ func (s *shim) checkWhole(sent string, images int) error {
 		case <-by:
 		case <-s.Exited():
 			if !errors.Is(err, errUnexplained) {
-				err = fmt.Errorf("%w; Claude Code ended (%v): %s", err, s.Exit(), s.LastScreen())
+				// not its screen: the transcript there holds the
+				// message's words (messageUntaken)
+				err = fmt.Errorf("%w; Claude Code ended (%v)", err, s.Exit())
 			}
 		}
 		if errors.Is(err, errUnexplained) {

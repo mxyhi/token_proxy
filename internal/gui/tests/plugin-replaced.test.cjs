@@ -101,6 +101,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // signed in to the built-in Qoder CN too: its provider is still
         // listed and works, the sheet the plugin's tiles alone
         ({ page, errors } = await open(browser, lang, { installed: true, signedIn: true }, "providers"));
+        await page.locator(".row.provider", { hasText: "Qoder CN" }).waitFor();
         assert.equal(await page.locator(".row.provider", { hasText: "Qoder CN" }).count(), 1);
         assert.deepEqual(await qoderTiles(page), [[w.plugins, "Qoder"], [w.plugins, "Qoder CN"]]);
         assert.deepEqual(errors, []);

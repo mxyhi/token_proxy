@@ -27,6 +27,8 @@ macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyh
 
 供应商测试进行时，切成“停止”的按钮保留原宽度，防止上方模型操作少占一行后截断滚动位置；测试结束后恢复自然宽度。`vertex-editor` 验证端点测试前后按钮的位置。
 
+每次点击结束上一段滚轮记录；多次点击各自引起的输入框滚动不能累计成“浏览器漏报的滚轮”。`model-load` 的连续编辑、保存与取消，以及 `view-wheel-unheard` 的真实漏报滚轮场景共同覆盖这一边界。
+
 账户导入表单在 `startImport` 打开时懒加载 `acctimport.js`；表单与提交、结果处理逻辑位于同一模块，普通页面只保留打开表单的入口，导入开始前不增加核心脚本负担。
 
 ## Responsibilities and sources of truth
@@ -2704,6 +2706,14 @@ sticky header. `agent-plugin-agents.test.cjs` measures the landing position
 against the page's scroll padding in both engines and every language.
 
 ### Editor columns and long routing names
+
+The icon picker retains its loading button's width and restores focus to a
+URL field it redraws with `preventScroll`. Fetching another icon therefore
+does not collapse a toolbar line or let WebKit scroll to a recreated field.
+`icon-url.test.cjs` covers both engines, all languages and narrow windows.
+Stacked quota counts and Library's add-argument button wrap instead of
+clipping; the tray Routing stage reserves shorter equal gaps so remote
+provider names fit.
 
 `edAligned` observes the editor's label column as well as the fold itself.
 A late settings row or font can widen that column without resizing the

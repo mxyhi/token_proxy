@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const A = "@magpie-community/opencode-alpha-auth", B = "@magpie-community/opencode-beta-auth";
@@ -159,8 +160,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await shelf.waitFor();
         const top = () => shelf.evaluate((s) => s.getBoundingClientRect().top - document.querySelector("#view-plugins").getBoundingClientRect().top);
         // the shelf brought near the top by a wheel, as a reader would
-        await view.hover();
-        for (let i = 0; i < 30 && (await top()) > 90; i++) { await page.mouse.wheel(0, Math.min(200, (await top()) - 60)); await page.waitForTimeout(60); }
+        const viewTop = await view.evaluate((v) => v.getBoundingClientRect().top);
+        await wheelTo(page, shelf.locator(".pm-sechead"), viewTop + 60);
         await page.waitForTimeout(400);
         const before = await top();
         assert(before < 120 && before > -40, `the shelf near the top: ${before}`);

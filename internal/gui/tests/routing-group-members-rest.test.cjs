@@ -93,6 +93,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=groups");
         const view = page.locator("#view-groups");
         await page.waitForFunction(() => document.querySelectorAll("#view-groups .rt-group .rt-gquota").length >= 5, null, { timeout: boot });
+        await require("./reader.cjs").settled(page);
         const btn = view.locator(".rt-gplans");
         assert.equal((await btn.textContent()).trim(), hide[lang], "the plans are shown");
 
@@ -115,13 +116,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           all: { lines: [["og/pro", "wb/pro"].map(member)], bars: [] },
           bare: { lines: [["sf/max"].map(member)], bars: [] },
         };
+        await require("./reader.cjs").settled(page);
         assert.deepEqual(await seen(page), full);
 
         // kept across a reload, then shown again
         await page.reload();
         await page.waitForFunction(() => document.querySelectorAll("#view-groups .rt-group .rt-gquota").length >= 5, null, { timeout: boot });
+        await require("./reader.cjs").settled(page);
         assert.deepEqual(await seen(page), full);
         await btn.click();
+        await require("./reader.cjs").settled(page);
         assert.deepEqual((await seen(page)).mix.lines, [[member("sf/pro")]]);
         assert.deepEqual((await seen(page)).all.lines, []);
         assert.deepEqual(errors, []);

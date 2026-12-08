@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach, wheelTo } = require("./reader.cjs");
 const assets = process.env.MAGPIE_FONT_ASSETS || path.resolve(__dirname, "../assets");
 const face = (family, name = "Regular", weight = 400, style = "normal", stretch = 100) => ({ family, name, weight, style, stretch });
 const harmony = [face("HarmonyOS Sans SC"), face("HarmonyOS Sans SC", "Medium", 500), face("HarmonyOS Sans SC", "Bold", 700)];
@@ -239,6 +239,7 @@ for (const [engine, runtime] of engines) {
       const item = page.locator(".font-menu .pm-item").nth(2);
       const box = await item.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 1);
+      await page.waitForFunction(() => document.querySelectorAll(".font-menu .pm-item")[2] === document.activeElement);
       assert.equal(await item.evaluate(e => e === document.activeElement), true, "a moved pointer focuses the item it's on");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
@@ -250,10 +251,7 @@ for (const [engine, runtime] of engines) {
       const { page, errors } = await open(browser, "zh", { viewport: { width: 560, height: 620 } });
       // the reader scrolls the row well into the short window, as Playwright's
       // click would otherwise scroll it in itself, by a pixel, and that is no reader's
-      await page.mouse.move(280, 300);
-      await page.mouse.wheel(0, 200);
-      await page.waitForFunction(() => document.querySelector("#view-settings").scrollTop > 0);
-      await page.waitForFunction(() => new Promise(r => { const v = document.querySelector("#view-settings"), a = v.scrollTop; setTimeout(() => r(v.scrollTop === a), 150); }));
+      await wheelTo(page, page.locator("#uiFontRow"), 180);
       const top = await page.locator("#view-settings").evaluate(e => e.scrollTop);
       await page.locator("#uiFontRow .font-family").click();
       const menu = page.locator(".font-menu");

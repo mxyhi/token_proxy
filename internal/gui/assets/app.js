@@ -8694,6 +8694,7 @@ function iconPicker(ed) {
   // Saving or switching can close this editor while its icon is still on the way.
   const current = () => draft === owner && box.isConnected;
   const draw = () => {
+    const focused = document.activeElement === box.querySelector(".icon-url");
     box.replaceChildren();
     const now = el("span", "icon-now");
     now.append(icon(draft.icon || "generic"));
@@ -8732,6 +8733,8 @@ function iconPicker(ed) {
     site.append(svg(CHEV, 11, 1.7));
     // true when the picture is the icon now (hoobnn)
     const get = async (path, body) => {
+      // A shorter loading label must not collapse a wrapped toolbar.
+      site.style.minWidth = site.offsetWidth + "px";
       site.disabled = true;
       site.textContent = t("Looking…");
       let note = "", kind = "warn", ok = false;
@@ -8803,6 +8806,7 @@ function iconPicker(ed) {
       const use = el("button", "text", t("Use"));
       u.onchange = use.onclick = fetchTyped;
       box.append(u, use);
+      if (focused) u.focus({ preventScroll: true });
     }
     if (open) {
       const grid = el("div", "icon-grid");
@@ -15572,10 +15576,11 @@ function pickPill(opts, value, dflt, title, head, onChange) {
 // redrawn under a still pointer (a search narrowing it) gets a mouseenter
 // too, which took the focus out of the search mid-word (#2439); one where
 // the last mousemove was is a redraw's (mouseenter comes before its move).
+// Viewport coordinates work even when the engine leaves screenX/Y at zero.
 let pointerAt = "";
-addEventListener("mousemove", (e) => { pointerAt = e.screenX + "," + e.screenY; }, true);
+addEventListener("mousemove", (e) => { pointerAt = e.clientX + "," + e.clientY; }, true);
 function hoverFocus(b) {
-  b.onmouseenter = (e) => { if (e.screenX + "," + e.screenY !== pointerAt) b.focus(NO_SCROLL); };
+  b.onmouseenter = (e) => { if (e.clientX + "," + e.clientY !== pointerAt) b.focus(NO_SCROLL); };
 }
 let protoMenu = null;
 // stepFocus: ArrowDown or ArrowUp moves focus round list from i (-1: none)
@@ -22956,6 +22961,8 @@ addEventListener("click", (e) => {
   const readers = readerTurn();
   // what came before the click (Space pressed on a button, a tremble, the lift of a tap) is no scroll
   purposeUntil = flingUntil = 0; purposeFrames = flingFrames = SHUT;
+  // Separate clicks' caret scrolls must not add up to an unheard wheel run.
+  putBack = []; run = null;
   // a pick in a menu (in body, outside any view) is a click on the pill that
   // opened it: what it changes comes in around that pill, which stays put (#961)
   const at = protoMenu?.box.contains(e.target) ? protoMenu.anchor : e.target;

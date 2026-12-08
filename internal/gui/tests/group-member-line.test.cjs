@@ -11,6 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = [
@@ -88,6 +89,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=groups");
         const card = page.locator('.rt-group[data-id="auto-kimi-k3-1-pro"]');
         await card.waitFor();
+        await settled(page);
 
         const found = await lineOf(card);
         assert.deepEqual(found.members, ["Kimi Code K3.1 Pro", `OpenCode Go Kimi K3.1 Pro (${w.off})`, "Devin Kimi K3.1 Pro"], "each member is its provider then its model");

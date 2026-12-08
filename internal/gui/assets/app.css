@@ -988,6 +988,7 @@ body.window .row.agent .who { display: flex; align-items: center; gap: 7px; cont
    name cut (it was "C." beside a full pill at the window's first width) */
 body.window .row.agent .who .name { flex: 0 0 auto; max-width: 100%; }
 body.window .row.agent .who .ag-cli { flex: 0 1 auto; overflow: hidden; }
+body.window .row.agent .who.with-models > .ag-cli { flex: 1 1 0; }
 @container (max-width: 250px) {
   body.window .row.agent .ag-up { padding: 0 6px; }
   body.window .row.agent .ag-up > span { display: none; }
@@ -1338,7 +1339,7 @@ body.panel .row.pref.flash { border-radius: 10px; }
    nowrap spans out when it checks a line fits and then cuts the line with
    the ellipsis ("剩余 100…" for 100 / 100 积分 · 剩余 100%) */
 .quota-windows.stacked .quota-n { flex-basis: 100%; display: flex; flex-wrap: wrap; column-gap: 4px; white-space: normal; }
-.quota-windows.stacked .quota-n > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quota-windows.stacked .quota-n > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* stacked, a window's name wider than its column goes on to a second
    line rather than running under the window beside it (ZCode's "ZCode
    1024 Dev Day · GLM-5.3" in the panel, rtbeilin on X); cut short, two

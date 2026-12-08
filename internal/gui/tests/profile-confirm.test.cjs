@@ -96,7 +96,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(await update.isVisible(), "the question shows without hovering the chip");
         assert.deepEqual(calls, [], "a first click on ↻ overwrites nothing");
         assert.equal(await detail.count(), 0, "nor opens the details");
-        await update.click();
+        await Promise.all([
+          page.waitForResponse("**/api/profile/save"),
+          update.click(),
+        ]);
         await page.waitForFunction(() => !document.querySelector("#profiles .chip.pending"));
         assert.deepEqual(calls, ["save work"]);
         assert.equal((await chip("work").locator(".x").nth(0).textContent()).trim(), "↻");
@@ -115,7 +118,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await del.textContent()).trim(), "×", "left alone, the question goes");
         await del.click();
         assert.deepEqual(calls, [], "a first click on × deletes nothing");
-        await del.click();
+        // The chip disappears optimistically; wait for the actual delete
+        // response before checking the server's calls or opening the next one.
+        await Promise.all([
+          page.waitForResponse("**/api/profile/delete"),
+          del.click(),
+        ]);
         await page.waitForFunction(() => ![...document.querySelectorAll("#profiles .chip")].some((c) => /^work/.test(c.textContent)));
         assert.deepEqual(calls, ["delete work"]);
         calls.length = 0;

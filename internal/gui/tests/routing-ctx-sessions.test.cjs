@@ -97,7 +97,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     t.after(() => browser.close());
     for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
       for (const width of [1100, 390]) {
-        await t.test(`${lang} ${width}px`, async () => {
+        await t.test(`${lang} ${width}px`, async (t) => {
           // session a began first, then b: b is the newer session
           const { context, page, errors, send } = await open(browser, lang, width, [req(101, "a"), req(102, "b")]);
           t.after(() => context.close());
@@ -190,7 +190,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     SESS.b.title = prompt;
     for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
       for (const width of [1100, 700, 390]) {
-        await t.test(`${lang} ${width}px`, async () => {
+        await t.test(`${lang} ${width}px`, async (t) => {
           const { context, page, errors } = await open(browser, lang, width, [req(101, "a"), req(102, "b"), req(103, "a")]);
           t.after(() => context.close());
           await page.locator(".rt-ctx-sess:not([hidden]) .rt-ctx-s").nth(1).waitFor();
@@ -236,7 +236,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const k of ["a", "b", "c"]) SESS[k].title = names[k];
     for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
       for (const width of [1600, 1100, 700, 390]) {
-        await t.test(`${lang} ${width}px`, async () => {
+        await t.test(`${lang} ${width}px`, async (t) => {
           const { context, page, errors } = await open(browser, lang, width, [req(101, "a"), req(102, "b"), req(103, "c")]);
           t.after(() => context.close());
           await page.locator(".rt-ctx-sess:not([hidden]) .rt-ctx-s").nth(2).waitFor();

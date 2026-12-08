@@ -14,6 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
@@ -119,6 +120,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await rows.nth(1).waitFor();
         assert.deepEqual(await rows.locator(".where-name").allTextContents(), ["Codex · chatgpt.com as Work seat", "Keyed · api.keyed.test"]);
         for (const [n, want] of [[0, "Work seat"], [1, "Team key"]]) {
+          await reach(page, rows.nth(n));
           await rows.nth(n).click();
           await page.locator("#ledReqPane .led-dl").waitFor();
           assert.equal(await page.locator("#ledReqPane .led-dl dd.own-name").textContent(), want, `the request's account or key is ${want}`);

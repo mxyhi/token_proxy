@@ -124,8 +124,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // shown, as before: the Routing page's request opens to its bodies
       await page.goto("http://magpie.test/?view=routing");
-      await page.locator(".rt-day").nth(1).waitFor({ state: "visible", timeout: 15000 });
-      await page.locator(".rt-day").nth(1).click();
+      // Group-by buttons share rt-day; choose the archived day in its bar.
+      const pastDay = page.locator(".rt-days > .rt-day").nth(1);
+      await pastDay.waitFor({ state: "visible", timeout: 15000 });
+      await pastDay.click();
       await page.locator(".rt-req").first().waitFor();
       await page.locator(".rt-req").first().click();
       const b = page.locator(".rt-log-head .rt-bodies-b");

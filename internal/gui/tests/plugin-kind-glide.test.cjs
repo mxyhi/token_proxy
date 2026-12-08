@@ -78,6 +78,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.route("**/*", server(lang));
         await page.goto("http://magpie.test/?view=plugins");
         const view = page.locator("#view-plugins");
+        // Each wheel lands before the next one is sent. WebKit queues
+        // them; reading the bar in between otherwise sees the old position.
+        const wheel = async (dy) => {
+          const was = await view.evaluate((v) => v.scrollTop);
+          await page.mouse.wheel(0, dy);
+          await page.waitForFunction((wanted) => {
+            const v = document.querySelector("#view-plugins");
+            return Math.abs(v.scrollTop - Math.max(0, Math.min(v.scrollHeight - v.clientHeight, wanted))) < 1;
+          }, was + dy, { timeout: 1000 });
+        };
         await view.locator(".pm-recs .pm-hero").waitFor();
         await view.locator(".pm-recs .pm-rank").first().waitFor();
         await view.locator(".pm-sec[data-kind] .pm-card").first().waitFor();
@@ -104,11 +114,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // (or, for See all, until the first shelf's See all shows)
         const target = how === "kind" ? ".pm-bar" : ".pm-sec[data-kind] .pm-more";
         const where = () => view.evaluate((v, sel) => v.querySelector(sel).getBoundingClientRect().top - v.getBoundingClientRect().top, target);
-        for (let i = 0; i < 30 && (await where()) > vh - 120; i++) await page.mouse.wheel(0, 200);
+        for (let i = 0; i < 30 && (await where()) > vh - 120; i++) await wheel(200);
         // (short: on down into All, far past where a lone tool's page ends)
-        if (how === "short") for (let i = 0; i < 30 && (await at()).top < 1600; i++) await page.mouse.wheel(0, 300);
+        if (how === "short") for (let i = 0; i < 30 && (await at()).top < 1600; i++) await wheel(300);
         // (narrow, that takes the bar above the view: back up until it shows)
-        if (how === "short") for (let i = 0; i < 40 && (await where()) < vh / 3; i++) await page.mouse.wheel(0, -100);
+        if (how === "short") for (let i = 0; i < 40 && (await where()) < vh / 3; i++) await wheel(-100);
         await page.waitForTimeout(300);
         const start = (await at()).top;
         assert.ok((await where()) > 0 && (await where()) < vh - 40, "what is pressed shows");
@@ -152,7 +162,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(Math.abs((await at()).bar) <= 2, "All leaves the bar where it was");
         // and the reader can scroll back up to the picks
         await view.hover();
-        for (let i = 0; i < 20 && (await at()).top > 0; i++) await page.mouse.wheel(0, -400);
+        for (let i = 0; i < 20 && (await at()).top > 0; i++) await wheel(-400);
         await page.waitForFunction(() => document.querySelector("#view-plugins").scrollTop === 0);
         assert.deepEqual(refused, []);
         assert.deepEqual(errors, []);

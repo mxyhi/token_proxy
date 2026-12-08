@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { wheelTo, settled } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const models = [
@@ -87,14 +88,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // would have it: the editor is taller than a narrow window, and a
         // toolbar that wraps pushes its rows under the Save bar. A wheel,
         // since the page undoes a scroll no reader asked for
+        await settled(page);
         const off = await list.evaluate((l) => {
           const v = document.querySelector("#view-groups").getBoundingClientRect(), r = l.getBoundingClientRect();
           return Math.round(r.top + r.height / 2 - (v.top + v.height / 2));
         });
         await page.mouse.move(width / 2, 400);
         if (off > 0) {
-          await page.mouse.wheel(0, off);
-          await page.waitForFunction(() => document.querySelector("#view-groups").scrollTop > 0);
+          await wheelTo(page, list, 400);
         }
         await page.waitForTimeout(200);
         const at = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => [e.id || e.className, e.scrollTop]).join(";") + "|" + Math.round(document.querySelector(".rt-gedit").getBoundingClientRect().top));

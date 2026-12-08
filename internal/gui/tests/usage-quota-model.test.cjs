@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { click } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const now = new Date();
@@ -121,7 +122,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
 
         // another model counted: told right after the one that answered
-        await rows.nth(0).click();
+        await click(page, rows.nth(0));
         const counted = page.locator("#ledReqPane dd.led-counted");
         await counted.waitFor();
         assert.equal(await counted.textContent(), ECONOMY);
@@ -137,7 +138,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // the same model in other letters, none named, a route gone: nothing
         for (const [n, asks] of [[1, 2], [2, 3], [3, 4]]) {
-          await rows.nth(n).click();
+          await click(page, rows.nth(n));
           await settled(asks);
           assert.equal(await page.locator("#ledReqPane dd.led-counted").count(), 0, ROWS[n].rid);
           assert(!(await pairs()).some(([k]) => k === w.quota), ROWS[n].rid);
@@ -145,14 +146,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         }
 
         // vendor text is text
-        await rows.nth(4).click();
+        await click(page, rows.nth(4));
         await counted.waitFor();
         assert.equal(await counted.textContent(), "<b>x</b>");
         assert.equal(await counted.locator("b").count(), 0);
         await back();
 
         // another computer's row asks this one for no route
-        await rows.nth(5).click();
+        await click(page, rows.nth(5));
         await settled(6);
         assert.equal(await page.locator("#ledReqPane dd.led-counted").count(), 0);
 

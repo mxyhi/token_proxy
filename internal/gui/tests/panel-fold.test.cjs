@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = ["model-a", "model-b"].map((m) => ({ value: m, label: m }));
@@ -20,7 +21,10 @@ const agent = (id, used) => ({
   ],
 });
 const state = {
-  agents: [...Array.from({ length: 10 }, (_, i) => agent("agent-" + i, true)), agent("codex", true), agent("unset-1", false), agent("unset-2", false)],
+  // Keep content below the row being held: rollup-short separately checks
+  // the deliberate clamp when holding it would leave a mostly empty view.
+  agents: [...Array.from({ length: 10 }, (_, i) => agent("agent-" + i, true)), agent("codex", true),
+    ...Array.from({ length: 5 }, (_, i) => agent("after-" + i, true)), agent("unset-1", false), agent("unset-2", false)],
   // Get started put away: the list and its scroll are what is measured
   profiles: [], settings: { lang: "en", theme: "light", guideHidden: true },
 };
@@ -44,6 +48,9 @@ async function serve(route) {
 // painted: laid out, held again by the page, then measured by an observer
 // made after the page's own. It must not move, nor end up anywhere else.
 async function stays(page, what, sel, watch = sel) {
+  // Measure from where a reader can press, before Playwright's click has
+  // any reason to scroll the row into view.
+  await reach(page, page.locator(sel));
   await page.evaluate((watch) => {
     window.was = document.querySelector(watch).getBoundingClientRect().top;
     window.tops = [];

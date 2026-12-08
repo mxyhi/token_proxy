@@ -236,6 +236,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await c.evaluate((c) => c.disabled), false);
           // a person's click reaches it; Playwright's own waits for
           // aria-disabled to go, so it is forced
+          await settled(page);
+          await reach(page, c);
           const top = await page.evaluate(() => document.querySelector("#view-library").scrollTop);
           await c.click({ force: true });
           assert.equal(await page.evaluate(() => document.querySelector("#view-library").scrollTop), top);

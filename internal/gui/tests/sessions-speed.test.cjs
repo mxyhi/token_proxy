@@ -140,8 +140,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // off the page, no more reads
       await page.setViewportSize({ width: 1100, height: 700 });
-      await page.locator("#nav").getByRole("button").first().click();
-      await page.waitForTimeout(300);
+      // Sidebar group headings are buttons too; leave through a page tab.
+      await page.locator('#nav button[data-view="providers"]').click();
+      await page.locator("#view-sessions").waitFor({ state: "hidden" });
       const was = reads.n;
       await page.waitForTimeout(2500);
       assert.ok(reads.n <= was + 1, `read ${reads.n - was} times off the page`);

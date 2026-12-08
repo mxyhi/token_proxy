@@ -65,12 +65,19 @@ function serve(lang, feed = [req(1)], next = []) {
     if (url.pathname.startsWith("/api/")) return json({});
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
-    await route.fulfill({ body: await fs.readFile(file), contentType });
+    let body = await fs.readFile(file);
+    if (file === routing) {
+      // The sidebar lamp has its own frame() in a module too. Record the
+      // Routing callback's identity so its frames alone are counted.
+      const source = body.toString();
+      assert(source.includes("requestAnimationFrame(frame)"), "the Routing loop must be instrumented");
+      body = source.replaceAll("requestAnimationFrame(frame)", "requestAnimationFrame(window.__routingFrame = frame)");
+    }
+    await route.fulfill({ body, contentType });
   };
 }
 
-// counts the callbacks of the loop's own frame, whatever name the minifier
-// would give it: the function that asks for itself again
+// Count the Routing callback identified by the served asset above.
 const init = () => {
   const raf = window.requestAnimationFrame.bind(window);
   window.__frames = 0;
@@ -101,11 +108,9 @@ const init = () => {
   // the live dot's pulse, running or not
   window.__pulses = () => [...document.querySelectorAll(".rt-livedot")].filter((d) => d.getAnimations({ subtree: true }).some((a) => a.playState === "running")).length;
   window.requestAnimationFrame = (cb) => {
-    // a loop of the core's (app.js's sidebar spring, navTopStep) is a
-    // global; the Routing plugin's is in its own scope
-    const self = typeof cb === "function" && window[cb.name] !== cb && /requestAnimationFrame\s*\(\s*([A-Za-z_$][\w$]*)/.test(cb.toString()) && new RegExp(`\\b${RegExp.$1}\\s*\\(`).test(cb.toString());
-    if (typeof cb === "function" && (cb.name === "frame" || self)) window.__seenFrame = true;
-    return raf((ts) => { if (cb.name === "step") window.__steps++; if (typeof cb === "function" && (cb.name === "frame" || self)) window.__frames++; cb(ts); });
+    const routingFrame = cb === window.__routingFrame;
+    if (routingFrame) window.__seenFrame = true;
+    return raf((ts) => { if (cb.name === "step") window.__steps++; if (routingFrame) window.__frames++; cb(ts); });
   };
 };
 

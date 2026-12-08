@@ -269,7 +269,8 @@ body.window .msk-onebar::before { inset: -6px calc(var(--bar, 0px) - 16px) -6px 
 /* below this the flow beside the number leaves its middle under ~120px:
    the lines bunch up and the providers' names are cut, so it goes under */
 @container (max-width: 780px) {
-  .msk-band { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+  .msk-head > .grow { display: none; }
+  .msk-band { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   /* under the number the flow has the card's width: the names take what
      they need, the middle the rest, not a third of it */
   .mo-flow { grid-template-columns: fit-content(150px) minmax(80px, 1fr) fit-content(150px); }
@@ -320,6 +321,9 @@ body.window .msk-onebar::before { inset: -6px calc(var(--bar, 0px) - 16px) -6px 
 .xq-sub { display: block; font-size: 10.5px; line-height: 14px; font-weight: calc(400 + var(--ui-shift, 0)); color: var(--muted); }
 .xq-bh { display: flex; align-items: center; gap: 8px; padding: 9px 11px 0; }
 .xq-bh > div:last-child { min-width: 0; }
+/* The notebook heading fits beside its icon, leaving the entries inside
+   their card even with a wider system font. */
+.xq-stage [data-k="ledger"] .xq-bh { gap: 4px; }
 .xq-ic { flex: none; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: var(--pill); color: var(--fg-2); }
 .xq-ic.xq-acc { background: var(--accent-soft); color: var(--accent); }
 .xq-stage [data-k="req"] { left: 16px; top: 28px; width: 220px; height: 112px; }

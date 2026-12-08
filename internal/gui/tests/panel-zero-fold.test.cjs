@@ -102,7 +102,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const [left, was] = await view.evaluate((v) => [v.scrollHeight - v.clientHeight - v.scrollTop, v.scrollTop]);
         if (left <= 1) break;
         await page.mouse.wheel(0, 200);
-        await page.waitForFunction((was) => document.querySelector("#view-agents").scrollTop !== was, was, { timeout: 1000 }).catch(() => {});
+        await page.waitForFunction((wanted) => {
+          const v = document.querySelector("#view-agents");
+          return Math.abs(v.scrollTop - Math.min(v.scrollHeight - v.clientHeight, wanted)) < 1;
+        }, was + 200, { timeout: 1000 });
       }
       assert(await view.evaluate((v) => v.scrollTop > 0), "the reader scrolled down");
       const keep = await view.evaluate((v) => v.scrollTop);

@@ -2,8 +2,8 @@
 // The sidebar's list of a page's tabs (app.js navSubs) gives each tab a
 // mark of its own (NAV_SUB_IC), as the pages above it have: Library,
 // Usage, Plugins and Settings. Every row has one, they stand in one
-// column, and the name beside it is whole (German's longest names were
-// cut short with an ellipsis before the marks, and still are). Every
+// column, level with the first line of the name beside it. Names wrap
+// whole, including German's longest ones. Every
 // language, Chromium and WebKit. No backend: the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -70,15 +70,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => [...document.querySelectorAll(".nav-sub, .nav-sub *")].every((e) => e.getAnimations().every((a) => a.playState !== "running")));
         const rows = await page.evaluate((v) => [...document.querySelectorAll(`.nav-sub[data-view="${v}"]:not(.leaving) .nav-s`)].map((s) => {
           const ic = s.querySelector(":scope > svg, :scope > .nav-s-ic > .ic")?.getBoundingClientRect(), name = s.querySelector(":scope > span");
-          const nb = name.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(name);
+          const nb = text.getClientRects()[0];
           return { text: name.textContent, ic: ic && { left: ic.left, right: ic.right, w: ic.width, mid: ic.top + ic.height / 2 }, nameLeft: nb.left, mid: nb.top + nb.height / 2, whole: name.scrollWidth <= name.clientWidth + 1, over: name.scrollWidth - name.clientWidth, sw: s.getBoundingClientRect().width };
         }), view);
         for (const r of rows) {
           assert.ok(r.ic, `${view}: ${r.text} has a mark`);
           assert.equal(Math.round(r.ic.w), 14, `${view}: ${r.text}'s mark is 14px`);
           assert.ok(r.ic.right <= r.nameLeft, `${view}: ${r.text}'s mark is before its name`);
-          assert.ok(Math.abs(r.ic.mid - r.mid) <= 1.5, `${view}: ${r.text}'s mark is level with its name`);
-          if (lang !== "de") assert.ok(r.whole, `${view}: ${r.text} is whole (${r.over}px over, row ${r.sw})`);
+          assert.ok(Math.abs(r.ic.mid - r.mid) <= 1.5, `${view}: ${r.text}'s mark is level with its first line`);
+          assert.ok(r.whole, `${view}: ${r.text} is whole (${r.over}px over, row ${r.sw})`);
         }
         assert.equal(new Set(rows.map((r) => Math.round(r.ic.left))).size, 1, `${view}: the marks stand in one column`);
       }

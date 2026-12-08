@@ -1591,16 +1591,16 @@ function expandLink(a) {
     const own = want && agentPrefsOf(a);
     // its sheet's rows (agentcompact.js: Context window, a plugin agent's
     // settings, Advanced) drawn with it, so it measures once
-    const compact = own && !window.agentCompactFill;
+    const compact = own && !window.agentCompactFill, motion = !window.agentSheet;
     // and Kimi Code's Subagents line (kimisub.js) and Hermes's other
     // profiles and side tasks (hermesrows.js) are there to measure
     const kim = want && subLine(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField, hrm = want && a.fields.some(hermesBot) && !window.hermesRows;
     // sheet measures once: its settings are read first (#5360, chiperman)
-    if ((own && (!prefs || compact)) || kim || spd || hrm) {
+    if ((own && (!prefs || compact)) || kim || spd || hrm || motion) {
       const label = [...b.childNodes];
       b.disabled = true;
       saving(b, t("Loading…"));
-      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js")]); }
+      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js"), motion && import("./agentsheet.js")]); }
       catch (e) { if (request === agentExpandRequest && b.isConnected) statusErr(e); return; }
       finally { b.disabled = false; doneSaving(b); b.replaceChildren(...label); }
       if (request !== agentExpandRequest || !b.isConnected || view !== "agents") return;
@@ -1608,28 +1608,13 @@ function expandLink(a) {
     const shut = document.querySelector("#agents .row.agent.expanded > .ag-exp");
     agentExpanded = want;
     // the one open slides shut first, then the list is drawn again
-    sheet(shut, false, () => {
+    agentSheet(shut, false, () => {
       if (request !== agentExpandRequest || agentExpanded !== want) return;
       renderAgents();
-      if (want) sheet(document.querySelector(`#agents .row.agent[data-id="${CSS.escape(want)}"] > .ag-exp`), true);
+      if (want) agentSheet(document.querySelector(`#agents .row.agent[data-id="${CSS.escape(want)}"] > .ag-exp`), true);
     });
   };
   return b;
-}
-
-// sheet slides a row's opened part open or shut, as a sheet moves on iOS:
-// its height on iOS's own curve, what is in it fading in a little below
-function sheet(box, open, done) {
-  if (!box || !box.animate || calm()) { done?.(); return; }
-  const cs = getComputedStyle(box);
-  const full = { height: box.offsetHeight + "px", paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: cs.marginTop, marginBottom: cs.marginBottom, borderTopWidth: cs.borderTopWidth, opacity: 1 };
-  const none = { height: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px", borderTopWidth: "0px", opacity: 0 };
-  const ease = "cubic-bezier(.32, .72, 0, 1)";
-  box.style.overflow = "hidden";
-  const run = box.animate(open ? [none, full] : [full, none], { duration: open ? 320 : 220, easing: ease, fill: open ? "none" : "forwards" });
-  for (const c of box.children) c.animate(open ? [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }] : [{ opacity: 1 }, { opacity: 0 }], { duration: open ? 280 : 150, delay: open ? 40 : 0, easing: open ? ease : "ease-out", fill: "backwards" });
-  run.onfinish = () => { if (open) box.style.overflow = ""; done?.(); };
-  run.oncancel = run.onfinish;
 }
 
 // startField: the field an agent's model is picked in (#1582)
@@ -3129,13 +3114,14 @@ function dragAgent(e, handle, row) {
 }
 
 // dragScroll: the box a drag scrolls, and how fast a pointer at y scrolls it
-function dragScroll(list) {
+function dragScroll(list, y) {
   let scroll = list.parentElement;
   while (scroll && !/(auto|scroll)/.test(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
   scroll ||= document.scrollingElement;
   const bounds = scroll.getBoundingClientRect(), edge = 36;
-  // an edge scrolls once the pointer has left it
-  let up = false, down = false;
+  // A press away from an edge arms it even if the pointer reaches the edge
+  // before the first paint. Starting at the edge still requires leaving it.
+  let up = y >= bounds.top + edge, down = y <= bounds.bottom - edge;
   return { scroll, scroll0: scroll.scrollTop, speedAt: (y) => {
     if (y >= bounds.top + edge) up = true;
     if (y <= bounds.bottom - edge) down = true;
@@ -3177,7 +3163,7 @@ function dragRows(e, handle, row, list, rows, commit, start = () => {}, idle = (
   if (from < 0) return false;
   const base = () => list.getBoundingClientRect().top - list.scrollTop - rows[0].offsetTop;
   const lift = rows[0].getBoundingClientRect().top - base() - rows[0].offsetTop, grab = e.clientY - row.getBoundingClientRect().top;
-  const { scroll, speedAt } = dragScroll(list);
+  const { scroll, speedAt } = dragScroll(list, e.clientY);
   let dragging = false, ended = false, to = from, y = e.clientY, frame = 0, lastTime = 0;
   const y0 = y, x0 = e.clientX, t0 = performance.now(), pointer = e.pointerId;
   const paint = (time) => {
@@ -3263,7 +3249,7 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
     return at;
   });
   const orderTo = (to) => { const o = cards.map((_, i) => i); o.splice(to, 0, ...o.splice(from, 1)); return o; };
-  const { scroll, scroll0, speedAt } = dragScroll(list);
+  const { scroll, scroll0, speedAt } = dragScroll(list, e.clientY);
   let dragging = false, ended = false, to = from, x = e.clientX, y = e.clientY, frame = 0, lastTime = 0, slot = null;
   const x0 = x, y0 = y, t0 = performance.now(), pointer = e.pointerId;
   const r0 = rects[from], box = list.getBoundingClientRect();
@@ -8917,7 +8903,13 @@ skelWatch();
 const ROW_GRIDS = ".editor, .modal .editor.framed > .ebody, .editor .more .inner, .connect";
 const TEXTY = "input:not([type=checkbox], [type=radio], [type=hidden], [type=range], [type=color], [type=file]), textarea";
 function textFirst(n) {
-  for (let i = 0; i < 4 && n; i++, n = n.firstElementChild) if (n.matches(TEXTY)) return true;
+  for (let i = 0; i < 4 && n; i++) {
+    if (n.matches(TEXTY)) return true;
+    // An empty fallback list precedes the input but has no line to align.
+    let first = n.firstElementChild;
+    if (first?.matches(".fbl:empty")) first = first.nextElementSibling;
+    n = first;
+  }
   return false;
 }
 function settleRows(recs) {
@@ -15633,9 +15625,9 @@ function closeProtoMenu() {
 // other is put back by the click guard (guardUntil)
 function scrollCloses(box, e) {
   if (box.contains(e.target)) return false;
-  // a box scrolling its own text (a long one goes back to its start as it
-  // loses focus to the click that opened the menu) moves nothing
-  if (e.target.matches?.("input, textarea")) return false;
+  // A field or clipped label can scroll internally as focus changes
+  // (including a badge inside .name). Its box has not moved the menu.
+  if (e.target.matches?.("input, textarea") || e.target instanceof Element && /hidden|clip/.test(getComputedStyle(e.target).overflowY)) return false;
   // nor a view or Model settings' sheet scrolled by no reader: a row in it
   // drawn shorter as its menu opened
   return !e.target.matches?.(".view,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
@@ -15751,12 +15743,16 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     const i = shown.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       stepFocus(e, shown, i);
+      // WebKit's focus scroll can leave a pick behind the sticky action.
+      // Explicit scrolling honors the menu's scroll-padding-bottom.
+      if (go) document.activeElement.scrollIntoView({ block: "nearest" });
     } else if (filter && e.key === "Enter" && document.activeElement === filter) {
       const first = shown.find((b) => !opts[items.indexOf(b)].always && !opts[items.indexOf(b)].group);
       if (first) { e.preventDefault(); first.click(); }
     } else if (filter && (e.key === "Home" || e.key === "End") && i >= 0) {
       e.preventDefault();
       shown[e.key === "Home" ? 0 : shown.length - 1]?.focus();
+      if (go) document.activeElement.scrollIntoView({ block: "nearest" });
     }
   };
   holdMenu(box, anchor, keys, scroll, multi && !live && !go ? () => {
@@ -22580,7 +22576,7 @@ function arrived(v) {
   purposeUntil = performance.now(); purposeFrames = SHUT;
 }
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
-// Enter/Space can move focus to another field (opening a form, or validation).
+// Tab/Enter/Space can move focus to another field (opening a form, or validation).
 // Reveal that field only when the keyboard action moved it out of sight.
 function keyboardFocus(e) {
   const before = document.activeElement;
@@ -22654,6 +22650,9 @@ function givesBack(e, dir) {
 // marks a box that scrolls in a page while it overflows (.holds, app.css)
 const holds = (e) => { for (let b = e.target; b instanceof Element && !b.matches(".view,body"); b = b.parentNode) b.classList.toggle("holds", b.scrollHeight > b.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(b).overflowY)); };
 addEventListener("pointerover", holds, { capture: true, passive: true });
+// A list restored to its end must contain the first wheel too. Chromium
+// can apply that wheel before the pointerover style reaches its compositor.
+addEventListener("scroll", holds, { capture: true, passive: true });
 let touchY = null;
 addEventListener("wheel", (e) => { holds(e); flings(); givesBack(e, Math.sign(e.deltaY)); }, { capture: true, passive: true });
 addEventListener("touchstart", (e) => { touchY = e.touches[0]?.clientY ?? null; }, { capture: true, passive: true });
@@ -22670,7 +22669,9 @@ addEventListener("touchmove", (e) => {
 // so: each of their scrolls keeps the next one the reader's till it rests.
 // Put back, the page shook (jiakun_zhao on X: 滚动会抽搐; issenn: 高频振动并复位).
 let flingUntil = 0;
-const flings = () => { flingUntil = performance.now() + 250; flingFrames = frameWin(); readerScrolls(250); };
+// Only a confirmed unheard run keeps slow notches for a second. A stored
+// deaf preference alone must not admit a lone code scroll after rest.
+const flings = () => { const now = performance.now(), running = run && now - run.at < 1000; if (running) run.at = now; flingUntil = now + (running ? 1000 : 250); flingFrames = frameWin(); readerScrolls(250); };
 addEventListener("touchend", flings, { capture: true, passive: true });
 addEventListener("scroll", () => { if (performance.now() < flingUntil || frameOpen(flingFrames)) flings(); }, { capture: true, passive: true });
 // a drag, not the tremble of a click
@@ -22728,7 +22729,7 @@ addEventListener("keydown", (e) => {
   // keep the next one the reader's, as a fling's do
   if (!typing && SCROLL_KEYS.has(e.key)) { flingUntil = Math.max(flingUntil, performance.now() + 400); flingFrames = frameWin(); }
   if (e.key === "Tab" || (!typing && SCROLL_KEYS.has(e.key))) readerScrolls(400);
-  if (e.isTrusted && e.key === "Enter") keyboardFocus(e);
+  if (e.isTrusted && (e.key === "Enter" || e.key === "Tab")) keyboardFocus(e);
 }, true);
 addEventListener("keyup", (e) => {
   if (e.isTrusted && e.key === " " && !e.target.closest?.("input, textarea, select, [contenteditable]")) keyboardFocus(e);
@@ -22900,7 +22901,10 @@ function hold(h) {
     if (want > max && h.top) want = max;
     // room only while a third of the window still shows the view, never a
     // blank page; the browser's own clamp stands instead
-    if (want > max && contentEnd(v) - want < v.clientHeight / 3) want = max;
+    // Padding is empty room too. During a collapse, yesterday's room can
+    // still make max too far down to leave a third of the content in sight.
+    const visibleEnd = contentEnd(v) - (parseFloat(getComputedStyle(v).paddingBottom) || 0);
+    if (want > max && visibleEnd - want < v.clientHeight / 3) want = Math.min(max, Math.max(0, Math.floor(visibleEnd - v.clientHeight / 3)));
     if (want > max) setRoom(v, want + v.clientHeight - contentEnd(v));
     v.scrollTop = want;
   }
@@ -24012,10 +24016,12 @@ if (mode === "window") {
       body.classList.remove("tools-tight");
       set("--crumb-max", "none");
       set("--tools-l", Math.ceil(c.left + whole + 16) + "px");
-      if (!head || !over().over) return;
+      // A page with no tools can still have a title wider than the space
+      // before the window buttons. Drop its leading crumbs in that case too.
+      if ((!head || !over().over) && whole <= a.left - c.left - 8) return;
       body.classList.add("tools-tight");
-      const o = over();
-      if (!o.over) return;
+      const o = head ? over() : { over: false, need: 0 };
+      if (!o.over && whole <= a.left - c.left - 8) return;
       const max = Math.max(0, Math.floor(a.left - 8 - 16 - o.need - c.left));
       // where the reader is keeps its last word: "Work / Library /" goes,
       // a part and its slash at a time, before "MCP servers" is cut

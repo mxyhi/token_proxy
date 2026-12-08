@@ -19,6 +19,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const now = new Date();
@@ -183,6 +184,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await rows.first().waitFor();
       };
       // its route kept: masking 300 ms, the classifiers 2.2 s, magpie 10 ms
+      await reach(page, rows.nth(0));
       await rows.nth(0).click();
       const dec = page.locator("#ledReqPane dd.led-deciding");
       await dec.waitFor();
@@ -194,6 +196,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert(!/\{[a-z]+\}/.test(await dec.getAttribute("title")) && (await dec.getAttribute("title")).length > 10, "a hover");
       await back();
       // its route gone: "In magpie" stays whole
+      await reach(page, rows.nth(1));
       await rows.nth(1).click();
       for (let i = 0; i < 50 && asked.length < 2; i++) await page.waitForTimeout(40);
       await page.waitForTimeout(200);
@@ -201,6 +204,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal((await split())[1][1], w.ownWhole);
       await back();
       // a model's own call has no classifier's wait
+      await reach(page, rows.nth(2));
       await rows.nth(2).click();
       await page.locator("#ledReqPane .led-dl").waitFor();
       for (let i = 0; i < 50 && asked.length < 3; i++) await page.waitForTimeout(40);
@@ -209,6 +213,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal((await split())[1][1], w.ownWhole);
       // and opened again, its route isn't asked for again
       await back();
+      await reach(page, rows.nth(0));
       await rows.nth(0).click();
       await dec.waitFor();
       assert.deepEqual(asked.map((a) => a.split("@")[0]), ["301", "999", "302"], "each route once");

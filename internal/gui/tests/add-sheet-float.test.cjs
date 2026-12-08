@@ -60,7 +60,9 @@ const where = (page) => page.evaluate(() => {
   const f = find && r(find), hit = f && document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2);
   return {
     // in the bar: drawn over the title bar, wholly
-    afloat: !!f && f.top >= bar.top - 1 && f.bottom <= bar.bottom + 1, finds: document.querySelectorAll("#addSheet .find").length,
+    // An ordinary input can pass behind the header while the reader scrolls.
+    // Only a visible input in that bar is floating there.
+    afloat: !!f && !!hit && (hit === find || find.contains(hit)) && f.top >= bar.top - 1 && f.bottom <= bar.bottom + 1, finds: document.querySelectorAll("#addSheet .find").length,
     tools: g && r(g), find: f, head: head && r(head), view: r(view), top: r(document.querySelector(".top")),
     actions: r(document.querySelector(".actions")), crumb: r(document.getElementById("crumb")),
     clear: !!hit && (hit === find || find.contains(hit)), scroll: view.scrollTop,

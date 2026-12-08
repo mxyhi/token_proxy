@@ -40,12 +40,21 @@
     // above a page's own sticky foot under it (Providers' Add buttons, a
     // Routing group editor's Cancel and Add: Jiabubu on Discord; Plugins'
     // install box, the Library's save and pick bars: WaiooT on X)
-    for (const foot of v.querySelectorAll(":scope > .after-list:not(.away), .view-foot, .pm-manual, .lib-savebar, .lib-pickbar")) {
+    for (const foot of v.querySelectorAll(":scope > .after-list:not(.away), .view-foot, .rt-gedit > .bar, .pm-manual, .lib-savebar, .lib-pickbar")) {
       const f = foot.getBoundingClientRect();
       if (getComputedStyle(foot).position === "sticky" && f.bottom > innerHeight - bottom - box.offsetHeight && f.top < innerHeight - bottom) bottom = Math.max(bottom, innerHeight - f.top + 8);
     }
     box.style.right = Math.max(8, innerWidth - r.right + bar + (gutter ? (pad - box.offsetWidth) / 2 : 10)) + "px";
     box.style.bottom = bottom + "px";
+    // With no side margin, a group editor can occupy the whole corner.
+    // Leave its controls clear until it closes or scrolls past the capsule.
+    if (!gutter && on && !held) {
+      const at = box.getBoundingClientRect();
+      for (const editor of v.querySelectorAll(".rt-gedit")) {
+        const e = editor.getBoundingClientRect();
+        if (e.left < at.right && e.right > at.left && e.top < at.bottom && e.bottom > at.top) { box.classList.remove("on"); break; }
+      }
+    }
     up.setAttribute("aria-disabled", v.scrollTop < 1);
     down.setAttribute("aria-disabled", atEnd(v));
   }

@@ -137,6 +137,13 @@ async function open(browser, lang, width, { original = false, touch = true, open
   return page;
 }
 
+async function close(page) {
+  // A fixture may still be waiting for Usage to draw when a different
+  // page's assertion fails. Stop its routes before closing that page.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.close();
+}
+
 async function go(page, view) {
   // the page's tab, or on a phone's tab bar More and its row for a page
   // past the fifth (phonetabs.js)
@@ -290,7 +297,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             }
             assert.deepEqual(errors, []);
             assert.deepEqual(failures, []);
-          } finally { await page.close(); }
+          } finally { await close(page); }
         });
       }
       await t.test(lang + ": idle scripts cannot scroll, touch momentum can, then protection returns", async () => {
@@ -322,7 +329,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await view.evaluate(v => { v.scrollTop = 450; });
           await page.waitForTimeout(100);
           assert.equal(await view.evaluate(v => v.scrollTop), 300, "protection returns after momentum stops");
-        } finally { await page.close(); }
+        } finally { await close(page); }
       });
       for (const width of [900, 1280]) {
         await t.test(`${lang} ${width}: desktop matches ${base}`, async () => {
@@ -403,6 +410,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
                 await current.addStyleTag({ content: ".row.pref .sub { white-space: nowrap; overflow-wrap: normal; }" });
                 await current.waitForTimeout(350);
               }
+              // Sidebar tab names now wrap instead of being cut short. Compare
+              // their old line boxes until the baseline includes that change;
+              // nav-sub-icons and icon-text-top exercise the real current layout.
+              if (!baselineFile("app.css").includes(".nav-sub > button > span { min-width: 0; overflow-wrap: anywhere; }")) {
+                await current.addStyleTag({ content: `
+                  .nav-sub > button { height: 26px; padding: 0 10px; white-space: nowrap; }
+                  .nav-sub > button > span { overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+                  .nav-sub > button > :is(svg, .nav-s-ic) { align-self: auto; margin-top: 0; }
+                ` });
+              }
               // The sidebar's button sits ahead of the magpie in both layouts
               // (ztf4080 on X), so the header beside the sidebar no longer
               // starts with it: until BASE_REF has it, the button, the magpie
@@ -456,7 +473,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               }
               assert(same, `${view}: desktop screenshot changed (${sameSize ? changedPixels + " pixels differ by more than 48; limit 300" : "dimensions differ"})`);
             }
-          } finally { await current.close(); await original.close(); }
+          } finally { await close(current); await close(original); }
         });
       }
     }

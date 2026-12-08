@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const at = (h) => new Date(Date.now() + h * 36e5).toISOString();
@@ -79,7 +80,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const card = page.locator(`#subscriptionUsage .subscription-card[data-provider="${provider}"]`);
           for (let round = 0; round < 2; round++) {
             // in the middle of the view, clear of a phone's tab bar
-            await card.evaluate((c) => c.scrollIntoView({ block: "center" }));
+            // The page restores script-only scrolls; wheel to the header
+            // before hovering it, as a reader does.
+            await reach(page, card.locator(".subscription-head"));
             await card.locator(".subscription-head b").hover();
             await page.waitForFunction((p) => getComputedStyle(document.querySelector(`.subscription-card[data-provider="${p}"] .us-more`)).opacity === "1", provider);
             const hit = await card.evaluate((c) => {

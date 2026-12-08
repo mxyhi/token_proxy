@@ -135,6 +135,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             if (Date.now() > end) throw new Error("the chart never scrolled into the window");
           }
         }
+        await reader.reach(p, p.locator("#ledChart svg").first());
         const svg = await p.locator("#ledChart svg").first().boundingBox();
         const mid = await cols.nth(0).boundingBox(), latest = await cols.nth(1).boundingBox();
         const y = latest.y + latest.height / 2;
@@ -157,7 +158,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // pointer out of the chart, then onto the current hour from the right
         await p.mouse.move(mid.x + mid.width / 2, y);
         await tip.waitFor();
-        await p.mouse.move(mid.x + mid.width / 2, svg.y - 40);
+        await p.mouse.move(mid.x + mid.width / 2, svg.y + svg.height + 30);
         await tip.waitFor({ state: "hidden" });
         await p.mouse.move(svg.x + svg.width + 30, y);
         await p.mouse.move(svg.x + svg.width - 2, y);

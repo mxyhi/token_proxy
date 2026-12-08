@@ -698,7 +698,7 @@ button.rt-session { cursor: pointer; }
    乱"). Its name, plan and Try now on one line, a dot before it for how it
    is; under it what is left or when it is back, how it fared on hover.
    Red only for what the reader has to do (.act) */
-.rt-act { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 6px 12px 9px 33px; font-size: 12px; line-height: 18px; }
+.rt-act { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; padding: 6px 8px 9px 13px; font-size: 12px; line-height: 18px; }
 .rt-act > * { grid-column: 1 / -1; min-width: 0; }
 .rt-act > .nm { grid-column: 1; grid-row: 1; }
 .rt-act > .fix { grid-column: 2; grid-row: 1; }
@@ -712,7 +712,7 @@ button.rt-session { cursor: pointer; }
 .rt-act .nm span { color: var(--muted); white-space: nowrap; }
 /* narrow, the plan gives way before the name does */
 .rt-act:not(.rt-keys) .nm span { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rt-act .nm .dot { position: absolute; left: 19px; top: 12px; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--muted) 45%, transparent); }
+.rt-act .nm .dot { position: absolute; left: 2px; top: 12px; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .rt-act.on .nm .dot { background: var(--green); }
 .rt-act.rest .nm .dot { background: var(--amber); }
 .rt-act.act .nm .dot { background: var(--red); }
@@ -1891,7 +1891,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (hover: hover) and (pointer: fine) { .sv-side:hover { background: var(--pill); } }
 .sv-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
 /* the chevron: which way a press goes, at the row's end */
-.sv-side .sv-fold { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: auto; color: var(--faint); }
+.sv-side .sv-fold { flex: none; display: flex; align-items: center; justify-content: center; width: 16px; height: 22px; margin-left: auto; color: var(--faint); }
 .sv-side:not(.folded) .sv-fold svg { transform: rotate(180deg); }
 .sv-side .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* folded: one row, the sum and the percent */

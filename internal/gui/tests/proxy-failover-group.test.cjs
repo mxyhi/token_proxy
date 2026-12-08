@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
 function server(lang, posts) {
@@ -103,7 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // a button is clicked once the page under it has stopped moving
         // (the page's late parts draw in under load)
         const steady = async (loc) => {
-          await loc.scrollIntoViewIfNeeded();
+          await reach(page, loc);
           await page.waitForFunction((e) => new Promise((ok) => {
             const y = e.getBoundingClientRect().top;
             requestAnimationFrame(() => requestAnimationFrame(() => ok(e.getBoundingClientRect().top === y && y < innerHeight - 40)));
@@ -129,11 +130,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator(".proto-menu").waitFor({ state: "detached" });
 
         // dragged by the row: Home goes first
+        await reach(page, members.nth(0));
+        await reach(page, members.nth(1));
         const box = async (i) => members.nth(i).boundingBox();
         const from = await box(1), to = await box(0);
         await page.mouse.move(from.x + 40, from.y + from.height / 2);
         await page.mouse.down();
         for (let s = 1; s <= 8; s++) await page.mouse.move(from.x + 40, from.y + from.height / 2 - (from.y - to.y + 6) * s / 8);
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         await page.mouse.up();
         await page.waitForFunction(() => document.querySelector("#proxiesList .proxy-member .n")?.textContent === "Home");
         // and Alt+arrows from the keyboard

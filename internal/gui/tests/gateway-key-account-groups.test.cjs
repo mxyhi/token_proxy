@@ -30,9 +30,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.setDefaultNavigationTimeout(60000);
         const events = [], errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
-        await page.route("**/*", fixture(lang, "light", events, { lan: true,
+        const serve = fixture(lang, "light", events, { lan: true,
           accountGroups: [{ id: "gday", name: "Day", accounts: ["relay/me@example.com"] }],
-          keyHolds: { server: { accounts: ["@gday"] } } }));
+          keyHolds: { server: { accounts: ["@gday"] } } });
+        let releasePick;
+        t.after(() => releasePick?.());
+        await page.route("**/*", async (route) => {
+          const req = route.request();
+          if (new URL(req.url()).pathname === "/api/account-groups/save" && req.postDataJSON().id === "g1")
+            await new Promise((resolve) => { releasePick = resolve; });
+          return serve(route);
+        });
         await page.goto("http://magpie.test/?view=gateway");
         await page.locator("#gatewayKeys .acc[data-key]").last().waitFor();
         const row = (id) => page.locator(`#gatewayKeys .acc[data-key="${id}"]`);
@@ -74,12 +82,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(sent("group-save").length, 1, "a pick was sent before the menu closed");
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "detached" });
-        await until(() => sent("group-save").length === 2);
-        assert.deepEqual(sent("group-save")[1], { id: "g1", name: "Night", accounts: ["relay/spare@example.com", "openai/k-1a2b3c"] });
-
-        // renamed in place
+        await until(() => releasePick);
+        assert.equal(typeof releasePick, "function");
+        // The pending pick finishes while another name is selected. The
+        // redraw must preserve that selection, not append to the old name.
         const dayName = group("gday").getByRole("textbox", { name: w.name, exact: true });
-        await dayName.fill("Daytime");
+        await dayName.focus();
+        await dayName.evaluate((e) => e.select());
+        const oldName = await dayName.elementHandle();
+        releasePick();
+        await page.waitForFunction((e) => !e.isConnected, oldName);
+        await oldName.dispose();
+        assert.deepEqual(sent("group-save")[1], { id: "g1", name: "Night", accounts: ["relay/spare@example.com", "openai/k-1a2b3c"] });
+        assert.deepEqual(await dayName.evaluate((e) => [e.selectionStart, e.selectionEnd]), [0, 3]);
+        await page.keyboard.insertText("Daytime");
         await dayName.press("Enter");
         await until(() => sent("group-save").length === 3);
         assert.deepEqual(sent("group-save")[2], { id: "gday", name: "Daytime", accounts: ["relay/me@example.com"] });

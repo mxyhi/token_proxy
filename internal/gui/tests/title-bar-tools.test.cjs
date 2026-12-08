@@ -101,7 +101,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           if (p.init) await page.evaluate(([k, v]) => localStorage.setItem(k, v), p.init).catch(() => {});
           await page.goto("http://magpie.test/" + p.url);
           if (p.init) { await page.evaluate(([k, v]) => localStorage.setItem(k, v), p.init); await page.reload(); }
-          await page.locator(p.head).waitFor();
+          // Built-in has no tools beside the sidebar, so its empty head
+          // can have zero width. Its title below still has to be visible.
+          await page.locator(p.head).waitFor({ state: "attached" });
           await page.locator("#crumb b").waitFor();
           // the Library's buttons have their tooltips once it has loaded
           if (p.name.startsWith("library")) await page.locator("#view-library .lib-more:not([disabled])").waitFor();

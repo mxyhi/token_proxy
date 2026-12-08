@@ -227,14 +227,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await t.test(lang, async () => {
           const height = 1400;
           const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-          const page = await context.newPage();
-          page.setDefaultTimeout(5000);
-          page.setDefaultNavigationTimeout(60000);
+          let page;
           const errors = [];
-          page.on("pageerror", (e) => errors.push(e.message));
-          await page.route("**/*", serveRouting(lang));
+          await context.route("**/*", serveRouting(lang));
           try {
             const open = async (i) => {
+              await page?.close();
+              page = await context.newPage();
+              page.setDefaultTimeout(5000);
+              page.setDefaultNavigationTimeout(60000);
+              page.on("pageerror", (e) => errors.push(e.message));
               await page.goto("http://magpie.test/?view=groups");
               const g = page.locator(".rt-group").nth(i);
               await g.waitFor();

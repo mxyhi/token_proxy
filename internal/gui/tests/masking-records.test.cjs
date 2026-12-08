@@ -17,6 +17,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
+const { reach, settled } = require("./reader.cjs");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -176,7 +177,8 @@ const scrolled = (page) => page.evaluate(() => [scrollX, scrollY, document.query
 // a click that moves nothing: Playwright brings the target into view
 // first, so the page is read after that and again after the click
 async function stillClick(page, loc) {
-  await loc.scrollIntoViewIfNeeded();
+  await settled(page);
+  await reach(page, loc);
   const before = await scrolled(page);
   await loc.click();
   await page.waitForTimeout(100);

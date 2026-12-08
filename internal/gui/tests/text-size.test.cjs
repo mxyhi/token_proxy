@@ -14,6 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -149,6 +150,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // scrolled a little (a real wheel), picking 125% moves nothing
         await page.locator("#textSizeSegs").hover();
         for (let i = 0; i < 20 && !(await settingsTop(page)); i++) { await page.mouse.wheel(0, 30); await page.waitForTimeout(20); }
+        // The whole choice must be visible before measuring: Playwright can
+        // otherwise scroll a partly clipped control before delivering its click.
+        await reach(page, segs.nth(4));
         const before = await settingsTop(page);
         assert(before > 0, "the settings list must scroll");
         await segs.nth(4).click();

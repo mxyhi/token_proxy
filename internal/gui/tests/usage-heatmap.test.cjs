@@ -10,10 +10,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
+const { reach } = require("./reader.cjs");
 
 // the pointer onto an element where it is: a locator's hover would scroll
 // the card to it first, as a reader's pointer doesn't
 async function pointTo(p, loc) {
+  await reach(p, loc);
   const b = await loc.boundingBox();
   await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 2 });
 }
@@ -157,12 +159,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the reader wheels the page to the card (magpie puts back a scroll by
         // code), and the pointer then rests on a day
         await p.mouse.move(width / 2, 300);
-        for (let i = 0; i < 20; i++) {
-          const b = await heat.boundingBox();
-          if (b.y >= 60 && b.y + b.height <= 800) break;
-          await p.mouse.wheel(0, b.y < 60 ? -120 : 120);
-          await p.waitForTimeout(60);
-        }
+        await reach(p, heat);
         await pointTo(p, cell);
         const tip = heat.locator("#ledHeatTip");
         await tip.waitFor();
@@ -185,6 +182,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // a quiet day in the newest weeks, in sight without scrolling the card
         const quiet = iso(new Date(from.getFullYear(), from.getMonth(), from.getDate() + 5 * Math.floor((SPAN - 2) / 5)));
         await pointTo(p, heat.locator(`.heat-grid i[data-date="${quiet}"]`));
+        await p.waitForFunction(none => document.querySelector("#ledHeatTip").textContent.endsWith(none), w.none);
         assert((await tip.textContent()).endsWith(w.none), "a quiet day: " + (await tip.textContent()));
         await p.mouse.move(2, 2);
         await tip.waitFor({ state: "hidden" });

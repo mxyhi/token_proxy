@@ -62,15 +62,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
       t.after(() => browser.close());
       // narrow, as the panel is
-      const page = await (await browser.newContext({ viewport: { width: 420, height: 900 }, reducedMotion: "reduce" })).newPage();
-      page.setDefaultTimeout(5000);
-      page.setDefaultNavigationTimeout(60000);
+      const context = await browser.newContext({ viewport: { width: 420, height: 900 }, reducedMotion: "reduce" });
       const errors = [], posts = [];
-      page.on("pageerror", (e) => errors.push(e.message));
       // Provider in model names is Settings' (joe on Discord): the editor
       // says what each saved choice shows, On and then Off
       for (const [plain, label] of [[false, "DeepSeek Chat · Relay A · Remote magpie"], [true, "DeepSeek Chat"]]) {
-        await page.unrouteAll({ behavior: "wait" });
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        page.setDefaultNavigationTimeout(60000);
+        page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang, posts, plain));
         await page.goto("http://magpie.test/?view=providers");
         const tr = (k, vars = {}) => page.evaluate(([k, vars]) => t(k, vars), [k, vars]);
@@ -80,6 +80,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const sfx = page.locator(".mnames:not([hidden]) .msuffix");
         await sfx.waitFor();
         await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label }));
+        await page.close();
       }
       assert.deepEqual(posts, []);
       assert.deepEqual(errors, []);
@@ -96,18 +97,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     test(`${engine} ${lang}: a remote magpie's model named by its provider there`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
       t.after(() => browser.close());
-      const page = await (await browser.newContext({ viewport: { width: 420, height: 900 }, reducedMotion: "reduce" })).newPage();
-      page.setDefaultTimeout(5000);
-      page.setDefaultNavigationTimeout(60000);
+      const context = await browser.newContext({ viewport: { width: 420, height: 900 }, reducedMotion: "reduce" });
       const errors = [], posts = [];
-      page.on("pageerror", (e) => errors.push(e.message));
-      // one route, its server swapped: WebKit lost a route set again after
-      // the save, and the page's address went to DNS
-      let served;
-      await page.route("**/*", (r) => served(r));
       for (const plain of [false, true]) {
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        page.setDefaultNavigationTimeout(60000);
+        page.on("pageerror", (e) => errors.push(e.message));
         const saves = [];
-        served = serve(lang, posts, plain, saves);
+        await page.route("**/*", serve(lang, posts, plain, saves));
         await page.goto("http://magpie.test/?view=providers");
         const tr = (k, vars = {}) => page.evaluate(([k, vars]) => t(k, vars), [k, vars]);
         await page.locator('.row.provider[data-id="remote-magpie"]').click();
@@ -130,6 +128,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/provider/save")), ed.locator(".bar button.primary").first().click()]);
         assert.equal(saves.length, 1);
         assert.equal(saves[0].upstreamProviders, true);
+        await page.close();
       }
       assert.deepEqual(posts, []);
       assert.deepEqual(errors, []);

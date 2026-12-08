@@ -602,9 +602,12 @@ async function gatewayAccountGroupsEditor() {
   // a group's change, made to it as it is when the change is sent
   const change = (id, patch) => (gs) => ({ ...gs.find((g) => g.id === id), ...patch });
   const draw = () => {
-    // a name being typed when a save comes back keeps its words and focus
-    const typing = list.contains(document.activeElement) && document.activeElement.classList.contains("agp-name")
-      ? { id: document.activeElement.closest(".agp-row").dataset.group, value: document.activeElement.value } : null;
+    // A save may finish while a name is selected for replacement. Keep
+    // the selection too, or the next keystroke appends to the old name.
+    const active = document.activeElement;
+    const typing = list.contains(active) && active.classList.contains("agp-name")
+      ? { id: active.closest(".agp-row").dataset.group, value: active.value,
+        start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection } : null;
     list.replaceChildren();
     for (const g of groups) {
       const row = el("div", "acc agp-row");
@@ -647,6 +650,7 @@ async function gatewayAccountGroupsEditor() {
       if (typing?.id === g.id) {
         name.value = typing.value;
         name.focus({ preventScroll: true });
+        name.setSelectionRange(typing.start, typing.end, typing.direction);
       }
     }
     if (!groups.length) list.append(el("div", "none", t("No account groups yet")));

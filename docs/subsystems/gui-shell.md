@@ -31,6 +31,10 @@ macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyh
 
 账户导入表单在 `startImport` 打开时懒加载 `acctimport.js`；表单与提交、结果处理逻辑位于同一模块，普通页面只保留打开表单的入口，导入开始前不增加核心脚本负担。
 
+Agent 详情的展开动画在首次打开时加载 `agentsheet.js`，与该 Agent 的设置模块一起就绪后再测量高度；加载失败沿用打开详情的错误提示。`agent-expand-steady` 覆盖展开、收起和减弱动态效果。
+
+列表和网格拖拽按按下时的位置判断是否已离开边缘；鼠标在第一帧前移到边缘也能自动滚动，直接在边缘按下仍需先离开边缘。`account-arrange` 验证自动滚动和保存顺序。
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |
@@ -514,6 +518,12 @@ transitions once per batch (`rowTransitions`), after writing every
 transform, rather than querying each row separately. The existing
 `routing-busy-scroll.test.cjs` checks both the animation-query bound and
 the positions of visible rows during sustained requests.
+
+行的位移动画与连线现在由同一个动画帧时钟推进，避免 WebKit 的 CSS
+动画进度领先于连线；一帧先定位行和连线，再绘制飞行动画，不为每行
+增加 computed style 读取。`routing-slide-no-layout` 与 `routing-busy-frames`
+分别检查跟随位置和布局预算。Context 卡片的模糊入场保持同一种 filter
+函数，结束于 `blur(0px)`，避免 Linux WebKit 在实时替换卡片时崩溃。
 
 Three or more API keys, or three or more accounts, of one provider standing
 next to each other for one model (same fixed effort, fallback and
@@ -1675,6 +1685,12 @@ covers it in both engines, every language and a narrow window.
 
 ### Shared UI rules
 
+- 窄窗的标题即使没有工具按钮，也会在碰到窗口按钮前省去前面的路径，尽量保留当前页名称（`tools`；`title-bar-tools.test.cjs`）。Routing 折叠统计卡为金额和百分比保留空间，折叠按钮仍由整张卡接收点击（`routing-saved-fold.test.cjs`）。
+- 滚动胶囊避开 Routing 编辑器的吸底按钮；没有侧边空隙且仍与编辑器重叠时暂时隐藏，已悬停或聚焦的胶囊保持可操作（`scrollends.js`；`view-ends-relayout.test.cjs`）。
+- 聚焦标签内的按钮可能让裁剪文字的容器内部滚动，这不会移动标签本身，也不会关闭刚打开的说明弹窗（`scrollCloses`；`claude-lean-prompt-setting.test.cjs`）。只有已确认的连续漏报滚轮操作，才允许相隔不到一秒的滚动继续属于同一次操作；仅保存过浏览器漏报偏好不够，停下来后的单次代码滚动仍会恢复，点击仍结束该操作（`flings`；`view-wheel-unheard.test.cjs`、`view-open-wheel.test.cjs`、`view-wheel-after-click.test.cjs`）。
+- 内层列表滚动时即更新 `.holds` 的溢出标记，让恢复到末端的列表在第一次滚轮前就阻止滚动传给外层页面；短列表和横向滚动仍按原规则传递（`holds`；`inner-scroll-contain.test.cjs`）。
+- 面板收起时，额外保留的底部空间不能把实际内容挤到可视区域的三分之一以下；这项计算不包含底部 padding（`hold`；`rollup-short.test.cjs`、`panel-fold.test.cjs`）。
+- Agent 更新完成后，版本文字保留更新按钮原有的行高，避免点击位置保护追随文字的两像素位移而滚动整个列表（`app.css` 的 `.ag-cli`；`cli-update.test.cjs`、`agent-update-all.test.cjs`）。键盘 Tab 与 Enter、Space 一样，在焦点移动后的两帧检查输入框是否完整可见，必要时仅滚到最近边缘（`keyboardFocus`；`readable-focus.test.cjs`）。
 - Windows desktop windows and tray panels keep the modal's dimming veil without backdrop blur or saturation: full-window filtering can stall WebView2 while a provider test or sign-in dialog is open. The existing `win` marker from [`layout.js`](../../internal/gui/assets/layout.js) scopes the rule in [`app.css`](../../internal/gui/assets/app.css) to the desktop app; browser pages and other platforms keep their existing effect. `modal-backdrop.test.cjs` checks the computed filter and veil in both engines and modes.
 - What is dragged to reorder (accounts, keys, agents, providers, pages, routing groups and the rest) shows the grab and grabbing hands through `--grab` and `--grabbing` in [`app.css`](../../internal/gui/assets/app.css). Under the `win` marker both are `default`: Chromium on Windows (WebView2, Chrome) draws those hands as its own small white bitmaps, whatever pointer scheme and size the user set, and the pointer was lost on a light card mid-drag (Kevin8 on Discord). The Mac's and Linux's hands are the system's, in the user's pointer theme, and stay. `drag-cursor.test.cjs` drags an account under each platform's marker in both engines and holds every grab and grabbing cursor in the GUI's styles to the two properties.
 

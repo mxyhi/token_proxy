@@ -73,18 +73,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await t.test(language, async (t) => {
         const context = await browser.newContext({ viewport: { width: 1100, height: 1000 }, reducedMotion: "reduce" });
         t.after(() => context.close());
-        const page = await context.newPage();
-        await page.addInitScript(() => { try { localStorage.setItem("magpie.gwConnectFolded", "0"); } catch {} }); // Connect opened, as a user who reads it
-        page.setDefaultTimeout(6000);
-        page.setDefaultNavigationTimeout(60000);
+        await context.addInitScript(() => { try { localStorage.setItem("magpie.gwConnectFolded", "0"); } catch {} }); // Connect opened, as a user who reads it
         const errors = [];
-        page.on("pageerror", (e) => errors.push(e.message));
         const gateway = { running: true, mine: true, window: true, models: 0, calls: [], groups: [] };
-        await page.route("**/*", server(language, gateway));
+        await context.route("**/*", server(language, gateway));
         const w = words[language];
-        const note = page.locator("#connectNote");
         for (const c of cases) {
-          await t.test(c.name, async () => {
+          await t.test(c.name, async (t) => {
+            // A new document for each server state avoids cancelling the last
+            // case's pending API reads during WebKit navigation.
+            const page = await context.newPage();
+            t.after(() => page.close());
+            page.setDefaultTimeout(6000);
+            page.setDefaultNavigationTimeout(60000);
+            page.on("pageerror", (e) => errors.push(e.message));
+            const note = page.locator("#connectNote");
             Object.assign(gateway, c.gateway);
             await page.goto("http://magpie.test/?view=gateway");
             await note.waitFor();

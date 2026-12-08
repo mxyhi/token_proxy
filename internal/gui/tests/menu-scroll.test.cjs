@@ -92,13 +92,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium", ignoreDefaultArgs: ["--hide-scrollbars"] }));
     const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, reducedMotion: "reduce" });
-    const page = await context.newPage();
-    page.setDefaultTimeout(5000);
-    page.setDefaultNavigationTimeout(60000);
+    let page;
     const errors = [];
-    page.on("pageerror", e => errors.push(e.message));
-    await page.route("**/*", serve);
-    await page.addInitScript(() => localStorage.setItem("magpie.usageTab", "sessions"));
+    await context.route("**/*", serve);
+    await context.addInitScript(() => localStorage.setItem("magpie.usageTab", "sessions"));
     await context.tracing.start({ screenshots: true, snapshots: true });
     t.after(async () => {
       try {
@@ -110,6 +107,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       } finally { await browser.close(); }
     });
     async function reset() {
+      // Close the old fixture instead of navigating away from its in-flight reads.
+      await page?.close();
+      page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      page.setDefaultNavigationTimeout(60000);
+      page.on("pageerror", e => errors.push(e.message));
       await page.goto("http://magpie.test/?view=usage");
       await page.locator("#sessFolder:not([hidden])").waitFor();
       assert.equal(await page.title(), "Token Proxy");
@@ -155,10 +158,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
     await t.test("outside click, page scroll, resize and reopen", async () => {
       await reset();
-      const anchor = page.locator("#sessFolder");
       for (const dismiss of ["outside", "page scroll", "resize"]) {
         await reset();
-        await anchor.click();
+        await page.locator("#sessFolder").click();
         await page.locator(".sess-menu").waitFor();
         if (dismiss === "outside") { const bar = await page.locator("#sessionsPane .sess-tools").boundingBox(); await page.mouse.click(bar.x + bar.width - 6, bar.y + bar.height / 2); }
         else if (dismiss === "page scroll") {
@@ -167,7 +169,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         } else await page.setViewportSize({ width: 1101, height: 800 });
         await page.locator(".sess-menu").waitFor({ state: "detached" });
       }
-      await anchor.click();
+      await page.locator("#sessFolder").click();
       await scrollMenu(page, ".sess-menu", "wheel");
     });
     await t.test("main model picker keeps scrolling", async () => {

@@ -14,7 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { reach, watchSettingsReads, settingsDrawn } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -151,15 +151,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const view = page.locator("#view-settings");
         // where the view rests once the frame is drawn
         const scroll = () => view.evaluate((v) => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(v.scrollTop)))));
-        // scrolled with the wheel, as a reader would (a script's scroll is
-        // put back), until the field is well inside the view
-        await view.hover();
-        for (let i = 0; i < 40; i++) {
-          const r = await field.boundingBox();
-          if (r && r.y > 60 && r.y + r.height < 460 && (await scroll()) > 0) break;
-          await page.mouse.wheel(0, 120);
-          await page.waitForTimeout(30);
-        }
+        // Wheel both controls wholly into sight, waiting for each scroll to
+        // land before reading the position the click must preserve.
+        await reach(page, field);
+        await reach(page, add);
         assert((await scroll()) > 0, "the settings must be scrolled to the field");
 
         // added from the field: saved as the gateway cleaned it
@@ -188,16 +183,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // refused, in the page's language, and nothing saved
         for (const [bad, says] of [["*", w.wildcard], ["localhost:4000/v1", w.notOrigin], ["chrome-extension://abc", w.notOrigin], ["chrome-extension://*", w.wildcard]]) {
-          // wheeled to the window's middle first, as a reader would: the row
-          // grows with each refusal (and with its Gateway keys line), and a
-          // click on a button under the view's floating foot is Playwright
-          // scrolling to it, not the page moving
-          for (let i = 0; i < 20; i++) {
-            const r = await add.boundingBox();
-            if (r && r.y + r.height < 400) break;
-            await page.mouse.wheel(0, 80);
-            await scroll();
-          }
+          // The row grows with each refusal and its Gateway keys line.
+          // Bring the next controls clear before measuring the click.
+          await reach(page, field);
+          await reach(page, add);
           await row.locator("input").fill(bad);
           before = await scroll();
           await row.locator("button", { hasText: w.add }).click();
@@ -210,6 +199,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // taken away with its Remove
         const gone = box.locator(".row:not(.rule-row)").filter({ hasText: "http://localhost:3000" });
+        await reach(page, gone.locator("button"));
         before = await scroll();
         await gone.locator("button", { hasText: w.remove }).click();
         await page.waitForFunction(() => document.querySelectorAll("#corsList .row:not(.rule-row)").length === 2);

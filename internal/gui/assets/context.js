@@ -612,7 +612,9 @@
         n.style.width = `max(0px, calc(${pc(tl.w, W)}% - 3px))`;
         n.style.height = `max(0px, calc(${pc(tl.h, H)}% - 3px))`;
         if (quiet || !n.animate || !(fresh || enter)) return;
-        n.animate([{ opacity: 0, transform: "scale(.94)", filter: "blur(4px)" }, { opacity: 1, transform: "none", filter: "none" }],
+        // Keep the same filter function through the animation. Switching to
+        // none crashes Linux WebKit when a live context replaces these tiles.
+        n.animate([{ opacity: 0, transform: "scale(.94)", filter: "blur(4px)" }, { opacity: 1, transform: "none", filter: "blur(0px)" }],
           { duration: 380, easing: IOS_EASE, delay: enter ? 30 + Math.min(i, 16) * 20 : 0, fill: "backwards" });
       });
       for (const [k, n] of tiles) {

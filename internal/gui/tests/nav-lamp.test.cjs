@@ -40,7 +40,11 @@ function serve(lang, theme) {
 
 // each sub-row's word: its box, how lit it is, and whether it is the selection
 const words = (page) => page.$$eval(".nav-sub > .nav-s > span", (all) => all.map((s) => {
-  const b = s.getBoundingClientRect();
+  // A wrapped label's flex box can end in blank space. Sample the words'
+  // actual extent so the last fifth still contains ink on every font.
+  const range = document.createRange();
+  range.selectNodeContents(s);
+  const b = range.getBoundingClientRect();
   return { x: b.left, y: b.top, w: b.width, h: b.height, lit: s.classList.contains("lit"), si: +(s.style.getPropertyValue("--si") || 0), cur: s.parentElement.classList.contains("cur") };
 }));
 // how far the ink stands off the ground in a word's first and last fifth:

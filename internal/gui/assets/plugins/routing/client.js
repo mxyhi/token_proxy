@@ -2544,7 +2544,7 @@ function routingPage(part) {
         } else if (wide && sa % 2 !== sb % 2) {
           // A rounded corner inside the box cuts across a wrapped mode
           // chip. Leave room outside it for the bird trailing its dot.
-          const x = (sa % 2 === 0 ? a.x : b.x) + ((sa % 2 === 0 ? sa : sb) === 0 ? -40 : 40);
+          const x = (sa % 2 === 0 ? a.x : b.x) + ((sa % 2 === 0 ? sa : sb) === 0 ? -56 : 56);
           const y = (sa % 2 === 1 ? a.y : b.y) + ((sa % 2 === 1 ? sa : sb) === 1 ? -32 : 32);
           c1 = [x, y];
           c2 = [x, y];
@@ -2808,8 +2808,9 @@ function routingPage(part) {
   let hubBox = null;
   // slides: the rows sliding to their new places (rebuild's FLIP), each
   // li → its animation and how far from its place it set off; slid is
-  // how far it is from it now, by the animation's own progress, which the
-  // browser answers without laying the page out
+  // how far it is from it now. The frame loop advances the transition
+  // and wires on one clock: WebKit's independently running transition can
+  // otherwise be several milliseconds ahead of getComputedTiming().
   const slides = new Map();
   // Read the whole batch after its transforms are written. Asking each
   // row separately made a busy 48-account stage query animations hundreds
@@ -3567,7 +3568,8 @@ function routingPage(part) {
       for (const [li, dy] of go) {
         const a = moving.get(li);
         if (!a) { slides.delete(li); continue; }
-        const s = { a, dy };
+        a.playbackRate = 0;
+        const s = { a, dy, at: document.timeline.currentTime };
         slides.set(li, s);
         const end = () => { if (slides.get(li) === s) slides.delete(li); };
         a.addEventListener("finish", end);
@@ -4149,7 +4151,8 @@ function routingPage(part) {
     for (const [li, dy] of go) {
       const a = moving.get(li);
       if (!a) { slides.delete(li); li.classList.remove("nudge"); continue; }
-      const s = { a, dy };
+      a.playbackRate = 0;
+      const s = { a, dy, at: document.timeline.currentTime };
       slides.set(li, s);
       const end = () => { if (slides.get(li) === s) { slides.delete(li); li.classList.remove("nudge"); } };
       a.addEventListener("finish", end);
@@ -7191,6 +7194,19 @@ function routingPage(part) {
     seen = vis;
     lastFrame = ts;
     if (vis) {
+      // Move the rows and wires before flights write their SVG attributes.
+      // Reading progress needs no computed style or extra layout per frame.
+      for (const s of slides.values()) {
+        s.a.currentTime = Math.max(0, ts - s.at);
+        if (s.a.currentTime >= s.a.effect.getComputedTiming().endTime) {
+          s.a.playbackRate = 1;
+          s.a.finish();
+        }
+      }
+      if (slides.size) {
+        sliding = true;
+        layout(true);
+      } else if (sliding) { sliding = false; layout(); }
       const now_ = trips; trips = [];
       for (const tr of now_) {
         if (tr.g !== gen) { tr.res(); continue; }
@@ -7200,12 +7216,6 @@ function routingPage(part) {
         } catch { tr.res(); continue; } // one that can't be flown ends, and the rest fly on
         if (k >= 1) tr.res(); else trips.push(tr);
       }
-      // rows sliding: the wires follow them by slid(); once they are all
-      // where they go, laid out once more for real
-      if (slides.size) {
-        sliding = true;
-        layout(true);
-      } else if (sliding) { sliding = false; layout(); }
       if (capQ.length && ts - capAt > (capLo && !capQ[0].lo ? 500 : 1700)) show(capQ.shift());
     } else pause();
     if (vis && busy() && !ticking) ticking = requestAnimationFrame(frame);
@@ -7219,7 +7229,7 @@ function routingPage(part) {
     for (const tr of trips) tr.res();
     trips = [];
     // a slide out of sight is over: resume() lays the rows out as they are
-    for (const s of [...slides.values()]) s.a.finish();
+    for (const s of [...slides.values()]) { s.a.playbackRate = 1; s.a.finish(); }
     slides.clear();
     sliding = false;
     wake();

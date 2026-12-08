@@ -630,7 +630,7 @@ body.side-nav #nav .nav-gl-fold:active { transform: none; }
    drawn again then (Installed gets its count) marked the selection a third
    of a row up, over Discover (#1787) */
 .nav-sub > button { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 6px; height: auto; min-height: 26px; padding: 3px 10px; border-radius: 6px; font-size: 12.5px; color: var(--ctl-fg); text-align: left; white-space: normal; transition: color .2s var(--ease); }
-.nav-sub > button > :is(svg, .nav-s-ic) { flex: none; width: 14px; height: 14px; margin-left: -2px; color: var(--muted); transition: color .2s var(--ease); }
+.nav-sub > button > :is(svg, .nav-s-ic) { flex: none; align-self: start; width: 14px; height: 14px; margin-top: 2px; margin-left: -2px; color: var(--muted); transition: color .2s var(--ease); }
 .nav-s:hover:not(.cur) > :is(svg, .nav-s-ic), .nav-s.cur > :is(svg, .nav-s-ic) { color: inherit; }
 /* an agent's own logo in the glyph's place (navicons.js navSubIc): a
    glyph's strokes reach 2.5 to 13.5 of its 16, so the logo is drawn in the
@@ -1009,7 +1009,8 @@ body.window .row.agent .who.with-models > .ag-cli { flex: 1 1 0; }
 @container (max-width: 250px) { body.window .row.agent .ag-offpath { display: none; } }
 .ag-here { flex: 0 1 auto; min-width: 0; }
 @container (max-width: 250px) { body.window .row.agent .ag-here { display: none; } }
-.ag-cli { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 0; }
+/* The update pill can disappear; keep the version line and click anchor level. */
+.ag-cli { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 0; min-height: 20px; }
 .ag-cli:empty { display: none; }
 .ag-missing { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .ag-ver { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
@@ -4244,7 +4245,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .tile .cnt { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sheet .row-head .custom { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .sheet .row-head .custom:hover, .sheet .row-head .custom.on { color: var(--accent); background: var(--accent-soft); }
-#addSheet .row-head { flex-wrap: wrap; height: auto; row-gap: 8px; }
+#addSheet .row-head { flex-wrap: wrap; height: auto; min-height: 26px; row-gap: 8px; }
 .sheet .add-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* the search as wide as its hint (app.js wholeHint) */
 #addSheet .add-tools > .find { width: var(--hint-w, 160px); max-width: 100%; }

@@ -43,12 +43,26 @@ const header = (page) => page.evaluate(() => {
   const n = document.querySelector("#nav").getBoundingClientRect(), a = document.querySelector(".actions").getBoundingClientRect();
   // what the tabs sit after, as fitTop finds it: the brand where it shows
   // (Windows' header is its title bar, 258a14 on X), else the layout's button
-  const lead = [document.querySelector(".brand"), document.querySelector("#sideToggle")].find((e) => e.offsetParent);
+  const lead = [document.querySelector("#navBack"), document.querySelector(".brand"), document.querySelector("#sideToggle")].find((e) => e.offsetParent);
   const from = lead ? lead.getBoundingClientRect().right : r.left;
-  return {
+  const out = {
     cls: top.className, update: !document.querySelector("#update").hidden,
     off: n.left + n.width / 2 - innerWidth / 2, left: n.left - from, right: a.left - n.right,
   };
+  // Ask whether the preceding, centred layout actually fits this font and
+  // brand. A fixed count of widths depended on Magpie's shorter name and
+  // the host's system font; it never checked why fitTop chose the row.
+  if (top.classList.contains("inrow")) {
+    top.classList.remove("inrow", "crowded", "packed");
+    const tabs = document.querySelector("#nav").getBoundingClientRect();
+    const tools = document.querySelector(".actions").getBoundingClientRect();
+    const before = [document.querySelector("#navBack"), document.querySelector(".brand"), document.querySelector("#sideToggle")].find((e) => e.offsetParent);
+    const left = before ? before.getBoundingClientRect().right : r.left + parseFloat(getComputedStyle(top).paddingLeft);
+    out.centredFits = tabs.left >= left + 8 && tabs.right + 8 <= tools.left
+      && tools.right <= r.right - parseFloat(getComputedStyle(top).paddingRight) + 0.5;
+    top.className = out.cls;
+  }
+  return out;
 });
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -72,7 +86,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/");
         await page.waitForSelector("#nav button.on");
         await page.waitForFunction(() => !document.querySelector("#update").hidden);
-        let middle = 0, inrow = 0;
+        let inrow = 0;
         for (let w = 1100; w >= 560; w -= 10) {
           // wide enough for the sidebar, the pages are down it: no tabs here
           if (Math.round(w / zoom) >= 1024) continue;
@@ -83,18 +97,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert(h.right >= 7.5, "the tabs touch the buttons at " + at);
           if (h.cls.includes("inrow")) {
             inrow++;
+            assert.equal(h.centredFits, false, "the centred tabs still fit at " + at);
             assert(h.left >= 7.5, "the tabs run off the left at " + at);
             assert(Math.abs(h.left - h.right) <= 6.5, "the tabs aren't halfway at " + at);
           } else {
-            middle++;
             assert(Math.abs(h.off) <= 0.5, "the tabs aren't in the middle at " + at);
           }
-          // the closer tabs are tried in the middle before the row
-          if (h.cls.includes("cramped") && !h.cls.includes("inrow")) middle += 1000;
         }
-        // Windows' caption buttons leave English no width where the closer
-        // tabs fit in the middle: they go from the middle to the row
-        if (!(platform === "Win32" && lang === "en")) assert(middle > 1000, `the closer tabs were never in the middle (${middle})`);
         assert(inrow > 0, "the narrowest windows never put the tabs in the row");
         await ctx.close();
       });

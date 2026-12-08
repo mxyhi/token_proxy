@@ -59,7 +59,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       if (c.hc === "h12") { assert.match(out.plain, /3:05/); assert.match(out.plain, /pm/i); assert.match(out.fixed, /pm/i); }
       if (c.hc === "h23") { assert.match(out.plain, /^15:05/); assert.match(out.fixed, /^15:05/); }
-      if (c.sys === "en-JP") { assert.match(out.plain, /^15:05/); assert.equal(await page.evaluate(() => intlLang()), "en-JP"); }
+      if (c.sys === "en-JP") {
+        // ICU's regional defaults differ across webviews. The app must pass
+        // through the system region and keep its explicit 24-hour places.
+        const native = await page.evaluate(() => new Date(Date.UTC(2026, 9, 12, 15, 5, 7)).toLocaleTimeString("en-JP", { hour: "2-digit", minute: "2-digit" }));
+        assert.equal(out.plain, native);
+        assert.match(out.fixed, /^15:05/);
+        assert.equal(await page.evaluate(() => intlLang()), "en-JP");
+      }
       else if (c.hc === "") { assert.match(out.plain, /3:05.*pm/i); assert.match(out.fixed, /^15:05/); }
       assert.deepEqual(errors, []);
     });

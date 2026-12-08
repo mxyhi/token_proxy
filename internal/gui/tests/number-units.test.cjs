@@ -14,7 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { openPart } = require("./reader.cjs");
+const { openPart, wheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const midnight = new Date();
@@ -176,8 +176,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual((await segs.allTextContents()).map((x) => x.trim()), ["英文（K / M / B）", "中文（万 / 亿）"]);
           assert.equal(await segs.nth(0).evaluate((b) => b.classList.contains("on")), true, "K/M/B starts picked");
           // scrolled down by a real wheel, a pick moves nothing
-          await p.locator("#currencySegs").hover();
-          for (let i = 0; i < 20 && !(await settingsView(p)); i++) { await p.mouse.wheel(0, 200); await p.waitForTimeout(20); }
+          await wheelTo(p, segs.nth(1), 100);
           const before = await settingsView(p);
           assert(before > 0, "the settings list must be long enough to scroll");
           await segs.nth(1).click();

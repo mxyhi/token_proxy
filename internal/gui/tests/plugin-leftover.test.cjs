@@ -11,6 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const HOME = "/Users/aimer";
@@ -91,6 +92,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             const rm = row.locator("button");
             assert.equal((await rm.innerText()).trim(), w.remove);
             // the row fits the page: its Remove is on screen
+            await settled(page);
+            await rm.waitFor();
             const box = await rm.boundingBox();
             assert(box && box.x >= 0 && box.x + box.width <= width, `Remove off screen at ${width}px: ${JSON.stringify(box)}`);
             assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), true, "no sideways scroll");

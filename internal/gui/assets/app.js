@@ -8694,6 +8694,7 @@ function iconPicker(ed) {
   // Saving or switching can close this editor while its icon is still on the way.
   const current = () => draft === owner && box.isConnected;
   const draw = () => {
+    const focused = document.activeElement === box.querySelector(".icon-url");
     box.replaceChildren();
     const now = el("span", "icon-now");
     now.append(icon(draft.icon || "generic"));
@@ -8732,6 +8733,8 @@ function iconPicker(ed) {
     site.append(svg(CHEV, 11, 1.7));
     // true when the picture is the icon now (hoobnn)
     const get = async (path, body) => {
+      // A shorter loading label must not collapse a wrapped toolbar.
+      site.style.minWidth = site.offsetWidth + "px";
       site.disabled = true;
       site.textContent = t("Looking…");
       let note = "", kind = "warn", ok = false;
@@ -8803,6 +8806,7 @@ function iconPicker(ed) {
       const use = el("button", "text", t("Use"));
       u.onchange = use.onclick = fetchTyped;
       box.append(u, use);
+      if (focused) u.focus({ preventScroll: true });
     }
     if (open) {
       const grid = el("div", "icon-grid");
@@ -9355,7 +9359,8 @@ function openModal(content, quiet) {
   if (title) { title.id = "modalTitle"; d.setAttribute("aria-labelledby", title.id); d.removeAttribute("aria-label"); }
   else { d.removeAttribute("aria-labelledby"); d.setAttribute("aria-label", t("Settings")); }
   m.hidden = false;
-  if (fresh) modalBackground(true);
+  // A page's old toast must not cover the fresh editor's buttons.
+  if (fresh) { status(""); modalBackground(true); }
   if (fresh) markModalSaved();
   const focus = focusID && content.querySelector("#" + CSS.escape(focusID))
     || focusLabel && labelled(content)[Math.max(0, focusNth)]
@@ -15572,10 +15577,11 @@ function pickPill(opts, value, dflt, title, head, onChange) {
 // redrawn under a still pointer (a search narrowing it) gets a mouseenter
 // too, which took the focus out of the search mid-word (#2439); one where
 // the last mousemove was is a redraw's (mouseenter comes before its move).
+// Viewport coordinates work even when the engine leaves screenX/Y at zero.
 let pointerAt = "";
-addEventListener("mousemove", (e) => { pointerAt = e.screenX + "," + e.screenY; }, true);
+addEventListener("mousemove", (e) => { pointerAt = e.clientX + "," + e.clientY; }, true);
 function hoverFocus(b) {
-  b.onmouseenter = (e) => { if (e.screenX + "," + e.screenY !== pointerAt) b.focus(NO_SCROLL); };
+  b.onmouseenter = (e) => { if (e.clientX + "," + e.clientY !== pointerAt) b.focus(NO_SCROLL); };
 }
 let protoMenu = null;
 // stepFocus: ArrowDown or ArrowUp moves focus round list from i (-1: none)
@@ -16681,20 +16687,6 @@ function usageMore(subs, cls) {
   };
   return b;
 }
-// an account's own fold, at its row's end: in full or in brief
-function usageAcctFold(q, open) {
-  const b = el("button", "quota-acct-fold");
-  b.type = "button";
-  b.append(svg(CHEV, 11, 1.6));
-  b.setAttribute("aria-expanded", String(open));
-  b.title = t(open ? "Show this account in brief" : "Show this account in full");
-  b.onclick = () => {
-    setUsageAccts([q], !open);
-    backToReader($("#view-usage"));
-  };
-  return b;
-}
-
 // The Usage cards in their dragged order (usageOrder); the rest after, in
 // provider.InProviderOrder. The tray's Usage tab follows it too.
 function byUsageOrder(list) {
@@ -22787,7 +22779,9 @@ function followPin(v) {
   if (waits.has(v)) return;
   if (pinOf.has(v) && (!pinOnly.has(v) || pinAt.get(v)) && !v.hidden && held?.v !== v && !readerTurn()) backToReader(v);
 }
-const pinSizes = new ResizeObserver(() => { for (const v of pinOf.keys()) followPin(v); });
+// Reading and restoring layout inside resize delivery can trigger a second
+// resize in WebKit. Follow the final sizes in the next animation frame.
+const pinSizes = new ResizeObserver(() => requestAnimationFrame(() => { for (const v of pinOf.keys()) followPin(v); }));
 function backToReader(v) {
   if (v.hidden) return;
   const pinned = pinnedAt(v);
@@ -22956,6 +22950,8 @@ addEventListener("click", (e) => {
   const readers = readerTurn();
   // what came before the click (Space pressed on a button, a tremble, the lift of a tap) is no scroll
   purposeUntil = flingUntil = 0; purposeFrames = flingFrames = SHUT;
+  // Separate clicks' caret scrolls must not add up to an unheard wheel run.
+  putBack = []; run = null;
   // a pick in a menu (in body, outside any view) is a click on the pill that
   // opened it: what it changes comes in around that pill, which stays put (#961)
   const at = protoMenu?.box.contains(e.target) ? protoMenu.anchor : e.target;

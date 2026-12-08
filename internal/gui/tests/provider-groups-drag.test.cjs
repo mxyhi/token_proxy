@@ -310,6 +310,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.mouse.wheel(0, b.y + b.height - page.viewportSize().height / 2);
           await page.waitForFunction((w) => document.querySelector("#view-providers").scrollTop !== w, was);
         }
+        // A wheel can still be moving after its first scroll event.
+        await require("./reader.cjs").reach(page, page.locator('.pv-glist > .row[data-id="spare-0"] .pv-handle'));
         from = await box('.pv-glist > .row[data-id="spare-0"] .pv-handle');
         to = await box('.pv-glist > .row[data-id="relay-c"]');
         await page.mouse.move(from.x, from.y);

@@ -988,6 +988,7 @@ body.window .row.agent .who { display: flex; align-items: center; gap: 7px; cont
    name cut (it was "C." beside a full pill at the window's first width) */
 body.window .row.agent .who .name { flex: 0 0 auto; max-width: 100%; }
 body.window .row.agent .who .ag-cli { flex: 0 1 auto; overflow: hidden; }
+body.window .row.agent .who.with-models > .ag-cli { flex: 1 1 0; }
 @container (max-width: 250px) {
   body.window .row.agent .ag-up { padding: 0 6px; }
   body.window .row.agent .ag-up > span { display: none; }
@@ -1264,7 +1265,8 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .subscription-head { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; }
 .subscription-head:last-child { margin-bottom: 0; }
 .subscription-head .ic { width: 17px; height: 17px; }
-.subscription-head b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
+/* The plan gives up room before the name; a long name stays one header line. */
+.subscription-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
 .subscription-account { display: flex; align-items: baseline; gap: 7px; margin: 0 0 6px; font-size: 11px; color: var(--fg-2); }
 /* every account after the first has a hairline over it, whatever the one
    before ends with (normalcoder_ on X: a check-in row or magpie's own
@@ -1315,6 +1317,8 @@ body.panel .row.pref.flash { border-radius: 10px; }
 /* a plan gives its room up before the account's name does (visamzh on X) */
 .subscription-account .plan, .subscription-head .plan { margin-left: auto; flex: 0 100 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--muted); text-transform: capitalize; }
 .quota-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
+/* A lone allowance uses the whole card, including its reset caption. */
+.quota-windows > .quota:only-child { grid-column: 1 / -1; }
 /* when one window's names wrap, the bars beside it still line up: its
    names are as tall as the tallest beside them (fitQuota). The windows
    were a subgrid of three rows once, the way Safari 16 crashed sizing
@@ -1338,7 +1342,7 @@ body.panel .row.pref.flash { border-radius: 10px; }
    nowrap spans out when it checks a line fits and then cuts the line with
    the ellipsis ("剩余 100…" for 100 / 100 积分 · 剩余 100%) */
 .quota-windows.stacked .quota-n { flex-basis: 100%; display: flex; flex-wrap: wrap; column-gap: 4px; white-space: normal; }
-.quota-windows.stacked .quota-n > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quota-windows.stacked .quota-n > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* stacked, a window's name wider than its column goes on to a second
    line rather than running under the window beside it (ZCode's "ZCode
    1024 Dev Day · GLM-5.3" in the panel, rtbeilin on X); cut short, two
@@ -1381,6 +1385,9 @@ body.panel .row.pref.flash { border-radius: 10px; }
    while they fit, the accounts as they were below it */
 .quota-all { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 10px; padding: 8px 10px 9px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 4%, transparent); font-size: 10.5px; color: var(--muted); }
 .quota-all-head { flex: 1 1 calc(100% - 40px); color: var(--muted); font-weight: calc(600 + var(--ui-shift, 0)); cursor: help; }
+/* The summary stays compact enough to leave the accounts' own bars in sight. */
+.subscription-card > .quota-all { gap: 4px 10px; padding: 6px 8px; margin-bottom: 7px; }
+.subscription-card > .quota-all .quota-all-w { flex-basis: 85px; }
 .quota-all-w { flex: 1 1 130px; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 6px; min-width: 0; cursor: help; }
 .quota-all-name { min-width: 0; overflow-wrap: anywhere; }
 .quota-all-n { min-width: 0; color: var(--fg-2); font-weight: calc(600 + var(--ui-shift, 0)); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -2057,7 +2064,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .led.tight .in-split .in-own { display: none; }
 .led.tight .in-split::after { content: attr(data-all); }
 .led.tight .model, .led.tight .where { max-width: 160px; }
-.led.tight th, .led.tight td { padding-left: 6px; padding-right: 6px; }
+.led.tight th, .led.tight td { padding-left: 4px; padding-right: 4px; }
 .led.tighter .price-reference, .led.tight2 .lc-opt2 { display: none; }
 /* the first token, under the duration while its own column is left out */
 .led.tight2 td.duration[data-ttft]::after { content: attr(data-ttft); display: block; margin-top: 1px; font-size: 10.5px; font-weight: calc(400 + var(--ui-shift, 0)); color: var(--muted); }
@@ -3356,6 +3363,8 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 @media (max-width: 760px) { .call-details { grid-template-columns: 1fr; } }
 /* a call the request archive kept: read back under the bodies, the whole width */
 .call-archive { grid-column: 1 / -1; min-width: 0; background: var(--card); }
+/* Long translated actions leave the archive id a line instead of squeezing it away. */
+.call-archive > .call-body-head { flex-wrap: wrap; height: auto; min-height: 29px; padding-block: 5px; }
 .call-archive-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) var(--code-weight, 400) 10px var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--faint); }
 .call-archive .call-body-head button.text { flex: none; }
 .call-archive-err { padding: 0 10px 9px; font-size: 11px; color: var(--red); overflow-wrap: anywhere; }
@@ -4235,6 +4244,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .tile .cnt { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sheet .row-head .custom { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .sheet .row-head .custom:hover, .sheet .row-head .custom.on { color: var(--accent); background: var(--accent-soft); }
+#addSheet .row-head { flex-wrap: wrap; height: auto; row-gap: 8px; }
 .sheet .add-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* the search as wide as its hint (app.js wholeHint) */
 #addSheet .add-tools > .find { width: var(--hint-w, 160px); max-width: 100%; }
@@ -4502,6 +4512,8 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
 /* an editor's choices wrap where its sheet is narrow, never pushing the
    sheet into a sideways scroll (German Routing at the 560px window) */
 .editor .segs { max-width: 100%; flex-wrap: wrap; }
+/* Regions form one horizontal strip, with the selected region scrolled into view. */
+.editor .segs.regions { flex-wrap: nowrap; }
 .opt { position: relative; z-index: 1; white-space: nowrap; height: 22px; padding: 0 10px; border-radius: 5px; font-size: 12px; color: var(--muted); transition: color .18s var(--ease), transform .14s var(--ease); }
 .opt.on { color: var(--mark); }
 /* a choice's ring is drawn inside it: the strip's 2px is less than a ring

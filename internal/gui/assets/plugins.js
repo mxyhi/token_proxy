@@ -30,7 +30,7 @@
   let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
   let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
-  let shown = "";
+  let shown = "", drawnKind = "";
 
   const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
   const DOWN = "M8 3v7.5 M4.8 7.6 8 10.8l3.2-3.2 M3.5 13h9";
@@ -1199,6 +1199,8 @@
     const partners = window.pmPartners?.({ f, all: everything(() => true), kindPick, srcPick, onlyNew, entryOf, kindOf, opens, npm, logo, actionFor, glyph, OUTL });
     if (partners) out.push(partners);
     if (!f) {
+      const scroll = page.scrollTop, changedKind = drawnKind !== kindPick;
+      drawnKind = kindPick;
       const rec = recSection(all);
       if (rec) out.push(rec);
       out.push(...market(all));
@@ -1211,7 +1213,10 @@
       }
       const at = shelfInSight();
       replaceKeeping(body, out);
-      keepShelf(at);
+      // Switching kinds keeps the bar for its glide. Anchoring the old
+      // shelf instead jumps past it when All restores the preceding shelves.
+      if (changedKind) { page.scrollTop = scroll; window.arrived?.(page); }
+      else keepShelf(at);
       vg?.now();
       if (agentsFor && body.querySelector(".pm-agents")) {
         // after the view is put back where the reader was, as showing it

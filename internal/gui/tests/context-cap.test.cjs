@@ -87,7 +87,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(posted, []);
       await row.locator("input.context-cap").fill("272k");
       await row.locator("input.context-cap").press("Enter");
-      await page.waitForFunction(() => document.querySelector("#contextCapRow input")?.value === "272k" && !document.querySelector("#contextCapRow input:focus"));
+      // The typed text and blur arrive before the save response redraws the row.
+      await page.waitForFunction(() => prefs?.contextCap === 272000 && document.querySelector("#contextCapRow input")?.value === "272k" && !document.querySelector("#contextCapRow input:focus"));
       assert.deepEqual(posted, [["context-cap", { at: 272000 }]]);
       await row.locator("input.context-cap").fill("off");
       await row.locator("input.context-cap").press("Enter");

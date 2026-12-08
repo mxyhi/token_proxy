@@ -144,7 +144,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // a server's own editor has it too
         await v.locator(".lib-serverhead .lib-select").click();
-        await row("docs").click();
+        await row("docs").locator(".name").click();
         const ed = page.locator("#modal .lib-editor");
         await ed.waitFor();
         const ec = ed.locator(".bar .lib-copyconfig");

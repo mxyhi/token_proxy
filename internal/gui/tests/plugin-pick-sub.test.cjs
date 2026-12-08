@@ -97,6 +97,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           let { page, errors, asked } = await open(browser, lang, width, true, "plugins");
           const card = page.locator(`#view-plugins .pm-card[data-pkg="${QODER}"] .pm-act`);
           await card.waitFor();
+          // The catalogue and the provider sign-in methods arrive separately.
+          await page.waitForFunction(([pkg, label]) =>
+            document.querySelector(`.pm-card[data-pkg="${pkg}"] .pm-act`)?.textContent.trim() === label,
+          [QODER, w.signIn]);
           assert.equal((await card.innerText()).trim(), w.signIn);
           await card.click();
           let menu = await menuOf(page);

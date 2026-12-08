@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 function server(lang, posts, proxy = "") {
@@ -102,6 +103,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       for (const width of [1100, 560, 375]) {
         await page.setViewportSize({ width, height: 760 });
+        await settled(page);
         for (const field of [address, user, pass]) {
           const rect = await field.boundingBox();
           assert(rect && rect.x >= 0 && rect.x + rect.width <= width, `proxy field outside ${width}px window`);

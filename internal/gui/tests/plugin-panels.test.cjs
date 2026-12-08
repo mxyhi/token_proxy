@@ -177,10 +177,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // a provider's editor: the note panel knows which provider it is in
         await page.evaluate(() => show("providers"));
         await page.waitForFunction(() => providers?.providers?.length === 1);
-        await page.evaluate(() => openModal(renderEditor(providers.providers[0])));
+        // Opening the row also sets editing, which keeps provider refreshes
+        // from replacing the editor and its plugin frame while a note is saved.
+        await page.locator('#providers .row[data-id="openai"] .name').click();
         const notes = await frameReady(page, NOTES);
         assert.equal(await page.locator('#modal .plugin-slot[data-slot="provider"] iframe').getAttribute("sandbox"), "allow-scripts", where);
-        await notes.waitForFunction(() => window.magpie.context?.provider?.id === "openai");
+        // Its options load before it accepts input. An off-screen frame's
+        // animation clock may stop in WebKit; this is readiness, not layout.
+        await notes.waitForFunction(() => window.magpie.context?.provider?.id === "openai" &&
+          !!document.querySelector("#note")?.oninput, null, { polling: 100 });
         assert.equal(await notes.evaluate(() => magpie.context.provider.name), "OpenAI", where);
         await notes.locator("#note").fill("work account");
         await notes.locator("#saved").filter({ hasText: "Saved" }).waitFor();

@@ -408,7 +408,7 @@ function routingPage(part) {
   // again, flipping back and forth (#2524: 8 times in 8s, ~200ms each).
   // Out of sight (0 wide) is no new width: back, nothing is measured (#4652)
   let metaW = -1;
-  new ResizeObserver(() => { const w = colA.clientWidth; if (w && w !== metaW) { metaW = w; metaFit(); } }).observe(colA);
+  new ResizeObserver(([e]) => { const w = e.contentRect.width; if (w && w !== metaW) { metaW = w; metaFit(); } }).observe(colA);
   // The accounts beside the requests (min1150) only where the requests
   // still keep each on one line there: put beside by the page's width
   // alone (1150px), a page kept to 1200px left the requests ~850px, and a
@@ -442,7 +442,7 @@ function routingPage(part) {
     if (side !== was) { more.classList.toggle("min1150", side); packActs(); }
   }); };
   let sideW = -1;
-  new ResizeObserver(() => { const w = more.clientWidth; if (w && w !== sideW) { sideW = w; sideFit(); } }).observe(more);
+  new ResizeObserver(([e]) => { const w = e.contentRect.width; if (w && w !== sideW) { sideW = w; sideFit(); } }).observe(more);
   // The accounts and keys in columns (under the requests, or alone):
   // each provider's box placed in its column here, in order down one
   // column and on into the next, the columns' ends as near level as they
@@ -2542,7 +2542,10 @@ function routingPage(part) {
           c1 = [a.x, cy];
           c2 = [b.x, cy];
         } else if (wide && sa % 2 !== sb % 2) {
-          const x = sa % 2 === 0 ? a.x : b.x, y = sa % 2 === 1 ? a.y : b.y;
+          // A rounded corner inside the box cuts across a wrapped mode
+          // chip. Leave room outside it for the bird trailing its dot.
+          const x = (sa % 2 === 0 ? a.x : b.x) + ((sa % 2 === 0 ? sa : sb) === 0 ? -40 : 40);
+          const y = (sa % 2 === 1 ? a.y : b.y) + ((sa % 2 === 1 ? sa : sb) === 1 ? -32 : 32);
           c1 = [x, y];
           c2 = [x, y];
         } else {
@@ -2870,12 +2873,14 @@ function routingPage(part) {
     const pad = row && getComputedStyle(row), rowH = row && Math.round((b(row).b - b(row).t - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom) - parseFloat(pad.borderTopWidth) - parseFloat(pad.borderBottomWidth)) * 100) / 100;
     for (const a of agents.values()) {
       const s = b(a.node), mx = (s.r + h.l) / 2;
-      sets.push([a.wire, h.l > s.r ? curve(s.r, s.cy, mx, h.l, h.cy) : `M${s.cx} ${s.b} L${h.cx} ${h.t}`]);
+      // Side ports meet the icon's level: a departing bird's body then
+      // clears the name and address while its dot is already outside.
+      sets.push([a.wire, h.l > s.r ? curve(s.r, s.cy, mx, h.l, h.t + 12) : `M${s.cx} ${s.b} L${h.cx} ${h.t}`]);
     }
     const fromHub = (a) => {
       if (a.l > h.r) {
         const mx = (h.r + a.l) / 2;
-        return curve(h.r, h.cy, mx, a.l, a.cy);
+        return curve(h.r, h.t + 12, mx, a.l, a.cy);
       }
       // the accounts sit under magpie: a lane down their left, from below the agents too
       const x = a.l - 12, y = Math.max(h.b, low - 8);
@@ -4338,7 +4343,9 @@ function routingPage(part) {
   let storySeen = 0;
   new ResizeObserver(() => {
     if (storySeen) return;
-    storySeen = requestAnimationFrame(() => { storySeen = 0; storyW = steps.clientWidth; storyDrawn = ""; holdStory(); if (headOf) header(...headOf); });
+    // Its own scrollbar takes client width away from a long story, then
+    // gives it back: that must not discard the heights kept for this box.
+    storySeen = requestAnimationFrame(() => { storySeen = 0; storyW = steps.offsetWidth; storyDrawn = ""; holdStory(); if (headOf) header(...headOf); });
   }).observe(steps);
   // renderCtx draws the request's context window under its story, with
   // its session's prompts request by request; drawn again only when what
@@ -7134,10 +7141,10 @@ function routingPage(part) {
       if (tr.bird) setAttr(tr.bird, "visibility", "hidden");
       return;
     }
-    // every wire ends at a card, and the sky is under the cards: a flight
-    // starts and ends a dot clear of them, so a dot held at its seat or
-    // waiting at magpie is seen whole
-    const edge = Math.min(6, total / 4), d = edge + e * (total - 2 * edge), pt = point(d);
+    // The sky is over the cards. Ten pixels along the wire leaves a
+    // whole dot beside its card even where a side port meets a steep
+    // curve; six along that curve was less than a dot's radius sideways.
+    const edge = Math.min(10, total / 4), d = edge + e * (total - 2 * edge), pt = point(d);
     setAttr(tr.dot, "cx", String(pt.x));
     setAttr(tr.dot, "cy", String(pt.y));
     tr.dot.removeAttribute("visibility");

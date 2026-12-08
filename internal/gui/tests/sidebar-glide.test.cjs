@@ -82,6 +82,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       await page.waitForSelector("#nav > .nav-top-hl:not([hidden])");
       assert.ok(await page.evaluate(() => document.body.classList.contains("side-nav")), "a sidebar at " + width);
+      // The initial mark can still be springing to the restored page.
+      await watch(page);
+      await settled(page);
       await on(page, "providers");
       // the list where it was before the shape: in the sidebar, at its edge
       const [side, nav, hl] = await page.evaluate(() => ["#side", "#nav", "#nav > .nav-top-hl"].map((q) => { const b = document.querySelector(q).getBoundingClientRect(); return { l: b.left, r: b.right }; }));

@@ -111,7 +111,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(300);
         const v = page.locator(view);
         const ta = page.locator(`${view} textarea[data-lib="${field}"]`);
-        const wheel = async (n) => { for (let i = 0; i < n; i++) { await page.mouse.move(width / 2, 320); await page.mouse.wheel(0, 200); await page.waitForTimeout(20); } };
+        // WebKit's wheel lands over several frames. Wait for each step or
+        // queued steps carry the text's end past the top before it is read.
+        const wheel = async (n) => {
+          for (let i = 0; i < n; i++) {
+            const wanted = await v.evaluate((e) => e.scrollTop + 200);
+            await page.mouse.move(width / 2, 320);
+            await page.mouse.wheel(0, 200);
+            await page.waitForFunction((w) => {
+              const e = document.querySelector("#view-library");
+              return Math.abs(e.scrollTop - Math.min(w, e.scrollHeight - e.clientHeight)) < 1;
+            }, wanted);
+          }
+        };
         if (field === "set:default") {
           // down by the wheel till the set's last lines, and the caret at
           // their end, are in sight
@@ -125,8 +137,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await wheel(30);
           await page.waitForTimeout(300);
           const row = page.locator(`${view} .lib-row:not(.lib-set)`).filter({ hasText: "Cline" }).first();
-          const b = await row.boundingBox();
-          await page.mouse.click(b.x + 80, b.y + b.height / 2);
+          // The middle of a wide row is its Finder link on macOS.
+          await row.locator(".name").click();
           await ta.waitFor();
           await page.waitForTimeout(300);
           await wheel(10); // to the new foot, the click's hold let go of

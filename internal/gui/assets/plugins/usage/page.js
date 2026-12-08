@@ -6579,11 +6579,25 @@ function cardsShownFor(p) {
   return (state.settings.usageCardsHidden || []).filter((k) => k.split("|")[0] !== p);
 }
 
+// an account's own fold, at its row's end: in full or in brief
+function usageAcctFold(q, open) {
+  const b = el("button", "quota-acct-fold");
+  b.type = "button";
+  b.append(svg(CHEV, 11, 1.6));
+  b.setAttribute("aria-expanded", String(open));
+  b.title = t(open ? "Show this account in brief" : "Show this account in full");
+  b.onclick = () => {
+    setUsageAccts([q], !open);
+    backToReader($("#view-usage"));
+  };
+  return b;
+}
+
 // The Usage cards' packing, moved from app.js (its renderQuotas calls
 // packUsageNow once this file has run)
-// packUsage lays the Usage cards in 260px columns, each card to the column
+// packUsage lays the Usage cards in 250px columns, each card to the column
 // that ends highest (#860), as tall as what it holds (jen_celeus on X).
-const USAGE_MIN = 260, USAGE_GAP = 7;
+const USAGE_MIN = 250, USAGE_GAP = 7;
 let usagePacked = null, usagePackFrame = 0;
 // usageTall: each card's height as last drawn in full, by its key, kept
 // for the next start (magpie.usageCardTall). A card still

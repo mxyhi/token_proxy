@@ -412,6 +412,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
                 for (const p of [current, original]) await p.addStyleTag({ content: "#sideToggle, .brand, body.side-nav .top { visibility: hidden !important; }" });
                 await current.waitForTimeout(350);
               }
+              // Font-cap alignment intentionally changes row height. Until the
+              // baseline has it, compare the old line boxes and icon offsets;
+              // icon-text-top and usage-row-logo-top check the new alignment.
+              if (!baselineFile("app.css").includes(":is(.row.stat, .row.with-lines) > .who .name")) {
+                await current.addStyleTag({ content: `
+                  :is(.row.stat, .row.with-lines) > .who .name { text-box-trim: none; }
+                  .row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+                  .row.stat > .ic { margin-top: 4px; margin-bottom: 0; }
+                  :is(.row.stat, .row.with-lines) > .ag-handle { margin-top: calc(1.75px + var(--who-top, 0px)); }
+                ` });
+              }
               const before = PNG.sync.read(await still(original));
               const after = PNG.sync.read(await still(current));
               const sameSize = before.width === after.width && before.height === after.height;

@@ -37,6 +37,7 @@ async function serve(route) {
   if (url.pathname === "/api/update" || url.pathname === "/api/update/using" || url.pathname === "/api/page-away" || url.pathname === "/api/drift") return json({});
   if (url.pathname === "/api/agents/cli") return json({ agents: {}, pending: false });
   if (url.pathname === "/api/groups") return json({ groups: [] });
+  if (url.pathname === "/api/usage/groups") return json({ days: [], groups: {} });
   // the Routing card's savings, and the page saying it went from view: none
   if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/page-away") return json({});
   if (url.pathname === "/api/gateway/trace") return json({ mine: false, now: date, totals: { requests: 0, rerouted: 0, errors: 0 } });
@@ -140,6 +141,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await t.test(filter + ": keyboard scroll and selection", async () => {
         await reset();
         await page.locator("#" + filter).click();
+        // The first open imports its combo before installing keyboard handling.
+        await page.waitForFunction(() => document.activeElement?.matches(".sess-menu .sc-q"));
         await page.keyboard.press("ArrowUp");
         await scrolled(page, ".sess-menu");
         assert(await page.locator(".sess-menu .pm-item").last().evaluate(e => e === document.activeElement));

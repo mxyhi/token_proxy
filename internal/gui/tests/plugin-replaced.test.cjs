@@ -8,6 +8,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -54,6 +55,10 @@ async function open(browser, lang, st, view) {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", server(lang, st));
   await page.goto("http://magpie.test/?view=" + view);
+  // The saved list may draw first; only the fresh list decides whether
+  // the Add sheet opens itself or needs its button.
+  await page.waitForFunction(() => providers && !providers.last && !loadProviders.first);
+  await settled(page);
   return { page, errors };
 }
 
@@ -101,6 +106,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // signed in to the built-in Qoder CN too: its provider is still
         // listed and works, the sheet the plugin's tiles alone
         ({ page, errors } = await open(browser, lang, { installed: true, signedIn: true }, "providers"));
+        await page.locator(".row.provider", { hasText: "Qoder CN" }).waitFor();
         assert.equal(await page.locator(".row.provider", { hasText: "Qoder CN" }).count(), 1);
         assert.deepEqual(await qoderTiles(page), [[w.plugins, "Qoder"], [w.plugins, "Qoder CN"]]);
         assert.deepEqual(errors, []);

@@ -78,15 +78,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const key = name.toLowerCase();
       await page.evaluate((k) => show("plugin-" + k), key);
       const frame = () => page.frames().find((x) => x.url().includes(tok(v.c)));
-      for (let i = 0; i < 100 && !frame(); i++) await page.waitForTimeout(50);
-      assert.ok(frame(), name + ": the frame opened");
-      await frame().waitForFunction(() => window.magpie?.theme).catch(() => {});
       // the window answers a frame's messages in order, so once this answer
       // is back, whatever the page raised before it has been heard
       if (!v.broken) {
+        for (let i = 0; i < 100 && !frame(); i++) await page.waitForTimeout(50);
+        assert.ok(frame(), name + ": the frame opened");
+        await frame().waitForFunction(() => window.magpie?.theme);
         assert.ok(frame(), `${name}: the page's frame is still there`);
         await frame().evaluate(() => window.done);
       }
+      // An error during loading may already have replaced the frame.
       else await page.locator(`#view-plugin-${key} .slot-error`).waitFor();
       const broke = await page.locator(`#view-plugin-${key} .slot-error`).count();
       assert.equal(broke, v.broken ? 1 : 0, `${name}: ${v.broken ? "its own bug breaks the page" : "the page is not broken"}`);

@@ -207,7 +207,7 @@
    An open fold has none: its accounts' cards say it */
 .rt-accts li > .pick { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; color: var(--fg-2); font-variant-numeric: tabular-nums; animation: rtpick .18s cubic-bezier(.23, 1, .32, 1); }
 .rt-accts li > .pick:empty { display: none; }
-.rt-accts li.hold > .pick:empty { display: block; height: 16px; }
+.rt-accts li.hold > .pick:empty, .rt-accts.live-lines li > .pick:empty { display: block; height: 16px; }
 .rt-accts li.nudge { transition: opacity .3s, border-color .3s, transform .18s cubic-bezier(.23, 1, .32, 1); }
 @keyframes rtpick { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes rtpick-fade { from { opacity: 0; } }

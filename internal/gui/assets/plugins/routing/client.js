@@ -2808,6 +2808,12 @@ function routingPage(part) {
   // how far it is from it now, by the animation's own progress, which the
   // browser answers without laying the page out
   const slides = new Map();
+  // Read the whole batch after its transforms are written. Asking each
+  // row separately made a busy 48-account stage query animations hundreds
+  // of times between two scroll gestures.
+  const rowTransitions = () => new Map(list.getAnimations({ subtree: true })
+    .filter((a) => a.transitionProperty === "transform" && a.effect?.target?.parentElement === list)
+    .map((a) => [a.effect.target, a]));
   const slid = (s) => s.dy * (1 - (s.a.effect.getComputedTiming().progress ?? 1));
   const shifted = (v, d) => d ? { ...v, t: v.t + d, b: v.b + d, cy: v.cy + d } : v;
   // lastRead is what the last full layout read, a sliding row where it
@@ -3552,8 +3558,9 @@ function routingPage(part) {
     if (moved) {
       void list.offsetWidth;
       for (const [, li] of placed) { li.style.transition = ""; li.style.transform = ""; }
+      const moving = rowTransitions();
       for (const [li, dy] of go) {
-        const a = li.getAnimations().find((x) => x.transitionProperty === "transform");
+        const a = moving.get(li);
         if (!a) { slides.delete(li); continue; }
         const s = { a, dy };
         slides.set(li, s);
@@ -3750,6 +3757,10 @@ function routingPage(part) {
     if (!cur) return;
     hubText();
     const n = now(), rs = staged();
+    // Every account in a live route can take the next request. Hold its
+    // one-line status room before it does: growing each newly used row
+    // by 22px kept pushing all the rows below it during a busy stream.
+    list.classList.toggle("live-lines", rs.some((r) => !r.done));
     const trying = new Map(), busy = new Set(); // a seat → the request it answers now
     for (const r of rs) for (const tr of r.tries) if (!tr.done) { trying.set(tryseat(r, tr), r); busy.add(srcOf(r)); }
     askUnnamed(rs);
@@ -4129,8 +4140,9 @@ function routingPage(part) {
     if (!go.length) { layout(); return; }
     void list.offsetWidth;
     for (const [li] of go) { li.style.transition = ""; li.style.transform = ""; }
+    const moving = rowTransitions();
     for (const [li, dy] of go) {
-      const a = li.getAnimations().find((x) => x.transitionProperty === "transform");
+      const a = moving.get(li);
       if (!a) { slides.delete(li); li.classList.remove("nudge"); continue; }
       const s = { a, dy };
       slides.set(li, s);

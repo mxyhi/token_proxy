@@ -490,6 +490,16 @@ at wide and narrow widths, beside the stage/fold checks in
 
 ### Routing key and account folds
 
+While a staged request is in flight, every visible seat keeps room for
+its one-line request status (`.rt-accts.live-lines`). Waiting until each
+account first answered grew that row by 22px and repeatedly pushed the
+rows below it, even with the reader's scroll position unchanged. Idle
+routes retain their compact layout. Row moves read the list's transform
+transitions once per batch (`rowTransitions`), after writing every
+transform, rather than querying each row separately. The existing
+`routing-busy-scroll.test.cjs` checks both the animation-query bound and
+the positions of visible rows during sustained requests.
+
 Three or more API keys, or three or more accounts, of one provider standing
 next to each other for one model (same fixed effort, fallback and
 group-in-group heading) fold into one stage row, `li.rt-fold` in

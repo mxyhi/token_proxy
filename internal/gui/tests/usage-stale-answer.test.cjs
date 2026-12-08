@@ -3,9 +3,9 @@
 // the reader may pick another period or tab while one is on its way, and an
 // older answer — the figures of a period that is no longer the one on the
 // page — must not land under the new one's name. The period alone does not say
-// which read is newest, so picking today, 7 days and today again drops the
-// first as well, and a read of the timer's (refreshUsage) and a pick's
-// (loadUsage) count against each other, whichever asked first. The
+// which caller is newest: picking today, 7 days and today again shares the
+// pending today read, but only the newest caller draws it. A timer read
+// (refreshUsage) and a pick (loadUsage) share a pending URL too. The
 // browser-level refresh behaviour (the timer, Refresh now, the panel) is in
 // usage-refresh-flight.test.cjs; this one lifts the real functions out of
 // app.js and drives them with a faked api() and page, so it checks the code
@@ -33,7 +33,8 @@ function lift(header) {
   assert.notEqual(end, -1, `${header} is not closed at the left margin`);
   return source.slice(start, end + 2);
 }
-const loadUsageSource = lift("async function loadUsage(asked) {");
+const readOnceSource = "const pageReads = new Map();\n" + lift("function readOnce(path) {");
+const loadUsageSource = lift("async function loadUsage(asked, range) {");
 // an asked read goes through quotasOpened (#1588), which asks only once in
 // QUOTAS_OPEN_GAP; both are lifted with loadUsage, so a page() without them
 // can't stop loadUsage before it reads (#1632)
@@ -69,6 +70,8 @@ const resolvers = [];    // the answers, held until the test gives them
 function api(path) {
   return new Promise((res, rej) => { reads.push(path); resolvers.push({ path, res, rej }); });
 }
+function pinNow() {}
+function ledPending() {}
 function usageZoneQ() { return ""; } // the reader's zone: usage-viewer-zone.test.cjs
 function renderUsage() { drawn.push({ period, usage: usage && usage.tag }); }
 function renderUsageTab() {}
@@ -83,6 +86,7 @@ function loadLedger() { return Promise.resolve("requests"); }
 `,
     quotasOpenedSource,
     usageForSource,
+    readOnceSource,
     loadUsageSource,
     `
 globalThis.page = {
@@ -121,13 +125,13 @@ test("a period picked and picked again: the older read is dropped, not the one t
   const p = page();
   const first = p.pick("today");
   const week = p.pick("7d");
-  const again = p.pick("today"); // back to today, a third read
-  p.answer(2);                   // today's newest answers
+  const again = p.pick("today"); // back to today, sharing its pending read
+  assert.deepEqual(plain(p.reads), ["usage?period=today", "usage?period=7d"]);
+  p.answer(0);                   // today answers both callers
   await again;
   assert.deepEqual(plain(p.now()), { view: "usage", usageTab: "usage", period: "today", usage: "today-data" });
   p.answer(1);                   // 7 days, asked before it, answers late
   await week;
-  p.answer(0);                   // and the first today, whose period is the one on the page again
   await first;
   assert.equal(p.now().usage, "today-data", "a read older than the newest one was drawn: the period alone was taken for the newest");
   assert.equal(p.drawn.length, 1, "the page was drawn more than once: " + JSON.stringify(plain(p.drawn)));
@@ -139,12 +143,11 @@ test("a read whose tab was left behind is dropped, and one asked for on the way 
   assert.equal(await p.tab("requests"), "requests", "the Requests tab reads the ledger, not the overview");
   assert.equal(await p.tab("sessions"), "sessions");
   assert.deepEqual(plain(p.reads), ["usage?period=7d"], "a tab that is not the Overview asks for no overview");
-  const back = p.tab("usage");   // back to the Overview, which reads again
-  assert.deepEqual(plain(p.reads), ["usage?period=7d", "usage?period=7d"]);
-  p.answer(1);
+  const back = p.tab("usage");   // the returning tab shares the pending read
+  assert.deepEqual(plain(p.reads), ["usage?period=7d"]);
+  p.answer(0);
   await back;
   assert.equal(p.now().usage, "7d-data");
-  p.answer(0);                   // the read held from before the tab was left
   await held;
   assert.equal(p.now().usage, "7d-data", "a read from before the tab was left drew after it came back");
   assert.equal(p.drawn.length, 1);
@@ -199,6 +202,8 @@ const resolvers = [];    // the answers, held until the test gives them
 function api(path) {
   return new Promise((res, rej) => { reads.push(path); resolvers.push({ path, res, rej }); });
 }
+function pinNow() {}
+function ledPending() {}
 function usageZoneQ() { return ""; } // the reader's zone: usage-viewer-zone.test.cjs
 // the page's own element: what the loading flag is read and written through
 function $(sel) {
@@ -222,6 +227,7 @@ function loadLedger() { return Promise.resolve("requests"); }
 `,
     quotasOpenedSource,
     usageForSource,
+    readOnceSource,
     loadUsageSource,
     refreshSource,
     `
@@ -247,37 +253,28 @@ globalThis.page = {
   return vm.runInContext("page", context);
 }
 
-test("a pick in flight, then the timer's read: the older pick's answer is dropped", async () => {
-  const p = pageBoth();
-  p.seed("today-old", "today");
-  const pick = p.pick("7d");        // the reader picks 7 days, its read held
-  const timer = p.refresh(false);   // the timer's read of the same 7 days
-  await p.tick();
-  assert.deepEqual(plain(p.reads), ["usage?period=7d", "usage?period=7d"], "both readers did not ask");
-  p.answer(1, "7d-timer");          // the timer's, asked second, answers first
-  await timer;
-  assert.equal(p.now().usage, "7d-timer");
-  p.answer(0, "7d-pick");           // the pick's answers late
-  await pick;
-  assert.equal(p.now().usage, "7d-timer", "a read older than the newest one was drawn, from the other reader");
-  assert.equal(p.drawn.length, 1, "the page was drawn again: " + JSON.stringify(plain(p.drawn)));
-});
-
-test("the timer's read in flight, then a pick: the older timer's answer is dropped", async () => {
-  const p = pageBoth();
-  p.seed("7d-old", "7d");
-  const timer = p.refresh(false);   // the timer's read of 7 days, held
-  await p.tick();
-  const pick = p.pick("7d");        // the reader picks 7 days again, which reads
-  assert.deepEqual(plain(p.reads), ["usage?period=7d", "usage?period=7d"]);
-  p.answer(1, "7d-pick");
-  await pick;
-  assert.equal(p.now().usage, "7d-pick");
-  p.answer(0, "7d-timer");          // the timer's answers late
-  await timer;
-  assert.equal(p.now().usage, "7d-pick", "the older timer's read was drawn over the newer pick's");
-  assert.equal(p.drawn.length, 1);
-});
+for (const timerFirst of [false, true]) {
+  test(`${timerFirst ? "timer then pick" : "pick then timer"}: the same query shares its pending answer`, async () => {
+    const p = pageBoth();
+    p.seed("7d-old", "7d");
+    let pick, timer;
+    if (timerFirst) {
+      timer = p.refresh(false);
+      await p.tick();
+      pick = p.pick("7d");
+    } else {
+      pick = p.pick("7d");
+      timer = p.refresh(false);
+      await p.tick();
+    }
+    assert.deepEqual(plain(p.reads), ["usage?period=7d"]);
+    p.answer(0, "7d-new");
+    await Promise.all([pick, timer]);
+    assert.equal(p.now().usage, "7d-new");
+    assert.equal(p.now().loading, false);
+    assert.equal(p.drawn.length, 1, "only the newest caller draws the shared answer");
+  });
+}
 
 test("today, 7 days and today again, the middle read the timer's", async () => {
   const p = pageBoth();
@@ -286,13 +283,12 @@ test("today, 7 days and today again, the middle read the timer's", async () => {
   const timer = p.refresh(false);   // the timer's read, also 7 days
   await p.tick();
   const back = p.pick("today");     // and today picked again
-  assert.deepEqual(plain(p.reads), ["usage?period=7d", "usage?period=7d", "usage?period=today"]);
-  p.answer(2, "today-new");         // the newest answers and is drawn
+  assert.deepEqual(plain(p.reads), ["usage?period=7d", "usage?period=today"]);
+  p.answer(1, "today-new");         // the newest answers and is drawn
   await back;
-  assert.deepEqual(plain(p.now()), { view: "usage", usageTab: "usage", period: "today", usage: "today-new", reads: 3, loading: false });
-  p.answer(1, "7d-timer");          // both older reads answer late
+  assert.deepEqual(plain(p.now()), { view: "usage", usageTab: "usage", period: "today", usage: "today-new", reads: 2, loading: false });
+  p.answer(0, "7d-shared");         // both older callers answer late
   await timer;
-  p.answer(0, "7d-pick");
   await week;
   assert.equal(p.now().usage, "today-new", "an older read was drawn: " + JSON.stringify(plain(p.drawn)));
   assert.equal(p.drawn.length, 1);
@@ -317,16 +313,16 @@ test("the timer's own read still draws, and a second one waits its turn", async 
   assert.equal(p.drawn.length, 2, "both timer reads drew: " + JSON.stringify(plain(p.drawn)));
 });
 
-test("a pick showing the skeleton, the timer answering with the same figures, the pick's answer late", async () => {
+test("a pick showing the skeleton ends when its shared timer answer has the same figures", async () => {
   const p = pageBoth();
   p.seed("today-1", "today");
   const manual = p.pick("today");   // the reader picks the period already shown
   assert.equal(p.now().loading, true, "a pick does not put the skeleton up");
   const timer = p.refresh(false);   // the timer reads it too, and claims the newest read
   await p.tick();
-  p.answerSame(1);                  // the timer's answer is the very figures on hand
+  assert.deepEqual(plain(p.reads), ["usage?period=today"]);
+  p.answerSame(0);                  // both callers receive the figures on hand
   await timer;
-  p.answer(0, "today-late");        // the pick's answers late, and is dropped
   await manual;
   assert.equal(p.now().loading, false, "the page was left on the skeleton the superseded read put up");
   assert.deepEqual(plain(p.drawn), [{ period: "today", usage: "today-1" }], "the figures on hand were not drawn to end it: " + JSON.stringify(plain(p.drawn)));

@@ -144,11 +144,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await rclick(c);
       const menu = page.locator(".pop.row-menu");
       await menu.waitFor();
-      // Test this model, off, then Copy model ID and image input, which are on
-      const items = menu.locator(".rm-item");
-      assert.equal(await items.count(), 3);
-      assert(await items.nth(1).isEnabled(), "its id can still be copied");
-      const item = items.first();
+      // Model configuration actions can grow; the unavailable test and
+      // the still-available copy action retain their own meanings.
+      assert(await menu.getByRole("menuitem", { name: lang === "en" ? "Copy model ID" : "复制模型 ID", exact: true }).isEnabled(), "its id can still be copied");
+      const item = menu.getByRole("menuitem", { name: w.item }).first();
       assert(await item.isDisabled(), "Test this model is off");
       assert.equal(await item.getAttribute("title"), w.own);
       assert.equal(await item.locator(".rm-why").textContent(), w.own, "the reason is said in the menu");

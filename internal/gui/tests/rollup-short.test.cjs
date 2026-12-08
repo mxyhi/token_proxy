@@ -2,13 +2,11 @@
 // "Show less" under a list that, rolled up, is shorter than the window
 // (#355): 24 agents, 5 in use and 19 folded (4 hidden by hand, behind a
 // line of their own, so the button counts 15), in a tall
-// window. "Show {n} more" takes the button to the view's top; "Show less"
-// then leaves it there, room kept at the view's foot for it, on every frame
-// that is painted. The room was worked out from scrollHeight, which is never
-// less than the view is tall, so it came out short by the empty foot under
-// the list, and the hold and the fit of the room took turns: the list
-// swung between the top of the view and the button for the four seconds a
-// click is held. With the system's Reduce motion (the fold shuts at once)
+// window. "Show {n} more" takes the button to the view's top. Since
+// 041afc6b0, "Show less" lets the short list return into view: holding
+// the button there would leave less than a third of the window as content.
+// The hold must not fight that clamp and swing the list back and forth.
+// With the system's Reduce motion (the fold shuts at once)
 // and without. Chromium and WebKit, English and Chinese.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -76,7 +74,7 @@ async function seen(page) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  test(engine + ": Show less under a list shorter than the window keeps the button still", async (t) => {
+  test(engine + ": Show less returns a short list without excessive blank room or oscillation", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     const errors = [];
@@ -105,7 +103,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const top = await more.evaluate((m) => m.getBoundingClientRect().top - document.querySelector("#view-agents").getBoundingClientRect().top);
           assert(top < 60 && await view.evaluate((v) => v.scrollTop) > 100, `Show more must take the button up the view (at ${Math.round(top)})`);
 
-          // Show less: the button stays where it is, on every frame painted
+          // Show less: the list returns toward its top without bouncing.
           await watch(page);
           await more.click();
           await page.waitForTimeout(1500);
@@ -113,10 +111,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await more.getAttribute("aria-expanded"), "false");
           assert(frames.length > 10, "the frames must be watched");
           const tops = frames.map((f) => Math.round(f.top));
-          const worst = Math.max(...frames.map((f) => Math.abs(f.top - top)));
-          assert(worst <= 2, `Show less moved the button ${Math.round(worst)}px (${tops.join(" ")})`);
-          const now = await more.evaluate((m) => m.getBoundingClientRect().top - document.querySelector("#view-agents").getBoundingClientRect().top);
-          assert(Math.abs(now - top) <= 1, `Show less left the button ${Math.round(now - top)}px from where it was`);
+          for (let i = 1; i < frames.length; i++) {
+            assert(frames[i].top >= frames[i - 1].top - 2, `Show less bounced back (${tops.join(" ")})`);
+          }
+          const visible = await view.evaluate((v) => {
+            const b = v.getBoundingClientRect();
+            const last = [...v.children].filter((e) => !e.classList.contains("view-room") && e.getClientRects().length).at(-1);
+            return { content: Math.min(b.bottom, last.getBoundingClientRect().bottom) - b.top, height: b.height };
+          });
+          assert(visible.content >= visible.height / 3 - 1, `the short list stays in sight: ${JSON.stringify(visible)}`);
 
           // the room goes as the reader scrolls back to the top
           const box = await view.boundingBox();

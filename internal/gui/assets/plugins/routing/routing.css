@@ -834,6 +834,12 @@ button.rt-session { cursor: pointer; }
 .rt-group .main { flex: 1; min-width: 0; }
 .rt-group .nm { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .rt-group .nm b { font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@supports (text-box-trim: trim-start) {
+  .rt-group .nm { align-items: flex-start; }
+  .rt-group .nm b { text-box-trim: trim-start; text-box-edge: cap alphabetic; }
+  .rt-group > .ics { margin-top: 0; }
+  .rt-group > .rt-ghandle.ag-handle { padding-top: 0; margin-top: 0; }
+}
 .rt-group .nm code.mdl { font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; white-space: nowrap; }
 .rt-group .nm small.auto { font-size: 11px; color: var(--faint); white-space: nowrap; }
 /* the check a group just saved shows by its name (savedMark) */

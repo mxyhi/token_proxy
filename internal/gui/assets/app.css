@@ -1651,6 +1651,14 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 /* the logo meets the top of the name's letters, not the middle of a name and
    the line under it, which wraps to several lines (the owner, 11-21) */
 .row.stat > .ic { align-self: flex-start; margin-top: 4px; }
+@supports (text-box-trim: trim-start) {
+  :is(.row.stat, .row.with-lines) > .who .name {
+    text-box-trim: trim-start;
+    text-box-edge: cap alphabetic;
+  }
+  .row.with-lines:not(.stat) > :is(.ic, .pm-logo), .row.stat > .ic { margin-top: 0; margin-bottom: 0; }
+  :is(.row.stat, .row.with-lines) > .ag-handle { margin-top: calc(-3px + var(--who-top, 0px)); }
+}
 /* the line under a name (a sign-in's id, its calls, credits and speed) is
    read whole at every width, not cut where the column ends */
 .row.stat .who .sub { white-space: normal; overflow-wrap: anywhere; }
@@ -2253,8 +2261,10 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .sess-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .sess-grid[hidden] { display: none; }
 .sess-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; min-width: 0; display: flex; flex-direction: column; }
+.sess-card > * { min-width: 0; }
 @container (max-width: 700px) { .sess-grid { grid-template-columns: minmax(0, 1fr); } }
-.sess-card-head { display: flex; align-items: center; gap: 8px; margin: -2px 0 8px; min-height: 20px; }
+.sess-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 8px; min-height: 20px; }
+.sess-card-head .segs { max-width: 100%; }
 .sess-card-head .label { font-size: 11px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .sess-card-head .grow { flex: 1; }
 .sess-card-head .segs .opt { height: 20px; padding: 0 9px; font-size: 11px; }
@@ -4208,6 +4218,12 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    for Latin capitals and 3 to 3.5px for CJK. A whole pixel, as the logo
    is drawn on one (partner-tile-top.test.cjs) */
 .tile.two .ic { width: 22px; height: 22px; margin-top: 4px; }
+@supports (text-box-trim: trim-start) {
+  /* Use this font's capitals instead of a platform-specific pixel offset;
+     older webviews keep the measured fallback above. */
+  .tile.two .n { text-box-trim: trim-start; text-box-edge: cap alphabetic; }
+  .tile.two .ic { margin-top: 0; }
+}
 .tile .col { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tile .sub { min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet .grid.two-lines { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; }

@@ -15,6 +15,10 @@ macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyh
 
 网页窄屏在放大文字后会缩短页首显示的品牌文字，完整名称保留在 DOM 中；图标和操作按钮保持原有尺寸，避免长品牌将页面撑宽。对应 `app.css` 的手机页首规则及 `web-text-size.test.cjs` 的双引擎 150% 缩放检查。
 
+支持 `text-box-trim` 的浏览器按当前字体的大写字母顶部对齐多行列表、用量行、合作方卡片和路由组的图标，避免使用只适合一种系统字体的偏移量。插件名称和路由组名称旁的版本、模型标签从该行顶部排列；旧 WebKit 保留原有布局。由 `icon-text-top`、`usage-row-logo-top`、`partner-tile-top` 和 `routing-group-row-align` 的截图像素检查覆盖。
+
+窄屏的会话卡片允许工具栏换行，隐藏词条的操作按钮限制在所在行内；折叠的上下文卡片隐藏名称和模型后，尾部图标不再继续收缩。这些边界由 `sessions-bar-names`、`redact-words-hidden`、`redact-words-import`、`ctx-head-narrow` 和 `ctx-route-align` 覆盖。
+
 账户导入表单在 `startImport` 打开时懒加载 `acctimport.js`；表单与提交、结果处理逻辑位于同一模块，普通页面只保留打开表单的入口，导入开始前不增加核心脚本负担。
 
 ## Responsibilities and sources of truth

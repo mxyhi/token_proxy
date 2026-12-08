@@ -42,7 +42,7 @@ i.dot.free { background: var(--k-free); box-shadow: inset 0 0 0 1px color-mix(in
 /* the line's middle is the text's, but its letters sit lower in it: an
    icon goes down to them, the model's to its lowercase id's middle, the
    agent's between its name's capitals and lowercase (the owner) */
-.ctx-who .ic { width: 14px; height: 14px; translate: 0 .5px; }
+.ctx-who .ic { width: 14px; height: 14px; translate: 0 .25px; }
 .ctx-what .ic { flex: none; width: 12px; height: 12px; translate: 0 1px; }
 .ctx-sep { flex: none; color: var(--faint); }
 :where(.ctx-card.max420) :is(.ctx-who-n, .ctx-sep) { display: none; }
@@ -177,7 +177,7 @@ i.dot.free { background: var(--k-free); box-shadow: inset 0 0 0 1px color-mix(in
 .ctx-card.shut .ctx-end { flex: 0 1 auto; }
 .ctx-card.shut.max520 :is(.ctx-who-n, .ctx-sep, .ctx-what) { display: none; }
 .ctx-card.shut.max420 .ctx-route { display: none; }
-.ctx-card.shut.max420 .ctx-end { flex: none; }
+.ctx-card.shut.max520 .ctx-end { flex: none; }
 .ctx-card.shut.max420 .ctx-state { padding: 0 7px; }
 .ctx-card.shut.max420 .ctx-state-w { display: none; }
 .ctx-card.shut.max420 .ctx-short { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

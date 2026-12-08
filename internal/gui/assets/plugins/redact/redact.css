@@ -403,6 +403,8 @@ body.window .msk-onebar::before { inset: -6px calc(var(--bar, 0px) - 16px) -6px 
 /* Masked words as dots until Show (plugins/redact/settings.js) */
 #redactList input.words.words-hidden { -webkit-text-security: disc; }
 #redactList .redact-eye { flex: none; }
+#redactList .word-rows > .val { min-width: 0; max-width: 100%; }
+#redactList .word-rows > .val > .redact-eye { max-width: 100%; }
 /* Masked words and Never mask, one row a value (wordList in settings.js):
    the row's words, then the list across its width */
 .row.pref.word-rows { flex-wrap: wrap; row-gap: 8px; }

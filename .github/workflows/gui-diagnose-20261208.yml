@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  GUI_SOURCE_SHA: 48366321fcd478025033d3da922c97cdc3cb7103
+  GUI_SOURCE_SHA: 740d63b5bbfee5056055a20553d93b889d46ef74
   BASE_REF: b43e6602efec1608b7d4861dbd70a99532202990
   GUI_EXPECTED_FILE_COUNT: "2132"
   # 仓库相对路径按 ASCII 排序，每行一个路径，最后一行也有 LF。
@@ -36,7 +36,7 @@ jobs:
       - name: 检出固定待交付提交
         uses: actions/checkout@v5
         with:
-          ref: 48366321fcd478025033d3da922c97cdc3cb7103
+          ref: 740d63b5bbfee5056055a20553d93b889d46ef74
           fetch-depth: 0
           persist-credentials: false
 

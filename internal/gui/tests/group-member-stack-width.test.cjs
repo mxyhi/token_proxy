@@ -34,6 +34,8 @@ function serve(lang, posts) {
     // the card's savings line is a read (GET), not a save (#8263)
     if (url.pathname === "/api/groups/savings") return json({});
     if (url.pathname === "/api/groups/saved") return json({}); // what every group saved, over the page (saved.js)
+    // The plan is a read-only preview of the opened group.
+    if (url.pathname === "/api/groups/plan") return json({ rows: [], out: [] });
     if (url.pathname.startsWith("/api/groups/")) posts.push(url.pathname);
     if (url.pathname.startsWith("/api/")) return json({});
     if (url.host !== "magpie.test") return route.fulfill({ status: 404, body: "" });

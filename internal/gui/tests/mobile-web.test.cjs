@@ -94,7 +94,12 @@ function server(lang, original = false, opened = []) {
       return json([]);
     }
     if (url.pathname === "/api/usage") return json(usage);
-    if (url.pathname === "/api/gateway/trace") return json({ mine: true, now: at, seq: 0, routes: [], totals: { requests: 0, rerouted: 0, errors: 0 } });
+    if (url.pathname === "/api/gateway/trace") {
+      // The gateway holds a long poll until its sequence changes. Answering
+      // every wait at once spins the page and exhausts Playwright's handles.
+      if (url.searchParams.get("wait")) return new Promise(() => {});
+      return json({ mine: true, now: at, seq: 0, routes: [], totals: { requests: 0, rerouted: 0, errors: 0 } });
+    }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/library") return json({ dir: "/test/library", home: "/test", agents: [], instructions: { agents: [], sets: [] }, servers: [], skills: [], projects: [], foundServers: [], foundSkills: [] });
     if (url.pathname === "/api/plugins") return json({ bun: true, plugins: [], movable: [] });
@@ -128,7 +133,7 @@ async function open(browser, lang, width, { original = false, touch = true, open
   }, at);
   await page.route("http://magpie.test/**", server(lang, original, opened));
   await page.goto("http://magpie.test/");
-  await page.locator("#nav button").first().waitFor();
+  await page.locator("#nav button[data-view]:visible").first().waitFor();
   return page;
 }
 
@@ -217,7 +222,7 @@ async function agentsFit(page) {
       // shut by a tap on the header's name: a picker opened low in a tall
       // row (Codex's holds its own settings) can cover the phone's tab bar,
       // and the page's lead line can be scrolled under the header's tabs
-      const brand = await page.locator("header.top .brand").boundingBox();
+      const brand = await page.locator(".brand:visible").boundingBox();
       await page.mouse.click(brand.x + brand.width / 2, brand.y + brand.height / 2);
       try { await page.locator("#pop").waitFor({ state: "hidden" }); }
       catch (e) { throw new Error(`${agent.id} ${key} shut: ${e.message.split("\n")[0]}`); }

@@ -1,0 +1,32 @@
+name: 临时 Linux 字体测量
+"on":
+  push:
+    branches: [verify/gui-fonts-20261208]
+permissions:
+  contents: read
+jobs:
+  metrics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" install --with-deps chromium webkit
+      - name: 测量默认字体的基线和大写字母顶部
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          node <<'JS'
+          const {chromium,webkit}=require('playwright');
+          (async()=>{for(const [name,engine] of Object.entries({chromium,webkit})){
+            const b=await engine.launch();const p=await b.newPage();
+            await p.setContent('<style>body{font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif}</style><div id="line" style="font-weight:500">H<span id="base" style="display:inline-block;width:0;height:0"></span></div>');
+            console.log('FONT_METRICS',name,await p.evaluate(()=>{const s=getComputedStyle(document.querySelector('#line')),c=document.createElement('canvas').getContext('2d');c.font=`500 ${s.fontSize} ${s.fontFamily}`;const m=c.measureText('H'),l=document.querySelector('#line').getBoundingClientRect(),base=document.querySelector('#base').getBoundingClientRect();return {font:c.font,line:l.toJSON(),baseline:base.top-l.top,cap:m.actualBoundingBoxAscent,a:m.fontBoundingBoxAscent,d:m.fontBoundingBoxDescent,top:base.top-l.top-m.actualBoundingBoxAscent}}));
+            await b.close();
+          }})();
+          JS

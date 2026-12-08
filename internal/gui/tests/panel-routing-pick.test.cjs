@@ -52,6 +52,8 @@ function serve(lang, picks) {
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/usage") return json({ calls: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, cost: 0, series: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);
+    // Opening Routing reads its savings; it is not a group mutation.
+    if (url.pathname === "/api/groups/saved" && req.method() === "GET") return json({ calls: 0, cost: 0, alone: 0, groups: [] });
     if (url.pathname === "/api/groups/pick") {
       const body = req.postDataJSON();
       picks.push(body);

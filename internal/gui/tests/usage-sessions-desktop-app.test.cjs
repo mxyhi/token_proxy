@@ -40,6 +40,7 @@ function serve(lang) {
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });
+    if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true } });
     if (url.pathname === "/api/sessions/progress") return json({ indexing: false });
     if (url.pathname === "/api/sessions") return json({ sessions, dirs: [] });
     if (url.pathname === "/api/sessions/stats") return json(stats);
@@ -83,6 +84,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the menu has each agent once: the session's app, not a second
       // Claude Code from its folder
       await pick.click();
+      await page.locator(".pop.proto-menu.sess-menu").waitFor();
       const names = await page.locator(".pop.proto-menu.sess-menu .pm-item .pm-name").allInnerTexts();
       assert.deepEqual(names.slice(1).sort(), ["Claude Code", "Claude Desktop"]);
       await page.keyboard.press("Escape");

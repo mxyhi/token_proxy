@@ -108,7 +108,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await modal.getByRole("button", { name: lang === "zh" ? "模型设置" : "Model settings", exact: true }).click();
       await sheetIn(page);
       await sheetDone(page);
-      await modal.getByRole("button", { name: cancelName, exact: true }).click();
+      await modal.getByRole("button", { name: closeName, exact: true }).click();
       await modal.waitFor({ state: "hidden" }); // opening model settings alone is not an edit
       assert.equal(await page.getByRole("alertdialog").count(), 0);
       await row.click();

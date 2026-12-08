@@ -168,7 +168,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await tip.waitFor();
         const text = await tip.textContent();
         // the browser's own words for the day: its ICU is not Node's
-        const day = await p.evaluate(([at, loc]) => new Date(at).toLocaleDateString(loc, { year: "numeric", month: "short", day: "numeric", weekday: "short" }), [today.getTime() - 10 * 864e5, w.loc]);
+        // The fixture names a calendar date. Subtracting ten 24-hour
+        // periods from a local midnight crosses DST and can name the
+        // preceding day; the browser may also use another time zone.
+        const day = await p.evaluate(([date, loc]) => {
+          const [y, m, d] = date.split("-").map(Number);
+          return new Date(y, m - 1, d).toLocaleDateString(loc, { year: "numeric", month: "short", day: "numeric", weekday: "short" });
+        }, [busy.date, w.loc]);
         assert(text.startsWith(day), `tip: ${text} (want ${day})`);
         // the date on a line of its own, over the figures
         const [d1, d2] = await tip.locator(":scope > *").evaluateAll((es) => es.map((e) => e.getBoundingClientRect().top));

@@ -1,4 +1,4 @@
-// Loaded when an agent's Details first opens. Its height follows the iOS
+// Loaded when agent Details or MCP calls first opens. Its height follows the iOS
 // curve, with the contents fading in from a little above their final place.
 window.agentSheet = function (box, open, done) {
   if (!box || !box.animate || calm()) { done?.(); return; }

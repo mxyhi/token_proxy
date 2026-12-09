@@ -13,6 +13,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const LAUNCH = "CURSOR_LOCAL_AGENT_BASE_URL=http://127.0.0.1:3425/v1 CURSOR_LOCAL_AGENT_API_KEY=magpie-cursor-local '/Applications/Cursor.app/Contents/MacOS/Cursor'";
@@ -113,6 +114,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await menu.locator(".v").textContent(), await page.evaluate(() => t("Showing {shown} / {listed} models", { shown: 3, listed: 4 })));
         assert.ok((await menu.getAttribute("title")).includes(w.restart), await menu.getAttribute("title"));
 
+        // An opened panel row can put this button below the footer.
+        // Wheel it into sight before measuring what the click moves.
+        await reach(page, menu);
         const y = await page.evaluate(() => scrollY);
         await menu.click();
         const box = page.locator(".am-pop:not(.leaving)");

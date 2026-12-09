@@ -4620,7 +4620,12 @@ magpie.plugin("library", (ctx) => {
   // bucket, then each server, opening to its tools, the last failures and
   // who called. A period picked is kept; while another is read, what is
   // shown stays, dimmed, rather than the sheet jumping.
-  function openMCPCalls(focus) {
+  async function openMCPCalls(focus) {
+    // The server and failure folds share the agent Details animation.
+    // Load it before opening so the first fold works without visiting Agents.
+    try { if (!window.agentSheet) await import("../../agentsheet.js"); }
+    catch (e) { statusErr(e); return; }
+    const sheet = window.agentSheet;
     const ed = el("div", "editor lib-editor lib-mcpcalls roomy");
     const head = el("div", "ehead");
     head.append(hubMark(), el("b", "", t("MCP calls")));

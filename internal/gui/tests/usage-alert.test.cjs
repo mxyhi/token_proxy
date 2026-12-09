@@ -12,7 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, reach, wheelTo: readerWheelTo } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -68,15 +68,9 @@ const view = (page) => page.locator("#view-settings").evaluate((v) => v.scrollTo
 // far as the page goes with them in view (Allowances is shorter since a
 // subscription's warm-ups and check-in went to its provider's editor)
 async function wheelTo(page) {
-  await page.locator("#view-settings").hover();
-  for (let i = 0, last = -1; i < 40; i++) {
-    const box = await page.locator("#balanceAlertRow").boundingBox(), top = await view(page);
-    if (box && top > 0 && (box.y + box.height < 300 || top === last && box.y + box.height < page.viewportSize().height - 60)) return;
-    last = top;
-    await page.mouse.wheel(0, 120);
-    await page.waitForTimeout(30);
-  }
-  throw new Error("couldn't scroll the alert rows into view");
+  // Each wheel must land before reach starts: overlapping WebKit's
+  // animated wheels leaves it waiting for a position the backlog skips.
+  await readerWheelTo(page, page.locator("#balanceAlertRow"), 250);
 }
 
 const words = {

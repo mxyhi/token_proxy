@@ -1,0 +1,48 @@
+name: 临时 GUI 定向诊断
+"on":
+  push:
+    branches: [verify/gui-probe-20261208]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        probe: [checkin, codex, accent, cors, group, library-all, library-pick, thin]
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+      - name: 安装相同浏览器环境
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh curl fonts-noto-cjk fonts-noto-color-emoji
+          npm install --prefix "$RUNNER_TEMP/gui-deps" --no-audit --no-fund --package-lock=false playwright@1.62.1
+          "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" install --with-deps chromium webkit
+      - name: 记录窄范围轨迹
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          gui_probe_home="$RUNNER_TEMP/gui-home"
+          mkdir -p "$gui_probe_home"
+          export HOME="$gui_probe_home" USERPROFILE="$gui_probe_home" ZDOTDIR="$gui_probe_home"
+          export XDG_CONFIG_HOME="$gui_probe_home/.config" XDG_CACHE_HOME="$gui_probe_home/.cache"
+          export XDG_DATA_HOME="$gui_probe_home/.local/share" XDG_STATE_HOME="$gui_probe_home/.local/state"
+          node --test --test-concurrency=1 --test-force-exit --test-reporter=tap ".gui-probe/${{ matrix.probe }}.cjs" 2>&1 | tee "$RUNNER_TEMP/probe.log"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: probe-${{ matrix.probe }}
+          path: |
+            ${{ runner.temp }}/probe.log
+            ${{ runner.temp }}/*.png
+          retention-days: 7

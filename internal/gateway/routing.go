@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"sort"
@@ -41,11 +42,14 @@ const usageHalfLife = time.Hour
 
 var routed = struct {
 	sync.Mutex
-	used     map[string]tokenUse  // candidate restKey → tokens it served
-	failures map[string]int       // candidate restKey → failures since it last answered
-	slow     map[string]slowRun   // candidate restID → its slow starts since it last answered (restSlow)
-	answered map[string]time.Time // provider ID → when one of its candidates last answered (answeringLately)
-}{used: map[string]tokenUse{}, failures: map[string]int{}, slow: map[string]slowRun{}, answered: map[string]time.Time{}}
+	used     map[string]tokenUse // candidate restKey → tokens it served
+	failures map[string]int      // candidate restKey → failures since it last answered
+	slow     map[string]slowRun  // candidate restID → its slow starts since it last answered (restSlow)
+	// candidate restID → its overloads in a row since it last answered
+	// (restOverload)
+	overloads map[string]slowRun
+	answered  map[string]time.Time // provider ID → when one of its candidates last answered (answeringLately)
+}{used: map[string]tokenUse{}, failures: map[string]int{}, slow: map[string]slowRun{}, overloads: map[string]slowRun{}, answered: map[string]time.Time{}}
 
 // slowRun is a model's slow starts in a row on one account or key, and
 // when the last of them was.
@@ -93,6 +97,7 @@ func servedCandidate(c candidate, tokens int) {
 		routed.Lock()
 		delete(routed.failures, id)
 		delete(routed.slow, id)
+		delete(routed.overloads, id)
 		routed.Unlock()
 		clearRest(id)
 	}
@@ -109,11 +114,12 @@ type forbidden struct {
 }
 
 // plainForbidden says a reply is a 403 that says nothing of why: no
-// quota, credit, rate, verification, restriction, a model not served.
+// quota, credit, rate, verification, restriction, a model not served, nor
+// the vendor too busy (vendorOverloaded), whose 403 every account meets.
 // Such a 403 may be the key's or the request's.
 func plainForbidden(c candidate, status int, body []byte) bool {
 	return status == http.StatusForbidden && failureOf(c, status, body) == failOther &&
-		!modelRefused(status, body) && !codeAssistModelMissing(c.p, status, body)
+		!vendorOverloaded(status, body) && !modelRefused(status, body) && !codeAssistModelMissing(c.p, status, body)
 }
 
 // plainUnavailable says a reply is a 500, 502 or 503 that says nothing
@@ -265,12 +271,18 @@ const (
 	// and a day over
 	longestQuota = 8 * 24 * time.Hour
 	longestRetry = 10 * time.Minute // failing again and again
-	// overloadRest: a vendor too busy for the request (vendorOverloaded)
-	// rests the model on that account this long when it says nothing of
-	// when, and no longer than overloadRestMost when it does: the same
-	// every time, never a step on the backoff ladder
-	overloadRest     = 30 * time.Second
-	overloadRestMost = time.Minute
+	// overloadRestMost: a vendor too busy for the request
+	// (vendorOverloaded) rests the model on that account overloadRest()
+	// the first time, twice as long each time it is overloaded again
+	// once that rest is over, up to this, each a fifth either way at
+	// random so a pool's accounts aren't all back in the same second; a
+	// Retry-After longer than that is honoured up to this too
+	// (restOverload). Its own ladder, never a step on the account's
+	// backoff ladder
+	overloadRestMost = 10 * time.Minute
+	// overloadForget: an overload this long after the last one is a new
+	// spell, overloadRest again
+	overloadForget = 30 * time.Minute
 	// longestRateRest is the most a rate limit that keeps coming back as
 	// soon as its rest is over is waited out, when the vendor says nothing
 	// of when (rateRest)
@@ -494,6 +506,19 @@ var (
 	// RESOURCE_EXHAUSTED. A 5xx's words don't: a relay's 500 "当前模型 …
 	// 负载已经达到上限，请稍后重试" is its load's limit, not the plan's (#1418).
 	quotaCodes = lazyre.New(`(?i)limit reached\|\d{10}\b|usage_limit_reached|RESOURCE_EXHAUSTED`)
+	// demandWords: a vendor saying it is too busy for anyone just now, in
+	// whatever words and under whatever status: AutoClaw's 403 "We're
+	// experiencing high demand right now. Please try again shortly, or
+	// upgrade to a monthly subscription for priority access." (煮酒 on
+	// Discord, 12-07), a model "at capacity", a server "busy" or
+	// "overloaded", 服务器繁忙, 负载过高. Its moment passes; the account
+	// isn't out of anything (demanded). Antigravity's "exhausted your
+	// capacity on this model" is its quota, so capacity alone isn't one.
+	demandWords = lazyre.New(`(?i)high demand|(?:heavy|high|unusually high|increased) (?:load|traffic|volume)|experiencing (?:high|heavy|unusually high|increased) (?:demand|load|traffic|volume)|(?:at|over) capacity|capacity (?:issues?|constraints?)|(?:servers?|service|system|model) (?:is |are )?(?:currently |temporarily )?(?:busy|overloaded)|\boverloaded\b|try again shortly|服务器?(?:繁忙|忙碌)|系统繁忙|负载(?:过高|较高|已满)|访问(?:量|人数)?过(?:多|大)`)
+	// spentSaidWords say an account is out of what it pays for: its balance
+	// (brokeWords) or its allowance used up, which a moment doesn't mend,
+	// busy words beside them or not
+	spentSaidWords = lazyre.New(`(?i)quota|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|out of budget|budget.{0,32}(exceeded|exhausted)|` + allowanceSpent + `|额度|用量|套餐|限额|使用上限`)
 	// cutWords: a plugin's own error for the turn its upstream's stream
 	// died mid-call: the model wrote its tool call as text, the text
 	// stopped before the call was whole, and the plugin ends the turn as a
@@ -523,7 +548,8 @@ const (
 	// gives, and is sent again asking for the least it takes
 	failFloor = "floor"
 	// failSight: the model turned an image away (imageRefused), and is
-	// asked again with the request's images described (refuseSight)
+	// asked again with the request's images described (refuseSight), or
+	// with a tool's or an earlier turn's omitted, or the next is asked
 	failSight = "sight"
 	// failUpdate: the upstream turned away the configuration_update items
 	// a changed effort went as (#617), and the request is sent again
@@ -616,8 +642,25 @@ var proxyDown = lazyre.New(`proxyconnect |socks connect `)
 var recordWords = lazyre.New(`bad record MAC|received record with version|oversized record received|\bEPROTO\b`)
 
 // wordsOf is catalog.Words: an error body as its words are matched, with
-// the strings of a JSON body that escapes what isn't ASCII decoded (#1669).
-func wordsOf(body []byte) []byte { return catalog.Words(body) }
+// the strings of a JSON body that escapes what isn't ASCII decoded (#1669),
+// and without what a plugin adds of its own (pluginGloss).
+func wordsOf(body []byte) []byte {
+	w := catalog.Words(body)
+	if bytes.Contains(w, pluginGloss) {
+		w = bytes.ReplaceAll(w, pluginGloss, nil)
+	}
+	return w
+}
+
+// pluginGloss is what the AutoClaw plugin says of its own after AutoClaw's
+// words, in a 401 or 403 whose sign-in it found good on the wallets route
+// (magpie-community/plugins packages/autoclaw, keptRefusal): how it
+// checked, not why AutoClaw refused. Its "credits" read as the account
+// out of credit (creditWords) whatever AutoClaw had said: "We're
+// experiencing high demand right now" rested each of 煮酒's three accounts
+// half an hour "until someone tops it up", 4,618 credits left (Discord,
+// 12-07). The words are matched without it; the error is shown whole.
+var pluginGloss = []byte("while the credits route takes the same sign-in, so the account is not signed out")
 
 // carriedStatus is the status an error a reply carried under a success
 // status stands for: an `error` event, or a `{"error":{…}}` body, sent
@@ -682,6 +725,16 @@ func failure(status int, body []byte) string {
 	case overflowed(status, body):
 		// Kimi's "exceeded model token limit" is the conversation's
 		// length, not the plan's
+		return failOther
+	case demandRefused(status, body):
+		// the vendor too busy for anyone just now, whatever else it says
+		// ("or upgrade to a monthly subscription for priority access"):
+		// its moment, not the account out of credit or quota (煮酒 on
+		// Discord, 12-07). A 429 is a rate limit's short rest; any other
+		// status rests the model a moment (vendorOverloaded)
+		if status == http.StatusTooManyRequests {
+			return failRate
+		}
 		return failOther
 	case status == 402 && usedUpWords.Match(body) && !creditWords.Match(body) && !bodyHas(body, "insufficient_quota"):
 		// a 402 that says a usage limit and nothing of money is out of
@@ -790,7 +843,7 @@ func failureOf(c candidate, status int, body []byte) string {
 	if dashScopeRate(c.p, status, body) {
 		return failRate
 	}
-	if grokBalanceOut(c.p, status, body) {
+	if grokBalanceOut(c.p, status, body) || copilotQuotaOut(c.p, status, body) {
 		return failQuota
 	}
 	f := failure(status, body)
@@ -819,6 +872,55 @@ func grokBalanceOut(p provider.Provider, status int, body []byte) bool {
 		return bytes.Contains(bytes.ToLower(wordsOf(body)), []byte("usage balance exhausted"))
 	}
 	return false
+}
+
+// copilotQuotaOut says p is a Copilot account (magpie's own sign-in) and
+// GitHub refused it with a 402. GitHub's own client reads every 402 from
+// Copilot as its quota exceeded (vscode-copilot-chat's chatMLFetcher:
+// ChatFailKind.QuotaExceeded, "Free tier quota exceeded" when the body
+// says nothing more; getQuotaHitMessage words it as the monthly chat
+// messages, or the premium requests, used up until the allowance
+// renews), never as money owed. Read as out of credit by its "payment"
+// word, a Copilot account refused so rested half an hour, and alone
+// left it was asked on every request all the same, refused "402
+// Payment Required: payment required" after 6 to 12 seconds each, a
+// Codex turn's WebSocket first (AlanOpsLab, plugins#2123). Out of quota
+// it rests until the window renews, as its reading says, else
+// copilotQuotaLadder, and is held (quotaHeld, copilotHeld). Another
+// vendor's 402 is its own.
+func copilotQuotaOut(p provider.Provider, status int, body []byte) bool {
+	return status == http.StatusPaymentRequired && copilotAccount(p)
+}
+
+// copilotQuotaLadder is how long a Copilot account refused 402 sits out
+// when neither GitHub (Retry-After, a reset) nor its reading (a window
+// full) says when it is back (copilotBackoff): its allowance is a
+// month's, renewed on its quota_reset_date, so each refusal after a rest
+// ended rests it longer, up to a day. A reading that finds the window
+// renewed lifts it (renewed), and so does "Try now".
+var copilotQuotaLadder = []time.Duration{quotaRest, time.Hour, 4 * time.Hour, 12 * time.Hour, 24 * time.Hour}
+
+// copilotBackoff is the rest of c, a Copilot account refused 402 with no
+// time named, and its rung on copilotQuotaLadder: the same rung while
+// the last rest still runs, one up once it has ended, kept under the
+// account or its model alike. An answer, or "Try now", starts it over.
+func copilotBackoff(c candidate, now time.Time) (time.Duration, int) {
+	n := 1
+	restingUntil.Lock()
+	for _, id := range []string{c.restKey(), c.restID()} {
+		prev, ok := restingUntil.note[id]
+		if !ok || prev.Why != failQuota || prev.By != "quota" || prev.Failures == 0 {
+			continue
+		}
+		if until, had := restingUntil.m[id]; had && now.Before(until) {
+			n = max(n, prev.Failures)
+		} else if had {
+			n = max(n, prev.Failures+1)
+		}
+	}
+	restingUntil.Unlock()
+	n = min(n, len(copilotQuotaLadder))
+	return copilotQuotaLadder[n-1], n
 }
 
 // restrictedSaid says an error is one magpie already put in words as an
@@ -907,17 +1009,21 @@ func googleSuspended(p provider.Provider, status int, body []byte) bool {
 
 // googleSignIn says p is signed in to Google's Code Assist with a Google
 // account: the built-in Antigravity or Gemini CLI account, or the
-// community plugin's that does the same, the Antigravity plugin's (OAuth)
-// or agy-cli's (Google's own agy program). A plugin account's Agent is
+// community plugin's that does the same, the Antigravity plugin's (OAuth),
+// agy-cli's (Google's own agy program) or agy-tui's (the same agy, driven
+// through its own interactive mode). A plugin account's Agent is
 // "plugin", so a suspended plugin account was read as an unknown failure
-// and asked again every few minutes (plugins#1148).
+// and asked again every few minutes (plugins#1148). agy-tui was left out:
+// its "Third-party quota reached" on Opus rested the whole account, and
+// Gemini 4 Neon, its own pool 97% left, was answered Opus's 429 from the
+// rest in 10 ms until the reset (plugins#2093, evan-hakuya).
 func googleSignIn(p provider.Provider) bool {
 	switch accountAgent(p) {
 	case "antigravity", "gemini":
 		return true
 	}
 	switch p.PluginProvider() {
-	case "antigravity", "agy-cli":
+	case "antigravity", "agy-cli", "agy-tui":
 		return true
 	}
 	return false
@@ -1019,7 +1125,10 @@ type Rest struct {
 	// or all failure rests), "once" (no rest: an account a
 	// provider keeps at once failed a 5xx the first time in a row, its
 	// failure counted; keepAtOnce), "suspended" (an Azure key that
-	// answered before refused 401: a day, or until its probe answers).
+	// answered before refused 401: a day, or until its probe answers),
+	// "overloaded" (its vendor too busy for the model: from 30s, twice as
+	// long each spell again up to 10 minutes, Failures the spells in a
+	// row; restOverload).
 	By       string `json:"by"`
 	Failures int    `json:"failures,omitempty"` // in a row, for a backoff
 	// Key is what it rests by, for the app to lift the rest (Unrest)
@@ -1923,10 +2032,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// none is set aside and the failure counts nowhere
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
-	if status == http.StatusBadRequest || status == http.StatusForbidden {
+	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusUnprocessableEntity {
 		// a 403 too: Factory's usage policy check refuses at 403
 		// (content_policy_rejected), which failureOf alone reads as the
-		// account's
+		// account's; and a 422, NVIDIA NIM's content safety screening
+		// (nimScreened)
 		if _, ok := policyRefusal(body); ok {
 			// the safety filter refused the request's content (#3274:
 			// Codex's 400 cyber_policy), read from the vendor's error
@@ -1950,7 +2060,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// for below tells (Fable's week used up, the other weekly quota left:
 	// kaitokiku on X)
 	if !unread && why == failQuota && !pooled && c.p.Account != nil && c.model != "" && c.full(now).IsZero() {
-		unread = allowances(c.p.Account.UsageAgent())[c.p.Account.User].Scoped(c.model)
+		unread = allowances(c.p.Account.UsageAgent())[c.p.Account.User].Scoped(c.windowsModel())
 	}
 	// a model the key's plan doesn't serve rests alone, counted by itself
 	// (#1235): the key's other models are still served. So does a ZCode
@@ -2019,7 +2129,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 				d, r.By = w, "resets"
 			} else if w := resetsNoted(header, now); w > 0 {
 				d, r.By = w, "resets"
-			} else if t := al.Full(c.model, provider.SpentShareOf(c.p.Routing), now); !t.IsZero() {
+			} else if t := al.Full(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now); !t.IsZero() {
 				d, r.By = t.Sub(now), "window"
 			} else if w := retryAfter(header, now); w > chatgptCreditRest {
 				d, r.By = w, "retry-after"
@@ -2083,9 +2193,16 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// asked again every hour, whatever rest the user set)
 			d, r.By = w, "retry-after"
 		}
+		if r.By == "quota" && own <= 0 && copilotQuotaOut(c.p, status, body) {
+			// GitHub's 402 is the account's allowance spent, for the
+			// month (copilotQuotaOut): no moment's refusal to ask again
+			// in a minute, but the next rung of its ladder, held from
+			// the first refusal (copilotHeld)
+			d, r.Failures = copilotBackoff(c, now)
+		}
 		// a month's allowance whose refusal named its reset is out till
 		// then, past the week's cap (#3276); nothing else is held longer
-		guessed = r.By == "quota" && own <= 0
+		guessed = r.By == "quota" && own <= 0 && r.Failures == 0
 		longest := longestQuota
 		if r.By == "resets" && monthlyWords.Match(wordsOf(body)) {
 			longest = longestMonthly
@@ -2143,14 +2260,14 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// on Discord: ChatGPT's 529 server_is_overloaded on gpt-6-sol
 			// rested eight Plus accounts each up to the 10-minute cap,
 			// "failed 5 times in a row", and left nothing to answer). It
-			// says nothing of the account: its model sits out a moment on
-			// it, as long as the vendor's Retry-After asks up to a minute,
-			// and no failure is counted, so the next overload rests it as
-			// briefly and its own failures climb as they did
-			d, r.By = overloadRest, "cooldown"
-			if w := retryAfter(header, now); w > 0 {
-				d, r.By = min(w, overloadRestMost), "retry-after"
-			}
+			// says nothing of the account: no failure is counted on its
+			// ladder, and its model alone sits out on it, on a ladder of
+			// its own (restOverload). Flat at 30s, an account that
+			// answered 529 for days was asked again every half a minute,
+			// and more as each of Codex's retries asked it (希莉綾 on
+			// Discord: two ChatGPT Business accounts banned after days of
+			// 529s)
+			d, r.By, r.Failures = restOverload(c, header, now)
 			break
 		}
 		counted := c.restKey()
@@ -2395,7 +2512,35 @@ func rateUntilSaid(why, by string, body []byte) bool {
 // 503 "The model is overloaded") — which any account of it would have
 // met alike (saidOverloaded).
 func vendorOverloaded(status int, body []byte) bool {
-	return saidOverloaded(status, string(wordsOf(body)))
+	w := wordsOf(body)
+	return saidOverloaded(status, string(w)) || demandRefused(status, w)
+}
+
+// demandRefused says a refusal, its words w (wordsOf), is the vendor too
+// busy for anyone just now (demanded), under any status but a 401's
+// sign-in or a 402's payment.
+func demandRefused(status int, w []byte) bool {
+	return status >= 400 && status != http.StatusUnauthorized && status != http.StatusPaymentRequired && demanded(w)
+}
+
+// demanded says an error's words (wordsOf) are the vendor too busy for
+// anyone just now (demandWords), and say nothing of a balance or an
+// allowance spent (brokeWords, spentSaidWords). Words in a link don't
+// count.
+func demanded(w []byte) bool {
+	w = urlWords.ReplaceAll(w, nil)
+	return demandWords.Match(w) && !brokeWords.Match(w) && !spentSaidWords.Match(w)
+}
+
+// restFail is how a try's row words the failure its rest r was for: the
+// vendor too busy for the request (vendorOverloaded) says so, as a told
+// failure does (toldFail), where r's Why is failOther, rather than "403 ·
+// failed".
+func restFail(r Rest, status int, body []byte) string {
+	if r.Why == failOther && vendorOverloaded(status, body) {
+		return failOverloaded
+	}
+	return r.Why
 }
 
 // modelCooledDown is a relay's refusal of one model whose pooled
@@ -2462,8 +2607,10 @@ func antigravityPoolSpent(c candidate, why string, body []byte) bool {
 
 // agyBridgeQuota is the agy-cli plugin's quota refusal as a relay passes it
 // on ("agy bridge: Antigravity quota reached: Individual quota reached. …
-// Resets in 115h…"), or Code Assist's, which names the model itself.
-var agyBridgeQuota = lazyre.New(`(?i)\bagy bridge: antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
+// Resets in 115h…"), the agy-tui plugin's ("agy-tui: Antigravity quota
+// reached: Third-party quota reached. …", plugins#2093), or Code Assist's,
+// which names the model itself.
+var agyBridgeQuota = lazyre.New(`(?i)\bagy(?: bridge|-tui): antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b`)
 
 // modelLimitedBy is modelLimited, and a Claude account's plain rate limit
 // (claudeModelRate) too, which the reply's headers help tell.
@@ -2658,6 +2805,69 @@ func restSlow(c candidate, now time.Time) (Rest, bool) {
 	return r, true
 }
 
+// restOverload is how long c's model sits out on its account after its
+// vendor said it is overloaded (vendorOverloaded), By "overloaded", and
+// how many overloads in a row that makes: overloadRest() the first time,
+// twice as long for each one after, up to 20 times that (10 minutes),
+// each a fifth longer or shorter at random; never shorter than the vendor's
+// Retry-After, up to overloadRestMost. Overloaded again while it still
+// rests (asked all the same, as the last one left, or by another request
+// that took it before the rest) keeps the count where it is, so one
+// request's tries don't climb it; it climbs once a rest is over and the
+// vendor is still overloaded. The run ends when the model answers there
+// (servedCandidate), or overloadForget passes with no overload.
+func restOverload(c candidate, header http.Header, now time.Time) (time.Duration, string, int) {
+	id := c.restID()
+	prev, resting := restOf(id)
+	routed.Lock()
+	run := routed.overloads[id]
+	if now.Sub(run.at) >= overloadForget {
+		run.n = 0
+	}
+	if !resting || prev.By != "overloaded" || run.n == 0 {
+		run.n++
+	}
+	run.at = now
+	routed.overloads[id] = run
+	routed.Unlock()
+	d := min(overloadRest()<<min(run.n-1, 10), 20*overloadRest())
+	d = time.Duration(float64(d) * overloadJitter())
+	if w := retryAfter(header, now); w > d {
+		d = min(w, overloadRestMost)
+	}
+	return d, "overloaded", run.n
+}
+
+// overloadRest is the first rest of a model its vendor said is
+// overloaded: 30 times retryPause, 30s, as the patience's longest pause
+// (replanLongest).
+func overloadRest() time.Duration { return 30 * retryPause }
+
+// overloadJitter spreads an overload rest ±20%, so a pool's accounts
+// don't come back together (a variable for tests to set the order they
+// come back in, TestGroupAsksAMemberBackAfterTheRound)
+var overloadJitter = func() float64 { return 0.8 + 0.4*rand.Float64() }
+
+// forgetOverload lifts c's overload rest and starts its ladder over:
+// what was overloaded is no longer where c is asked (a Remote magpie
+// saved at another address while a request to it waited, le13ure on X).
+func forgetOverload(c candidate) {
+	for _, key := range []string{c.restKey(), c.restID()} {
+		if r, ok := restOf(key); ok && overloadRested(r) {
+			clearRest(key)
+		}
+	}
+	routed.Lock()
+	delete(routed.overloads, c.restID())
+	routed.Unlock()
+}
+
+// overloadRested says r is a rest its vendor's overload took
+// (restOverload).
+func overloadRested(r Rest) bool {
+	return r.By == "overloaded"
+}
+
 // backingOff says key still rests after a failure that said nothing of
 // why (failOther), whose count a failure now would climb.
 func backingOff(key string, now time.Time) bool {
@@ -2744,7 +2954,7 @@ func (c candidate) full(now time.Time) time.Time {
 	if spendsCredits(c.p, a) || c.p.Account == nil && a.OnCredits() {
 		return time.Time{}
 	}
-	full := a.Full(c.model, provider.SpentShareOf(c.p.Routing), now)
+	full := a.Full(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now)
 	// a Claude account Claude Code said is out for the model's family
 	// alone ("You've hit your Fable limit", claude-limits.json: from the
 	// warm-up, a /usage run or a refusal it wrote) is full for that
@@ -2809,7 +3019,7 @@ func (c candidate) creditsLast(now time.Time) bool {
 // it on its credits (spendsCredits).
 func (c candidate) pastWindows(now time.Time) bool {
 	a, _ := c.allowance()
-	return spendsCredits(c.p, a) && a.CapHeld(c.model, provider.WindowCaps{Credits: true}, now) != nil
+	return spendsCredits(c.p, a) && a.CapHeld(c.windowsModel(), provider.WindowCaps{Credits: true}, now) != nil
 }
 
 // creditsBehind: c is a plugin's account gone on past its windows on
@@ -2856,6 +3066,16 @@ func (c candidate) allowance() (provider.Allowance, bool) {
 		return al, ok
 	}
 	return keyAllowance(c.p)
+}
+
+// windowsModel is the id c's allowance counts: an account's windows
+// name the vendor's own model, even when the user lists it by another
+// id; a key's quota groups name the listed model (#8661)
+func (c candidate) windowsModel() string {
+	if c.p.Account == nil {
+		return c.model
+	}
+	return c.p.OwnModelID(c.model)
 }
 
 // keepRetry passes on, with a vendor's error, what it said about when to
@@ -3134,6 +3354,10 @@ type left struct {
 	// credits in it expire, sooner than it renews (Allowance.Pace)
 	restarts              time.Time
 	dueRestart, dueExpiry bool
+	// dueShort: pace went by a short window beside the week, due is when
+	// it renews and dueLeft its own share left then (Allowance.PaceShort)
+	dueShort bool
+	dueLeft  float64
 	// the count used is the share of, when the vendor counts it so
 	// (Allowance.Count): amount of of, in unit
 	amount, of float64
@@ -3179,7 +3403,16 @@ func learns(c candidate, lefts map[allowanceKey]left) bool {
 // others (sink.go). A group's heads keep the group's order: a member's
 // trial is spent before the next member.
 func weigh(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
-	cs, wg := weighRouted(p, cs, model, from)
+	return weighAs(p, cs, model, from, false)
+}
+
+// weighAs is weigh, dry for a preview (PlanGroup): the routing's strategy
+// orders cs from its pool's state and changes none of it (routes.Peek),
+// another magpie's card isn't asked for again, and a strategy a plugin
+// registered isn't run — it may keep state of its own — so its pool is
+// left in its listed order.
+func weighAs(p provider.Provider, cs []candidate, model string, from provider.Protocol, dry bool) ([]candidate, weighing) {
+	cs, wg := weighRouted(p, cs, model, from, dry)
 	if p.Routing != provider.Manual && !strings.HasPrefix(p.ID, provider.GroupPrefix) {
 		cs, wg.behind = behindOthers(cs, time.Now())
 	}
@@ -3219,7 +3452,7 @@ func goesRound(routing string) bool {
 }
 
 // weighRouted is weigh by the routing alone.
-func weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
+func weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol, dry bool) ([]candidate, weighing) {
 	var wg weighing
 	if len(cs) == 0 {
 		return cs, wg
@@ -3233,14 +3466,14 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 	for _, c := range cs {
 		var a provider.Allowance
 		var ok, free bool
-		whose := c.p.ID // whose wallet a balance is in
-		m := c.model    // the model as its allowance counts it
+		whose := c.p.ID       // whose wallet a balance is in
+		m := c.windowsModel() // the model as its allowance counts it
 		if c.p.IsRemoteMagpie() {
 			// another magpie's: by the card of its provider serving the
 			// model there, as last read from it (#6708, zzh11223311 on X);
 			// read again in the background only when there is another to
 			// weigh it against
-			a, m, free, ok = remoteSeat(c.p, c.model, len(cs) > 1)
+			a, m, free, ok = remoteSeat(c.p, c.model, len(cs) > 1 && !dry)
 		} else if c.p.Account == nil {
 			// a key that reads its own windows is weighed by them as an
 			// account is; any other key isn't known
@@ -3261,6 +3494,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
 				restarts: rs, dueRestart: !rs.IsZero() && due.Equal(rs), credits: spendsCredits(c.p, a)} // one not known counts as unused
 			l.dueExpiry = !l.dueRestart && !l.lapse.IsZero() && due.Equal(l.lapse)
+			l.dueLeft, l.dueShort = a.PaceShort(m, now)
 			l.weekLow = u >= lowShare && u < usedShare && a.CapUsed(m, now) < lowShare
 			l.first = l.credits && c.p.Account.UsageAgent() == "codex" && provider.CodexCreditsFirst(c.p.Account.User)
 			if b, bu, has := a.Left(m); has {
@@ -3278,6 +3512,9 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 	// the routing's strategy orders them (internal/routes): Smart, or one
 	// a plugin registered; one not registered leaves them in their order
 	st, ok := routes.Find(p.Routing)
+	if ok && dry {
+		st, ok = builtinStrategy(p.Routing)
+	}
 	if !ok {
 		return cs, wg
 	}
@@ -3368,10 +3605,23 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			wg.window[c.restID()] = seats[i].Window
 		}
 	}
-	order := routes.Apply(st, p.ID, seats)
+	pool := p.ID
+	if dry {
+		pool = routes.Peek(pool)
+	}
+	order := routes.Apply(st, pool, seats)
 	out := make([]candidate, 0, len(cs))
 	for _, i := range order {
 		out = append(out, cs[i])
+	}
+	if st.BySpeed && !dry {
+		// a request Speed first counted toward its next probe: each
+		// candidate says so, for affinity to take it back (speedKept)
+		if counted, probed := routes.Probing(seats, order); counted {
+			for i := range out {
+				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed})
+			}
+		}
 	}
 	cs = out
 	if st.Exact {

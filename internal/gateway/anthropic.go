@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -155,6 +154,188 @@ func readAnthropic(body []byte, clientMarks, facts bool) (*Request, error) {
 // magpie runs (advisor_serve.go): its calls and results in the
 // conversation are read as the model's tool calls and their results, and
 // its instructions stay as Claude Code wrote them.
+// anthropicFactBlocks reads the part kinds and text of an Anthropic message
+// block array for readFacts without unquoting or copying inline image/video/
+// document base64 payloads or tool_result contents. Returns ok=false on any
+// unusual casing or type mismatch so the caller falls back to decodeJSON.
+func anthropicFactBlocks(arr []byte) ([]Part, bool) {
+	return anthropicFactBlocksInto(nil, arr)
+}
+
+func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
+	base := len(out)
+	for ei := skipJSONSpace(arr, 1); ei < len(arr) && arr[ei] != ']'; {
+		es := ei
+		ei = skipJSONValue(arr, ei)
+		el := arr[es:ei]
+		if len(el) == 0 || bytes.Equal(el, []byte("null")) {
+			goto nextElem
+		}
+		if el[0] != '{' {
+			return out[:base], false
+		}
+		{
+			var typ, textRaw, sourceRaw []byte
+			for ki := skipJSONSpace(el, 1); ki < len(el) && el[ki] != '}'; {
+				ks := ki
+				ki = skipJSONString(el, ki)
+				k := el[ks:ki]
+				ki = skipJSONSpace(el, ki)
+				ki = skipJSONSpace(el, ki+1) // ':'
+				vs := ki
+				ki = skipJSONValue(el, ki)
+				v := el[vs:ki]
+				if len(v) == 0 {
+					return out[:base], false
+				}
+				switch {
+				case keyIs(k, "type"):
+					if v[0] != '"' && v[0] != 'n' {
+						return out[:base], false
+					}
+					if s, sok := stringBytes(v); sok {
+						typ = s
+					}
+				case keyIs(k, "text"):
+					if v[0] != '"' && v[0] != 'n' {
+						return out[:base], false
+					}
+					textRaw = v
+				case keyIs(k, "source"):
+					if v[0] != '{' && v[0] != 'n' {
+						return out[:base], false
+					}
+					sourceRaw = v
+				case keyIs(k, "id"), keyIs(k, "name"), keyIs(k, "tool_use_id"),
+					keyIs(k, "thinking"), keyIs(k, "signature"):
+					if v[0] != '"' && v[0] != 'n' {
+						return out[:base], false
+					}
+				case keyIs(k, "is_error"):
+					if v[0] != 't' && v[0] != 'f' && v[0] != 'n' {
+						return out[:base], false
+					}
+				case keyIs(k, "cache_control"):
+					if v[0] != '{' && v[0] != 'n' {
+						return out[:base], false
+					}
+				case keyIs(k, "input"), keyIs(k, "content"):
+				case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"),
+					isFoldOnlyKey(k, "source"), isFoldOnlyKey(k, "id"),
+					isFoldOnlyKey(k, "name"), isFoldOnlyKey(k, "tool_use_id"),
+					isFoldOnlyKey(k, "thinking"), isFoldOnlyKey(k, "signature"),
+					isFoldOnlyKey(k, "is_error"), isFoldOnlyKey(k, "cache_control"):
+					return out[:base], false
+				}
+				ki = skipJSONSpace(el, ki)
+				if ki >= len(el) || el[ki] != ',' {
+					break
+				}
+				ki = skipJSONSpace(el, ki+1)
+			}
+			var srcType, srcData, srcURL []byte
+			if len(sourceRaw) > 0 && sourceRaw[0] == '{' {
+				for si := skipJSONSpace(sourceRaw, 1); si < len(sourceRaw) && sourceRaw[si] != '}'; {
+					ss := si
+					si = skipJSONString(sourceRaw, si)
+					k := sourceRaw[ss:si]
+					si = skipJSONSpace(sourceRaw, si)
+					si = skipJSONSpace(sourceRaw, si+1) // ':'
+					vs := si
+					si = skipJSONValue(sourceRaw, si)
+					v := sourceRaw[vs:si]
+					if len(v) == 0 {
+						return out[:base], false
+					}
+					switch {
+					case keyIs(k, "type"):
+						if v[0] != '"' && v[0] != 'n' {
+							return out[:base], false
+						}
+						if s, sok := stringBytes(v); sok {
+							srcType = s
+						}
+					case keyIs(k, "media_type"):
+						if v[0] != '"' && v[0] != 'n' {
+							return out[:base], false
+						}
+					case keyIs(k, "data"):
+						if v[0] != '"' && v[0] != 'n' {
+							return out[:base], false
+						}
+						srcData = v
+					case keyIs(k, "url"):
+						if v[0] != '"' && v[0] != 'n' {
+							return out[:base], false
+						}
+						srcURL = v
+					case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "media_type"),
+						isFoldOnlyKey(k, "data"), isFoldOnlyKey(k, "url"):
+						return out[:base], false
+					}
+					si = skipJSONSpace(sourceRaw, si)
+					if si >= len(sourceRaw) || sourceRaw[si] != ',' {
+						break
+					}
+					si = skipJSONSpace(sourceRaw, si+1)
+				}
+			}
+			switch string(typ) {
+			case "text":
+				var t string
+				if len(textRaw) > 0 && textRaw[0] == '"' {
+					var sok bool
+					if t, sok = factStringView(textRaw); !sok {
+						return out[:base], false
+					}
+				}
+				out = append(out, Part{Kind: Text, Text: t, block: true})
+			case "image":
+				if len(sourceRaw) > 0 && sourceRaw[0] == '{' {
+					out = append(out, Part{Kind: Image, block: true})
+				}
+			case "video":
+				if len(sourceRaw) > 0 && sourceRaw[0] == '{' {
+					src := srcData
+					if !jsonStringNonEmpty(src) {
+						src = srcURL
+					}
+					if jsonDataNonEmpty(src) {
+						out = append(out, Part{Kind: File, block: true})
+					}
+				}
+			case "document":
+				if len(sourceRaw) > 0 && sourceRaw[0] == '{' {
+					switch {
+					case string(srcType) == "text":
+						var t string
+						if len(srcData) > 0 && srcData[0] == '"' {
+							var sok bool
+							if t, sok = factStringView(srcData); !sok {
+								return out[:base], false
+							}
+						}
+						out = append(out, Part{Kind: Text, Text: t, block: true})
+					case string(srcType) == "base64" && jsonStringNonEmpty(srcData):
+						out = append(out, Part{Kind: File, block: true})
+					case jsonStringNonEmpty(srcURL):
+						out = append(out, Part{Kind: File, block: true})
+					}
+				}
+			case "tool_result":
+				out = append(out, Part{Kind: ToolResult})
+			}
+		}
+	nextElem:
+		ei = skipJSONSpace(arr, ei)
+		if ei >= len(arr) || arr[ei] != ',' {
+			break
+		}
+		ei = skipJSONSpace(arr, ei+1)
+	}
+	return out, true
+}
+
 func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error) {
 	decode := decodeJSON
 	if facts {
@@ -189,6 +370,11 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 	if oc := a.OutputConfig; oc != nil && oc.Format != nil && oc.Format.Type == "json_schema" && len(oc.Format.Schema) > 0 {
 		r.Format = &Format{Type: "json_schema", Name: formatName, Schema: oc.Format.Schema}
 	}
+	r.Messages = make([]Message, 0, len(a.Messages))
+	var partArena []Part
+	if facts && len(a.Messages) > 0 {
+		partArena = make([]Part, 0, len(a.Messages))
+	}
 	for mi, m := range a.Messages {
 		msg := Message{Role: m.Role}
 		if facts && m.Role == "assistant" {
@@ -196,7 +382,30 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			continue
 		}
 		var s string
-		if decodeJSON(m.Content, &s) == nil {
+		trimmed := trimJSON(m.Content)
+		if facts && len(trimmed) > 0 && trimmed[0] == '"' {
+			if sv, ok := factStringView(trimmed); ok {
+				if sv != "" {
+					start := len(partArena)
+					partArena = append(partArena, Part{Kind: Text, Text: sv})
+					msg.Parts = partArena[start:len(partArena):len(partArena)]
+				}
+				r.Messages = append(r.Messages, msg)
+				continue
+			}
+		}
+		if facts && !clientMarks && !advised && len(trimmed) > 0 && trimmed[0] == '[' {
+			start := len(partArena)
+			if next, ok := anthropicFactBlocksInto(partArena, trimmed); ok {
+				partArena = next
+				if len(partArena) > start {
+					msg.Parts = partArena[start:len(partArena):len(partArena)]
+				}
+				r.Messages = append(r.Messages, msg)
+				continue
+			}
+		}
+		if (len(trimmed) == 0 || trimmed[0] != '[') && decodeJSON(m.Content, &s) == nil {
 			if s != "" {
 				msg.Parts = append(msg.Parts, Part{Kind: Text, Text: s})
 			}
@@ -375,23 +584,74 @@ func turnEffort(body []byte) string {
 // mention it. That is what Anthropic's API assumes, but DeepSeek and other
 // vendors' Anthropic endpoints think by default, so Claude Code's requests
 // for a session title, sent without thinking, spent their tokens thinking.
+const thinkingOffSuffix = `"thinking":{"type":"disabled"}}`
+
 func thinkingOffUnlessAsked(body []byte) []byte {
-	var v struct {
-		Thinking json.RawMessage `json:"thinking"`
+	out, _ := thinkingOffWithLong(body, false)
+	return out
+}
+
+func thinkingOffUnlessAskedHeld(body []byte) ([]byte, func()) {
+	out, pre := thinkingOffWithLong(body, true)
+	if pre == nil {
+		return out, nil
 	}
-	if decodeJSON(body, &v) != nil || v.Thinking != nil {
-		return body
+	return out, holdBodyScoped(out, pre)
+}
+
+func thinkingOffWithLong(body []byte, keepLong bool) ([]byte, *heldLong) {
+	var oldMembers []memberSpan
+	if len(body) >= validMemoMin {
+		valid, members := longBody(body)
+		if !valid || members == nil {
+			return body, nil
+		}
+		oldMembers = members
+		lead := skipJSONSpace(body, 0)
+		raw := body[lead:]
+		for _, m := range members {
+			if keyIs(raw[m.k0:m.k1], "thinking") {
+				return body, nil
+			}
+		}
+	} else {
+		_, found, ok := topMember(body, "thinking")
+		if !ok || found {
+			return body, nil
+		}
 	}
 	// added at the end, the rest left byte for byte as the agent sent it
 	b := bytes.TrimRight(body, " \t\r\n")
 	if len(b) < 2 || b[len(b)-1] != '}' {
-		return withFields(body, map[string]any{"thinking": map[string]any{"type": "disabled"}})
+		return withFields(body, map[string]any{"thinking": map[string]any{"type": "disabled"}}), nil
 	}
-	out := append([]byte{}, b[:len(b)-1]...)
-	if len(bytes.TrimSpace(out)) > 1 {
+	needComma := len(oldMembers) > 0
+	if oldMembers == nil {
+		needComma = len(bytes.TrimSpace(b[:len(b)-1])) > 1
+	}
+	extra := len(thinkingOffSuffix)
+	if needComma {
+		extra++
+	}
+	out := make([]byte, 0, len(b)-1+extra)
+	out = append(out, b[:len(b)-1]...)
+	if needComma {
 		out = append(out, ',')
 	}
-	return append(out, `"thinking":{"type":"disabled"}}`...)
+	kStart := len(out)
+	out = append(out, thinkingOffSuffix...)
+	if keepLong && oldMembers != nil {
+		lead := skipJSONSpace(out, 0)
+		ks := kStart - lead
+		ke := ks + len(`"thinking"`)
+		vs := ke + 1 // ':'
+		ve := len(out) - 1 - lead
+		members := make([]memberSpan, len(oldMembers)+1)
+		copy(members, oldMembers)
+		members[len(oldMembers)] = memberSpan{k0: ks, k1: ke, v0: vs, v1: ve}
+		return out, &heldLong{n: len(out), valid: true, members: members}
+	}
+	return out, nil
 }
 
 // anthropicReplaysThinking is whether model, served by host's Messages
@@ -1412,27 +1672,29 @@ func resultSaid(b aBlock) []aBlock {
 	return []aBlock{{Type: "text", Text: "Tool result received."}}
 }
 
-// anthropicDecoder leaves out the blocks of Anthropic's own server tools —
-// a web search it ran — whose input is no call of the client's. A
-// tool_use block whose start carries its whole input, as a relay in front
-// of another vendor's model may send it with no input_json_delta after
+// anthropicDecoder keeps Anthropic's own web searches as search events,
+// never calls of the client's. A tool_use block whose start carries its
+// whole input, as a relay in front of another vendor's model may send it
+// with no input_json_delta after
 // (蓝猫 on Discord), keeps that input; Anthropic's own start has an empty
 // one, its deltas after.
 type anthropicDecoder struct {
 	server map[int]bool
-	whole  map[int]bool // the tool_use blocks whose start carried their input
+	whole  map[int]bool // the blocks whose start carried their input
+	// Inputs are accumulated by block index, then matched to results by
+	// the server tool's id, which may arrive after another search's call
+	searchInputs map[int]*strings.Builder
+	searches     map[string]*strings.Builder
 }
 
 func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 	var ev struct {
 		Type         string `json:"type"`
 		Index        int    `json:"index"`
-		ContentBlock struct {
-			Type  string          `json:"type"`
-			Input json.RawMessage `json:"input"`
-		} `json:"content_block"`
-		Delta struct {
-			Type string `json:"type"`
+		ContentBlock aBlock `json:"content_block"`
+		Delta        struct {
+			Type        string `json:"type"`
+			PartialJSON string `json:"partial_json"`
 		} `json:"delta"`
 	}
 	if decodeJSON([]byte(data), &ev) == nil {
@@ -1440,6 +1702,44 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 		case "content_block_start":
 			d.server[ev.Index] = ev.ContentBlock.Type == "server_tool_use"
 			d.whole[ev.Index] = false
+			delete(d.searchInputs, ev.Index)
+			if b := ev.ContentBlock; b.Type == "server_tool_use" && b.Name == "web_search" && b.ID != "" {
+				if d.searches == nil {
+					d.searchInputs = map[int]*strings.Builder{}
+					d.searches = map[string]*strings.Builder{}
+				}
+				input := &strings.Builder{}
+				if fullInput(b.Input) {
+					input.Write(b.Input)
+					d.whole[ev.Index] = true
+				}
+				d.searchInputs[ev.Index], d.searches[b.ID] = input, input
+			}
+			if b := ev.ContentBlock; b.Type == "web_search_tool_result" {
+				input := d.searches[b.ToolUseID]
+				delete(d.searches, b.ToolUseID)
+				if input == nil {
+					return nil
+				}
+				var query struct {
+					Query string `json:"query"`
+				}
+				var results []struct {
+					Type string `json:"type"`
+					Hit
+				}
+				if decodeJSON([]byte(input.String()), &query) != nil || decodeJSON(b.Content, &results) != nil || results == nil {
+					return nil // an error result is no completed search
+				}
+				hits := make([]Hit, 0, len(results))
+				for _, r := range results {
+					if r.Type == "web_search_result" && r.URL != "" {
+						hits = append(hits, r.Hit)
+					}
+				}
+				emit(Event{Kind: KSearch, Text: query.Query, Hits: hits})
+				return nil
+			}
 			if ev.ContentBlock.Type == "tool_use" && fullInput(ev.ContentBlock.Input) {
 				if err := decodeAnthropic(data, emit); err != nil {
 					return err
@@ -1450,6 +1750,12 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			}
 		case "content_block_delta", "content_block_stop":
 			if d.server[ev.Index] {
+				if input := d.searchInputs[ev.Index]; input != nil && !d.whole[ev.Index] && ev.Delta.Type == "input_json_delta" {
+					input.WriteString(ev.Delta.PartialJSON)
+				}
+				if ev.Type == "content_block_stop" {
+					delete(d.searchInputs, ev.Index)
+				}
 				return nil
 			}
 			if d.whole[ev.Index] && ev.Delta.Type == "input_json_delta" {
@@ -1566,9 +1872,12 @@ func decodeAnthropic(data string, emit func(Event)) error {
 	case "error":
 		code, status, said := filterRefused(data)
 		if status == 0 {
-			status = namedEventStatus(data)
+			// its type and words, not its message alone: an
+			// overloaded_error said in other words failed as a 502 (#9421)
+			status = eventStatus(data)
 		}
-		emit(Event{Kind: KError, Text: cmp.Or(ev.Error.Message, ev.Error.Type, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
+		emit(Event{Kind: KError, Text: cmp.Or(ev.Error.Message, ev.Error.Type, streamErrorText(data)), Code: code, Status: status, Said: said,
+			Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code)})
 	}
 	return nil
 }
@@ -1724,7 +2033,7 @@ func stopFromAnthropic(s string) string {
 		return "tool"
 	case "length":
 		return "length"
-	case "refusal", "content_filter":
+	case "refusal", "content_filter", "content-filter":
 		return "filter"
 	}
 	return "stop"
@@ -1780,6 +2089,9 @@ type anthropicEncoder struct {
 	// the open text block is such a line's
 	cite  citer
 	cited bool
+	// req is the client's request, whose estimated prompt message_start
+	// tells when the upstream counted none by then (startUsage)
+	req *Request
 }
 
 // anthropicID is a reply's id as Anthropic's API gives one, msg_…: an
@@ -1863,7 +2175,7 @@ func (e *anthropicEncoder) start(ev Event) {
 	}
 	e.w.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
 		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
-		"stop_reason": nil, "stop_sequence": nil, "usage": ev.Usage.anthropic()}})
+		"stop_reason": nil, "stop_sequence": nil, "usage": startUsage(ev.Usage, e.req)}})
 }
 
 func (e *anthropicEncoder) close() {
@@ -2035,14 +2347,13 @@ func (e *anthropicEncoder) event(ev Event) {
 		e.index++
 	case KError:
 		e.close()
-		typ := "api_error"
-		if ev.Status == http.StatusRequestEntityTooLarge && ev.Code != "context_length_exceeded" {
-			// the same type a 413 JSON body carries (writeErrorSaid)
-			typ = "request_too_large"
-		}
-		failed := map[string]any{"type": typ, "message": ev.Text}
-		if ev.Code != "" {
-			failed["code"] = ev.Code // preserve the upstream error type, including refusals
+		failed := map[string]any{"type": streamErrorType(ev), "message": ev.Text}
+		if code := cmp.Or(ev.Code, ev.VendorCode); code != "" {
+			// preserve the upstream error type, including refusals, and
+			// the vendor's own code for any other: insufficient_quota is
+			// an account out of credit, where its type alone said a rate
+			// limit (#9421)
+			failed["code"] = code
 		}
 		saidError(failed, ev.Said)
 		resetsSaid(failed, ev.Resets)

@@ -40,6 +40,15 @@ import (
 // credits) says "magpie_picked_only", and this magpie's doesn't pick it
 // either: it is drawn with when picked or named (hxy920830 on X).
 
+// Its models made for the other APIs come the same way (ServingHeader):
+// its embedding, rerank, text-to-speech and speech-to-text models, each
+// marked "kind": "embedding", "rerank", "speech" or "transcription", for
+// this magpie's /v1/embeddings, /v1/rerank and /v1/audio routes, their
+// groups and Settings › Models › Speech, and they go on to that API of
+// the other magpie's. Before it they weren't listed here at all: its
+// image and video models came across, its TTS and ASR models didn't
+// (Hank on Discord).
+
 // Its list also tells what each model costs there (PricesHeader): the
 // price the other magpie counts its usage at — what its user set for the
 // model by hand, else its provider's list price, at that provider's price
@@ -62,6 +71,12 @@ const DrawersHeader = "X-Magpie-Drawers"
 // id says "imagine", for an image model.
 const VideomakersHeader = "X-Magpie-Videomakers"
 
+// ServingHeader asks a magpie's model list for its models made for the
+// other APIs as well: embedding, rerank, speech and transcription. A
+// magpie that doesn't send it is told none of them, as before; one from
+// before it, asked, tells none.
+const ServingHeader = "X-Magpie-Serving"
+
 // PricesHeader asks a magpie's model list for what each model costs
 // there ("magpie_price"): a magpie that doesn't send it is told nothing
 // more than before.
@@ -82,8 +97,7 @@ func (p Provider) IsRemoteMagpie() bool { return p.Preset == RemoteMagpiePreset 
 // written the same way, each once, and none the same as the first.
 func (p *Provider) remoteMagpieEndpoints() {
 	if !p.IsRemoteMagpie() {
-		p.Addresses = nil
-		return
+		return // a custom provider's are written once its URLs are (customAddresses)
 	}
 	root := ""
 	for _, u := range []string{p.Chat, p.Responses, p.Anthropic, p.Decide} {
@@ -129,10 +143,87 @@ func magpieRoot(u string) string {
 	return root
 }
 
-// maxAddresses is how many other addresses a Remote magpie takes.
+// TakesAddresses is whether the provider may have other addresses
+// (Addresses): a Remote magpie, and one the user added with a base URL
+// of their own (TakesInsecureTLS: acezan on Discord, a relay reached at
+// more than one address). A preset's, a subscription's and a plugin's
+// never do: their vendor's address is the vendor's.
+func (p Provider) TakesAddresses() bool {
+	return p.Account == nil && (p.IsRemoteMagpie() || p.TakesInsecureTLS())
+}
+
+// customAddresses writes the other addresses of a provider of the user's
+// own as its base URLs are written (https when no scheme is typed, no
+// trailing slash), each once and none its base URL; any other provider's
+// are dropped. They are kept as typed, not as roots, so the base URL
+// edited later still decides how they map (customRoots).
+func (p *Provider) customAddresses() {
+	if !p.TakesAddresses() {
+		p.Addresses = nil
+		return
+	}
+	base, _ := p.customBase()
+	var also []string
+	for _, a := range p.Addresses {
+		if a = p.customAddress(a); a == "" {
+			continue
+		}
+		if !strings.EqualFold(a, base) && !slices.ContainsFunc(also, func(b string) bool { return strings.EqualFold(a, b) }) {
+			also = append(also, a)
+		}
+	}
+	p.Addresses = also
+}
+
+// customAddress is another address of a provider of the user's own as
+// its base URL is written: https when no scheme is typed, no trailing
+// slash, and an endpoint pasted whole cut to its base as the base URL's
+// API is (openAIBase, anthropicBase…).
+func (p Provider) customAddress(a string) string {
+	_, api := p.customBase()
+	return customCut(api, a)
+}
+
+// customCut is u written as a base URL of api is (normalize): https when
+// no scheme is typed, no trailing slash, an endpoint pasted whole cut to
+// its base.
+func customCut(api, u string) string {
+	u = strings.TrimRight(WithScheme(strings.TrimRight(strings.TrimSpace(u), "/"), "https"), "/")
+	if u == "" {
+		return ""
+	}
+	switch api {
+	case "chat", "responses":
+		return openAIBase(u)
+	case "anthropic":
+		return anthropicBase(u)
+	case "gemini":
+		return GeminiBase(u)
+	case "decide":
+		return DecideBase(u)
+	}
+	return u
+}
+
+// customBase is the base URL a provider of the user's own was given, as a
+// save writes it, and its API: the one it was typed for (BaseAPI), else
+// its first.
+func (p Provider) customBase() (string, string) {
+	if b := p.baseOf(p.BaseAPI); b != "" {
+		return customCut(p.BaseAPI, b), p.BaseAPI
+	}
+	for _, api := range []string{"chat", "responses", "anthropic", "gemini", "decide"} {
+		if b := p.baseOf(api); b != "" {
+			return customCut(api, b), api
+		}
+	}
+	return "", ""
+}
+
+// maxAddresses is how many other addresses a provider takes.
 const maxAddresses = 8
 
-// checkAddresses holds a Remote magpie's other addresses to what can be
+// checkAddresses holds a provider's other addresses to what can be
 // asked: each an http or https URL with a host.
 func (p Provider) checkAddresses() error {
 	if len(p.Addresses) == 0 {
@@ -154,7 +245,13 @@ func (p Provider) checkAddresses() error {
 // own first, when it has others (netproxy.WithFailover); an unsaved
 // test's are taken as a save would write them.
 func (p Provider) failoverRoots() []string {
-	if len(p.Addresses) == 0 || !p.IsRemoteMagpie() || p.Anthropic == "" {
+	if len(p.Addresses) == 0 || !p.TakesAddresses() {
+		return nil
+	}
+	if !p.IsRemoteMagpie() {
+		return p.customRoots()
+	}
+	if p.Anthropic == "" {
 		return nil
 	}
 	out := []string{p.Anthropic}
@@ -166,8 +263,70 @@ func (p Provider) failoverRoots() []string {
 	return out
 }
 
+// customRoots is the roots a provider of the user's own is failed over
+// between. Its own is its base URL's scheme and host with the path every
+// one of its URLs at that host shares (Chat …/v1, Anthropic at the host,
+// Gemini …/v1beta: the host alone), so a request to any of them is under
+// it and goes to the same path at another root. Another address is
+// typed as the base URL is: a bare host keeps the paths as they are
+// (https://b.example), one with the base URL's own path below the root
+// has it taken off (https://b.example/relay/v1 for a base URL of
+// https://a.example/v1 is https://b.example/relay), and any other path
+// is the root's in its place.
+func (p Provider) customRoots() []string {
+	base, _ := p.customBase()
+	b, err := url.Parse(base)
+	if base == "" || err != nil || b.Host == "" || b.Scheme != "http" && b.Scheme != "https" {
+		return nil
+	}
+	path := b.Path
+	for _, u := range []string{customCut("chat", p.Chat), customCut("responses", p.Responses), customCut("anthropic", p.Anthropic),
+		customCut("gemini", p.Gemini), customCut("decide", p.Decide), customCut("", p.MediaURL), customCut("", p.ModelsURL), customCut("", p.BalanceURL)} {
+		e, err := url.Parse(u)
+		if u == "" || err != nil || !strings.EqualFold(e.Scheme, b.Scheme) || !strings.EqualFold(hostPort(e), hostPort(b)) {
+			continue
+		}
+		path = sharedPath(path, e.Path)
+	}
+	tail := strings.TrimRight(b.Path, "/")[len(path):]
+	out := []string{b.Scheme + "://" + b.Host + path}
+	for _, a := range p.Addresses {
+		u, err := url.Parse(p.customAddress(a))
+		if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+			continue
+		}
+		at := u.Path
+		if at == "" {
+			at = path
+		} else if tail != "" && strings.HasSuffix(at, tail) {
+			at = strings.TrimSuffix(at, tail)
+		}
+		r := u.Scheme + "://" + u.Host + at
+		if !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, r) }) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// sharedPath is the longest run of whole segments a and b both start
+// with, without a trailing slash: "/v1" and "/v1beta" share "".
+func sharedPath(a, b string) string {
+	as := strings.Split(strings.Trim(a, "/"), "/")
+	bs := strings.Split(strings.Trim(b, "/"), "/")
+	out := ""
+	for i := 0; i < len(as) && i < len(bs) && as[i] != ""; i++ {
+		if as[i] != bs[i] {
+			break
+		}
+		out += "/" + as[i]
+	}
+	return out
+}
+
 // listHeaders are the headers p's model list is asked with: a remote
-// magpie is asked for its image, video and decision models too, and its prices.
+// magpie is asked for its image, video, decision, embedding, rerank,
+// speech and transcription models too, and its prices.
 // Its key goes as x-api-key whatever the user's headers say (remoteKey).
 // A list is no turn of a conversation: ${sessionId} and ${threadId} in a
 // value are an id of the list's own (conversation.go).
@@ -189,6 +348,7 @@ func (p Provider) listHeaders() map[string]string {
 	h[VideomakersHeader] = "1"
 	h[PricesHeader] = "1"
 	h[DecidersHeader] = "1"
+	h[ServingHeader] = "1"
 	return h
 }
 

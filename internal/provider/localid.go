@@ -167,6 +167,10 @@ func (p Provider) ids() localIDs {
 // lists it by another (SetModelID).
 func (p Provider) OwnModelID(model string) string { return p.ids().ownOf(model) }
 
+// OwnModelIDs is OwnModelID with pid's model ids read once, for a ledger
+// scan whose records all keep the ids their providers list them by
+func OwnModelIDs(pid string) func(string) string { return modelIDsOf(pid).ownOf }
+
 // ListedModelID is the id p lists its model of its own id own by: the one
 // the user gave it, else own.
 func (p Provider) ListedModelID(own string) string {
@@ -300,6 +304,7 @@ func setModelID(ref, id string) (string, bool, error) {
 	}
 	s.MoveModel(p.ID+"/"+cur, p.ID+"/"+id)
 	moveModelLists(&s, p.ID+"/"+cur, p.ID+"/"+id)
+	moveModelJobRefs(&s, p.ID+"/"+cur, p.ID+"/"+id)
 	mapEffortDeciders(&s, func(m string) string {
 		if m == p.ID+"/"+cur {
 			return p.ID + "/" + id
@@ -309,12 +314,7 @@ func setModelID(ref, id string) (string, bool, error) {
 	if err := settings.Save(s); err != nil {
 		return "", false, err
 	}
-	if ModelMoved != nil {
-		if err := ModelMoved(p.ID+"/"+cur, p.ID+"/"+id); err != nil {
-			return replaced, true, err
-		}
-	}
-	return replaced, true, nil
+	return replaced, true, modelIDMoved(p.ID+"/"+cur, p.ID+"/"+id)
 }
 
 // ModelMoved, when set, gives what another package keeps of a provider's

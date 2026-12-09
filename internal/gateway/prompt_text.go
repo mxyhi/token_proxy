@@ -7,9 +7,11 @@ package gateway
 // The routing history keeps a prompt's sizes and names only. The text is
 // read again from the request's body, which the trace holds for the last
 // few requests: in memory only, never written to disk or sent anywhere,
-// and masked as the vendor got it (redacted), the same body the Recent
-// calls keep. When magpie quits, or a request is older than the last
-// promptBodies, its text is gone.
+// and masked (redacted), the same body the Recent calls keep: the
+// request as the agent sent it, before a try's own changes for its
+// provider (a model's system prompt, a translation, a plugin's fetch).
+// When magpie quits, or a request is older than the last promptBodies,
+// its text is gone.
 
 import (
 	"bytes"
@@ -158,7 +160,7 @@ func (s *Server) PromptText(id int64, kind string, withText bool) (PromptText, b
 	s.trace.mu.Lock()
 	for _, r := range s.trace.routes {
 		if r.ID == id && r.Prompt != nil {
-			tokens = r.Prompt.Tokens
+			tokens = r.Prompt.Sent()
 		}
 	}
 	s.trace.mu.Unlock()
@@ -171,8 +173,9 @@ func (s *Server) PromptText(id int64, kind string, withText bool) (PromptText, b
 // archive keeps the body as the agent sent it, its secrets taken out; it
 // is masked here as the body in memory is, so the card shows no more from
 // the archive than from memory. tokens is the route's prompt as counted,
-// to scale the sizes as the card does. One masked body is kept, in memory,
-// for the item clicked next. False when the body can't be read: the
+// less what was added on its way (Prompt.Sent), to scale the sizes as the
+// card does. One masked body is kept, in memory, for the item clicked
+// next. False when the body can't be read: the
 // archive kept only its start, or masking failed.
 func ArchivedPromptText(from provider.Protocol, body []byte, id int64, kind string, withText bool, tokens int) (PromptText, bool) {
 	if !slices.Contains(partOrder, kind) {
@@ -258,7 +261,7 @@ func promptTextOf(from provider.Protocol, body []byte, id int64, kind string, wi
 			e.N = it.N
 		}
 		if withText {
-			for _, pc := range b.pieces[kind+"\x00"+key] {
+			for _, pc := range b.pieces[kind+"\x00"+itemKey(key.tag, key.name)] {
 				e.Pieces = append(e.Pieces, pc.read())
 			}
 		}

@@ -105,6 +105,31 @@ async function ownColor(page, hex) {
 const chosen = (page) => page.evaluate(() => [...document.querySelectorAll("#accentPick .swatch.on")].map((b) => b.dataset.accent ?? "own:" + b.style.getPropertyValue("--sw")));
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: the latest appearance read wins when an older reply arrives last`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    for (const lang of (process.env.LANGS || "en,zh,zh-TW,ja,de").split(",")) for (const width of [1000, 420]) {
+      await t.test(`${lang} ${width}px`, async () => {
+        const { page, errors } = await open(browser, { lang }, width);
+        try {
+          const waiting = [];
+          let arrived;
+          const both = new Promise((resolve) => arrived = resolve);
+          await page.route("**/api/appearance/css", (r) => { waiting.push(r); if (waiting.length === 2) arrived(); });
+          await page.evaluate(() => { window.appearanceReads = [lookPaint(), lookPaint()]; });
+          await both;
+          const latest = "#0d9488", older = "#db2777";
+          await waiting[1].fulfill({ json: { css: accentCSS(latest), key: latest + "," } });
+          await page.waitForFunction((wanted) => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === wanted, varOf(latest, "--accent"));
+          await waiting[0].fulfill({ json: { css: accentCSS(older), key: older + "," } });
+          await page.evaluate(() => Promise.all(window.appearanceReads));
+          assert.equal(await accentNow(page), varOf(latest, "--accent"), "an obsolete response must not replace the latest appearance");
+          assert.deepEqual(errors, []);
+        } finally { await page.context().close(); }
+      });
+    }
+  });
+
   test(`${engine}: an accent colour of the reader's own`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
@@ -342,7 +367,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const sent = log.find(([k]) => k === "wallpaper")[1];
     assert.equal(sent.data, PNG.toString("base64"));
     assert.deepEqual(await row.locator("button").allTextContents(), ["Change", "Remove"]);
-    assert.match(await row.locator(".wall-thumb").getAttribute("src"), /^\/api\/appearance\/wallpaper\?v=\d+$/);
+    const wallpaperURL = new URL(await row.locator(".wall-thumb").evaluate((img) => img.src));
+    assert.equal(wallpaperURL.origin, new URL(page.url()).origin);
+    assert.equal(wallpaperURL.pathname, "/api/appearance/wallpaper");
+    assert.match(wallpaperURL.search, /^\?v=\d+$/);
     // the look changed: the page takes the server's stylesheet again
     await page.waitForFunction(() => document.getElementById("lookCSS"));
     assert.ok(log.some(([k]) => k === "css"));
@@ -362,10 +390,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const log = [];
     let release;
     const held = new Promise((r) => (release = r));
+    t.after(() => release());
     await page.route("**/*", serve({ wallpaper: 1700000000000 }, log));
     // appearance.js is held back, so the page shows the rows before their controls
     await page.route("**/appearance.js", async (r) => { await held; await r.fallback(); });
-    await page.goto("http://magpie.test/?view=settings");
+    // not "load": appearance.js asked for while the page still loads (an
+    // import from applyPrefs or the Settings page) holds the load event
+    // until it is let go, below, after goto (#9022)
+    await page.goto("http://magpie.test/?view=settings", { waitUntil: "domcontentloaded" });
     await page.locator("#colorblindRow").waitFor();
     const ids = ["accentRow", "wallpaperRow", "colorblindRow", "reduceMotionRow", "birdRow"];
     const heights = () => page.evaluate((ids) => ids.map((id) => [id, Math.round(document.getElementById(id)?.getBoundingClientRect().height)]), ids);

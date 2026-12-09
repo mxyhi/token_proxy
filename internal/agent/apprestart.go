@@ -43,6 +43,9 @@ type restartable struct {
 	// magpie wires: Claude Desktop runs twice with the isolated one on
 	// (desktopInstance)
 	macCmd func(cmd string) bool
+	// macMore, when set, are more bundles the app runs from, looked at
+	// first: Claude Magpie's copy of Claude.app (desktopTwinBundles)
+	macMore func() []string
 }
 
 // claudeDesktopApp is Claude Desktop's bundle (Claude 2.7032's Info.plist:
@@ -51,8 +54,8 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 
 // restartApps are the agents whose desktop app the Agents row restarts.
 // macOS: Claude.app, WorkBuddy.app and WorkBuddy AI.app (both run an
-// executable named Electron), OpenMausBot.app, PI-Desktop.app and
-// Tinycast.app. Windows:
+// executable named Electron), OpenMausBot.app, PI-Desktop.app,
+// Tinycast.app, GitHub Copilot.app and Wox.app. Windows:
 // Claude Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
 // (a claude.exe stub beside app-<version>\claude.exe) or its MSIX
 // (desktopdir's Claude_… and AnthropicPBC.Claude_…), never Claude
@@ -63,7 +66,7 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 // Linux app; magpie doesn't restart it there. ZCode isn't here: it reads
 // magpie's provider again while it runs (zcode.go).
 var restartApps = map[string]restartable{
-	"claude-desktop": {mac: claudeDesktopApp, macCmd: desktopInstance, winExe: "claude.exe", win: func(image string) bool {
+	"claude-desktop": {mac: claudeDesktopApp, macCmd: desktopInstance, macMore: desktopTwinBundles, winExe: "claude.exe", win: func(image string) bool {
 		return winBase(image, "claude.exe") && (winHas(image, `\AnthropicClaude\`) || winHas(image, `\WindowsApps\Claude_`) || winHas(image, `\WindowsApps\AnthropicPBC.Claude_`))
 	}},
 	"workbuddy": {mac: workbuddyApp, winExe: "WorkBuddy.exe", win: func(image string) bool {
@@ -84,6 +87,18 @@ var restartApps = map[string]restartable{
 	// Tinycast reads its AI connections at start, and again only when its
 	// own Settings window changes one (tinycast.go); it is macOS only
 	"tinycast": {mac: tinycastApp},
+	// Wox reads its AI providers once and keeps them (wox.go); its
+	// Windows build is a portable exe with no folder of its own, so it
+	// has no Restart there, nor on Linux
+	"wox": {mac: woxMac},
+	// GitHub Copilot's open window may hold the models it listed
+	// (copilot_app.go); on Windows it is github.exe in a folder GitHub
+	// Copilot, the per-user installer's under %LOCALAPPDATA%\Programs or
+	// the MSI's under Program Files, or in the folder the user picked,
+	// as its installer recorded it (copilotAppWinInstalled)
+	"copilot-app": {mac: copilotAppMac, winExe: "github.exe", win: func(image string) bool {
+		return winBase(image, "github.exe") && (winHas(image, `\GitHub Copilot\`) || copilotAppWinInstalled(image))
+	}},
 	// the Antigravity app (2.x) reads agy's sign-in from the keyring at
 	// start, so a switch of agy's account (provider.AgySwitchedAt, #1908)
 	// reaches it once it starts again; on Windows it is electron-builder's
@@ -268,7 +283,11 @@ func findRestartable(r restartable) (appRunning, bool) {
 	if !restartOnMac || r.mac.id == "" {
 		return appRunning{}, false
 	}
-	for _, b := range macBundles(r.mac) {
+	bundles := macBundles(r.mac)
+	if r.macMore != nil {
+		bundles = append(r.macMore(), bundles...)
+	}
+	for _, b := range bundles {
 		exe := bundleExecutable(b, r.mac.id)
 		if exe == "" {
 			continue
@@ -364,6 +383,9 @@ func (a *Agent) AppBehind() *AppRun {
 // PI-Desktop: magpie's row in pi.sqlite, which magpie writes through
 // its WAL (piDesktopPart).
 // Tinycast: magpie's connection in its defaults domain (tinycastPart).
+// GitHub Copilot: magpie's row and its models in data.db, which magpie
+// writes through its WAL (copilotAppPart).
+// Wox: magpie's provider in wox.db's AIProviders (woxPart).
 // ZCode has none: it reads provider_config.json again while it runs
 // (zcode.go).
 func (a *Agent) appReads() (files []string, reads func() string) {
@@ -416,6 +438,10 @@ func (a *Agent) appReads() (files []string, reads func() string) {
 		return []string{a.Path, a.Path + "-wal"}, func() string { return piDesktopPart(a.Dir) }
 	case "tinycast":
 		return []string{a.Path}, func() string { return tinycastPart(a.Path) }
+	case "copilot-app":
+		return []string{a.Path, a.Path + "-wal"}, func() string { return copilotAppPart(a.Path) }
+	case "wox":
+		return []string{a.Path}, func() string { return woxPart(a.Path) }
 	}
 	return nil, nil
 }

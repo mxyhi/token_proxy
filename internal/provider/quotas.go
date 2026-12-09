@@ -178,6 +178,10 @@ type QuotaSpan struct {
 	// set, else left out.
 	Holds    *WindowHolds `json:"holds,omitempty"`
 	HoldsWhy string       `json:"holdsWhy,omitempty"`
+	// Spend and SpendWhy are its whole in money from magpie's spend
+	// against the share's fall (QuotaWindow.Spend)
+	Spend    *WindowSpend `json:"spend,omitempty"`
+	SpendWhy string       `json:"spendWhy,omitempty"`
 	// Aside: using the window up doesn't stop the account
 	// (QuotaWindow.Aside): WorkBuddy's plan and extra credits beside its
 	// Total credits, which does
@@ -207,7 +211,17 @@ func QuotaReport(ctx context.Context, now time.Time) []Quota {
 // KeptQuotaReport is QuotaReport from what was last read (CachedCards),
 // asking no vendor: for a status line, which Claude Code runs again on
 // every message (#1997), so it must neither wait for a read nor start one.
-func KeptQuotaReport(now time.Time) []Quota {
+func KeptQuotaReport(now time.Time) []Quota { return keptQuotaReport(now, true) }
+
+// KeptQuotaLines is KeptQuotaReport without each window's whole
+// (ReckonHolds): what a status line draws. The whole is a pass over a
+// week of the usage log, priced call by call: 37 ms and 3 MB on Windows
+// for 60k calls. Codex reads its shown thread's status line every second,
+// and magpie's server asks again every 5 seconds, for figures it never
+// shows.
+func KeptQuotaLines(now time.Time) []Quota { return keptQuotaReport(now, false) }
+
+func keptQuotaReport(now time.Time, holds bool) []Quota {
 	var subs, plans, balances []SubscriptionQuota
 	for _, q := range CachedCards(now) {
 		switch q.Kind {
@@ -220,12 +234,17 @@ func KeptQuotaReport(now time.Time) []Quota {
 		}
 	}
 	subs, plans, balances = withKeyNames(subs), withKeyNames(plans), withKeyNames(balances)
-	return withServed(quotaReport(subs, plans, balances, now), LastServed())
+	return withServed(cardsReport(subs, plans, balances, now, holds), LastServed())
 }
 
 // quotaReport assembles the cards from readings the tests feed directly.
 func quotaReport(subs, plans, balances []SubscriptionQuota, now time.Time) []Quota {
-	if ReckonHolds != nil { // one pass over the log for every card
+	return cardsReport(subs, plans, balances, now, true)
+}
+
+// cardsReport is quotaReport, each window's whole told only with holds.
+func cardsReport(subs, plans, balances []SubscriptionQuota, now time.Time, holds bool) []Quota {
+	if holds && ReckonHolds != nil { // one pass over the log for every card
 		all := ReckonHolds(slices.Concat(subs, plans, balances), now)
 		ns, np := len(subs), len(plans)
 		subs, plans, balances = all[:ns], all[ns:ns+np], all[ns+np:]
@@ -243,7 +262,7 @@ func quotaReport(subs, plans, balances []SubscriptionQuota, now time.Time) []Quo
 			for _, w := range PooledWindows(q.Windows) {
 				s := QuotaSpan{Unlimited: w.Unlimited, Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, NotReadSince: w.NotReadSince, Display: w.Display, Text: w.Text, Lane: w.Lane,
 					Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Balance: w.Balance,
-					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
+					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Spend: w.Spend, SpendWhy: w.SpendWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
 				if s.ResetsAt == nil && w.ResetSecs > 0 {
 					t := now.Add(time.Duration(w.ResetSecs) * time.Second)
 					s.ResetsAt = &t

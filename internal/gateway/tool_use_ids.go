@@ -56,31 +56,68 @@ func clientToolUseIDs(body []byte) map[string]bool {
 	if !bodyHasBytes(body, toolUseType) {
 		return nil
 	}
-	var q struct {
-		Messages []struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if decodeJSON(body, &q) != nil {
+	msgs, found, ok := topMember(body, "messages")
+	if !ok || !found || len(msgs) == 0 || msgs[0] != '[' {
 		return nil
 	}
 	var seen map[string]bool
-	for _, m := range q.Messages {
-		var blocks []struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-		}
-		if decodeJSON(m.Content, &blocks) != nil {
-			continue // a content of text alone, or a string
-		}
-		for _, b := range blocks {
-			if b.Type == "tool_use" && b.ID != "" {
-				if seen == nil {
-					seen = map[string]bool{}
+	for mi := skipJSONSpace(msgs, 1); mi < len(msgs) && msgs[mi] != ']'; {
+		ms := mi
+		mi = skipJSONValue(msgs, mi)
+		el := msgs[ms:mi]
+		if len(el) > 0 && el[0] == '{' && (bytes.Contains(el, toolUseType) || bytes.Contains(el, unicodeEsc)) {
+			if content, ok := memberOf(el, "content"); ok && len(content) > 0 && content[0] == '[' && (bytes.Contains(content, toolUseType) || bytes.Contains(content, unicodeEsc)) {
+				for bi := skipJSONSpace(content, 1); bi < len(content) && content[bi] != ']'; {
+					bs := bi
+					bi = skipJSONValue(content, bi)
+					b := content[bs:bi]
+					if len(b) > 0 && b[0] == '{' && (bytes.Contains(b, toolUseType) || bytes.Contains(b, unicodeEsc)) {
+						var typ, id []byte
+						for ki := skipJSONSpace(b, 1); ki < len(b) && b[ki] != '}'; {
+							ks := ki
+							ki = skipJSONString(b, ki)
+							k := b[ks:ki]
+							ki = skipJSONSpace(b, ki)
+							ki = skipJSONSpace(b, ki+1) // ':'
+							vs := ki
+							ki = skipJSONValue(b, ki)
+							v := b[vs:ki]
+							switch {
+							case keyIs(k, "type"):
+								if s, ok := stringBytes(v); ok {
+									typ = s
+								}
+							case keyIs(k, "id"):
+								if s, ok := stringBytes(v); ok {
+									id = s
+								}
+							}
+							ki = skipJSONSpace(b, ki)
+							if ki >= len(b) || b[ki] != ',' {
+								break
+							}
+							ki = skipJSONSpace(b, ki+1)
+						}
+						if string(typ) == "tool_use" && len(id) > 0 {
+							if seen == nil {
+								seen = map[string]bool{}
+							}
+							seen[string(id)] = true
+						}
+					}
+					bi = skipJSONSpace(content, bi)
+					if bi >= len(content) || content[bi] != ',' {
+						break
+					}
+					bi = skipJSONSpace(content, bi+1)
 				}
-				seen[b.ID] = true
 			}
 		}
+		mi = skipJSONSpace(msgs, mi)
+		if mi >= len(msgs) || msgs[mi] != ',' {
+			break
+		}
+		mi = skipJSONSpace(msgs, mi+1)
 	}
 	return seen
 }

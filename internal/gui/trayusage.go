@@ -38,14 +38,9 @@ func trayUsageEvery() time.Duration {
 	return time.Duration(settings.Shared().TrayUsageEvery) * time.Minute
 }
 
-// trayCardID names a card for settings.TrayUsage: its provider, and the
-// account when there is one, as two of one vendor can be signed in.
-func trayCardID(q provider.SubscriptionQuota) string {
-	if q.User == "" {
-		return q.Provider
-	}
-	return q.Provider + "|" + q.User
-}
+// trayCardID names a card for settings.TrayUsages: provider.QuotaCardID,
+// its provider and the account, or a key's fingerprint (#9103).
+func trayCardID(q provider.SubscriptionQuota) string { return provider.QuotaCardID(q) }
 
 // trayWindows are the windows a card's text shows: those that stop the
 // account (not on-demand spending, nor one that counts a single model's
@@ -794,7 +789,12 @@ func trayPick(cards []provider.SubscriptionQuota, ids []string, now time.Time) [
 			}
 			continue
 		}
-		if i := slices.IndexFunc(cards, func(q provider.SubscriptionQuota) bool { return trayCardID(q) == id }); i >= 0 {
+		// or a key's card by the name an older magpie kept it by (#9103),
+		// unless its fingerprint is kept too (ticked again in Settings,
+		// which lists the old id as its own row): one cell, not two
+		if i := slices.IndexFunc(cards, func(q provider.SubscriptionQuota) bool {
+			return trayCardID(q) == id || provider.QuotaCardWas(q) == id && !slices.Contains(ids, trayCardID(q))
+		}); i >= 0 {
 			out = append(out, cards[i])
 		}
 	}
@@ -805,6 +805,26 @@ func trayPick(cards []provider.SubscriptionQuota, ids []string, now time.Time) [
 // ("claude|*") rather than naming one: with several accounts, the one the
 // gateway is sending to is the one worth watching, whichever it is now.
 const trayInUse = "|*"
+
+// trayServedGap is the least time between two reads of the menu bar's
+// cards that another account answering starts. Under "rotate" or "usage"
+// nearly every answer is another account's (~3.4 a second with 12 in
+// flight), and each read put the image up again on the main thread
+// (4 to 11ms on mote), where every window's frames are committed: each
+// window hitched as requests ended (unscientific-9 on Discord).
+const trayServedGap = 2 * time.Second
+
+// trayServedWait says whether another account answering is to read the
+// cards again (run), only when one of ids follows the account in use, and
+// how long to wait first, since is how long ago they were last read: a
+// switch after a quiet spell is shown at once (#1516), a run of them once
+// every trayServedGap.
+func trayServedWait(ids []string, since time.Duration) (run bool, wait time.Duration) {
+	if !slices.ContainsFunc(ids, func(id string) bool { return strings.HasSuffix(id, trayInUse) }) {
+		return false, 0
+	}
+	return true, max(trayServedGap-since, 0)
+}
 
 // trayInUseAccount is the account of an agent's the gateway goes to first;
 // a var for tests.

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/dirent"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -127,17 +129,65 @@ func ompRoot(home string) string {
 // it names.
 func ompDir(home string) (dir string, shared bool) {
 	root := ompRoot(home)
-	p, set := appdir.LookupEnv("OMP_PROFILE")
-	if !set {
-		p = appdir.Getenv("PI_PROFILE")
-	}
-	if p = strings.TrimSpace(p); ompProfileOK(p) {
+	if p := ompProfileEnv(); p != "" {
 		return filepath.Join(root, "profiles", p, "agent"), false
 	}
 	if d := appdir.Getenv("PI_CODING_AGENT_DIR"); filepath.IsAbs(d) {
 		return filepath.Clean(d), true
 	}
 	return filepath.Join(root, "agent"), false
+}
+
+// ompProfileEnv is the profile omp's variables pick (OMP_PROFILE, else
+// PI_PROFILE), "" for none or one omp refuses.
+func ompProfileEnv() string {
+	p, set := appdir.LookupEnv("OMP_PROFILE")
+	if !set {
+		p = appdir.Getenv("PI_PROFILE")
+	}
+	if p = strings.TrimSpace(p); ompProfileOK(p) {
+		return p
+	}
+	return ""
+}
+
+// OmpPluginsDir is the folder the omp a installs its plugins in (its
+// package.json, node_modules, omp-plugins.lock.json and the marketplace's
+// installed_plugins.json), found as omp's pi-utils 19.4.5 finds it
+// (dirs.ts getPluginsDir, DirResolver): plugins in the config root, ~/.omp
+// or a profile's ~/.omp/profiles/<name>; on Linux and macOS, once
+// $XDG_DATA_HOME/omp (a profile's $XDG_DATA_HOME/omp/profiles/<name>) is
+// there and the agent folder is omp's own, plugins there instead.
+// PI_CODING_AGENT_DIR moves the agent folder, never the plugins. "" for
+// an omp in WSL, or one that isn't omp.
+func OmpPluginsDir(a *Agent, home string) string {
+	if a == nil || a.WSL != "" {
+		return ""
+	}
+	profile := ""
+	if name, ok := strings.CutPrefix(a.ID, "omp#"); ok {
+		profile = name
+	} else if a.ID == "omp" {
+		profile = ompProfileEnv()
+	} else {
+		return ""
+	}
+	cfg := ompRoot(home)
+	if profile != "" {
+		cfg = filepath.Join(cfg, "profiles", profile)
+	}
+	if filepath.Clean(a.Dir) == filepath.Join(cfg, "agent") && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+		if x := appdir.Getenv("XDG_DATA_HOME"); x != "" {
+			app := filepath.Join(x, "omp")
+			if profile != "" {
+				app = filepath.Join(app, "profiles", profile)
+			}
+			if _, err := os.Stat(app); err == nil {
+				return filepath.Join(app, "plugins")
+			}
+		}
+	}
+	return filepath.Join(cfg, "plugins")
 }
 
 func omp(home string) *Agent {
@@ -942,34 +992,15 @@ func ompKept(path string, e ompProviderEntry) any {
 // discovery has its models listed by omp asking it at run time, out of
 // magpie's sight, so it offers none here.
 func ompOwnOptions(modelsFile, cur string) []Option {
-	var f struct {
-		Providers map[string]struct {
-			Models []struct {
-				ID   string `yaml:"id"`
-				Name string `yaml:"name"`
-			} `yaml:"models"`
-		} `yaml:"providers"`
-	}
-	if b, err := os.ReadFile(modelsFile); err == nil {
-		yaml.Unmarshal(b, &f)
-	}
-	providers := make([]string, 0, len(f.Providers))
-	for p := range f.Providers {
-		if p != magpieID {
-			providers = append(providers, p)
-		}
-	}
-	sort.Strings(providers)
+	own, _ := filememo.Read("omp own models", modelsFile, ompOwnModels)
 	var opts []Option
-	for _, p := range providers {
-		name := catalog.ProviderName(p)
+	for _, p := range own {
+		name := catalog.ProviderName(p.id)
 		if name == "" {
-			name = p
+			name = p.id
 		}
-		for _, m := range f.Providers[p].Models {
-			if m.ID != "" {
-				opts = append(opts, Option{Value: p + "/" + m.ID, Note: m.Name, Icon: modelIcon(p, m.ID), Group: name, GroupIcon: providerIcon(p), Direct: name})
-			}
+		for _, m := range p.models {
+			opts = append(opts, Option{Value: p.id + "/" + m.ID, Note: m.Name, Icon: modelIcon(p.id, m.ID), Group: name, GroupIcon: providerIcon(p.id), Direct: name})
 		}
 	}
 	at := map[string]int{}
@@ -999,6 +1030,43 @@ func ompOwnOptions(modelsFile, cur string) []Option {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return first[out[i].Group] < first[out[j].Group] })
 	return out
+}
+
+// ompOwnProvider is a provider the user added to omp's models.yml, with
+// its models that have an id.
+type ompOwnProvider struct {
+	id     string
+	models []ompOwnModel
+}
+
+type ompOwnModel struct {
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"`
+}
+
+// ompOwnModels reads omp's models.yml for ompOwnOptions, its providers in
+// order, magpie's left out. It is kept with the file (filememo): each of
+// omp's ten role fields decoded all of models.yml for its options on every
+// read of the Agents page, 1.3 GB in a live magpie's first 15 minutes
+// with a 164 KB file. A file that isn't whole YAML gives what decoded
+// before the fault, as it did.
+func ompOwnModels(b []byte) ([]ompOwnProvider, error) {
+	var f struct {
+		Providers map[string]struct {
+			Models []ompOwnModel `yaml:"models"`
+		} `yaml:"providers"`
+	}
+	yaml.Unmarshal(b, &f)
+	out := make([]ompOwnProvider, 0, len(f.Providers))
+	for id, p := range f.Providers {
+		if id == magpieID {
+			continue
+		}
+		ms := slices.DeleteFunc(p.Models, func(m ompOwnModel) bool { return m.ID == "" })
+		out = append(out, ompOwnProvider{id, slices.Clip(ms)})
+	}
+	slices.SortFunc(out, func(a, b ompOwnProvider) int { return strings.Compare(a.id, b.id) })
+	return out, nil
 }
 
 // what omp says after a change (notice.go)

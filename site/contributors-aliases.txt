@@ -23,7 +23,7 @@ elis_pina LoveEcho1145           # said on X, 11-28 (their issues #6582, #6584)
 zysicyj zysicyj                  # said on X, 11-29
 biubiubiuzone biubiubiu-max      # said in #general by Discord biubiubiuzone, 12-02 (1577525183227498496); joins once the profile names the X account
 discord:952071310140387338 YangHonghang Young young02036  # said in #general, 12-01 (1577257257840681021)
-discord:757316977567203358 ccyin chen  # said in #general, 12-02 (1577498670377476226)
+discord:757316977567203358 ccyin chen chen2652  # said in #general, 12-02 (1577498670377476226); chen2652 added 12-07: the popout of 757316977567203358 shows display name chen, username chen2652, and chen asked for it in #general (1579423490686193664)
 discord:1090460875606982737 biubiubiu-max biubiubiuzone  # said in #general, 12-02 (1577525183227498496)
 gandli gandli                    # said in #general by Discord gandli, 12-02 (1577583853969739796)
 discord:650161150121738250 gandli gandli  # said in #general, 12-02 (1577583853969739796)
@@ -34,3 +34,5 @@ equinox0253 binam05              # said in #help by Discord equinox0253, 12-03 (
 discord:1217059448208490526 binam05 equinox0253  # said in #help, 12-03 (1577894578848006286)
 discord:326954505881255948 linziyanleo lzyleo  # said in #feedback, 12-03 (1578024337875673221); joins once the profile lists the Discord account
 discord:907146909783851049 rocona lx_78654  # said in a DM to yetone, 12-04 (1578332078783733801); joins once the profile links discord.com/users/907146909783851049 (it links /users/lx_78654 today)
+discord:1051074665000480848 MiFaZhan 歧路亡羊  # asked for by 歧路亡羊 through yetone, 12-08; the profile's Social accounts list discord.com/users/1051074665000480848 and x.com/MiFaZhan; that the id is 歧路亡羊's was not checked in Discord
+discord:1481460163977416925 Aertox aetroxxx aetrox333  # said in #general, 12-09 (1580034721767883075); the profile's Social accounts list discord.com/users/1481460163977416925 and x.com/aetr0x; the message's author is that id (its avatar URL), display name aetroxxx, username aetrox333

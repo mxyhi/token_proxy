@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/yetone/magpie/internal/catalog"
 )
@@ -476,10 +477,12 @@ type Request struct {
 	// arguments reach the client with the stitched CR dropped
 	// (tool_args_cr.go).
 	CR bool
-	// Free is, for a Gemini model, where each tool's objects of any
-	// fields are, by the tool's name: sent to it as JSON text, they
-	// reach the client read back (gemini_free_objects.go, #7363).
-	Free map[string][][]string
+	// Free is, for a Gemini model, each tool's free objects and untyped
+	// values, by its name: sent as JSON text, they reach the client read
+	// back with their original value kind (gemini_free_objects.go, #7363,
+	// #9073). nil once the reply comes from Gemini's own API or Code Assist,
+	// which are sent the schema whole.
+	Free map[string][]freeArgPath
 }
 
 // nsTool is a tool as a Responses client knows it: by its namespace and its
@@ -569,6 +572,12 @@ type Event struct {
 	// said the request itself is at fault; its code and param go to a
 	// client answered whole (writeVendorError)
 	Said json.RawMessage
+	// VendorCode: for KError, the upstream's own code for an error that
+	// is no refusal (server_is_overloaded, rate_limit_exceeded,
+	// insufficient_quota), for the client's error to say as the vendor
+	// said it (streamErrorCode, #9421). Code stays a refusal's: a translated
+	// reply with a Code is not continued, nor booked by its Status
+	VendorCode string
 }
 
 // Usage counts tokens.
@@ -844,6 +853,7 @@ type collector struct {
 	errStatus int
 	errCode   string
 	errSaid   json.RawMessage
+	errVendor string // the vendor's own code (Event.VendorCode)
 	errResets time.Time
 }
 
@@ -969,6 +979,7 @@ func (c *collector) add(ev Event) {
 		}
 	case KError:
 		c.err, c.errStatus, c.errCode, c.errSaid, c.errResets = ev.Text, ev.Status, ev.Code, ev.Said, ev.Resets
+		c.errVendor = ev.VendorCode
 	case KSearch:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Search, Text: ev.Text, Hits: ev.Hits})
@@ -1034,7 +1045,9 @@ func parseArgs(s string) json.RawMessage {
 	if s == "" {
 		return json.RawMessage("{}")
 	}
-	if json.Valid([]byte(s)) && strings.HasPrefix(s, "{") {
+	// checked where it lies: []byte(s) for json.Valid was a second copy
+	// of every call's arguments on every request a Chat client sent
+	if strings.HasPrefix(s, "{") && jsonCheck(unsafe.Slice(unsafe.StringData(s), len(s))) {
 		return json.RawMessage(s)
 	}
 	b, _ := json.Marshal(map[string]string{"input": s})

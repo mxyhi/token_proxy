@@ -456,6 +456,10 @@ type wslKind struct {
 	// restartAt, when set, is restart's choice at a place (kimi-cli or Kimi
 	// Code 2.x, told by the folder there)
 	restartAt func(place) notice
+	// installed, under $HOME, is where its installer puts bin, looked at
+	// before the distro's PATH: a command another tool has the name of,
+	// which may come first there ("" none)
+	installed string
 	// version: the probe asks the distro's own bin its version (--version),
 	// for an agent whose config depends on it
 	version bool
@@ -732,8 +736,13 @@ var wslKinds = []wslKind{
 				return withVia(group("Droid", own), "droid", magpieID+"/")
 			}
 		}},
-	// no bin: fx is also the JSON viewer's name
-	{id: "fx", name: "fx", dir: ".fx", in: fxIn,
+	// fx by its folder, or before its first start by a command that says a
+	// 0.x version: fx is also the JSON viewer's name (30 on). Its
+	// installer's ~/.local/bin/fx is asked before the one on PATH, as on
+	// this machine (fxVersion); the version says whether it takes each
+	// model's reasoning levels (#6636).
+	{id: "fx", name: "fx", dir: ".fx", bin: "fx", installed: ".local/bin/fx", in: fxIn, version: true,
+		accept:  func(d distro) bool { return d.Has["dir:.fx"] || strings.HasPrefix(d.Versions["fx"], "0.") },
 		restart: newNotice("{agent} in WSL {distro} reads its settings at start-up — restart open fx sessions to use this.")},
 	{id: "commandcode", name: "Command Code", dir: ".commandcode", bin: "command-code", in: commandCodeIn,
 		restart: newNotice("{agent} in WSL {distro} wants its own sign-in there (cmd login) even for models through magpie, and reads its settings at start-up — restart open Command Code sessions to use this.")},
@@ -898,6 +907,13 @@ var wslKinds = []wslKind{
 	// there isn't read; its server reads the file again as it changes
 	{id: "penguin", name: "PenguinHarness", dir: ".penguin", bin: "penguin", in: penguinIn,
 		asleep: wslOwnAsleep("penguin", "model")},
+	// OpenClaw's ~/.openclaw in the distro (EKvan on Discord): its
+	// OPENCLAW_HOME, OPENCLAW_STATE_DIR, OPENCLAW_PROFILE and
+	// OPENCLAW_CONFIG_PATH there aren't read. Its gateway reads
+	// openclaw.json again as it changes, so nothing restarts; its live
+	// options read magpie's memory alone, so a stopped distro's are those.
+	{id: "openclaw", name: "OpenClaw", dir: ".openclaw", bin: "openclaw", in: openClawAt,
+		restart: newNotice("{agent} in WSL {distro} takes this up without a restart. A chat that already has a model keeps it: send /model default in that chat to move it onto this one.")},
 	{id: "reasonix", name: "Reasonix", bin: "reasonix", in: reasonixIn, version: true,
 		accept: func(d distro) bool {
 			v := d.Versions["reasonix"]
@@ -2140,7 +2156,11 @@ var wslProbeScript = sync.OnceValue(func() string {
 			s += `[ -d "$HOME/` + k.dir + `" ] && echo dir:` + k.dir + `; `
 		}
 		if k.bin != "" {
-			s += `p=$(wslcmd ` + k.bin + `) && echo "bin:` + k.bin + ` $p"`
+			look := `wslcmd ` + k.bin
+			if k.installed != "" {
+				look = `{ [ -f "$HOME/` + k.installed + `" ] && [ -x "$HOME/` + k.installed + `" ] && echo "$HOME/` + k.installed + `"; } || ` + look
+			}
+			s += `p=$(` + look + `) && echo "bin:` + k.bin + ` $p"`
 			if k.version {
 				// not one on Windows' drives (WSL's /mnt/c), which isn't the distro's
 				s += ` && case "$p" in /mnt/*) ;; *) echo "ver:` + k.id + ` $(PATH="${p%/*}:$PATH" timeout 10 "$p" --version </dev/null 2>&1 | head -n1)";; esac`

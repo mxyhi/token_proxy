@@ -8,6 +8,7 @@ import (
 	"debug/buildinfo"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -146,6 +147,10 @@ type Field struct {
 	// to" moves a connected Codex from one wiring to the other, where Set
 	// alone only says which one the next connect takes.
 	Rewire func(string) error
+	// Gone, when set, is a value of the user's a sync took off the field,
+	// its model no longer given to the agent, to be put back when it is
+	// (Pi's subagents, piSubagentSynced): the row shows it, "" for none
+	Gone func() string
 }
 
 // owns says v is the user's own in f: f is Own, or v is a value OwnValue
@@ -294,6 +299,16 @@ type Agent struct {
 	// on X: Codex and Orca switched each other with nothing said why).
 	Runs     func() []*Agent
 	OffTakes func() []*Agent
+	// MenuIn, for an app that runs other agents and puts magpie's models
+	// in the model menu of one of them alone (Paseo: Claude Code's, not
+	// Codex's), names that agent, and off says the app has it turned off,
+	// as the app's own config says; false where that can't be read. The
+	// Agents page says where the models went (BoYanZh, #9088).
+	MenuIn func() (name string, off bool)
+	// MenuOf is the id of the agent MenuIn names (Paseo's: claude). The
+	// app passes each model to that agent here, which serves it only
+	// while it is on magpie itself (MenuNotOn; BoYanZh on Discord).
+	MenuOf string
 	// EndFailover takes out what account failover wrote, for magpie
 	// quitting: left there, the agent would be pointed at a gateway that
 	// no longer answers, and retry till magpie is open again (Leon920717
@@ -316,6 +331,11 @@ type Agent struct {
 	// off provider from onto to, the rest of each kept; it answers whether
 	// any moved. The fields themselves are RenameProvider's.
 	RenameRefs func(from, to string) (bool, error)
+	// renameKept, for an agent magpie remembers models of beyond its
+	// config (Pi's subagent pick a sync took off), moves those records to
+	// the refs renamed maps them to. A provider's or group's rename runs
+	// it before the fields move, whose Set reads them.
+	renameKept func(renamed func(ref string) (string, bool))
 	// Check, for an agent magpie wires in beyond its model field, says what
 	// of that wiring is gone while the model is still one of magpie's —
 	// something else rewrote the config — or "" when it is all there
@@ -491,11 +511,15 @@ type Agent struct {
 	binNot func(bin string) bool
 }
 
-// binsOwn says whether bin, as binAt or proc.FindTool found it, is the
-// agent's own command: binNot, when set, turns away what another program
-// puts there under the same name.
-func (a *Agent) binsOwn(bin string) bool {
-	return bin != "" && (a.binNot == nil || !a.binNot(bin))
+// ownBin is where the agent's own command is: the first of Bin's
+// programs, as binAt ranks them, that binNot doesn't turn away as another
+// program's (binPast). "" for an agent with no Bin, and when every one
+// found is another program's.
+func (a *Agent) ownBin() string {
+	if a.Bin == "" {
+		return ""
+	}
+	return binPast(binAt(a.Bin), a.Bin, a.binNot)
 }
 
 // Running reports whether a process whose command line matches any pattern
@@ -569,7 +593,7 @@ func (a *Agent) Detected() bool {
 	if a.sign != nil && a.sign() {
 		return true
 	}
-	if a.Bin != "" && a.binsOwn(binAt(a.Bin)) {
+	if a.ownBin() != "" {
 		return true
 	}
 	// one with no Bin, as its command's name is other tools' too, that
@@ -621,6 +645,44 @@ func binAt(name string) string {
 		return p
 	}
 	return proc.FindTool(name)
+}
+
+// binPast is first, the program a lookup found for the command name, when
+// not (nil: nothing) doesn't turn it away as some other program's, else
+// the next of name's programs this machine has that not doesn't: each
+// further folder of PATH, with every PATHEXT on Windows, then the folders
+// a user's tools are installed in and the registry's PATH (proc.FindTools).
+// A command name an editor or another tool also puts on PATH is not the
+// end of the search: VS Code's bin\copilot-shim before the GitHub Copilot
+// CLI's own folder on PATH had magpie say the CLI wasn't installed, though
+// copilot.exe was there further down (ailinician on Discord, #3269); a
+// terminal running `copilot` would get the editor's launcher, but magpie
+// runs the CLI by its path. "" when first is "" (nothing found), and when
+// every one is turned away. When first is not turned away it is the
+// answer, and nothing else is looked for.
+func binPast(first, name string, not func(string) bool) string {
+	for bin := range binsFrom(first, name) {
+		if not == nil || !not(bin) {
+			return bin
+		}
+	}
+	return ""
+}
+
+// binsFrom is first, then every other program this machine has for name,
+// in the order proc.FindTools ranks them; the others are looked for only
+// once first is passed over. Nothing when first is "".
+func binsFrom(first, name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if first == "" || !yield(first) {
+			return
+		}
+		for _, bin := range proc.FindTools(name) {
+			if bin != first && !yield(bin) {
+				return
+			}
+		}
+	}
 }
 
 // agentDir reports whether p is a folder an agent itself made. Skill

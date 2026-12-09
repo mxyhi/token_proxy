@@ -3,6 +3,7 @@ package provider
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -64,6 +65,10 @@ func UnservedGroups(agent string) []UnservedGroup {
 	// read only for a group the agent's lists keep out
 	listed := sync.OnceValue(func() []Entry { l, _ := ListedFor(agent); return l })
 	_, only := PickedModels(agent)
+	var (
+		find entryOf
+		off  func(pid, model string) bool
+	)
 	var out []UnservedGroup
 	for _, g := range all {
 		if g.Auto || g.Hidden {
@@ -88,7 +93,11 @@ func UnservedGroups(agent string) []UnservedGroup {
 			out = append(out, u)
 			continue
 		}
-		u.Icons, u.Why = whyUnserved(entries, all, g)
+		if find == nil {
+			find = entriesBy(entries)
+			off = disabledNow()
+		}
+		u.Icons, u.Why = whyUnserved(entries, find, off, all, g)
 		if u.Why == "" {
 			continue // a decision group: no agent's conversation
 		}
@@ -100,11 +109,11 @@ func UnservedGroups(agent string) []UnservedGroup {
 // whyUnserved is why g, of the user's, has no entry in the catalog, and
 // the icons of the providers its members name: "" when it is a decision
 // group, which answers System One and is offered to no agent.
-func whyUnserved(entries []Entry, all []Group, g Group) (icons []string, why string) {
+func whyUnserved(entries []Entry, find entryOf, off func(pid, model string) bool, all []Group, g Group) (icons []string, why string) {
 	if g.Disabled {
 		why = WhyGroupOff
 	}
-	if ms := membersIn(entries, all, g); len(ms) > 0 {
+	if ms := membersFound(entries, find, all, g, off, nil); len(ms) > 0 {
 		if DecisionGroup(ms) {
 			return nil, ""
 		}
@@ -115,8 +124,6 @@ func whyUnserved(entries []Entry, all []Group, g Group) (icons []string, why str
 		}
 		return icons, cmp.Or(why, WhyGroupNoServer)
 	}
-	find := entriesBy(entries)
-	off := disabledNow()
 	unticked, turnedOff := false, false
 	found, makers := 0, 0
 	for _, id := range g.routes() {
@@ -124,7 +131,18 @@ func whyUnserved(entries []Entry, all []Group, g Group) (icons []string, why str
 			continue
 		}
 		model, _ := memberEffortIn(entries, id)
-		p, m, ok := resolveIn(entries, model)
+		var p Provider
+		var m string
+		var ok bool
+		if pid, mod, hasSlash := strings.Cut(model, "/"); hasSlash {
+			if j := find(pid, mod); j >= 0 && entries[j].ID == model {
+				e := &entries[j]
+				p, m, ok = *e.Provider, e.Model, true
+			}
+		}
+		if !ok {
+			p, m, ok = resolveIn(entries, model)
+		}
 		if !ok {
 			continue
 		}

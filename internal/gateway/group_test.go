@@ -11,6 +11,7 @@ import (
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/routes"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // keyed is a vendor that says which key each request came with, and
@@ -36,17 +37,31 @@ func (k *keyed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func fresh(t *testing.T) {
 	t.Helper()
+	// an allowance or usage read an earlier test left running (a key's
+	// windows read for restingOf) reads http.DefaultClient and HOME as
+	// this test sets them (#9373); registered first, the wait after this
+	// test runs after every other cleanup, with its fakes let go
+	if n := provider.ReadsOutEnded(time.Minute); n > 0 {
+		t.Errorf("%d allowance or usage reads an earlier test began still ran a minute later", n)
+	}
+	t.Cleanup(func() {
+		if n := provider.ReadsOutEnded(time.Minute); n > 0 {
+			t.Errorf("%d allowance or usage reads this test began still ran a minute after it ended", n)
+		}
+	})
 	// an image description an earlier test began, its request canceled,
 	// records its call when it stops, under whatever HOME is set then: a
 	// call to "eye" in this test's usage.jsonl (#6487)
 	if !describedAll(describedWithin) {
 		t.Error("an image description an earlier test began was still being made 10s later")
 	}
-	home := t.TempDir() // no agent signed in
+	// testenv's folders name what is left in them, and the goroutine
+	// writing it, when one is written after the test (#9282)
+	home := testenv.TempDir(t) // no agent signed in
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // Windows finds the home there
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", testenv.TempDir(t))
+	t.Setenv("XDG_CACHE_HOME", testenv.TempDir(t))
 	// after the test's own cleanups have let its vendors answer, and
 	// before HOME is given back
 	t.Cleanup(func() {
@@ -130,7 +145,7 @@ func describedAll(d time.Duration) bool {
 // rather than a turn on, or with a failure already counted.
 func forgetRouting() {
 	routed.Lock()
-	routed.used, routed.failures, routed.slow, routed.answered = map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]time.Time{}
+	routed.used, routed.failures, routed.slow, routed.overloads, routed.answered = map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]slowRun{}, map[string]time.Time{}
 	routed.Unlock()
 	routes.Forget()
 }

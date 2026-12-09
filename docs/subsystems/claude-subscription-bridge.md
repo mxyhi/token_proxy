@@ -52,7 +52,12 @@ it is too old, with its version and path, and how to update it
 
 A run is started with `--dangerously-skip-permissions` (`claudeCLIArgs`):
 its only tools are magpie's MCP ones, answered by the client, and
-Anthropic's web search. Claude Code run as root refuses that flag ("cannot
+Anthropic's web search. When a client offers web search, Claude Code runs
+its own `WebSearch` without magpie's `web_search` added beside it, unless
+Settings asks magpie to search for every model (`settings.SearchAll`,
+`magpieSearches`): then only magpie's `web_search` is offered and Claude
+Code's `WebSearch` stays off (`TestClaudeWebSearchUsesOwnUnlessSearchAll`).
+Claude Code run as root refuses that flag ("cannot
 be used with root/sudo privileges") unless `IS_SANDBOX` is `1` or
 `CLAUDE_CODE_BUBBLEWRAP` is set, so a run as root, magpie's own euid 0 or
 a WSL distro whose default user is root (the probe's `uid`,
@@ -237,7 +242,10 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   took the helper's own standard handles (the bridge's pipes) and drew
   into them rather than the console (tried on Windows 11 26200). An npm
   install's `claude.cmd` is run by cmd.exe with its arguments quoted as
-  the `-p` run's (`proc.Command`). Ending, the helper closes the console
+  the `-p` run's (`proc.Command`), and so is the `claude.cmd` beside a
+  `claude.ps1` that a PATHEXT listing .PS1 first has the lookup name
+  (#9190; a script with no such sibling runs under Windows PowerShell).
+  Ending, the helper closes the console
   (Claude Code is told as a closed window tells it) and kills it after
   3s. Its `-p` fallback runs Claude Code as a child, since Windows has no
   exec. A Claude Code in WSL is run the same way, through `wsl.exe` in
@@ -432,8 +440,37 @@ it), the call is a reply of its own: a message with that one `tool_use`
 calls too). The first message written after such a call is the one that
 made it. Its rows are left out (`lateID`), and its usage is billed with the
 next reply. A call in that message that wasn't made yet becomes its own
-reply when it is made (`written`). A reply told this way has no words or
-thinking: the model's text before its call is lost to the client.
+reply when it is made (`written`). Only the calls awaited as a left-out
+message began (`owed`) are given up on when another message comes
+without them; a call told by itself after that waits for the next
+message. Claude Code 2.1.339 writes every message only after its calls'
+results are in (0 of 12 calls within `callFirst`, #9441), so every call
+is told by itself and each message is left out in turn. Before `owed`,
+the message left out in the turn before was still `lateID`: the next late
+message looked like one written after calls it didn't have, those calls
+were given up on, and the message was told whole. Its call, told
+already, was skipped, and the client got a 200 with `stop_reason`
+`tool_use` and no `tool_use` block, which Codex ended its turn on in
+silence. A message that ends the turn (`end_turn` or `stop_sequence`)
+gives up every call still awaited: those stops come with no call, so no
+later message will have them, and left out, its words were lost and
+nothing ended the reply. Any other stop gives up nothing, since a
+refused message was seen holding its own call; a `max_tokens` or
+`refusal` message without its call still leaves the reply waiting. A
+reply told this way has no words or thinking: the model's text before
+its call is lost to the client.
+
+Whatever the path, a reply never stops on `tool_use` without a
+`tool_use` block. A message told whole that stops on `tool_use` but
+shows the client none of its calls (each told already by its own call,
+or Claude Code's own) goes on into the next message, as after Claude
+Code's own call (`end`); a turn whose result comes with no message after
+it ends the reply with `end_turn`. `reply` in the TUI call tests checks
+this for every reply they read. `TestClaudeTUIRealClaudeCode` runs a real
+Claude Code against a stand-in for Anthropic, with no account, when
+`MAGPIE_REAL_CLAUDE` and `MAGPIE_REAL_HELPER` name the binaries; with
+`MAGPIE_REAL_PACE=150ms` its stream comes as slowly as Anthropic's, and
+both 2.1.337 and 2.1.339 then write each message after its call's result.
 
 A reply that more than one message makes (a late message, Claude Code's
 own ToolSearch or WebSearch, a cut stream's retry) tells its client the
@@ -604,10 +641,20 @@ an appeal and the request goes on to the next account or member
 `TestShimPaddedImageTakenWithoutMarks` the padded paste on a console that
 drops the marks.
 
-On Windows 10 the helper doesn't use Windows' own ConPTY when it can
-avoid it (#5205; `console` in `internal/tuidrive/term_windows.go`). In order: a `conpty`
-folder beside magpie.exe holding `conpty.dll` and `OpenConsole.exe`, the
-user's own; then, below build 22000 (`win11`), the pair a release carries
+Before Windows 11 24H2 the helper doesn't use Windows' own ConPTY when it
+can avoid it (#5205; `console` in `internal/tuidrive/term_windows.go`).
+Windows 10's drops a paste's marks and 1024-byte blocks of a long write.
+Windows 11's before 24H2 (22000, 22621, 22631) parse input 256 bytes at a
+time, so a sequence split between two reads comes out as text
+(`W_zard` and `Loc_l` in a pasted path, agy-tui's reporter on 22000.2538,
+magpie-community/plugins#2072 and #2080), and cap a sequence's numbers at 32767, so
+a character from U+8000 on arrives as U+7FFF. Microsoft fixed these in
+microsoft/terminal#13667, #16466 and #16470 (Terminal 1.15 to 1.20); 24H2's
+conhost (26100) is the first Windows build that carries them
+(`wholeConPTY` in `internal/tuidrive/conpty.go`, `TestSystemConPTYCutsByBuild`).
+In order: a `conpty` folder beside magpie.exe holding `conpty.dll` and
+`OpenConsole.exe`, the user's own; then, below build 26100
+(`systemConPTYCuts`), the pair a release carries
 (`internal/conptypair`): Microsoft.Windows.Console.ConPTY
 1.25.260930003 from nuget.org (MIT, both files signed by Microsoft), the
 version 3leg0ocat ran whole on 19044. The release fetches it
@@ -618,8 +665,8 @@ publishes and each file against its pinned SHA-256, and embeds the pair
 `conptypair.Ready` writes it to `%LocalAppData%\magpie\conpty\<version>\<arch>`
 (temp file and rename) and checks both files there against their pins
 before `conpty.dll` is loaded; a file that doesn't match is written again.
-Anything that fails leaves the system's ConPTY, as does Windows 11, whose
-own keeps the marks. A dev build has no pair (`conptypair.Bundled`).
+Anything that fails leaves the system's ConPTY, as does Windows 11 24H2
+and later, whose own takes such a paste whole. A dev build has no pair (`conptypair.Bundled`).
 
 Whatever the console, the helper checks that a message reached Claude
 Code whole (`whole.go`, from 3leg0ocat's patch). It took one as sent once
@@ -644,7 +691,7 @@ own neutralizer makes of them). A cut message's error counts its
 characters without the wrapper (`letters`). What Claude Code answers
 meanwhile is held (`hold`) for up to `wholeWait`. A message that isn't
 whole ends the turn as `Unpastable` before any of its reply, so the bridge
-asks it again as `-p`, as an image not taken; on Windows 10's own ConPTY the error says a `conpty` folder
+asks it again as `-p`, as an image not taken; on the system's ConPTY before Windows 11 24H2 the error says a `conpty` folder
 fixes it (`cutHint`). `whole_test.go` holds the comparison and the hold,
 and `TestShimCutMessageIsUnpastable` a fake Claude Code that loses a long
 paste's 1024-byte blocks.
@@ -723,6 +770,28 @@ helper waits for the middle a second per 64KB longer than `pasteWait`
 before the next piece or its Enter, and goes on when it still isn't
 shown. Until 11-01 words over 400KB were
 refused with a 502 (`big`), a bound no paste had been tried at.
+
+`send` then presses Enter `sentWait` (3s) apart until a row of the
+message reaches the transcript. An Enter that lands while Claude Code
+still takes the paste in is part of it, so the number of Enters grows
+with the message: 15 (45s) and one more for every 24KB, a second for
+every 8KB (`sentTries`, #6126). Four Enters, 12s whatever the size,
+ran out on a 256KB whole-conversation paste a Windows Claude Code took
+in 26-30s, and on a 7-line one on a slow ARM64 box; the reporter
+measured this window let 256KB and 1MB pastes through. A short turn
+still ends on its first row. A message that still isn't sent, or whose
+Claude Code ends while it is pasted or sent, is `messageUntaken`: the
+turn ends as `Unpastable`, and the bridge asks it again as `-p`, as a
+cut message. Before, the helper exited 1 and the turn was a 502 whose
+error was the screen's last words, the prompt holding the user's own
+message (alien_jambob on X: a diff's lines in the Routing page's
+error). These errors say the size, the Enters, the time and Claude
+Code's exit, and the rows under the prompt box (`status`), never the
+prompt; the helper's screen rows (`claude-tui: screen|`) still go to
+the log, scrubbed, and are left out of a run's stderr tail in its error
+(`unscreened`, `endedBefore`). `TestShimSendsWhileAPasteIsTakenIn`,
+`TestShimUntakenMessageIsUnpastable` (a fake Claude Code that swallows
+Enters, or ends on one) and `TestClaudeTUIEndedSaysNoScreen` hold it.
 
 An image known only by its URL is downloaded first
 (`fetchURLImages`, in `serveClaudeSubscription`): the helper pastes
@@ -1005,9 +1074,13 @@ removed by the `session_id` the helper's init line names (`dropOneOff`),
 so the folder's project doesn't fill with "hi"s. The helper is told when
 its caller stops waiting (`claudetui.DeadlineEnv`, the context's deadline
 less `oneOffMargin`, at most a quarter of what is left) and ends then on
-its own, saying what Claude Code hadn't done and its last screen ("Claude
-Code hadn't drawn /usage's panel in the 16.9s its caller waits for it:
-…"). Killed at the deadline instead, it said nothing, and on Windows the
+its own, saying what Claude Code hadn't done and the rows under its
+prompt, or that nothing was drawn ("Claude Code hadn't drawn /usage's
+panel in the 16.9s its caller waits for it; under the prompt: …"). That
+line never quotes the screen itself: at a deadline the prompt and the
+transcript hold the message and the answer under way, and the line is in
+the stderr tail the 502 carries; the screen goes on the `screen|` rows
+after it, which `unscreened` drops (`late`, #9355). Killed at the deadline instead, it said nothing, and on Windows the
 reading's error was "exit status 1" alone. A run that still says nothing
 is "Claude Code's interactive mode said nothing before magpie stopped
 waiting for it" (`oneOffErr`), and the card says the reason
@@ -2097,7 +2170,10 @@ claude-tui-helper`, with the claude that holds the memory under it: read
 alone, the helper's few MiB kept a bloated claude idle turn after turn.
 The runs list (`magpie claude-code`) shows the same figure. The budget is an eighth of the
 memory magpie may use (`memLimit` on Linux, `proc.MemTotal` elsewhere), at
-least 1 GiB, 4 GiB where neither is known. It is read once per process.
+least 1 GiB and at most half of that memory (256 MiB in a 512 MiB
+container, where the 1 GiB floor alone could never be reached before the
+kernel's OOM killer), 4 GiB where neither is known. It is read once per
+process.
 
 - A whole turn (`ended`, stop) over the budget: the run, kept idle as the
   turn ended, is let go unless its next turn has taken it already. Its
@@ -2267,6 +2343,17 @@ flag settings, which `--setting-sources` doesn't control
 of the prompt, which would change it, and Anthropic's cache with it,
 whenever a file changes. The system prompt magpie sends is unchanged; only
 the folder Claude Code runs in is.
+
+Every run, a caller's turn and a one-off, is given
+`CLAUDE_CODE_DISABLE_ARTIFACT=1` (`cleanClaudeEnvTTL`), in place of any
+inherited value, and `claudeEnvVars` forwards it into WSL too. The run has
+no Artifact tool, but while that tool is eligible Claude Code's interactive
+mode names a scratchpad directory in its environment (2.1.334). The model
+can put the caller's files there through the caller's tools, and
+`removeSession` removes the directory with the session (#8651). This
+disables Artifact's scratchpad path, not the separate `tengu_scratch`
+feature flag. `TestClaudeRunsDisableArtifact` and
+`TestClaudeArtifactSettingReachesWSL` hold the environment contract.
 
 A run's sessions are saved in that folder's project
 (`<config>/projects/<the caller's folder>`), beside the user's own Claude
@@ -2657,6 +2744,15 @@ again as the reply begins (`relay`'s `begin`), once the turn's own
 `rate_limit_event` is in. A run on Claude Code's own home that has moved to
 another account says nothing (`ClaudeCodeMovedOff`), as its event isn't
 kept either.
+
+The event is also what makes good the reading claim the request took with
+its lane (`lanes.began`, `readClaim`): a turn back by then is counted in
+the account's reading only once an event tells a window
+(`NoteClaudeLimitsWithOverage` says true), so one telling none, or
+overage alone, or no event at all leaves it outside, as a Codex reply
+without its headers does (#9148). The run holds the claim of the request
+it answers now (`runTold`, a tool result's continuation, a resumed run).
+`TestClaudeReadingClaim` and `TestClaudeReadingClaimWaitsForUsage`.
 Each window also gets its `anthropic-ratelimit-unified-<window>-status`
 (`allowed`, `allowed_warning` or `rejected`) when Claude Code told one
 for it (gakiclin1 on X): the window's own in the event's

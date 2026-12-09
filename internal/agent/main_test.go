@@ -79,6 +79,9 @@ func TestMain(m *testing.M) {
 	appQuit = func(context.Context, string) error { return errors.New("no app is quit in a test") }
 	appOpen = func(context.Context, string) error { return errors.New("no app is opened in a test") }
 	winProcs = func(string) []winProc { return nil }
+	// nor read the machine's list of installed programs; the tests that
+	// find an app there say what it holds
+	windowsPrograms = func() []winProgram { return nil }
 	winClose = func([]int) error { return errors.New("no app is closed in a test") }
 	winEnd = func(int) error { return errors.New("no app is ended in a test") }
 	winLaunch = func(winProc) error { return errors.New("no app is opened in a test") }
@@ -104,6 +107,10 @@ func TestMain(m *testing.M) {
 	// there (a reverse proxy, #1985): known, and not magpie, as for a
 	// relay; the proxy-kept tests answer it
 	magpieAt = func(string) (bool, bool) { return false, true }
+	// nor the network: a plugin's https icon (Yi Agent's) was fetched
+	// through the real icon proxy on a goroutine of its own, and its
+	// plugin-icons.json landed in a test's HOME after the test (#9318)
+	testenv.Offline()
 	testenv.NoTestLog() // #8401
 	os.Exit(testenv.Run(m))
 }

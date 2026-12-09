@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
@@ -50,7 +51,7 @@ func groupSavings(now time.Time) map[string]groupSaving {
 	if savings.out != nil && now.Sub(savings.at) >= 0 && now.Sub(savings.at) < savingsKept {
 		return savings.out
 	}
-	out := sumSavings(usage.Week.Since(now), dearMembers(now), nil)
+	out := sumSavings(usage.Week.Since(now), dearNow(now), nil)
 	savings.at, savings.out = now, out
 	return out
 }
@@ -65,8 +66,18 @@ type dear struct {
 // dearMembers is the priciest member of each group with two or more
 // members of a known price, by its price now, by the group's id.
 func dearMembers(now time.Time) map[string]dear {
+	dearPasses.Add(1)
 	set := settings.Shared()
 	dearest := map[string]dear{}
+	// each provider's free models, its list built once for all its
+	// members in every group: a member holds its provider's value as
+	// the provider's entry has it, so one of an id, key and account is
+	// the same provider
+	type freeKey struct {
+		id, key string
+		acct    *provider.Account
+	}
+	frees := map[freeKey]func(string) bool{}
 	for _, g := range provider.Groups() {
 		_, ms, ok := provider.FindGroup(g.Ref())
 		if !ok {
@@ -80,7 +91,13 @@ func dearMembers(now time.Time) map[string]dear {
 				continue
 			}
 			seen[key] = true
-			pr, ok := m.Provider.PriceAt(set, m.Model, now)
+			fk := freeKey{m.Provider.ID, m.Provider.Key, m.Provider.Account}
+			free := frees[fk]
+			if free == nil {
+				free = m.Provider.FreeModels()
+				frees[fk] = free
+			}
+			pr, ok := m.Provider.PriceAtFree(set, m.Model, now, free)
 			if !ok || pr.Input == 0 && pr.Output == 0 {
 				continue // free, or no price: nothing to weigh
 			}
@@ -211,7 +228,9 @@ func savedLocked(now time.Time, p usage.Period) (routingSaving, map[string]*save
 		}
 	}
 	since := p.Since(now)
-	dearest := dearMembers(now)
+	// the priciest members as every period and the trace priced them this
+	// minute: each period's reading priced every group's members again
+	dearest := dearNow(now)
 	days := map[string]*daySaved{}
 	byGroup := map[string]map[string]*[2]float64{} // id → day → [cost, alone]
 	proofs := map[string]*savedProof{}
@@ -313,8 +332,13 @@ func pricier(a, b catalog.Price) bool {
 	return a.Input > b.Input
 }
 
+// dearPasses counts dearMembers' passes, for a test.
+var dearPasses atomic.Int64
+
 // routeDear is dearMembers kept a minute for the Routing page's trace,
-// priced on every poll, a second or two apart (routeAlone).
+// priced on every poll, a second or two apart (routeAlone), and for each
+// period's savings and the groups' (savedLocked, groupSavings): read
+// only.
 var routeDear struct {
 	sync.Mutex
 	at time.Time

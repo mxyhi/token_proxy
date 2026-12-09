@@ -26,6 +26,7 @@ func TestPluginsStateGivesAGitPackagesOwnName(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h, ".cache"))
 	t.Setenv("MAGPIE_BUN", "")
 	t.Setenv("PATH", "")
+	t.Cleanup(plugin.Settle)
 	write := func(path string, v any) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

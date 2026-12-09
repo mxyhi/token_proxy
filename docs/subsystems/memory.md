@@ -103,9 +103,13 @@ still judges by `fromBrowser`.
   (Niapyaya on X: an agent on a remote machine adding memories). As
   `Admin`, only a key the user made can have it (`memoryOf`): never the
   sharing key, a read-only or Browser key, nor an issued or expiring one
-  (`TestMemoryKey`). Read-only takes it away; the management API can't set
-  it. From elsewhere it answers only while magpie is shared
-  (`sharedWith`), and never to a page by `hubFromPage` (an Origin,
+  (`TestMemoryKey`). The GUI still shows Magpie Memory under the sharing
+  key's, an issued or an expiring key's Advanced, turned off with why
+  (`gatewayMemoryWhyNot`). Read-only takes it away; the management API
+  can't set it. A key let use it is given the Library's skills through
+  the router too, whatever models, accounts or budget it is held to
+  (`remoteSkillsFor`, mcp-router.md). From elsewhere it answers only
+  while magpie is shared (`sharedWith`), and never to a page by `hubFromPage` (an Origin,
   `Sec-Fetch-Site`, a `Mozilla/` agent), not `fromBrowser`, as Node's
   fetch, the MCP SDK's transport, sends `Sec-Fetch-Mode`
   (`TestMemoryMCPToAKeyGivenIt`, `TestHubGivesMemoryToAKeyLetUseIt`). Such
@@ -129,7 +133,9 @@ still judges by `fromBrowser`.
   answer sent as an event stream, answering a server's roots/list
   (`TestToolMemoryThroughTheGateway`, #6049).
 - Behind the [MCP router](mcp-router.md) the hub passes the caller in the
-  call's `_meta` instead (`HubRootsMeta`, `HubClientMeta`;
+  call's `_meta` instead (`HubRootsMeta`, `HubClientMeta`; a client whose
+  User-Agent names no agent of its own is the agent the router's address
+  is for, `hubClient`;
   `TestMemoryMCPHubMetaNamesTheProject`).
 - Without a folder the server can't name the project, nor the agent without
   a client name: such a save says so instead of guessing, and a save with
@@ -205,6 +211,17 @@ one's instructions grow on upgrade (`TestDigestFitsTheWholeBudget`).
   room; every other agent gets `digest`. `digestOf` still holds a digest
   published before the upgrade to 8000 part by part, so no one's
   instructions grow on upgrade before the next publish.
+- `digestOf` includes a project's published part on this computer when
+  any recorded root is a directory here. It omits the part only when all
+  roots are known to be missing or not directories. Missing project
+  metadata, no recorded roots, or a stat error other than not-exist mean
+  unknown and keep the part (`TestDigestProjectsHere`). This check also
+  applies to previously published digests on each read, so a directory
+  appearing or disappearing needs no republish. Publishing still fits
+  every scope against the full budget. Filtering keeps the stored digest
+  intact and all memories and project roots available to sync
+  (`TestDigestStoredProjectsHere`,
+  `TestPublishKeepsRemoteProjectBudget`).
 - Reinforcement ([reinforce.go](../../internal/memory/reinforce.go), after
   claude-mem's reinforcement dates): a search returning a memory
   (`touch`), the same text saved again, a second conversation confirming
@@ -345,7 +362,11 @@ further (`State.Since`), unless a range is picked.
   conversation older than 30 days was read again every hour
   (`TestOldConversationReadOnce`). It is written through temp-and-rename
   under a file lock; an unreadable file runs nothing
-  (`TestUnreadableStateRunsNothing`).
+  (`TestUnreadableStateRunsNothing`). A model's listed id changed through
+  `provider.SetModelID` also updates this exact model pick through
+  `provider.OnModelID` (`TestModelIDMovesMemoryReader`, #9005), preserving
+  its `magpie/` prefix and leaving another model or an unreadable state
+  alone.
 - `Keep` runs 5 minutes after a backend starts, then hourly
   (`keepDistilling`, started by `keepMemory` in
   `internal/gui/memory_distill.go`). Every backend starts it: the app's,
@@ -505,12 +526,25 @@ further (`State.Since`), unless a range is picked.
   shown, so another conversation that says the same proposes it again.
   `memory.Save` merges a distilled proposal into the waiting candidate of
   the same scope and `norm` text, adding its conversation as a source,
-  and once the sources come from `memory.Confirms` (2) distinct
-  conversations (agent and session) the candidate is in use, still
-  inferred. The same conversation read again adds no source and confirms
-  nothing (`fromSession`); a dismissed text or one set aside stays out
-  however many conversations say it (`TestSecondConversationConfirms`,
-  `TestSecondConversationPutsItInUse`). Before, candidates were shown as
+  and once it is `confirmed` the candidate is in use, still inferred:
+  `memory.Confirms` (2) distinct conversations (agent and session) said
+  it in words the user wrote (a source with `By`, a program's words,
+  confirms nothing), and for a global memory those conversations are in
+  as many projects (`Source.Project`, the session's `ProjectOf` key
+  recorded as it is read; a source from before has none). A global
+  memory is given to every agent everywhere, while the quote only has to
+  be some words of the user's: text planted in one repository and said
+  back in two of its conversations would otherwise be in use
+  everywhere. A project's memory needs two of its conversations. The same
+  conversation read again adds no source and confirms nothing
+  (`fromSession`); a dismissed text or one set aside stays out however
+  many conversations say it (`TestSecondConversationConfirms`,
+  `TestConfirmsNeedTheUsersWordsAndTwoProjects`,
+  `TestSecondConversationPutsItInUse`). The nightly tidy keeps
+  candidates out of a merge with a memory in use (`Tidy`,
+  `TestTidyKeepsCandidatesOutOfMergesInUse`): the merged text is the
+  model's and would be in use, and the model is shown the candidate's
+  own words. Before, candidates were shown as
   known, so they were never proposed again.
 - Keep what is learned at once (`State.Keep`, `SetKeep`, off by default):
   under the memory card's Advanced (`lib-memmore`, shown while

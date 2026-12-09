@@ -54,7 +54,11 @@ function serve(lang, posts, st) {
       assert.equal(r.request().method(), "GET");
       return json({ groups: [] });
     }
-    if (url.pathname.startsWith("/api/groups/")) {
+    // only what the page sends counts: saved.js reads /api/groups/saved
+    // and the savings hint /api/groups/savings on their own clocks (#9029)
+    // the editor's dry plan of where requests would go: a read, not a save
+    if (url.pathname === "/api/groups/plan") return json({});
+    if (url.pathname.startsWith("/api/groups/") && r.request().method() !== "GET") {
       const body = JSON.parse(r.request().postData() || "{}");
       posts.push({ path: url.pathname, body });
       if (url.pathname === "/api/groups/defaults") st.defaults = { sink: !!body.sink, firstToken: body.firstToken || 0, patience: body.patience || 0, routing: body.routing || "", affinity: body.affinity || "" };

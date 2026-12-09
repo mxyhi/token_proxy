@@ -115,7 +115,9 @@ func (p Provider) listed() []catalog.Model {
 		if p.synthetic() {
 			catalog.KeepListedLevels(out, live)
 		}
-		return catalog.Named(p.foldEffortVariants(out))
+		// out is Decorate's own, and foldEffortVariants gives it or a
+		// list of its own back: named where it lies
+		return catalog.NamedOwned(p.foldEffortVariants(out))
 	}
 	if p.IsAzure() {
 		// an Azure resource serves its deployments alone, named as the
@@ -126,7 +128,9 @@ func (p Provider) listed() []catalog.Model {
 		if p.ID == "devin" { // with the variants the user picked
 			return withDevinContexts(devinCollapse(known, nil, p.Models))
 		}
-		return known
+		// named as a fetched list is: Codex's "GPT-6.2-Sol" as OpenAI
+		// names it, a plugin's bare ids by the model's name
+		return catalog.Named(known)
 	}
 	if p.defaultPlanCatalog() != "" {
 		if ms := p.planModels(nil); len(ms) > 0 {
@@ -2021,7 +2025,7 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		if !p.IsAzure() {
 			// Available has already named the listed models. Reserve their
 			// names and ids without refilling ones it left as ids.
-			unlisted = catalog.Named(unlisted, avail...)
+			unlisted = catalog.NamedOwned(unlisted, avail...)
 		}
 		for _, m := range unlisted {
 			byID[m.ID] = m
@@ -2404,8 +2408,38 @@ func (p Provider) FreeModel(model string) bool {
 			break
 		}
 	}
+	return p.listedAtZero(model)
+}
+
+// listedAtZero is FreeModel's word for a model the vendor's list doesn't
+// call free: its list price is 0.
+func (p Provider) listedAtZero(model string) bool {
 	pr, ok := p.ListPrice(model)
 	return ok && pr.Input == 0 && pr.Output == 0 && pr.CacheRead == 0 && pr.CacheWrite == 0
+}
+
+// FreeModels is FreeModel for many of p's models, its Available built
+// once for them all rather than for each: Routing's pass over the groups'
+// members built it again for every member of a provider.
+func (p Provider) FreeModels() func(model string) bool {
+	if p.CountFree {
+		return func(string) bool { return true }
+	}
+	var free map[string]bool
+	return func(model string) bool {
+		if free == nil {
+			// the first of an id, as FreeModel's loop finds it
+			ms := p.Available()
+			free = make(map[string]bool, len(ms))
+			for _, m := range ms {
+				id := strings.ToLower(m.ID)
+				if _, ok := free[id]; !ok {
+					free[id] = m.Free
+				}
+			}
+		}
+		return free[strings.ToLower(model)] || p.listedAtZero(model)
+	}
 }
 
 // PricedFree says model is listed at $0 on p (ListPrice) on every count
@@ -3405,7 +3439,13 @@ func priceOf(s settings.Settings, p Provider, known bool, model string, at time.
 // with Price.In and tell whether it did. A model served at no cost there
 // (FreeModel) costs nothing.
 func (p Provider) PriceAt(s settings.Settings, model string, at time.Time) (catalog.Price, bool) {
-	if p.FreeModel(model) {
+	return p.PriceAtFree(s, model, at, p.FreeModel)
+}
+
+// PriceAtFree is PriceAt with free as p's FreeModel: FreeModels' for a
+// caller pricing many of p's models.
+func (p Provider) PriceAtFree(s settings.Settings, model string, at time.Time, free func(model string) bool) (catalog.Price, bool) {
+	if free(model) {
 		return catalog.Price{}, true
 	}
 	// a key that bills at its own rate (KeyPriceRates) is priced at it,
@@ -4146,6 +4186,7 @@ func groupsKeeping(entries []Entry) map[string][]Group {
 		return nil
 	}
 	out := map[string][]Group{}
+	find := entriesBy(entries)
 	for _, g := range groupsIn(entries) {
 		if !g.Unlists || g.Hidden || g.Disabled {
 			continue
@@ -4155,8 +4196,20 @@ func groupsKeeping(entries []Entry) map[string][]Group {
 				continue
 			}
 			model, _ := memberEffortIn(entries, id)
-			if p, m, ok := resolveIn(entries, model); ok && !slices.ContainsFunc(out[p.ID+"/"+m], func(o Group) bool { return o.ID == g.ID }) {
-				out[p.ID+"/"+m] = append(out[p.ID+"/"+m], g)
+			var key string
+			var ok bool
+			if pid, mod, hasSlash := strings.Cut(model, "/"); hasSlash {
+				if j := find(pid, mod); j >= 0 && entries[j].ID == model {
+					key, ok = entries[j].ID, true
+				}
+			}
+			if !ok {
+				if p, m, rok := resolveIn(entries, model); rok {
+					key, ok = p.ID+"/"+m, true
+				}
+			}
+			if ok && !slices.ContainsFunc(out[key], func(o Group) bool { return o.ID == g.ID }) {
+				out[key] = append(out[key], g)
 			}
 		}
 	}
@@ -4335,7 +4388,7 @@ func heldOffEntries() []Entry {
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
-	s := settings.Load()
+	s := settings.Shared()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
 		if !of(p) || p.DecideOnly() { // a dedicated decision API only routes

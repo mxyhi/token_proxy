@@ -215,6 +215,10 @@ type subscriptionRun struct {
 	names map[string]string
 
 	mu sync.Mutex
+	// readClaim is the turns come back on the account as the request
+	// the run answers now took its lane: its rate_limit_event, telling
+	// a window, makes it good (#9148). Under mu.
+	readClaim readClaim
 	// sending is held across a send to the segment and taken before it is
 	// closed, so a send blocked on a full segment no one reads yet holds
 	// this, not mu: the request's heard, stderr and abort go on meanwhile
@@ -879,7 +883,7 @@ func (c claudeCLI) asRoot(env []string) []string {
 // one in WSL is handed (wslrun's Env).
 var claudeEnvVars = []string{"ENABLE_CLAUDEAI_MCP_SERVERS", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 	"DISABLE_TELEMETRY", "DO_NOT_TRACK", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "ANTHROPIC_BETAS",
-	"CLAUDE_CODE_EXTRA_BODY", "DISABLE_PROMPT_CACHING", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"}
+	"CLAUDE_CODE_EXTRA_BODY", "CLAUDE_CODE_DISABLE_ARTIFACT", "DISABLE_PROMPT_CACHING", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"}
 
 // env is env for a run in config directory configDir ("" for the account
 // Claude Code is signed in to): for one in WSL, what of it goes in.
@@ -2268,6 +2272,11 @@ func (b *subscriptionBridge) resume(req *Request, owner string) (*subscriptionRu
 			run.abortFor("it could not be told the next turn's effort: " + err.Error())
 			return nil, nil
 		}
+	}
+	// told before the turn, as its rate_limit_event may come before
+	// resume returns (#9148)
+	if req.runTold != nil {
+		req.runTold(run)
 	}
 	if err := run.tell(line); err != nil {
 		run.abortFor("it could not be told the next turn: " + err.Error())
@@ -4626,7 +4635,7 @@ func cleanClaudeEnvTTL(env []string, ttl string) []string {
 		"ANTHROPIC_BASE_URL": true, "ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true,
 		"CLAUDECODE": true, "CLAUDE_CODE_ENTRYPOINT": true, "CLAUDE_CODE_SSE_PORT": true,
 		"CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CODE_PROMPT_CACHE_TTL": true, "FORCE_PROMPT_CACHING_5M": true,
-		"CLAUDE_CODE_EXTRA_BODY": true, "ANTHROPIC_BETAS": true,
+		"CLAUDE_CODE_EXTRA_BODY": true, "ANTHROPIC_BETAS": true, "CLAUDE_CODE_DISABLE_ARTIFACT": true,
 	}
 	// magpie's routing names, never Anthropic's (claudeModelEnv)
 	for _, k := range claudeModelEnv {
@@ -4649,6 +4658,10 @@ func cleanClaudeEnvTTL(env []string, ttl string) []string {
 		// model that itself, and a status changing with each commit undoes
 		// the cache from there on
 		"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1",
+		// a run has no Artifact tool, but while it is eligible Claude Code
+		// still names a scratchpad in its environment (2.1.334). The caller's
+		// tools then put files there, and removeSession deletes them (#8651)
+		"CLAUDE_CODE_DISABLE_ARTIFACT=1",
 		// the cache kept as the user picked (claudeRunTTL), stated so that
 		// the marks magpie puts in the first message (renderClaudePrompt,
 		// Request.cacheTTL) are the same: Anthropic refuses a 1h mark after
@@ -4933,7 +4946,14 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	said := func(s string) { text(calls.push(s)) }
 	// what each message's end does, once its stop is known
 	end := func(why string) {
-		if goesOn := why != "" && r.schema && !theirs || why == "tool_use" && len(own) > 0 && !theirs; goesOn {
+		// A message that stops to call tools but shows the client none of
+		// them, each told already by its own call (onCall), goes on too:
+		// ended here, the client was told tool_use with no tool_use block,
+		// a 200 it ends its turn on in silence (#9441, Claude Code 2.1.339
+		// writing every message after its calls are answered). Claude Code
+		// goes on once its calls' results are in, so the next message, or
+		// the turn's result, ends the reply.
+		if goesOn := why != "" && r.schema && !theirs || why == "tool_use" && !theirs; goesOn {
 			inside = true // the answer is the next message's, or the result's
 		} else if why == "refusal" && !theirs {
 			// the attempt Claude Code retracts: its held words go with it
@@ -5062,6 +5082,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	written := map[string]bool{} // calls in a message left out, not made yet
 	unheard := map[string]bool{} // calls held back: no reply to tell them in, or their input not written yet
 	lateID := ""                 // the message left out
+	owed := map[string]bool{}    // the calls awaited as it began, which it was to have
 	over := false                // the output has ended
 	if r.tui {
 		r.mu.Lock()
@@ -5268,7 +5289,15 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			// Claude Code is signed in to by now: switched off the
 			// owner's, what it says is another's (nil_1024)
 			if user, own := ownerAccount(r.owned()); user != "" && !(own && provider.ClaudeCodeMovedOff(user)) {
-				provider.NoteClaudeLimitsWithOverage(user, claudeLimits(envelope.RateLimitInfo), claudeUsingOverage(envelope.RateLimitInfo))
+				// the reading it tells has the turns come back as the
+				// request took its lane: one telling no window has
+				// nothing to count them in (#9148)
+				r.mu.Lock()
+				claim := r.readClaim
+				r.mu.Unlock()
+				if provider.NoteClaudeLimitsWithOverage(user, claudeLimits(envelope.RateLimitInfo), claudeUsingOverage(envelope.RateLimitInfo)) {
+					claim.told()
+				}
 			}
 			refusedTill = rejectedTill(envelope.RateLimitInfo, time.Now())
 			return
@@ -5311,6 +5340,9 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			// this and no message_stop, the CLI waiting on its next input:
 			// the reply ends here, or it would wait with it (#177)
 			waiting := r.schema && inside
+			// a reply going on past a message that showed the client no
+			// call (end) whose turn ended with no message after it
+			goingOn := !r.schema && inside && !refused
 			standing := refused
 			inside, refused = false, false
 			switch {
@@ -5357,6 +5389,11 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			case waiting:
 				r.emit(Event{Kind: KError, Text: "Claude Code ended the turn with no answer fitting the schema", RequestID: reqID})
 				r.endSegment()
+			case goingOn:
+				held, _ := calls.end()
+				text(held)
+				r.emit(Event{Kind: KStop, Stop: stopFromAnthropic("end_turn")})
+				r.endSegment()
 			case silent && r.waitingOnReply():
 				r.emit(Event{Kind: KError, Text: noAnswer(said, envelope.Result), Status: http.StatusBadGateway, RequestID: reqID})
 				r.endSegment()
@@ -5389,13 +5426,36 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 				}
 			}
 			if whole.ID != lateID && whole.ID != unstreamed {
-				if lateID != "" && len(awaited) > 0 {
-					log.Printf("claude: %d calls told by themselves were not in the message written after them", len(awaited))
+				// Only the calls the message left out was to have are
+				// given up on: one told by itself since waits for this
+				// message, the first written after it. The message left
+				// out an earlier turn isn't this one's: taken for it, its
+				// calls were dropped from those awaited and this message
+				// told the client whole.
+				missing := 0
+				for id := range owed {
+					if awaited[id] {
+						delete(awaited, id)
+						missing++
+					}
+				}
+				// A message that ends the turn called nothing, so none of
+				// those awaited will be written: left out, it would be lost,
+				// and nothing else would end the reply.
+				if whole.StopReason == "end_turn" || whole.StopReason == "stop_sequence" {
+					missing += len(awaited)
 					clear(awaited)
 				}
+				if missing > 0 {
+					log.Printf("claude: %d calls told by themselves were not in the message written after them", missing)
+				}
+				clear(owed)
 				lateID = ""
 				if len(awaited) > 0 && !anyUnheard {
 					lateID = whole.ID
+					for id := range awaited {
+						owed[id] = true
+					}
 				}
 			}
 			if whole.ID == lateID && !anyUnheard {
@@ -7597,7 +7657,7 @@ func (r *subscriptionRun) endedBefore(what string) error {
 	} else if r.exit != nil {
 		why += " (" + r.exit.Error() + ")"
 	}
-	said := strings.TrimSpace(r.stderr.String())
+	said := strings.TrimSpace(unscreened(r.stderr.String()))
 	if at := cliSchemaWords.FindStringIndex(said); at != nil {
 		// its words from the flag on, which a long list of Ajv's
 		// errors after them would push out of the tail
@@ -7664,6 +7724,28 @@ var cliSchemaWords = lazyre.New(`--json-schema (is not a valid JSON Schema|is no
 type cliSchemaRefused struct{ msg string }
 
 func (e *cliSchemaRefused) Error() string { return e.msg }
+
+// unscreened is a run's stderr without the interactive helper's rows of
+// Claude Code's screen ("claude-tui: screen| "), which go to the log
+// (lockedWriter) but never into a failure's tail: the screen holds the
+// prompt and the transcript, the user's own words, and a 502's tail was a
+// diff the user had pasted (alien_jambob on X).
+func unscreened(said string) string {
+	if !strings.Contains(said, tuiScreenRow) {
+		return said
+	}
+	var b strings.Builder
+	for line := range strings.Lines(said) {
+		if !strings.HasPrefix(line, tuiScreenRow) {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// tuiScreenRow begins each row of Claude Code's screen the interactive
+// helper writes on its stderr as it ends (claudetui's say).
+const tuiScreenRow = "claude-tui: screen| "
 
 // clipTail is s's last n bytes at most, cut at a rune, "…" before them
 // where some went.
@@ -8083,7 +8165,7 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 		// the user lists it by (SetModelID): no wire name reaches its run
 		return s.subscription.start(ctx, req, p.OwnModelID(model), dir, owner, from)
 	}
-	return s.serveSubscription(w, r, from, "Claude Code", model, owner, body, usage, start)
+	return s.serveSubscriptionAs(w, r, from, "Claude Code", model, owner, body, usage, start, "", magpieSearches(r.Context(), p))
 }
 
 // limitHeaders says on a reply what is kept of the allowance of the account
@@ -8141,7 +8223,7 @@ var ratelimitWindows = map[string]string{
 // on them.
 func (s *Server) serveSubscription(w http.ResponseWriter, r *http.Request, from provider.Protocol, name, model, owner string, body []byte, usage *Usage,
 	start func(ctx context.Context, req *Request) (*subscriptionRun, <-chan Event, error)) (int, string) {
-	return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, "")
+	return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, "", !searching(r.Context()) && settings.Shared().SearchAll && canSearch())
 }
 
 // bridgeRequest is the request a Claude subscription's run is told, as
@@ -8191,7 +8273,7 @@ func bridgeRequest(r *http.Request, from provider.Protocol, name string, body []
 // of the reply said (redoAsPrint): thirdPartyCode, refused as a
 // third-party app's, or unpastedCode, its message not taken there.
 func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, from provider.Protocol, name, model, owner string, body []byte, usage *Usage,
-	start func(ctx context.Context, req *Request) (*subscriptionRun, <-chan Event, error), redo string) (int, string) {
+	start func(ctx context.Context, req *Request) (*subscriptionRun, <-chan Event, error), redo string, magpieSearch bool) (int, string) {
 	req, err := bridgeRequest(r, from, name, body)
 	if err != nil {
 		return writeError(w, from, 400, err.Error()), err.Error()
@@ -8282,13 +8364,15 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 		answer = answerTool(req.Tools, req.Format.schema())
 		req.Tools = append(slices.Clone(req.Tools), answer)
 	}
-	// its model searches the web with magpie's tool, which magpie answers
+	// Claude Code runs its own WebSearch unless Settings asks magpie to
+	// search for every model (SearchAll), when only magpie's tool is given.
 	var search Tool
-	if req.WebSearch && !searching(r.Context()) {
-		if canSearch() {
-			search = searchTool(req.Tools)
-			req.Tools = append(slices.Clone(req.Tools), search)
-		}
+	if req.WebSearch && !searching(r.Context()) && magpieSearch {
+		withoutWeb := *req
+		withoutWeb.WebSearch = false
+		req = &withoutWeb
+		search = searchTool(req.Tools)
+		req.Tools = append(slices.Clone(req.Tools), search)
 	}
 	// and asks the advisor with magpie's tool, which magpie answers
 	if req.Advisor != "" {
@@ -8404,6 +8488,7 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 			// choose none once it has its tools' results
 			run.mu.Lock()
 			run.allowed = allowedTools(req)
+			run.readClaim, _ = r.Context().Value(readClaimKey{}).(readClaim)
 			run.mu.Unlock()
 			run.adviseOn(withAdviseFor(r.Context(), r.Header), req, s.adviceRound)
 			events, err = run.continueWith(withTaskNotices(withSkillBodies(results, req.Messages), req.Messages), saidWithResults(req.Messages), more)
@@ -8443,6 +8528,7 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 		req.runTold = func(run *subscriptionRun) {
 			run.mu.Lock()
 			run.tools = tools
+			run.readClaim, _ = r.Context().Value(readClaimKey{}).(readClaim)
 			if search.Name != "" {
 				run.search, run.searchName = s.webSearch, search.Name
 			}
@@ -8545,12 +8631,12 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 	if code == redoAsPrint && unpastedSaid(name, msg) {
 		gone()
 		log.Printf("claude: the interactive mode didn't take a turn's message on %s, with nothing of the reply said: asked again as claude -p, which the plan counts at about twice the interactive mode's, with none of its cache (%.200s)", req.Model, msg)
-		return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, unpastedCode)
+		return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, unpastedCode, magpieSearch)
 	}
 	if code == redoAsPrint {
 		gone()
 		log.Printf("claude: Anthropic refused an interactive-mode turn on %s as a third-party app's, with nothing of the reply said: asked again as claude -p (#4503)", req.Model)
-		return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, thirdPartyCode)
+		return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, thirdPartyCode, magpieSearch)
 	}
 	return code, msg
 }

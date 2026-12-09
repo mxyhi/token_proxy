@@ -699,6 +699,54 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, v)
 	})
+	// omp's plugins, for omp and each of its profiles: switched on or off
+	// as `omp plugin enable|disable` does, installed and uninstalled by
+	// omp's own command
+	mux.HandleFunc("GET /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadOmpPlugins())
+	})
+	mux.HandleFunc("POST /api/library/omp", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Omp, ID string
+			On      bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetOmpPlugin(in.Omp, in.ID, in.On)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/install", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, Source string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.InstallOmpPlugin(in.Omp, in.Source)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	mux.HandleFunc("POST /api/library/omp/remove", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Omp, ID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.RemoveOmpPlugin(in.Omp, in.ID)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
 	// RTK:which agents have its hook, switching one on or off, and
 	// installing rtk when the page is asked to
 	mux.HandleFunc("GET /api/library/rtk", func(rw http.ResponseWriter, r *http.Request) {
@@ -770,6 +818,27 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		} else {
 			v, err = library.InstallRTK()
 		}
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	// context-mode: which agents have it, and switching one on or off with
+	// that agent's own install and uninstall
+	mux.HandleFunc("GET /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadCtxMode())
+	})
+	mux.HandleFunc("POST /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent string
+			On    bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetCtxMode(in.Agent, in.On)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -1069,6 +1138,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			Source      string
 			Paths       []string
 			Names       []string // the skills to update, of those a check found changed; to bring in, of those found in the agents
+			New         []string // by ID, the new skills of a folder taken whole that an update of the skills named takes in with them
 			Server      library.Server
 			Hook        library.Hook   // a hook saved (#1790)
 			Env         library.EnvVar // a variable saved
@@ -1180,6 +1250,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// address, kept with its settings, or on again as it was
 			// (swang20201 on X)
 			res, err = library.ServerOn(in.Name, in.On)
+		case "servers/forget-remote":
+			// an agent on another computer off the lists now, its servers
+			// with it, until it connects again (五斤二十一 on Discord)
+			res, err = library.ForgetRemote(in.Agent)
 		case "servers/agents-all":
 			res, err = library.EveryServerAgents(in.Agents, in.On)
 		case "servers/agents-some":
@@ -1190,6 +1264,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveServers(in.Names)
 		case "servers/import":
 			res, err = library.ImportServer(in.Name)
+		case "servers/import-some":
+			res, err = library.ImportServers(in.Names)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
 		case "servers/copy-native":
@@ -1308,7 +1384,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/update-all":
 			res, err = library.UpdateSkills()
 		case "skills/update-some":
-			res, err = library.UpdateSomeSkills(in.Names)
+			res, err = library.UpdateSomeSkillsAdding(in.Names, in.New)
 		case "skills/agents":
 			res, err = library.SkillAgents(in.Name, in.Agents)
 		case "skills/save":

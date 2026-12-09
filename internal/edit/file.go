@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/appdir"
@@ -99,11 +100,11 @@ func keepBOM(path string, data []byte) []byte {
 	return append(append(make([]byte, 0, len(bom)+len(data)), bom...), data...)
 }
 
-// filter, while Filtered runs, is given each file WriteAtomic is about to
-// write and returns what is written in its place.
+// filters, while Filtered runs, are each given each file WriteAtomic is
+// about to write and return what is written in its place.
 var (
-	filter    atomic.Pointer[func(path string, data []byte) []byte]
-	filtering sync.Mutex
+	filters   atomic.Pointer[[]*func(path string, data []byte) []byte]
+	filtering sync.Mutex // held only to change filters
 )
 
 // Filtered runs fn with every file written through this package passed
@@ -111,13 +112,31 @@ var (
 // be written, and returns the bytes to write. Writes from elsewhere while
 // fn runs pass through f too, so f changes only what it is sure of, and
 // waits on nothing: it runs under whatever lock the writer holds
-// (settings.Save's, which settings.Load waits on). One Filtered runs at a
-// time.
+// (settings.Save's, which settings.Load waits on). Several may run at
+// once, and a write passes through each that is on: one whose fn never
+// returns (an agent's sync stuck on a file another program holds) holds
+// up no other.
 func Filtered(f func(path string, data []byte) []byte, fn func() error) error {
+	p := &f
 	filtering.Lock()
-	defer filtering.Unlock()
-	filter.Store(&f)
-	defer filter.Store(nil)
+	var on []*func(path string, data []byte) []byte
+	if cur := filters.Load(); cur != nil {
+		on = append(on, *cur...)
+	}
+	on = append(on, p)
+	filters.Store(&on)
+	filtering.Unlock()
+	defer func() {
+		filtering.Lock()
+		var left []*func(path string, data []byte) []byte
+		for _, q := range *filters.Load() {
+			if q != p {
+				left = append(left, q)
+			}
+		}
+		filters.Store(&left)
+		filtering.Unlock()
+	}()
 	return fn()
 }
 
@@ -125,8 +144,9 @@ func Filtered(f func(path string, data []byte) []byte, fn func() error) error {
 // never leave a half-written config behind. File mode and group are
 // preserved. When path is a symlink (a config kept in a dotfiles repo) the
 // file it points at is written and the link stays; a file with other hard
-// links is written in place, see writeInPlace. Once written, temp files
-// earlier writes of path left behind go, see steady.RemoveStaleTemps.
+// links or a file bind mount is written in place, see writeInPlace. Once
+// written, temp files earlier writes of path left behind go, see
+// steady.RemoveStaleTemps.
 func WriteAtomic(path string, data []byte) error {
 	path, wrote, err := writeAtomic(path, data)
 	if wrote {
@@ -160,13 +180,18 @@ func (b *Batch) Reap() {
 
 // writeAtomic is WriteAtomic but the reaping: it returns the path it wrote
 // (a link's target) and whether it wrote it.
+// rename puts the written temp file in place; a test stands in for it.
+var rename = steady.Rename
+
 func writeAtomic(path string, data []byte) (string, bool, error) {
 	path, err := Target(path)
 	if err != nil {
 		return path, false, err
 	}
-	if f := filter.Load(); f != nil {
-		data = (*f)(path, data)
+	if on := filters.Load(); on != nil {
+		for _, f := range *on {
+			data = (*f)(path, data)
+		}
 	}
 	data = keepBOM(path, data)
 	// A file that already holds these bytes is left alone: a new mtime
@@ -241,16 +266,28 @@ func writeAtomic(path string, data []byte) (string, bool, error) {
 		cleanup()
 		return path, false, err
 	}
-	if err := steady.Rename(tmpName, path); err != nil {
+	if err := rename(tmpName, path); err != nil {
 		cleanup()
+		// A file bind mount cannot be replaced by rename (#8820). Keep the
+		// mount, with the same recovery copy as a hard-linked config.
+		if errors.Is(err, syscall.EBUSY) && statErr == nil && st.Mode().IsRegular() {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return path, false, err
+			}
+			if err := writeInPlace(f, data); err != nil {
+				return path, false, err
+			}
+			return path, true, nil
+		}
 		return path, false, err
 	}
 	return path, true, nil
 }
 
 // writeInPlace writes data into f, opened for writing, and closes it: for
-// a file that has other names too (a hard link, as Orca keeps omp's
-// models.yml in its overlay), where a new file renamed over one name would
+// a file bind mount or a file that has other names too (a hard link, as Orca
+// keeps omp's models.yml in its overlay), where a new file renamed over one name would
 // split it from the others, each left with its own text. Every name sees
 // the write, so does a copy a backup tool made as a hard link (rsnapshot,
 // cp -al, rsync --link-dest): that copy changes with it. It is the trade

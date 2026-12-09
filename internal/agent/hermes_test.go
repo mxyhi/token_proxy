@@ -1148,6 +1148,8 @@ func TestHermesProfileModels(t *testing.T) {
 // row is the profile's model picker, and none is listed with Hermes gone.
 func TestHermesProfilesAreAgents(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir()) // only the installation created below is present
+	noApps(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HERMES_HOME", "")

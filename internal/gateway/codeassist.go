@@ -752,6 +752,7 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 
 	if len(r.Tools) > 0 && r.ToolChoice != "none" {
 		var decls []map[string]any
+		w := newRefWork() // one bound for the request's schemas together
 		for _, t := range r.Tools {
 			d := map[string]any{"name": geminiFuncName(t.Name)}
 			if t.Description != "" {
@@ -764,7 +765,9 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 			if ag {
 				d["parameters"] = plainSchema(schema)
 			} else {
-				d["parametersJsonSchema"] = schema
+				// with the $ref loops Vertex AI turns away broken
+				// (ref_loops.go, #9463)
+				d["parametersJsonSchema"] = refLoopsRaw(schema, w)
 			}
 			decls = append(decls, d)
 		}
@@ -1666,7 +1669,7 @@ func (d *codeAssistDecoder) decode(data string, emit func(Event)) error {
 		// at the status it names, Google's code: a 400 INVALID_ARGUMENT
 		// is the request's fault, never asked again nor the account's
 		// (sse_bare.go)
-		emit(Event{Kind: KError, Text: cmp.Or(ch.Error.Message, streamErrorText(data)), Status: namedStatus([]byte(data))})
+		emit(Event{Kind: KError, Text: cmp.Or(ch.Error.Message, streamErrorText(data)), Status: cmp.Or(namedStatus([]byte(data)), eventStatus(data))})
 		return nil
 	}
 	c := ch.geminiChunk

@@ -256,8 +256,9 @@ type Group struct {
 	// its first content — text, reasoning or a tool call — before the next
 	// member is asked instead, nothing of it having reached the agent;
 	// FirstTokenWait waits as long as it takes, and 0 follows the default
-	// for every group (FirstTokenOr). The last one left is always waited
-	// for, and the slow one doesn't rest.
+	// for every group (FirstTokenOr). The last one left is let go once and
+	// asked again on a new connection, then waited for; the slow one
+	// doesn't rest.
 	FirstToken int `json:"firstToken,omitempty"`
 	// Patience is how many seconds more a request may be kept, once every
 	// member has failed and nothing of a reply has been sent, for the
@@ -295,8 +296,8 @@ type Group struct {
 	Classifier string `json:"classifier,omitempty"`
 	// ClassifierMore are the classifiers asked after Classifier, in order,
 	// each only when the one before it couldn't answer (a refusal, a
-	// vendor's 5xx or 429, a dropped connection, no answer in its part of
-	// the wait; qinzhidaoa on X: the one classifier answered 502, and every
+	// vendor's 5xx or 429, a dropped connection, no answer in its wait;
+	// qinzhidaoa on X: the one classifier answered 502, and every
 	// turn lost its intent). Classifier stays the first, so a magpie from
 	// before it still asks that one, and a group of one classifier writes
 	// none (Classifiers, SetClassifiers).
@@ -355,6 +356,18 @@ type Group struct {
 	// still (Codex's Ultra Fast, kdajenks on X), where the account
 	// offers it and priority where not. Always a part of Fast.
 	Ultra []string `json:"ultra,omitempty"`
+	// Speed is the group's own: every member with a fast mode (CanFast)
+	// and no speed of its own is sent at it, as a member with no effort
+	// of its own reasons as the group says (connor_yang on Discord: a
+	// group of GPT models from several providers had its speed set one
+	// member at a time). SpeedFast is the vendor's fast mode, SpeedUltra
+	// Ultrafast where an account offers it (UltraOn) and fast where not;
+	// "" sends each as the agent asks. A member in Fast keeps its own, and
+	// one in Standard goes as the agent asks whatever this says.
+	Speed string `json:"speed,omitempty"`
+	// Standard are the members (as Members spells them) held at the
+	// usual speed, as the agent asks, while the group's Speed is set.
+	Standard []string `json:"standard,omitempty"`
 	// Weights are the members' shares (as Members spells them) when the
 	// group routes by weight (Weighted, #1910): one weighing 3 takes three
 	// requests for every one a member weighing 1 takes. One not in it
@@ -609,7 +622,7 @@ func cloneGroups(gs []Group) []Group {
 	out := make([]Group, len(gs))
 	for i, g := range gs {
 		g.Members, g.Match, g.Matched, g.Placed = slices.Clone(g.Members), slices.Clone(g.Match), slices.Clone(g.Matched), slices.Clone(g.Placed)
-		g.Off, g.Levels, g.Fast, g.Ultra = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra)
+		g.Off, g.Levels, g.Fast, g.Ultra, g.Standard = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra), slices.Clone(g.Standard)
 		g.Accounts, g.Seen, g.Keys = slices.Clone(g.Accounts), slices.Clone(g.Seen), slices.Clone(g.Keys)
 		g.Former, g.ClassifierMore = slices.Clone(g.Former), slices.Clone(g.ClassifierMore)
 		g.Weights = maps.Clone(g.Weights)
@@ -728,6 +741,7 @@ func withoutRemoved(g Group, have map[string]bool) Group {
 	g.Off = slices.DeleteFunc(slices.Clone(g.Off), gone)
 	g.Fast = slices.DeleteFunc(slices.Clone(g.Fast), gone)
 	g.Ultra = slices.DeleteFunc(slices.Clone(g.Ultra), gone)
+	g.Standard = slices.DeleteFunc(slices.Clone(g.Standard), gone)
 	if gone(g.Review) || len(kept) < 2 {
 		g.Review = ""
 	}
@@ -820,6 +834,7 @@ func (g Group) own() Group {
 	g.Levels = slices.Clone(g.Levels)
 	g.Fast = slices.Clone(g.Fast)
 	g.Ultra = slices.Clone(g.Ultra)
+	g.Standard = slices.Clone(g.Standard)
 	g.Accounts = slices.Clone(g.Accounts)
 	g.Keys = slices.Clone(g.Keys)
 	g.Seen = slices.Clone(g.Seen)
@@ -846,7 +861,7 @@ func (g Group) own() Group {
 // more than one provider serves is a group of them (autoGroups), and one
 // provider alone too while AutoGroupsOfOneOn. It is on until the user
 // turns it off.
-func AutoGroupsOn() bool { return !load().NoAutoGroups }
+func AutoGroupsOn() bool { return !storedFile().NoAutoGroups }
 
 // SetAutoGroups turns the groups magpie finds on its own on or off, all of
 // them at once (蓝猫 on Discord: they could only be removed one by one).
@@ -907,7 +922,7 @@ func foundHeld(all []Group, gone func(Group) bool) error {
 // AutoGroupsOfOneOn reports whether magpie finds a group for a model only
 // one provider serves too (SetAutoGroupsOfOne). It is off until the user
 // turns it on.
-func AutoGroupsOfOneOn() bool { return load().AutoGroupsOfOne }
+func AutoGroupsOfOneOn() bool { return storedFile().AutoGroupsOfOne }
 
 // SetAutoGroupsOfOne makes a model only one provider serves a group magpie
 // finds too, or no longer (realLemonawa on X). On, auto/<model> is there
@@ -961,7 +976,7 @@ func GroupSlug(name string) string {
 // AutoGroupID of the model the user said it is the same as (settings'
 // ModelSameAs), else of its own id.
 func AutoGroupOf(pid, model string) string {
-	return "auto-" + Slug(mergeKey(pid, model, settings.Load().ModelSameAs))
+	return "auto-" + Slug(mergeKey(pid, model, settings.Shared().ModelSameAs))
 }
 
 // MergeName is the name the groups magpie finds merge p's model by, when
@@ -1148,7 +1163,7 @@ func GoneAutoGroup(ref string) bool {
 	if _, ok := groupOf(groupsIn(providerEntries()), gid); ok {
 		return false
 	}
-	if slices.ContainsFunc(load().Groups, func(g Group) bool { return g.ID == gid }) {
+	if slices.ContainsFunc(storedFile().Groups, func(g Group) bool { return g.ID == gid }) {
 		return false
 	}
 	_, ok = AutoStandIn(GroupPrefix + gid)
@@ -1214,7 +1229,7 @@ func unskipped(entries []Entry, skip []string) []Entry {
 
 // AutoGroupSkip are the providers the user keeps out of the groups magpie
 // finds (SetAutoGroupSkip).
-func AutoGroupSkip() []string { return slices.Clone(load().AutoGroupSkip) }
+func AutoGroupSkip() []string { return slices.Clone(storedFile().AutoGroupSkip) }
 
 // SetAutoGroupSkip keeps the providers ids names out of the groups magpie
 // finds, and every other back in: none of their models is in a found
@@ -1376,6 +1391,24 @@ func GroupHasNative(id string, api Protocol) bool {
 		}
 		for _, m := range ms {
 			if m.Provider.Native(m.Model) == api {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// GroupDropsOutputCap says whether a member found now drops the reply
+// limit the client named (Provider.DropsOutputCap), kept as
+// GroupHasNative's answer is.
+func GroupDropsOutputCap(id string) bool {
+	return keptOf("group uncapped "+id, func() bool {
+		_, ms, ok := GroupFinder()(id)
+		if !ok {
+			return false
+		}
+		for _, m := range ms {
+			if m.Provider.DropsOutputCap() {
 				return true
 			}
 		}
@@ -1701,6 +1734,16 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 	out := make([]Member, 0, n)
 	seen := make(map[string]int, n) // where in out
 	at := 0
+	// the models Codex's accounts offer Ultrafast on, read only for a
+	// group sent Ultrafast (MemberSpeed) and once however many it has
+	var ultra map[string]bool
+	read := false
+	ultraOf := func() map[string]bool {
+		if !read {
+			ultra, read = UltraModels(), true
+		}
+		return ultra
+	}
 	var walk func(g Group, path []string, via []Group, in []string, redact string)
 	walk = func(g Group, path []string, via []Group, in []string, redact string) {
 		redact = RedactWith(redact, g.Redact)
@@ -1717,9 +1760,21 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 				continue
 			}
 			model, effort := memberEffortIn(entries, id)
-			p, m, ok := resolveAlso(entries, model, also)
+			var p Provider
+			var m, entryID string
+			var ok bool
+			if pid, mod, hasSlash := strings.Cut(model, "/"); hasSlash {
+				if j := find(pid, mod); j >= 0 && entries[j].ID == model {
+					e := &entries[j]
+					p, m, entryID, ok = *e.Provider, e.Model, e.ID, true
+				}
+			}
+			if !ok {
+				p, m, ok = resolveAlso(entries, model, also)
+			}
 			if ok && unpicked(find, p, m) {
 				m = listedSpelling(entries, p.ID, m)
+				entryID = ""
 			}
 			if !ok || unpicked(find, p, m) && (also == nil || !also(p, m)) {
 				continue // none serves it, or the user unchecked it (#3911)
@@ -1733,10 +1788,25 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 			if acct != "" {
 				acct = p.ID + "/" + acct
 			}
-			key := WithMemberAccount(WithMemberEffort(p.ID+"/"+m, effort), acct)
-			here := append(slices.Clone(path), id)
+			if entryID == "" {
+				entryID = p.ID + "/" + m
+			}
+			key := entryID
+			if effort != "" {
+				key = WithMemberEffort(key, effort)
+			}
+			if acct != "" {
+				key = WithMemberAccount(key, acct)
+			}
+			var here []string
+			if len(path) == 0 {
+				here = []string{id}
+			} else {
+				here = append(slices.Clone(path), id)
+			}
 			fixed, levels := MemberLevels(effort)
-			mem := Member{ID: here[0], Path: here, Via: via, Redact: redact, Provider: p, Model: m, Effort: fixed, Levels: levels, Fast: g.IsFast(id), Ultra: g.IsUltra(id), Account: acct, At: at}
+			fast, ultrafast := g.MemberSpeed(id, p, m, ultraOf)
+			mem := Member{ID: here[0], Path: here, Via: via, Redact: redact, Provider: p, Model: m, Effort: fixed, Levels: levels, Fast: fast, Ultra: ultrafast, Account: acct, At: at}
 			if fixed == "" && levels == nil {
 				mem.EffortMap = g.MemberEffortMap(id)
 			}
@@ -1867,6 +1937,59 @@ func Unpicked(id string) (pid string, ok bool) {
 	return p.ID, true
 }
 
+// Unticked reports whether id, a model as a request names it
+// ("provider/model" or a bare id), is one its provider lists and the user
+// left unticked in that provider's model list, and which provider and
+// model: the provider has picks (Models), its list has the model, and the
+// catalog doesn't serve it (unpicked). The gateway refuses such a request
+// on every route that holds a conversation, as it leaves the model out of
+// groups and fallbacks (ResolveRoute). JackyFill on X: a Claude account
+// with four models ticked, a remote magpie shown those four, and a request
+// from Claude Code for a fifth was sent to the account all the same.
+//
+// Not unticked: a routing group; a provider with no picks, whose list is
+// the vendor's (Best in family and Free only are filters, not the user's
+// boxes, and a request may name a model they leave out); a model the
+// provider's list doesn't have, which the user never had a box for
+// (#2642); a decision model; and one of another kind than chat (an image,
+// video, embedding, speech or transcription model), whose picks are kept
+// apart from the chat models'.
+func Unticked(id string) (Provider, string, bool) {
+	id = ThroughSelf(strings.TrimSuffix(strings.TrimSpace(id), "[1m]"))
+	if id == "" || IsGroupRef(id) {
+		return Provider{}, "", false
+	}
+	if _, ok := GroupFor(id); ok {
+		return Provider{}, "", false
+	}
+	entries := providerEntries()
+	p, m, ok := resolveIn(entries, id)
+	if !ok || len(p.Models) == 0 {
+		return Provider{}, "", false
+	}
+	find := func(pid, model string) int {
+		for i := range entries {
+			if entries[i].Provider.ID == pid && entries[i].Model == model {
+				return i
+			}
+		}
+		return -1
+	}
+	if unpicked(find, p, m) {
+		m = listedSpelling(entries, p.ID, m)
+	}
+	if !unpicked(find, p, m) {
+		return Provider{}, "", false
+	}
+	if !slices.ContainsFunc(p.Available(), func(l catalog.Model) bool { return strings.EqualFold(l.ID, m) }) {
+		return Provider{}, "", false // no box for it in the editor
+	}
+	if p.ModelKind(m) != "" || MakesOnly(p, m, nil) != "" {
+		return Provider{}, "", false // picked apart from the chat models
+	}
+	return p, m, true
+}
+
 // groupEntries are the catalog's groups: each with a member ready, named
 // as the user named it, answering for its first member when an agent asks
 // what the model can do, and reasoning when any member does — a member
@@ -1936,11 +2059,37 @@ func buildGroupEntries(entries []Entry) []Entry {
 	var out []Entry
 	all := groupsIn(entries)
 	find := entriesBy(entries)
+	off := disabledNow()
+	var makers []string
+	makersReady := false
+	var knownGlobal map[string]bool
+	isLevelsUnknown := func(x *Entry) bool {
+		if len(x.Efforts) > 0 || x.Provider.Account != nil && x.Provider.Account.models != nil {
+			return false
+		}
+		if _, ok := catalog.ListedBy(x.Provider.Catalogs(), x.Model); ok {
+			return false
+		}
+		if known, ok := knownGlobal[x.Model]; ok {
+			return !known
+		}
+		if !makersReady {
+			makers = makerCatalogs()
+			makersReady = true
+		}
+		_, listed := catalog.ListedBy(makers, x.Model)
+		known := listed || catalog.Knows(x.Model)
+		if knownGlobal == nil {
+			knownGlobal = make(map[string]bool)
+		}
+		knownGlobal[x.Model] = known
+		return !known
+	}
 	for _, g := range all {
 		if g.Hidden || g.Disabled {
 			continue
 		}
-		ms := membersIn(entries, all, g)
+		ms := membersFound(entries, find, all, g, off, nil)
 		if len(ms) == 0 || DecisionGroup(ms) {
 			continue // a decision group answers System One, no agent's conversation
 		}
@@ -1971,7 +2120,7 @@ func buildGroupEntries(entries []Entry) []Entry {
 				efforts, images, thinks, ctx, output, imageInput = x.Efforts, x.Images, x.Reasoning, x.Context, x.Output, x.ImageInput
 				inputs, outputs = x.Inputs, x.Outputs
 				typed = x.WindowSet
-				unknown, reasonless = levelsUnknown(*x), x.Reasonless
+				unknown, reasonless = isLevelsUnknown(x), x.Reasonless
 			}
 			// it reasons when a member does: the gateway sends the
 			// effort to the members that take it, and a member known not
@@ -2169,6 +2318,27 @@ func largestWindow(entries []Entry, g Group) (typed bool) {
 	return false
 }
 
+// MemberWindows are the context windows of ms, each once and smallest
+// first, as smallestWindowBy reads each: the first is the window a group
+// of them that follows its smallest member is told. A member whose window
+// isn't known adds none. ms are a group's members as membersIn has them,
+// so one switched off in the group, a model turned off and a provider off
+// are none of them: the Routing page's group editor reads a group's for
+// a group in another (GokoShiki on Discord: a 128K member switched off
+// was still the smallest it said, where the gateway told agents 256K).
+func MemberWindows(ms []Member) []int {
+	entries := providerEntries()
+	find := heldFrom("entries by", entries, entriesBy)
+	var out []int
+	for _, m := range ms {
+		if j := find(m.Provider.ID, m.Model); j >= 0 && entries[j].Context > 0 && !slices.Contains(out, entries[j].Context) {
+			out = append(out, entries[j].Context)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func smallestWindowBy(entries []Entry, find entryOf, ms []Member) (n int, typed bool) {
 	for _, m := range ms {
 		ctx, set := 0, false
@@ -2232,12 +2402,19 @@ func CleanNote(s string) string {
 
 // SaveGroup adds or replaces a group of the user's. Changing one magpie
 // found makes it the user's.
-func SaveGroup(g Group) error {
+func SaveGroup(g Group) error { return saveGroup(g, false) }
+
+// saveGroup is SaveGroup; whole is a caller that sends every field of the
+// group (RestoreGroup's version), so what it leaves unset is unset: no
+// masking word follows Settings, no Keys binds it to no gateway key and
+// no Placed keeps its members' own order, rather than each kept from the
+// group saved.
+func saveGroup(g Group, whole bool) error {
 	f, err := read()
 	if err != nil {
 		return err
 	}
-	if g, err = cleanGroup(g, f); err != nil {
+	if g, err = cleanGroup(g, f, whole); err != nil {
 		return err
 	}
 	g.Disabled = false
@@ -2265,12 +2442,13 @@ func CheckGroup(g Group) (Group, error) {
 	if err != nil {
 		return Group{}, err
 	}
-	return cleanGroup(g, f)
+	return cleanGroup(g, f, false)
 }
 
 // cleanGroup is g as it is kept beside f's groups: its lists cleaned, its
-// members, rules and classifier checked. f is read, not changed.
-func cleanGroup(g Group, f file) (Group, error) {
+// members, rules and classifier checked. f is read, not changed. whole
+// is saveGroup's: nothing g leaves unset is filled in from f's.
+func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	g = g.own() // cleaned below in place: the caller's lists stay as they were
 	g.canonicalRefs()
 	g.ID = strings.ToLower(strings.TrimSpace(g.ID))
@@ -2333,7 +2511,7 @@ func cleanGroup(g Group, f file) (Group, error) {
 	// models named go in the order the caller names them, so one added
 	// to a group as read (models+=, the TUI) goes after those named
 	before := g.Placed
-	if len(before) == 0 {
+	if len(before) == 0 && !whole {
 		if i := slices.IndexFunc(f.Groups, func(x Group) bool { return x.ID == g.ID }); i >= 0 {
 			before = f.Groups[i].Placed
 		}
@@ -2365,7 +2543,9 @@ func cleanGroup(g Group, f file) (Group, error) {
 	}
 	switch g.Redact {
 	case "":
-		g.Redact = redactWas // a caller that doesn't know of it
+		if !whole {
+			g.Redact = redactWas // a caller that doesn't know of it
+		}
 	case RedactOn, RedactOff:
 	default:
 		g.Redact = "" // RedactFollow, or a word it doesn't know
@@ -2374,7 +2554,7 @@ func cleanGroup(g Group, f file) (Group, error) {
 		g.Former = slices.Clone(formerWas) // a caller that doesn't know of them
 	}
 	g.Former = slices.DeleteFunc(cleanList(g.Former), func(id string) bool { return id == g.ID })
-	if g.Keys == nil {
+	if g.Keys == nil && !whole {
 		g.Keys = slices.Clone(keysWas) // a caller that doesn't know of them
 	} else if g.Keys, err = cleanGroupKeys(g.Keys); err != nil {
 		return Group{}, err
@@ -2827,7 +3007,7 @@ func DisabledGroup(id string) (Group, bool) {
 // true}) that keeps it removed when two providers serve its model again.
 func RemovedGroups() []string {
 	var out []string
-	for _, g := range load().Groups {
+	for _, g := range storedFile().Groups {
 		if g.Hidden {
 			out = append(out, g.ID)
 		}

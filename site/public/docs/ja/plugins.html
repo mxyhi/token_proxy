@@ -369,6 +369,18 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <p>プラグインが Anthropic や OpenAI 自身の API（ホスト型のウェブ検索ツールを自分で実行する）の前に立つ場合は、<code>config</code> フックでプロバイダに <code>searches: true</code> を設定します。するとクライアントのウェブ検索（Claude Code の WebSearch、Codex の <code>web_search</code>）は、そのプロバイダの Anthropic または Responses のモデルでは送られたまま <code>fetch</code> に届き、magpie 自身の検索を通りません。Chat のモデルは変わりません。magpie が他のモデルのために自動でこれを使って検索することはありませんが、設定で検索モデルとして指定できます。</p>
     <p>一部のモデルだけがウェブ検索ツールを実行する場合は、そのモデルに印を付けます。<code>config</code> フックか <code>models</code> フックのリストで、モデルに <code>searchTool: true</code> を設定します。印の付いたモデルへのクライアントのウェブ検索は、そのモデルの Anthropic または Responses の API（<code>npm</code> か <code>also</code>）で送られたまま <code>fetch</code> に届きます。他のモデルと Chat は magpie の検索のままです。magpie は印の付いたモデルで他のモデルのために検索することもあります。</p>
 
+        <h3 id="passthrough">エージェントのリクエストをそのまま求める上流</h3>
+    <p>プラグインの転送先が、エージェントの送る内容（Claude Code のヘッダー、<code>?beta=true</code>、ボディのバイト列そのもの）を確かめるサービスなら、<code>config</code> フックでプロバイダに <code>passthrough: true</code> を設定します。</p>
+      <pre>cfg.provider[<span class="s">"acme"</span>] = { ...cfg.provider[<span class="s">"acme"</span>], passthrough: <span class="k">true</span> }</pre>
+    <p>するとエージェント自身の API でそのプロバイダに送られるリクエスト（Claude Code の Messages をあなたの Anthropic モデルへ、Codex の Responses をあなたの Responses モデルへ）は、エージェントが送ったまま <code>fetch</code> に届きます。</p>
+    <ul>
+      <li>ボディは元のバイト列のままで、<code>model</code> だけがあなたのモデル名に変わります。キーの並べ替えも、追加も削除もありません。</li>
+      <li>エージェントのクエリは <code>?beta=true</code> も含めてそのままです。</li>
+      <li>エージェントのヘッダー（<code>User-Agent</code>、<code>anthropic-beta</code>、<code>x-app</code>、<code>x-stainless-*</code> など）も届きます。ただし magpie へのキー、Cookie、<code>X-Forwarded-*</code> は送りません。</li>
+      <li><a href="#caller">誰が頼んだかを示すヘッダー</a>はこれまでどおりです。</li>
+    </ul>
+    <p>応答は <code>fetch</code> が返したままエージェントに戻り、magpie は使用量を読むだけです。magpie が変えざるを得ないリクエストはいつもどおり送られます。マスキングで変わったもの、gateway フックやミドルウェアが変えたもの、エージェントと別の API のもの、そして Gemini のものです。</p>
+
         <h3 id="decide">判定 API（System One）</h3>
     <p>プラグインは自分のプロバイダ向けに TypeSafe の System One API を提供でき、そのモデルを<a href="/docs/ja/intent">ルーティンググループの分類器</a>にできます。<code>config</code> フックでプロバイダに <code>decide: true</code> を、会話ではなく質問に答えるモデルごとに <code>decides: true</code> を設定します（<code>config</code> フックでも <code>models</code> フックのリストでも構いません）。すると magpie は各質問を <code>POST {baseURL}/systemone</code> としてローダーの <code>fetch</code> に送ります。アカウントのサインイン情報は他のリクエストと同じく付きます。本文は <code>{"model", "questions", "state"}</code>、返答は <code>{"model", "answers": {"&lt;質問&gt;": {"choice", "score", "confidence"}}}</code> です。</p>
     <p><code>decides</code> を付けたモデルと <code>jev-*</code> という名前のモデルは分類器として提示され、エージェントには見せません。それらへのチャットリクエストは拒否されます。プロバイダに <code>decide: true</code> がなければ <code>decides</code> は無視され、どのモデルも普通にチャットに使えます。</p>
@@ -435,6 +447,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
       <li>例外を投げる；</li>
       <li><code>list[Symbol.for("magpie.fellBack")] = true</code> を付けた独自の一覧を返す。</li>
     </ul>
+    <p>エディターはアカウントのモデルの下に理由を表示します：投げたエラーのメッセージ、または目印の隣に置いた <code>list[Symbol.for("magpie.fellBackWhy")]</code>（ユーザーが対処できる一文、たとえば <code>"agy isn't signed in, so it can't list this account's models. Sign in again."</code>）。どちらもなければ、最後の fetch の結果か、プラグインがベンダーの一覧を取得できなかったことを表示します。目印は引き続き <code>true</code> にしてください：古い magpie は目印だけを読みます。</p>
     <p>失敗の原因がサインインなら、<code>signIn: "expired"</code> を付けたエラーを投げてください。するとアカウントは再サインインが必要と記録されます（<a href="#signin-state">サインイン状態</a>を参照）。</p>
 
     <h2 id="signin"><a class="anchor" href="#signin">サインイン</a></h2>
@@ -505,7 +518,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
           <li><code>client.auth.set({ path: { id: "acme" }, body })</code> はそのアカウントに保存します。</li>
         </ul>
         ですから、アカウントごとの状態は渡された auth に紐づけて保持し、プロバイダをキーにしたモジュール変数には置かないでください。</li>
-      <li><b>リフレッシュ。</b><code>auth.refresh</code> を提供すれば、magpie がトークンを更新します（<a href="#renew">サインインの更新</a>を参照）。そうでなければ、トークンが切れたときに <code>fetch</code> の中でリフレッシュし、<code>client.auth.set</code> でオブジェクト全体を保存してください。渡したものが保存内容を置き換え、マージはされません。</li>
+      <li><b>リフレッシュ。</b><code>auth.refresh</code> を提供すれば、magpie がトークンを更新します（<a href="#renew">サインインの更新</a>を参照）。そうでなければ、トークンが切れたときに <code>fetch</code> の中でリフレッシュし、<code>client.auth.set</code> でオブジェクト全体を保存してください。渡したものが保存内容を置き換え、マージはされません。リフレッシュトークンが一度しか使えないベンダーでは、この更新を <code>client.auth.lock</code> の中で行ってください（<a href="#input">プラグインに渡されるもの</a>を参照）。magpie はプラグインのホストを同時に二つ動かすことがあり、両方が同じトークンを使うとアカウントはサインアウトされます。</li>
     </ul>
     <h3 id="renew">サインインの更新</h3>
     <p>magpie 0.1.684 以降、プラグインは magpie 独自のフック <code>auth.refresh</code> でトークンの更新を magpie に任せられます（OpenCode はこれを無視します）：</p>
@@ -707,10 +720,12 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <div class="table-wrap"><table>
       <tr><th>フィールド</th><th>意味</th></tr>
       <tr><td><code>id</code></td><td><code>auth.action</code> に渡される値：英小文字、数字、<code>_</code>、<code>-</code> で 40 文字まで。</td></tr>
-      <tr><td><code>label</code></td><td>ボタンの文字。どの言語でも書かれたまま表示されます。40 文字まで。</td></tr>
+      <tr><td><code>label</code></td><td>ボタンの文字。書かれたまま表示されます。40 文字まで。<code>labels</code> にない言語ではこれが表示されます。</td></tr>
+      <tr><td><code>labels</code></td><td>省略可：ほかの言語でのボタンの文字。アプリの言語コード（<code>zh</code>、<code>zh-TW</code>、<code>ja</code>、<code>de</code>）ごとに 40 文字まで。<code>zh-TW</code> のウィンドウで <code>zh-TW</code> がなければ <code>zh</code> を使います。</td></tr>
       <tr><td><code>confirm</code></td><td>何かを消費するアクションのために、実行前に magpie が自分のシートで尋ねる質問。300 文字まで。省くとクリックですぐ実行されます。</td></tr>
+      <tr><td><code>confirms</code></td><td>省略可：ほかの言語での <code>confirm</code>。<code>labels</code> と同じです。</td></tr>
     </table></div>
-    <p><code>auth.action(getAuth, provider, { id, signal })</code> は <code>usage</code> と同じくアカウントのスコープで実行され、<code>{ message?, url? }</code> を返します。magpie は <code>message</code>（300 文字まで）を表示し、なければ「完了」と表示します。<code>https://</code> の <code>url</code> はクリックのあとユーザーのブラウザーで開かれ、それ以外は捨てられます。throw した hook は失敗で、そのメッセージが表示されます。そのあとカードを読み直すので、変わったことは <code>usage</code> が伝えます。</p>
+    <p><code>auth.action(getAuth, provider, { id, signal })</code> は <code>usage</code> と同じくアカウントのスコープで実行され、<code>{ message?, messages?, url? }</code> を返します。magpie は <code>messages</code> にウィンドウの言語の文字があればそれを（選び方は <code>labels</code> と同じ）、なければ <code>message</code>（300 文字まで）を表示し、どちらもなければ「完了」と表示します。<code>https://</code> の <code>url</code> はクリックのあとユーザーのブラウザーで開かれ、それ以外は捨てられます。throw した hook は失敗で、そのメッセージが表示されます。そのあとカードを読み直すので、変わったことは <code>usage</code> が伝えます。</p>
     <p>magpie は正しい <code>id</code> と <code>label</code> を持つ最初の 4 つを残し、重複した <code>id</code> は捨てます。プラグインに <code>auth.action</code> があるときだけ残し、アカウントの直近の読み取りが示した <code>id</code> だけを実行します。別のコンピューターの magpie から読んだカードや、直近の読み取りが失敗して前の読み取りを使っているカードには表示されません。magpie は支払いを扱いません。チャージはベンダー自身のページで、<code>url</code> で開きます。</p>
     <p>v0.1.5169 より古い magpie はアクションを表示せず、<code>auth.action</code> も呼びません。アクションを示す前に、プラグインの入力の <code>magpie?.cardActions</code> を確かめてください。<code>true</code> でなければ <code>actions</code> を省きます。カードは <code>resets</code> をそのまま表示し、<code>magpie</code> 入力のない OpenCode も今まで通りプラグインを動かします。</p>
 
@@ -753,6 +768,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     <div class="table-wrap"><table>
       <tr><th>フィールド</th><th>magpie では</th></tr>
       <tr><td><code>client.auth.set</code> / <code>.remove</code></td><td>スコープ内のアカウントのサインインを保存または削除します。</td></tr>
+      <tr><td><code>client.auth.lock({ path: { id } }, fn)</code></td><td>アカウントの更新ロックを持ったまま <code>fn(stored)</code> を実行し、その結果を返します。magpie 自身の更新とほかの magpie プロセスも同じロックを使います。<code>stored</code> は今保存されているサインインです。そのリフレッシュトークンがこれから使うものと違えば、ほかのプロセスがすでに更新したので、それを使ってください。保存は <code>fn</code> の中で行います。古い magpie は <code>fn</code> を実行せずに <code>{ data: undefined }</code> を返すので、実行されたかを確かめてください。</td></tr>
       <tr><td><code>client.app.log</code></td><td>magpie のログに <code>plugin [level]: [service] message</code> として書き込みます。</td></tr>
       <tr><td><code>client.tui.showToast</code></td><td>magpie のログに書き込まれます。</td></tr>
       <tr><td><code>client.config.get</code></td><td>すべてのプラグインの <code>config</code> フックを経た後の設定。</td></tr>
@@ -828,7 +844,7 @@ m plugin logout acme</pre>
     <p>任意の非同期 <code>onResponse(reply, ctx)</code> は出力完了後にベストエフォートの通知を受け取ります。応答やライブストリームは変更せず、ツール宣言と実行ループはクライアントが担当します。</p>
     <p>任意の非同期 <code>onSignIn(event, ctx)</code> は、サブスクリプションのアカウントにサインインし直す必要があるときに呼ばれます。<code>event</code> は <code>{provider, providerName, account, state, endsAt?}</code> で、<code>state</code> は <code>signed-out</code>、または Claude のサインインが 3 日以内に切れるときの <code>ending</code> です。アカウントが使えるようになるまで一度だけ通知され、トークンは含みません。フックファイルは <code>onSignIn</code> だけを書き出しても構いません。</p>
 <p>Bun でリクエストごとに一度、JS ゲートウェイミドルウェアの前に実行し、Codex 自身の ChatGPT サインインを含むすべてのプロバイダーに適用します。body はエージェント API のオブジェクトです。ctx は <code>protocol</code>、<code>model</code>、<code>stream</code>、<code>path</code>、<code>agent</code>、<code>caller</code>、<code>key</code>、<code>session</code>、<code>cwd</code>、<code>query</code>、<code>options</code>、<code>signal</code> を持ちます。<code>caller</code> は <code>{agent, name, via}</code> で、<a href="#middleware">ミドルウェア</a>の <code>ctx.caller</code> と同じく <code>onRequest</code> と <code>onResponse</code> の両方にあります。<code>key</code> は <code>{id, name}</code> で、リクエストが使ったゲートウェイキーを Gateway keys の表示どおりに示します。キーがなければ存在せず、シークレットは決して含みません。リクエストフックはリクエストを断れません。ミドルウェアの <code>ctx.reject</code> なら、どのプロバイダーにも問い合わせる前に断れます。query は最後のユーザーテキストで、ツール結果と画像を除きます。ない識別情報は空で、Authorization は渡しません。</p>
-<p>オブジェクトを返すと置き換え、undefined は元を保ちます。モデル、ストリーミング、クライアントのツールやツール選択を変えたフックは取り消され、失敗として扱われ、そのリクエストでは <code>onResponse</code> が呼ばれません。コピーを渡すので失敗や undefined の直接変更は破棄します。成功した変更は有効な順に渡ります。各フックは既定で 1 秒です。<code>gatewayTimeoutMs</code> は 100〜30000 ミリ秒の整数で、範囲外の値は近い方の境界に丸めます。全体は合計予算を 2〜10 秒に制限し、最も長いフック自身のタイムアウトがそれより長ければそれを使います。ホストの起動は 11 秒まで、起動と RPC を合わせてチェーンの予算に 1 秒を足した時間（最低 11 秒）です。設定 → プラグインでオプションと呼び出し回数、時間、失敗、最新の結果を確認できます。<code>ctx.report(code, bytes)</code> は ready/empty/unbound/unauthorized/unavailable/invalid/skipped とバイト数のみを受け付けます。私的なテキストは保存せず、再読み込みで統計をリセットします。fetch に <code>ctx.signal</code> を使ってください。例外、不正な戻り値、タイムアウト、起動中のホストは元を保ちます。Bun はホスト権限で動くので信頼できるコードを使ってください。</p>
+<p>オブジェクトを返すと置き換え、undefined は元を保ちます。モデル、ストリーミング、クライアントのツールやツール選択を変えたフックは取り消され、失敗として扱われ、そのリクエストでは <code>onResponse</code> が呼ばれません。コピーを渡すので失敗や undefined の直接変更は破棄します。成功した変更は有効な順に渡ります。各フックは既定で 1 秒です。<code>gatewayTimeoutMs</code> は 100〜30000 ミリ秒の整数で、範囲外の値は近い方の境界に丸めます。全体は合計予算を 2〜10 秒に制限し、最も長いフック自身のタイムアウトがそれより長ければそれを使います。ホストの起動は 11 秒まで、起動後の RPC はチェーンの予算に 1 秒を足した時間（最低 11 秒）です。起動が遅くてもフックの時間は減りません。設定 → プラグインでオプションと呼び出し回数、時間、失敗、最新の結果を確認できます。<code>ctx.report(code, bytes)</code> は ready/empty/unbound/unauthorized/unavailable/invalid/skipped とバイト数のみを受け付けます。私的なテキストは保存せず、再読み込みで統計をリセットします。fetch に <code>ctx.signal</code> を使ってください。例外、不正な戻り値、タイムアウト、起動中のホストは元を保ちます。Bun はホスト権限で動くので信頼できるコードを使ってください。</p>
 <p><code>magpie plugin add ./my-plugin</code> で追加し、<code>magpie plugin options my-plugin '&lbrace;"serverUrl":"http://127.0.0.1:8000"&rbrace;'</code> で設定します。on/off と設定変更は再読み込みします。ソースだけの変更は設定の再読み込みが必要です。内部のタイトルや分類リクエストは対象外です。</p>
 
     <h2 id="middleware"><a class="anchor" href="#middleware">ゲートウェイミドルウェア</a></h2>

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -23,6 +24,7 @@ func TestPluginsStateGivesThePluginsOwnIcon(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h, ".cache"))
 	t.Setenv("MAGPIE_BUN", "")
 	t.Setenv("PATH", "")
+	t.Cleanup(plugin.Settle)
 	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 	dir := func(name, icon string) string {
 		d := filepath.Join(h, "src", name)

@@ -98,9 +98,13 @@ function server(lang, state, posts) {
 
 const press = async (page, loc) => {
   await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
+  // Moving the pointer fans the agent chips out. Let that hover finish
+  // before measuring the chip; its old centre can now belong to a neighbour.
+  await loc.hover();
+  await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
   const b = await loc.boundingBox();
   const sel = String(loc);
-  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await loc.click();
   await page.waitForTimeout(250);
   if (!(await loc.count())) return;
   const a = await loc.boundingBox();

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { fixture } = require("./fixtures/caller-keys.cjs");
+const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
 
 const day = 864e5;
 const limits = () => ({
@@ -34,7 +35,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const w = zh
         ? { limit: "为此密钥设置限额", change: "修改此密钥的限额", left: /剩余/, refused: /前拒绝请求/, tokens: "Token 限额", cost: "估算费用限额（美元）", window: "限额周期", cache: "缓存读取也计入", save: "保存", cancel: "取消", none: "不限制", unsaved: "未保存", week: "每周", bad: /Token 应为数量/ }
         : { limit: "Set a limit for this key", change: "Change this key's limit", left: /tokens · .* left/, refused: /refused until/, tokens: "Token limit", cost: "Estimated cost limit, US$", window: "Limit window", cache: "Count cache reads too", save: "Save", cancel: "Cancel", none: "No limit", unsaved: "unsaved", week: "per week", bad: /Tokens is a count/ };
+      await watchSettingsReads(page);
       await page.goto("http://magpie.test/?view=gateway");
+      // the page draws its keys again once its settings are in (renderGatewayOwn):
+      // a row read before then can be the one replaced (#9099)
+      await settingsDrawn(page);
       await page.locator("#gatewayKeys .acc[data-key]").last().waitFor();
       const row = (id) => page.locator(`#gatewayKeys .acc[data-key="${id}"]`);
       // what each limited key has used, has left and when it resets
@@ -55,8 +60,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const scrolled = async () => [await view.evaluate((v) => v.scrollTop), await page.evaluate(() => window.scrollY)];
       await page.mouse.move(500, 300);
       await page.mouse.wheel(0, 120);
-      await page.waitForTimeout(100);
-      const at = await scrolled();
+      // WebKit can still be a pixel short of the wheel's end 100ms on (119,
+      // then 120): wait until two looks 50ms apart agree
+      let at = await scrolled();
+      for (let i = 0; i < 50; i++) {
+        await page.waitForTimeout(50);
+        const now = await scrolled();
+        if (now[0] === at[0] && now[1] === at[1] && now[0] > 0) break;
+        at = now;
+      }
       // open Work's editor: staged, nothing sent
       await row("work").getByRole("button", { name: w.limit, exact: true }).click();
       const ed = row("work").locator(".key-limit-ed");

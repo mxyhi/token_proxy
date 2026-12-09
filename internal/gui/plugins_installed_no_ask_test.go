@@ -34,6 +34,7 @@ func pluginsSandbox(t *testing.T) string {
 	t.Setenv("USERPROFILE", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Cleanup(plugin.Settle)
 	return appdir.Config()
 }
 

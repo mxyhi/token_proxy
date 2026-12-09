@@ -426,6 +426,27 @@ var readsOut struct {
 	idle chan struct{} // closed when n drops to 0
 }
 
+// ReadsOutEnded waits up to within for the reads left out (readsOut) to
+// end, and answers how many still run. For tests: a read a test of
+// another package started (the gateway's, through KeyAllowance) runs on
+// into the next test's home and its swapped globals otherwise (#9373).
+func ReadsOutEnded(within time.Duration) int {
+	deadline := time.After(within)
+	for {
+		readsOut.Lock()
+		n, idle := readsOut.n, readsOut.idle
+		readsOut.Unlock()
+		if n == 0 {
+			return 0
+		}
+		select {
+		case <-idle:
+		case <-deadline:
+			return n
+		}
+	}
+}
+
 // goRead runs f as a read left out (readsOut).
 func goRead(f func()) {
 	readsOut.Lock()
@@ -515,6 +536,10 @@ type Limit struct {
 	// Balance is how much is left in Unit, a wallet's reading with no
 	// share (QuotaWindow.Balance); nil when not told
 	Balance *float64
+	// whole is what the whole window holds, as magpie reckoned it from
+	// its own calls (QuotaWindow.Holds, else the last kept: KeptWhole);
+	// nil when not known. ShortRatio weighs a short window by it.
+	whole *WindowHolds
 }
 
 // OnCredits says whether the account goes on past its allowance on its
@@ -982,7 +1007,36 @@ const FreshPace = 100 / (7 * 24.0)
 // (RunsOutLeft) over the hours until then, when that is the more
 // (yegetables, plugins#1731: WorkBuddy's Total credits renew with the
 // plan's a day away, while the extra credits in them end in a week).
+//
+// Beside the week, a short window of an hour or more (Codex's and
+// Claude's five hours) caps what of the week can be spent before it
+// renews: what it has left, as a share of the week (left / ShortRatio),
+// per hour until it renews, is the account's pace when that is the less,
+// and due is then its renewal (xianhongtao on Discord: an account near
+// the end of its five hours went first on a healthy week, and was sent
+// into its cap). With the five hours fresh this is seldom the less: 100
+// / 7 / 5 h is about 2.9, against a fresh week's 0.6.
 func (a Allowance) Pace(model string, now time.Time) (pace float64, due time.Time) {
+	r := a.pace(model, now)
+	return r.pace, r.due
+}
+
+// PaceShort is, when Pace went by a short window beside the week (its
+// five hours), that window's own share left at its reset; ok is false
+// when Pace went by the week, or by the short window alone.
+func (a Allowance) PaceShort(model string, now time.Time) (left float64, ok bool) {
+	r := a.pace(model, now)
+	return r.shortLeft, r.short
+}
+
+type paceRead struct {
+	pace      float64
+	due       time.Time
+	short     bool    // the short window beside the week decided it
+	shortLeft float64 // that window's share left at its reset
+}
+
+func (a Allowance) pace(model string, now time.Time) paceRead {
 	model = strings.ToLower(model)
 	restart := a.Restarts(now)
 	// until is how long a window runs from now and renews when; a restart
@@ -993,6 +1047,16 @@ func (a Allowance) Pace(model string, now time.Time) (pace float64, due time.Tim
 		}
 		return until, renews
 	}
+	type shortOne struct {
+		l      Limit
+		left   float64
+		until  time.Duration
+		renews time.Time
+	}
+	var shorts []shortOne
+	var pace float64
+	var due time.Time
+	var week Limit // the budget window pace went by
 	any, used := false, 0.0
 	short, partial, shortPace, shortDue := false, false, 0.0, time.Time{}
 	for _, l := range a {
@@ -1014,6 +1078,7 @@ func (a Allowance) Pace(model string, now time.Time) (pace float64, due time.Tim
 			if p := l.atReset(u) / max(until, time.Hour).Hours(); !short || p < shortPace {
 				shortPace, shortDue, short = p, renews, true
 			}
+			shorts = append(shorts, shortOne{l, l.atReset(u), until, renews})
 			continue
 		}
 		until, renews := l.Span, time.Time{}
@@ -1029,16 +1094,85 @@ func (a Allowance) Pace(model string, now time.Time) (pace float64, due time.Tim
 			p, renews = q, at
 		}
 		if !any || p < pace {
-			pace, due, any = p, renews, true
+			pace, due, any, week = p, renews, true, l
 		}
 	}
 	if !any {
 		if short && !partial {
-			return shortPace, shortDue
+			return paceRead{pace: shortPace, due: shortDue}
 		}
-		return (100 - used) / weekSpan.Hours(), time.Time{}
+		return paceRead{pace: (100 - used) / weekSpan.Hours()}
 	}
-	return pace, due
+	// the short windows beside the week (xianhongtao on Discord): what
+	// the account can spend of its week before a short one renews is at
+	// most what that one has left, as a share of the week (ShortRatio),
+	// so an account nearly out of its five hours goes by that, per hour
+	// until they renew, when it is the less
+	r := paceRead{pace: pace, due: due}
+	for _, s := range shorts {
+		if s.l.Span < time.Hour {
+			continue // a rate cap of minutes, not an allowance
+		}
+		if p := s.left / ShortRatio(week, s.l) / max(s.until, time.Hour).Hours(); p < r.pace {
+			r = paceRead{pace: p, due: s.renews, short: true, shortLeft: s.left}
+		}
+	}
+	return r
+}
+
+// shortPerWeek is how many of its five hours an account's week holds
+// when neither the vendor nor magpie's own calls tell (xianhongtao on
+// Discord: 1:7).
+const shortPerWeek = 7.0
+
+// ShortRatio is how many times short's whole the budget window week
+// holds, both read as shares: the vendor's own counts of the two, when
+// it tells both in one unit; else the wholes magpie reckoned from its
+// own calls (WindowHolds, Limit.whole: by API-priced cost when both are
+// priced, else by tokens); else shortPerWeek for five hours in a week,
+// scaled to the spans they have (a month holds four and a bit weeks, an
+// hour a fifth of five). A told or reckoned ratio below one, or above
+// the number of short windows the week could hold, isn't believed.
+func ShortRatio(week, short Limit) float64 {
+	ws := week.Span
+	if ws == 0 {
+		ws = weekSpan
+	}
+	ss := short.Span
+	if ss <= 0 {
+		ss = 5 * time.Hour
+	}
+	sane := func(r float64) bool { return r >= 1 && r <= float64(ws)/float64(ss) }
+	if week.Of > 0 && short.Of > 0 && week.Unit == short.Unit {
+		if r := week.Of / short.Of; sane(r) {
+			return r
+		}
+	}
+	if r, ok := wholeRatio(week.whole, short.whole); ok && sane(r) {
+		return r
+	}
+	return shortPerWeek * (float64(ws) / float64(weekSpan)) * (float64(5*time.Hour) / float64(ss))
+}
+
+// wholeRatio is w's whole over s's, by cost at API prices when both are
+// priced (their base rates when told), else by tokens.
+func wholeRatio(w, s *WindowHolds) (float64, bool) {
+	if w == nil || s == nil {
+		return 0, false
+	}
+	cost := func(h *WindowHolds) float64 {
+		if h.BaseCost > 0 {
+			return h.BaseCost
+		}
+		return h.Cost
+	}
+	if w.Priced && s.Priced && cost(w) > 0 && cost(s) > 0 {
+		return cost(w) / cost(s), true
+	}
+	if w.Tokens > 0 && s.Tokens > 0 {
+		return float64(w.Tokens) / float64(s.Tokens), true
+	}
+	return 0, false
 }
 
 // expiring is the pace of what a window loses at RunsOut, when that
@@ -1157,6 +1291,18 @@ func readAllowances(agent string) map[string]Allowance {
 			eased := map[string]func(string) bool{}
 			for user, a := range all {
 				key := agent + "/" + strings.ToLower(user)
+				if readings[user].AsOf != nil {
+					// a read that failed hands back the last good reading
+					// (keepLast, AsOf), which hasn't what replies told since
+					// (NoteCodexLimits): the allowance known stands. Taken
+					// instead, an account told at 84% by a reply went back
+					// to 80% and an eighth four-point turn took it to 92%
+					// of its 90% cap (#9237)
+					if was, ok := knownAllowance(c.m[agent], user); ok {
+						all[user] = was
+						continue
+					}
+				}
 				if c.renewed[key] > began {
 					// started again while this was read: not known till
 					// it is read again, at once
@@ -1493,12 +1639,32 @@ func (a Allowance) restartedBy(runsOut time.Time) Allowance {
 // (#3650): the account is then not known, as one never read, rather than
 // one with all of it left, ahead of the rest.
 func routedAllowance(agent, user string, q SubscriptionQuota, now time.Time) (Allowance, bool) {
-	a := allowanceOf(q.Windows, now)
+	// each window's whole, for ShortRatio: the reading's own, else the
+	// last kept; q.Windows is left as it is
+	ws, cloned := q.Windows, false
+	for i, w := range q.Windows {
+		if w.Holds != nil || w.Aside || w.Text {
+			continue
+		}
+		if h := KeptWhole(q.Provider, q.User, w.LineName()); h != nil {
+			if !cloned {
+				ws, cloned = slices.Clone(ws), true
+			}
+			ws[i].Holds = h
+		}
+	}
+	a := allowanceOf(ws, now)
 	if len(a) == 0 {
 		return nil, false
 	}
 	return a.restartedBy(resetRunsOut(agent, user, q.Windows, q.Resets)), true
 }
+
+// KeptWhole is the whole of an account's window, as magpie last reckoned
+// it from its own calls (package usage keeps them across a reset, by the
+// card's provider, the account and the window's LineName); nil when none
+// was. Set by package usage.
+var KeptWhole = func(card, user, line string) *WindowHolds { return nil }
 
 // allowanceOf keeps the windows that can stop an account.
 func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
@@ -1538,7 +1704,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		if w.Aside || w.Text {
 			continue
 		}
-		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w)}
+		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w), whole: w.Holds}
 		if ids := families[w.Model]; ids != nil && w.Family != "" && w.matches == nil {
 			l.Model = ""
 			l.matches = func(model string) bool { return ids[model] }
@@ -1602,4 +1768,15 @@ func (a Allowance) capLimits(model string) []Limit {
 		}
 	}
 	return out
+}
+
+// knownAllowance is user's allowance in m, the allowances last known,
+// matched as accounts are, without regard to case.
+func knownAllowance(m map[string]Allowance, user string) (Allowance, bool) {
+	for u, a := range m {
+		if strings.EqualFold(u, user) {
+			return a, true
+		}
+	}
+	return nil, false
 }

@@ -1,8 +1,8 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // An agent's own sign-in (kiro-cli's here) can be removed in magpie, even
 // while it is first: Remove says magpie only hides it, its files left as
-// they are, and posts login/forget; one of magpie's in use first still has
-// no Remove. In English and Chinese.
+// they are, and posts login/forget. A managed account in use first also
+// has Remove, since another account can take its place. In English and Chinese.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -73,7 +73,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const mine = page.locator(".accts .acc", { hasText: "me@example.com" });
       await more(mine);
       await more(page.locator(`.accts .acc[data-account-id="Kiro account"]`));
-      assert.equal(await mine.getByRole("button", { name: remove[lang], exact: true }).count(), 0, "the first of magpie's has no Remove");
+      assert.equal(await mine.getByRole("button", { name: remove[lang], exact: true }).count(), 1, "the managed account in use can also be removed");
       const own = page.locator(".accts .acc", { hasText: "Kiro account" }).getByRole("button", { name: remove[lang], exact: true });
       assert.equal(await own.getAttribute("title"), title[lang]);
       await own.click();

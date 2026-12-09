@@ -70,7 +70,7 @@ document.getElementById("own").addEventListener("click", () => out.clicks++);
 </script></body></html>`;
 
 // a fake magpie: the shell, the page, the comments API and the shell's stream
-async function fakeMagpie(t, lang) {
+async function fakeMagpie(t, lang, sendTo) {
   const threads = [], calls = [], streams = new Set(), dests = [];
   // slow.ms holds each list's answer back, as a busy magpie does
   const slow = { ms: 0 };
@@ -113,7 +113,7 @@ async function fakeMagpie(t, lang) {
         if (pg && c.op !== "can") return err("not_granted");
         const ok = (v) => { res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }); res.end(JSON.stringify(v || {})); };
         const author = "u_0123456789abcdef01234567";
-        const agent = { id: "claude", name: "Claude Code", can: "available" };
+        const agent = sendTo || { id: "claude", name: "Claude Code", can: "available" };
         const comment = (text, sent) => ({ id: "c" + ++n, author, text, at: now(), sent: !!sent });
         const th = find(c.thread);
         switch (c.op) {
@@ -166,12 +166,17 @@ async function fakeMagpie(t, lang) {
       th.run = { agent: "claude", state: "done", at: now() };
       tell();
     },
+    // a run that gave no answer, as artifacts_send's runError words it
+    fail(id, error) {
+      find(id).run = { agent: "claude", state: "failed", error, at: now() };
+      tell();
+    },
   };
 }
 
 const launch = (engine) => (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
 async function open(t, engine, opts) {
-  const site = await fakeMagpie(t, opts && opts.lang || "en");
+  const site = await fakeMagpie(t, opts && opts.lang || "en", opts && opts.agent);
   const browser = await launch(engine);
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: opts && opts.viewport || { width: 1200, height: 800 } });
@@ -564,6 +569,50 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const d = await page.locator(".drawer").boundingBox();
     assert.ok(d.width <= 360, "the list fits");
   });
+
+  // A run that quit before answering says so in the viewer's language;
+  // a reason the agent wrote itself is shown as it is. Before, the card
+  // showed the end of whatever the run wrote: Claude Desktop's Chromium
+  // log, when its claude.exe was started (czr on Discord).
+  const QUIT = { en: ["Send to Claude Code", "Claude Code couldn't finish: It quit before answering."], zh: ["发给 Claude Code", "Claude Code 没能完成：它还没回答就退出了。"], "zh-TW": ["傳給 Claude Code", "Claude Code 沒能完成：它還沒回答就結束了。"], ja: ["Claude Code に送る", "Claude Code は完了できませんでした：回答する前に終了しました。"], de: ["An Claude Code senden", "Claude Code wurde nicht fertig: Beendet, bevor eine Antwort kam."] };
+  for (const [lang, [sendTo, said]] of Object.entries(QUIT)) {
+    test(`a run that quit says so in ${lang} (${engine})`, async (t) => {
+      const { site, page, frame } = await open(t, engine, { lang });
+      await frame.evaluate(() => window.cm.openComposer({ element: document.querySelector("#s2 p") }));
+      await pop(page).locator("textarea").fill("Make it blue");
+      await pop(page).getByRole("button", { name: sendTo }).click();
+      await page.waitForFunction(() => document.querySelector(".pin.working"));
+      await page.keyboard.press("Escape");
+      site.fail(site.threads[0].id, "It quit before answering.");
+      await page.waitForFunction(() => !document.querySelector(".pin.working"));
+      await page.locator(".pin").click();
+      await pop(page).locator(".run").waitFor();
+      assert.equal((await pop(page).locator(".run .grow").textContent()).trim(), said);
+      if (lang !== "en") return;
+      site.fail(site.threads[0].id, "Invalid API key · Please run /login");
+      await page.waitForFunction(() => /Invalid API key/.test(document.querySelector(".pop.in .run") && document.querySelector(".pop.in .run").textContent));
+      assert.equal((await pop(page).locator(".run .grow").textContent()).trim(), "Claude Code couldn't finish: Invalid API key · Please run /login");
+    });
+  }
+
+  // A page DeepSeek Harness or Antigravity CLI published is sent back to
+  // it (ggbr on Discord): the button names it in every language, and the
+  // composer keeps it inside a narrow window.
+  const SEND_TO = { en: "Send to {agent}", zh: "发给 {agent}", "zh-TW": "傳給 {agent}", ja: "{agent} に送る", de: "An {agent} senden" };
+  for (const [lang, label] of Object.entries(SEND_TO)) {
+    test(`Send to names DeepSeek Harness and Antigravity CLI in ${lang} (${engine})`, async (t) => {
+      for (const agent of [{ id: "dsh", name: "DeepSeek Harness", can: "available" }, { id: "agy", name: "Antigravity CLI", can: "available" }]) {
+        const { page, frame, errors } = await open(t, engine, { lang, agent, viewport: { width: 360, height: 640 } });
+        await frame.evaluate(() => window.cm.openComposer({ element: document.querySelector("#s2 p") }));
+        const send = pop(page).getByRole("button", { name: label.replace("{agent}", agent.name), exact: true });
+        await send.waitFor();
+        const b = await send.boundingBox(), p = await pop(page).boundingBox();
+        assert.ok(p.x >= 0 && p.x + p.width <= 360, `${agent.name}: the composer is inside the window: ${JSON.stringify(p)}`);
+        assert.ok(b.x >= p.x && b.x + b.width <= p.x + p.width, `${agent.name}: the button is inside the composer: ${JSON.stringify(b)} in ${JSON.stringify(p)}`);
+        assert.deepEqual(errors, []);
+      }
+    });
+  }
 
   const WORDS = { zh: ["添加评论", "还没有评论"], "zh-TW": ["新增留言", "還沒有留言"], ja: ["コメントを追加", "コメントはまだありません"], de: ["Kommentare hinzufügen", "Noch keine Kommentare"] };
   for (const [lang, [add, none]] of Object.entries(WORDS)) {

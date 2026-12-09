@@ -3,7 +3,10 @@ package sessions
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
+	"hash"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +41,176 @@ var codexTitles struct {
 const titleApplicationLimit = 100000
 
 func codexTitleIndexPath() string { return filepath.Join(CodexDir(), "session_index.jsonl") }
+func collapseTitleSpaces(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if s[0] > ' ' && s[n-1] > ' ' {
+		clean := true
+		prevSpace := false
+		for i := range n {
+			c := s[i]
+			if c >= 0x80 || c < ' ' {
+				clean = false
+				break
+			}
+			if c == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+			} else {
+				prevSpace = false
+			}
+		}
+		if clean {
+			return s
+		}
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func parseFastRFC3339(b []byte) (time.Time, bool) {
+	if len(b) < 20 || b[4] != '-' || b[7] != '-' || b[10] != 'T' || b[13] != ':' || b[16] != ':' || b[len(b)-1] != 'Z' {
+		return time.Time{}, false
+	}
+	d2 := func(i int) (int, bool) {
+		a, c := b[i]-'0', b[i+1]-'0'
+		if a > 9 || c > 9 {
+			return 0, false
+		}
+		return int(a)*10 + int(c), true
+	}
+	y1, ok1 := d2(0)
+	y2, ok2 := d2(2)
+	mon, ok3 := d2(5)
+	day, ok4 := d2(8)
+	hr, ok5 := d2(11)
+	mn, ok6 := d2(14)
+	sc, ok7 := d2(17)
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) {
+		return time.Time{}, false
+	}
+	if mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || mn > 59 || sc > 59 {
+		return time.Time{}, false
+	}
+	var nsec int
+	if len(b) > 20 {
+		if b[19] != '.' || len(b) == 21 || len(b) > 30 {
+			return time.Time{}, false
+		}
+		scale := 100_000_000
+		for i := 20; i < len(b)-1; i++ {
+			c := b[i] - '0'
+			if c > 9 {
+				return time.Time{}, false
+			}
+			nsec += int(c) * scale
+			scale /= 10
+		}
+	}
+	year := y1*100 + y2
+	t := time.Date(year, time.Month(mon), day, hr, mn, sc, nsec, time.UTC)
+	if t.Year() != year || int(t.Month()) != mon || t.Day() != day {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func parseCodexTitleRow(b []byte) (id, name string, updated time.Time, ok bool) {
+	i := skipCCSpace(b, 0)
+	if i >= len(b) || b[i] != '{' {
+		return "", "", time.Time{}, false
+	}
+	i = skipCCSpace(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return "", "", time.Time{}, skipCCSpace(b, i+1) == len(b)
+	}
+	var updatedRaw []byte
+	var updatedStr string
+	hasUpdated := false
+	for {
+		key, next, kok := scanPlainJSONKey(b, i)
+		if !kok {
+			return "", "", time.Time{}, false
+		}
+		i = skipCCSpace(b, next)
+		if i >= len(b) || b[i] != ':' {
+			return "", "", time.Time{}, false
+		}
+		i = skipCCSpace(b, i+1)
+		switch string(key) {
+		case "id":
+			i, kok = parseStrictJSONString(b, i, false, &id)
+		case "thread_name":
+			i, kok = parseStrictJSONString(b, i, false, &name)
+		case "updated_at":
+			if i+4 <= len(b) && string(b[i:i+4]) == "null" {
+				i += 4
+				hasUpdated = false
+				updatedRaw = nil
+				updatedStr = ""
+				kok = true
+			} else if i < len(b) && b[i] == '"' {
+				if end := bytes.IndexByte(b[i+1:], '"'); end >= 0 && bytes.IndexByte(b[i+1:i+1+end], '\\') < 0 {
+					updatedRaw = b[i+1 : i+1+end]
+					updatedStr = ""
+					hasUpdated = true
+					i += end + 2
+					kok = true
+				} else {
+					updatedRaw = nil
+					i, kok = parseStrictJSONString(b, i, false, &updatedStr)
+					hasUpdated = true
+				}
+			} else {
+				kok = false
+			}
+		default:
+			if eqFoldASCIIStr(key, "id") || eqFoldASCIIStr(key, "thread_name") || eqFoldASCIIStr(key, "updated_at") {
+				return "", "", time.Time{}, false
+			}
+			i, kok = skipStrictJSONVal(b, i, 1)
+		}
+		if !kok {
+			return "", "", time.Time{}, false
+		}
+		i = skipCCSpace(b, i)
+		if i >= len(b) {
+			return "", "", time.Time{}, false
+		}
+		if b[i] == ',' {
+			i = skipCCSpace(b, i+1)
+			continue
+		}
+		if b[i] == '}' {
+			if skipCCSpace(b, i+1) != len(b) {
+				return "", "", time.Time{}, false
+			}
+			break
+		}
+		return "", "", time.Time{}, false
+	}
+	if hasUpdated {
+		if updatedRaw != nil {
+			if t, tok := parseFastRFC3339(updatedRaw); tok {
+				return id, name, t, true
+			}
+			updatedStr = string(updatedRaw)
+		}
+		t, err := time.Parse(time.RFC3339, updatedStr)
+		if err != nil {
+			return "", "", time.Time{}, false
+		}
+		updated = t
+	}
+	return id, name, updated, true
+}
+
 func CodexTitleDigest(name string) string {
-	name = strings.Join(strings.Fields(name), " ")
+	name = collapseTitleSpaces(name)
 	if name == "" {
 		return ""
 	}
@@ -131,10 +302,14 @@ func loadCodexTitles(path string) bool {
 	defer file.Close()
 	appendOnly := codexTitles.path == path && codexTitles.file != nil && os.SameFile(codexTitles.file, info) && info.Size() > codexTitles.size
 	if !appendOnly {
+		hint := min(max(int(info.Size()/120), 16), titleApplicationLimit)
 		codexTitles.offset = 0
-		codexTitles.names = map[string]string{}
-		codexTitles.last = map[string]TitleApplication{}
-		codexTitles.recipients = map[string][]titleRecipient{}
+		codexTitles.names = make(map[string]string, hint)
+		// only renames from the last 31 days go in these two, often a
+		// fifth of the chats or less: sized for every chat they held
+		// ~5 MB of empty room for 16k chats
+		codexTitles.last = make(map[string]TitleApplication)
+		codexTitles.recipients = make(map[string][]titleRecipient)
 		codexTitles.writes, codexTitles.overflow = 0, false
 	}
 	if _, err := file.Seek(codexTitles.offset, 0); err != nil {
@@ -151,26 +326,48 @@ func loadCodexTitles(path string) bool {
 		return 0, nil, nil // never commit an unterminated row
 	})
 	cutoff := time.Now().AddDate(0, 0, -31)
+	var fpHash hash.Hash
+	fpChecked := false
 	for scan.Scan() {
-		var row struct {
-			ID      string    `json:"id"`
-			Name    string    `json:"thread_name"`
-			Updated time.Time `json:"updated_at"`
+		line := scan.Bytes()
+		id, rawName, updated, ok := parseCodexTitleRow(line)
+		if !ok {
+			var row struct {
+				ID      string    `json:"id"`
+				Name    string    `json:"thread_name"`
+				Updated time.Time `json:"updated_at"`
+			}
+			if json.Unmarshal(line, &row) != nil {
+				continue
+			}
+			id, rawName, updated = row.ID, row.Name, row.Updated
 		}
-		if json.Unmarshal(scan.Bytes(), &row) != nil || row.ID == "" {
+		if id == "" {
 			continue
 		}
-		name := strings.Join(strings.Fields(row.Name), " ")
+		name := collapseTitleSpaces(rawName)
 		if name == "" {
 			continue
 		}
-		chars := []rune(name)
-		codexTitles.names[row.ID] = string(chars[:min(len(chars), 200)])
-		if row.Updated.Before(cutoff) || codexTitles.overflow {
+		short := name
+		if len(name) > 200 {
+			chars := []rune(name)
+			if len(chars) > 200 {
+				short = string(chars[:200])
+			}
+		}
+		codexTitles.names[id] = short
+		if updated.Before(cutoff) || codexTitles.overflow {
 			continue
 		}
-		a := TitleApplication{CodexTitleDigest(name), row.Updated}
-		prev, seen := codexTitles.last[row.ID]
+		if !fpChecked {
+			fpChecked = true
+			if key := codexTitleKey(); len(key) > 0 {
+				fpHash = hmac.New(sha256.New, key)
+			}
+		}
+		a := TitleApplication{codexFingerprintWithHash(fpHash, "title", name), updated}
+		prev, seen := codexTitles.last[id]
 		if seen && prev == a {
 			continue
 		}
@@ -180,8 +377,8 @@ func loadCodexTitles(path string) bool {
 			codexTitles.recipients = nil
 			continue
 		}
-		codexTitles.last[row.ID] = a
-		codexTitles.recipients[a.Digest] = append(codexTitles.recipients[a.Digest], titleRecipient{row.ID, a.Updated})
+		codexTitles.last[id] = a
+		codexTitles.recipients[a.Digest] = append(codexTitles.recipients[a.Digest], titleRecipient{id, a.Updated})
 		codexTitles.writes++
 	}
 	if scan.Err() != nil {

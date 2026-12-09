@@ -29,6 +29,7 @@
   let asking = null;     // { pkg, op }: a remove or switch-off waiting on the user's yes
   let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
+  let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
   let shown = "";
 
   const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
@@ -83,7 +84,8 @@
   // a git one is out of date when its repository is at another commit than
   // the one installed, whatever its version (ARNO); a short sha names the full one
   const sameCommit = (a, b) => !!a && !!b && (a.length > b.length ? a.startsWith(b) : b.startsWith(a));
-  const gitBehind = (e) => isGit(e.spec) && !!e.commit && !!e.head && !sameCommit(e.commit, e.head);
+  const gitBehind = (e) => isGit(e.spec) && !!e.commit
+    && (e.pin ? !sameCommit(e.commit, e.pin) : !!e.head && !sameCommit(e.commit, e.head));
   // the providers a plugin signs in to, as the add sheet knows them
   const subsOf = (pkg) => (providers?.plugins || []).filter((x) => name(x.spec) === pkg);
   // as the Add sheet names it
@@ -145,7 +147,7 @@
   function merge() {
     for (const l of listings || []) if (npm[l.package]) l.npm = npm[l.package];
     for (const e of mine?.plugins || []) if (onNPM(e.spec) && npm[name(e.spec)]?.version) e.latest = npm[name(e.spec)].version;
-    for (const e of mine?.plugins || []) if (isGit(e.spec) && heads[e.spec]) e.head = heads[e.spec];
+    for (const e of mine?.plugins || []) if (isGit(e.spec) && !e.pin && heads[e.spec]) e.head = heads[e.spec];
   }
   async function loadMine() {
     try {
@@ -240,11 +242,11 @@
   async function askGit(only) {
     if (!(mine?.plugins || []).some((e) => isGit(e.spec) && (!only || !heads[e.spec]))) return;
     try {
-      const r = await api("plugins/git");
-      Object.assign(heads, r.heads || {});
-    } catch { return; }
+      Object.assign(heads, (await api("plugins/git")).heads);
+    } catch {}
     merge();
     drawBody();
+    window.renderPluginDot?.();
   }
 
   async function load() {
@@ -401,10 +403,27 @@
     }, 1000);
   }
 
+  // Update all goes through the plugins one after another: asked how far
+  // it has gone each half second, the banner's bottom edge fills by the
+  // plugins done (chen on Discord)
+  async function watchUpdate() {
+    upProg = 0;
+    while (busy.get("*") === "update") {
+      const p = await api("plugins/progress").catch(() => null);
+      if (busy.get("*") !== "update") break;
+      if (p?.total > 0) {
+        upProg = p.done / p.total;
+        const f = $("#view-plugins .pm-prog i");
+        if (f) f.style.transform = `scaleX(${upProg})`;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   async function act(pkg, op, body, done) {
     if (busy.size && op !== "off") return;
     busy.set(pkg, op);
     draw();
+    if (pkg === "*" && op === "update") watchUpdate();
     try {
       await api("plugins/" + op, body);
       busy.delete(pkg);
@@ -1366,6 +1385,12 @@
       up.disabled = busy.size > 0 || checking;
       up.onclick = () => act("*", "update", {}, () => status(t("Plugins updated"), "ok"));
       bar.append(up);
+      if (busy.get("*") === "update") {
+        const prog = el("span", "pm-prog"), f = el("i");
+        f.style.transform = `scaleX(${upProg})`;
+        prog.append(f);
+        bar.append(prog);
+      }
       body.append(bar);
       const ns = outdated.filter((e) => onNPM(e.spec)).map((e) => name(e.spec));
       if (ns.length) cload().then(() => window.pmChanges?.ask(ns)).then((f) => f && drawBody());
@@ -1422,14 +1447,16 @@
     if (e.version) nm.append(el("span", "pm-ver", "v" + e.version));
     // a git one's commit says which of its repository's it is
     if (isGit(e.spec) && e.commit) {
-      const c = el("span", "pm-ver", e.commit);
-      c.title = t("The commit of {repo} installed", { repo: e.spec });
+      const c = el("span", "pm-ver", e.pin ? t("Pinned to {commit}", { commit: e.pin.slice(0, 7) }) : e.commit);
+      c.title = e.pin ? t("Pinned to {commit}", { commit: e.pin }) : t("The commit of {repo} installed", { repo: e.spec });
       nm.append(c);
     }
     const ck = checked?.by[e.spec];
     if (gitBehind(e)) {
       const c = el("span", "pm-chip up", t("New commits"));
-      c.title = t("{have} installed, {repo} is at {head}", { have: e.commit, repo: e.spec, head: e.head });
+      c.title = e.pin
+        ? t("Pinned to {commit}; {have} installed", { commit: e.pin, have: e.commit })
+        : t("{have} installed, {repo} is at {head}", { have: e.commit, repo: e.spec, head: e.head });
       nm.append(c);
     } else if (e.latest && e.version && newer(e.latest, e.version)) {
       const c = el("span", "pm-chip up", t("v{v} out", { v: e.latest }));

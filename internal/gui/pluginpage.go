@@ -538,6 +538,44 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 		writeJSON(rw, settingsState())
 	})
 	// the sidebar's Plugins group folded under its heading, or open
+	// a sidebar group folded or opened under its heading (pluginfold.js):
+	// Work, Models, Insights, Extend or Plugins, the last kept as before
+	mux.HandleFunc("POST /api/nav/fold", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Group  string
+			Folded *bool
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 4<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Folded == nil || !slices.Contains(navGroups, in.Group) {
+			http.Error(rw, `send "group" (work, models, insights, extend or plugins) and "folded"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Group == "plugins" {
+			s.PluginPagesFolded = *in.Folded
+		} else {
+			s.NavFolded = slices.DeleteFunc(s.NavFolded, func(g string) bool { return g == in.Group })
+			if *in.Folded {
+				s.NavFolded = append(s.NavFolded, in.Group)
+			}
+			if len(s.NavFolded) == 0 {
+				s.NavFolded = nil
+			}
+		}
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// the Plugins group's alone, what a window before nav/fold sends
 	mux.HandleFunc("POST /api/plugin-pages/fold", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct{ Folded *bool }
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 4<<10)).Decode(&in); err != nil {
@@ -596,6 +634,29 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			return
 		}
 		writeJSON(rw, v)
+	})
+	// whether a page's local service keeps the desktop window out of its
+	// frame (pageframed.go): asked once the page said hello
+	mux.HandleFunc("POST /api/plugin-pages/framed", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Spec string `json:"spec"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		out := map[string]string{}
+		if window := windowOrigin(r); window != nil && !web {
+			for _, p := range pluginPages() {
+				if p.Spec == in.Spec {
+					if v := framedRefusal(r.Context(), &p, window); v != "" {
+						out["refused"] = v
+					}
+					break
+				}
+			}
+		}
+		writeJSON(rw, out)
 	})
 	// a page's or a panel's own options, as plugins.json keeps them: no
 	// other plugin's
@@ -740,4 +801,20 @@ func pageRead(read string, params map[string]any) (any, error) {
 func isHTML(rel string) bool {
 	ext := strings.ToLower(filepath.Ext(rel))
 	return ext == ".html" || ext == ".htm"
+}
+
+// navGroups are the sidebar's groups a heading folds (index.html's
+// data-gl, and Plugins)
+var navGroups = []string{"work", "models", "insights", "extend", "plugins"}
+
+// navFolded is what boot.js says is folded: the groups settings.json
+// keeps, in the sidebar's order, a name it doesn't know left out
+func navFolded(s settings.Settings) []string {
+	var out []string
+	for _, g := range navGroups {
+		if g == "plugins" && s.PluginPagesFolded || g != "plugins" && slices.Contains(s.NavFolded, g) {
+			out = append(out, g)
+		}
+	}
+	return out
 }

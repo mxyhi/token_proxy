@@ -11,7 +11,7 @@ const ROLE_NAMES = {
 // read: /api/context/<what>; a 404 is {archive: why}, why it is gone
 async function read(what, q) {
   // fetched, not api(): the text isn't looked through for accounts
-  const res = await fetch("/api/context/" + what + "?" + new URLSearchParams(q));
+  const res = await fetch("api/context/" + what + "?" + new URLSearchParams(q));
   if (res.status === 404) return { gone: (await res.json().catch(() => ({}))).archive || "off" };
   if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
   return res.json();
@@ -156,8 +156,8 @@ export async function open(kit, route, kind, pick) {
   const items = list.items || [];
   const sum = () => fmtK(items.reduce((s, it) => s + it.tokens, 0)) + " " + t("tokens");
   const note = el("p", "ctx-view-note", list.from === "archive"
-    ? t("As magpie sent it, read from the request archive, masked where masking is on.")
-    : t("As magpie sent it, masked where masking is on. Kept in memory for the last {n} requests only.", { n: list.kept }));
+    ? t("The request as the agent sent it, read from the request archive and masked where masking is on; changes magpie or a plugin makes for the provider aren't shown.")
+    : t("The request as the agent sent it, masked where masking is on; changes magpie or a plugin makes for the provider aren't shown. Kept in memory for the last {n} requests only.", { n: list.kept }));
   // an item: its text alone; "N more" or the earlier turns: the part's list
   const at = pick && pick.tag !== "more" && pick.tag !== "turns"
     ? items.findIndex((it) => it.name === pick.name && (it.tag || "") === (pick.tag || "")) : -1;

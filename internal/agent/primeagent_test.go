@@ -20,6 +20,8 @@ import (
 // files back as they were, byte for byte.
 func TestPrimeAgent(t *testing.T) {
 	home := syncHome(t)
+	t.Setenv("PATH", t.TempDir()) // the user's installed CLI is outside this fixture
+	noApps(t)
 	var a *Agent
 	for _, x := range All() {
 		if x.ID == "prime-agent" {

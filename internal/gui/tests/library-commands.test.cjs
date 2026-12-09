@@ -40,7 +40,7 @@ const lib = (commands) => ({
   dir: `${HOME}/.magpie/library`, backups: `${HOME}/.magpie/backups`, home: HOME,
   agents: [agent("claude", "Claude Code"), agent("codex", "Codex"), agent("gemini", "Gemini CLI"), agent("opencode", "OpenCode"), agent(WSL, "Claude Code (Ubuntu)")],
   instructions: { agents: [] }, servers: [], skills: [], foundServers: [], projects: [], foundSkills: [], problems: [],
-  hooks: [], hookAgents: [], subagents: [], subagentAgents: [], commands, commandAgents: COMMAND_AGENTS,
+  hooks: [], hookAgents: [], subagents: [], subagentAgents: [{ id: "claude" }], commands, commandAgents: COMMAND_AGENTS,
 });
 
 let I18N;
@@ -86,9 +86,18 @@ function server(lang, state, posts) {
 // where it was on the screen while the click redraws around it
 const press = async (page, loc) => {
   await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
+  // Moving the pointer fans the agent chips out. Let that hover finish
+  // before measuring the chip; its old centre can now belong to a neighbour.
+  await loc.hover();
+  await page.waitForFunction(() => !document.querySelector("#view-library").getAnimations({ subtree: true }).some((a) => a.effect?.getComputedTiming().endTime !== Infinity));
   const b = await loc.boundingBox();
   const sel = String(loc);
-  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  // A blocked chip still explains why when clicked; Playwright regards
+  // aria-disabled as unclickable, so press its now-settled centre directly.
+  if (await loc.getAttribute("aria-disabled") === "true") {
+    assert(await loc.evaluate(e => { const r=e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)); }), "the chip receives the click");
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  } else await loc.click();
   await page.waitForTimeout(250);
   if (!(await loc.count())) return;
   const a = await loc.boundingBox();

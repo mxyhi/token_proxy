@@ -25,8 +25,17 @@ func (p Provider) AudioModelsWithAvailable(available []catalog.Model) []catalog.
 	seen, names := map[string]bool{}, p.ModelNames()
 	add := func(m catalog.Model) {
 		own := p.OwnModelID(m.ID)
-		if m.Serves == "" {
-			m.Serves = catalog.ServesOf(own)
+		// what the user said of it first, by the id it is listed by
+		// (ModelKind), then what its list or id says
+		switch k := p.ModelKind(p.ListedModelID(own)); {
+		case k == KindSpeech || k == KindTranscription:
+			m.Serves = k
+		case k != "":
+			return
+		case p.IsPlugin() || m.Serves == "":
+			// a plugin's word on what its model gives stands over its
+			// id (PluginServing, #8663)
+			m.Serves = p.ServesOf(own)
 		}
 		if m.Serves != catalog.ServesSpeech && m.Serves != catalog.ServesTranscription {
 			return

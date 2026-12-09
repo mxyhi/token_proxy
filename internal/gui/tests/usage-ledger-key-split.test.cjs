@@ -101,6 +101,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert(await key.isVisible(), "one key's filter shows");
           assert.equal((await key.textContent()).trim(), w.all);
           await reader.click(p, key);
+          // The first click loads the searchable menu module.
+          await p.locator(".sess-menu .pm-item").first().waitFor();
           const items = await p.locator(".sess-menu .pm-item").allTextContents();
           assert(items.some((x) => x.includes("Desk")) && items.some((x) => x.includes(w.none)), "the key and the calls of none: " + items.join(" | "));
           await reader.click(p, p.locator(".sess-menu .pm-item").filter({ hasText: w.none }));

@@ -104,8 +104,10 @@ func StoredOrder() ([]string, error) {
 // MirrorOrder makes the providers' order the one another computer has, as
 // sync brings it: its ids first, as it has them, then the ones named here
 // alone (a signed-in account only this computer has), in the order they
-// have here. None, as from a magpie before the order was synced or one
-// never arranged, leaves the order here as it is.
+// have here. A provider kept on this computer (OnThisDevice), which the
+// other never names, keeps its place: after the one before it here, or
+// first. None, as from a magpie before the order was synced or one never
+// arranged, leaves the order here as it is.
 func MirrorOrder(order []string) error {
 	if len(order) == 0 {
 		return nil
@@ -114,16 +116,72 @@ func MirrorOrder(order []string) error {
 	if err != nil {
 		return err
 	}
+	kept := map[string]bool{}
+	for _, p := range f.Providers {
+		if p.OnThisDevice() {
+			kept[p.ID] = true
+		}
+	}
 	out := []string{}
 	seen := map[string]bool{}
-	for _, id := range slices.Concat(order, f.Order) {
+	for _, id := range order {
 		if id != "" && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
 	}
+	var tail []string
+	at := 0 // where the next one kept here goes: after the last placed before it
+	for _, id := range f.Order {
+		if id == "" {
+			continue
+		}
+		if seen[id] {
+			if i := slices.Index(out, id); i >= 0 {
+				at = i + 1
+			}
+			continue
+		}
+		seen[id] = true
+		if kept[id] {
+			out = slices.Insert(out, at, id)
+			at++
+			continue
+		}
+		tail = append(tail, id)
+	}
+	out = append(out, tail...)
 	if slices.Equal(out, f.Order) {
 		return nil
+	}
+	f.Order = out
+	return store(f)
+}
+
+// PutBackOrder is PutBackGroupOrder for the providers: a copy kept here
+// with no order had them never arranged, or arranged among the ones kept
+// on this computer alone, which a copy leaves out (SyncedOnly). Of the
+// order here, those keep their places, and the rest goes (#9123).
+func PutBackOrder(order []string) error {
+	if len(order) > 0 {
+		return MirrorOrder(order)
+	}
+	f, err := read()
+	if err != nil || len(f.Order) == 0 {
+		return err
+	}
+	here := map[string]bool{}
+	for _, p := range f.Providers {
+		if p.OnThisDevice() {
+			here[p.ID] = true
+		}
+	}
+	out := slices.DeleteFunc(slices.Clone(f.Order), func(id string) bool { return !here[id] })
+	if len(out) == len(f.Order) {
+		return nil
+	}
+	if len(out) == 0 {
+		out = nil
 	}
 	f.Order = out
 	return store(f)

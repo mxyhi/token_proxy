@@ -1,5 +1,10 @@
 /* Library: instructions, MCP servers and skills for every agent. */
 #view-library { gap: 0; }
+/* The page is drawn anew whole and put back where it was (render), and a
+   click holds what it pressed (app.js): the browser's own anchoring, which
+   WebKit lacks, picked a row of the new page and moved the view again when
+   the rows above it settled, 84px under a chip of the Select bar at 420px */
+#view-library { overflow-anchor: none; }
 /* The tabs stay at the top while the page scrolls under them, on a frosted
    strip that shows, with a hairline, once something is beneath. At the
    page's top nothing is: the strip is not drawn, so over a background
@@ -18,7 +23,7 @@
 .lib-head::before {
   content: ""; position: absolute; z-index: -1; pointer-events: none;
   top: 0; bottom: 0; left: -4px; right: -4px; border-radius: 0 0 11px 11px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
   -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
   box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
 }
@@ -221,9 +226,9 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 .lib-skill.offhere > .lib-glyph, .lib-skill.offhere > .lib-logo, .lib-skill.offhere .sub { opacity: .55; }
 .lib-skill.offhere > .lib-agents { opacity: .4; pointer-events: none; }
 /* a server off for everyone (serverSwitch): its switch turns it on again,
-   giving back the agents it had, so its chips wait for that */
+   giving back the agents it had; its chips, none lit, work as an on row's
+   do, and a chip or All turns it on for those agents (ggbr on Discord) */
 .lib-server.off > .lib-glyph, .lib-server.off > .lib-logo, .lib-server.off .name, .lib-server.off .sub { opacity: .55; }
-.lib-server.off > .lib-agents { opacity: .4; pointer-events: none; }
 .lib-server > .lib-switch { align-self: center; margin-left: 8px; }
 .lib-hereline { display: flex; margin-top: 3px; min-width: 0; }
 .lib-hereline > .lib-tag.lib-offhere { cursor: pointer; margin-left: 0; flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -309,6 +314,10 @@ button.row.lib-hubfolded:hover { background: var(--pill); }
 /* the sets of shared instructions, each switched on or off */
 .lib-sets .lib-cardhead { padding-bottom: 8px; }
 .lib-set.on .name { font-weight: calc(600 + var(--ui-shift, 0)); }
+/* a set's name gives way to its chips, with All ahead of them, so its
+   switch and chevron stay on the row's line in a narrow window */
+.lib-set.with-agents > .who { flex-basis: 0; }
+@media (max-width: 560px) { .lib-set.with-agents > .who { min-width: min(140px, 24%); } }
 .lib-sets .lib-detail { padding-left: 11px; }
 .lib-setagents { padding: 0; min-height: 0; }
 .lib-sets > .lib-cardhead + .row, .lib-sets .lib-detail + .row, .lib-sets .lib-detail + .lib-setadd, .lib-sets .row + .lib-setadd { border-top: 1px solid var(--line-2); }
@@ -337,7 +346,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-problems-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .lib-problems-head b { flex: 1 1 10em; font-weight: calc(600 + var(--ui-shift, 0)); min-width: 0; overflow-wrap: break-word; }
 .lib-problems-head .action { flex: none; margin-left: auto; }
-.lib-problems-head .lib-problems-all { margin-left: auto; height: 24px; }
+.lib-problems-head .lib-problems-all { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; min-width: 0; }
+.lib-problems-head .lib-problems-all .action { margin-left: 0; }
 .lib-problems-head .lib-x { margin: -4px -6px -4px -2px; color: var(--muted); }
 .lib-problems-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
 .lib-problems ul { list-style: none; margin: 6px 0 0; padding: 0 0 0 15px; display: grid; gap: 4px; }
@@ -501,6 +511,11 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-pick .sub { font-size: 11.5px; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 /* "adds as skill-creator-openai": a name can be 64 letters long, so the
    tag gives way to the skill's own name and is cut short, its title whole */
+/* a found skill's or server's tag beside its buttons gives way first, cut
+   short (its title says it whole), so Bring in and the trash stay in the
+   row at every width (#9015; Hank on Discord) */
+.lib-list > .row:is(.lib-found, .lib-foundserver) > .lib-tag { display: block; flex: 0 100 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+.lib-list > .row:is(.lib-found, .lib-foundserver) > .lib-tag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
 .lib-pick > .lib-tag { flex: 0 1 auto; min-width: 0; max-width: 45%; display: block; line-height: 20px; overflow: hidden; text-overflow: ellipsis; }
 .lib-probefoot { display: flex; align-items: center; gap: 8px; padding: 8px 4px 0; border-top: 1px solid var(--line-2); flex-wrap: wrap; }
 .lib-probefoot .note { font-size: 12px; color: var(--muted); }
@@ -622,6 +637,9 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-mkthead { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 10px; }
 .lib-mktback { flex: none; white-space: nowrap; }
 .lib-mkttitle { min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-mkthead .pm-pop { flex: none; }
+.lib-mkthead .pm-pop + .pm-pop { margin-left: -4px; }
+.proto-menu.lib-sharemenu .pm-note:empty { display: none; }
 .lib-mktcard .mk-desc { white-space: pre-line; }
 .lib-like { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
 .lib-like:active { transform: scale(.97); }
@@ -641,6 +659,8 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-find input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; font-size: 13px; color: var(--fg); }
 .mk-find input::placeholder { color: var(--faint); }
 .mk-find input::-webkit-search-cancel-button { -webkit-appearance: none; }
+/* omp's install field, apart from the last omp's list above it */
+.lib-omp-add { margin-top: 20px; }
 .mk-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: var(--fg-2); opacity: 0; transition: opacity .15s; }
 .mk.loading .mk-spin { opacity: 1; animation: mk-spin .7s linear infinite; }
 @keyframes mk-spin { to { transform: rotate(360deg); } }
@@ -935,7 +955,7 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-pickbox { margin: 0; flex: none; }
 .lib-vl > .row.lib-skill.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-server.picked { background: var(--accent-soft); }
-.lib-list > .row.lib-found.picked { background: var(--accent-soft); }
+.lib-list > .row.lib-found.picked, .lib-list > .row.lib-foundserver.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-subagent.picked { background: var(--accent-soft); }
 .lib-pickbar { position: sticky; bottom: 12px; z-index: 3; margin-top: 8px; min-height: 44px; flex-wrap: wrap; row-gap: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
 .lib-pickall { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
@@ -1123,6 +1143,10 @@ body.window .lib-list .lib-row { --lib-indent: 38px; }
 /* Memory's numbers (memstats.js): four tiles, each a value and its days
    as small columns, and the picked one's chart under them. Ink is the
    app's greys; the one accent is the data. Nothing moves but hover */
+/* what memory suggests is a card of its own over the memory list, with
+   the router's room under it: a .list has no margin, so the two sat
+   together (the owner, 12-07; card-gap measures every page for it) */
+.lib-memsugg { margin-bottom: 16px; }
 .lib-memstats-hold { height: 160px; margin-bottom: 12px; }
 .lib-memstats { margin-bottom: 12px; }
 .lib-memstats.wait .ms-tiles { opacity: .55; }

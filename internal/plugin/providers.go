@@ -170,6 +170,7 @@ type Provider struct {
 	Name    string   `json:"name"`
 	NPM     string   `json:"npm"`
 	API     string   `json:"api"`
+	Website string   `json:"website,omitempty"`
 	Methods []Method `json:"methods"`
 	// Icon is the picture the plugin gives the provider, as it said it:
 	// an https URL or a data:image URI (internal/provider keeps it)
@@ -207,9 +208,9 @@ type Provider struct {
 	// through the plugin's fetch (#1514).
 	Decide bool `json:"decide,omitempty"`
 	// Searches says the provider's upstream answers a web search tool
-	// offered on its Anthropic or Responses API by itself, as a custom
-	// provider's Searches does (#825): its config hook set searches on it
-	// (#2027), for a plugin in front of Claude's or Codex's API.
+	// offered on its API (Anthropic's, Responses', or a chat-only plugin's
+	// chat completions) by itself, as a custom provider's Searches does
+	// (#825): its config hook set searches on it (#2027).
 	Searches bool `json:"searches,omitempty"`
 	// DeferredTools says the provider's upstream takes Claude Code's
 	// deferred tools on its Anthropic API as Anthropic's does: a tool
@@ -610,7 +611,10 @@ func Providers(ctx context.Context) ([]Provider, error) { return ProvidersAsking
 // ProvidersAsking is Providers asking the providers in ids too, though
 // they act only when asked: the user's Fetch models or Refresh of one. On
 // a ctx of the user's refresh (UserRefresh), the models hooks of the
-// providers in ids are told refresh: true.
+// providers in ids are told refresh: true, and are asked though switched
+// off in magpie (ListingOff): the user's own Fetch models of one kept the
+// list it told last, an account signed out since included, and said "0
+// models · same as last time" (plugins#2199).
 func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	provMu.Lock()
 	epoch, scope := provEpoch, listScope{}
@@ -619,6 +623,14 @@ func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	args := listingArgs(scope)
 	if userRefresh(ctx) && len(ids) > 0 {
 		args["refresh"] = slices.Compact(slices.Sorted(slices.Values(ids)))
+		if off, _ := args["off"].([]string); len(off) > 0 {
+			off = slices.DeleteFunc(slices.Clone(off), func(id string) bool { return slices.Contains(ids, id) })
+			if len(off) > 0 {
+				args["off"] = off
+			} else {
+				delete(args, "off")
+			}
+		}
 	}
 	var ps []Provider
 	if err := Call(ctx, "providers", args, &ps); err != nil {
@@ -1173,6 +1185,10 @@ func Answered() bool {
 // folder as it went, or in the next test's, while that one signed in
 // (#2449).
 func Settle() {
+	// no change to the plugins waits to start a host (staleLater), and
+	// the next test's path plugins are looked at whole until loaded
+	staleStop()
+	forgetFiles()
 	provMu.Lock()
 	provSettling = true
 	// a listing waiting its turn (relistWait) is not waited for
@@ -1232,7 +1248,8 @@ func Cached() []Provider {
 	if ps == nil {
 		ps = savedProviders()
 	}
-	if len(l.Plugins) == 0 {
+	// With every plugin off, there is nothing to list or refresh.
+	if !slices.ContainsFunc(l.Plugins, func(e Entry) bool { return !e.Off }) {
 		return nil
 	}
 	auth := readAuth()
@@ -1539,12 +1556,30 @@ const NewAccount = "new"
 // A plugin that can't start one says why ({ type: "failed", error }), and
 // that is the error (plugins#658).
 func Authorize(ctx context.Context, provider string, method int, inputs map[string]string, account string) (Authorization, error) {
+	return authorize(ctx, provider, method, inputs, account, "")
+}
+
+// AuthorizeAgain is Authorize for a new account, started for the account
+// again (its key) from that account's row: the sign-in is kept there when
+// it is that account (the same name, or what the plugin's auth.same says),
+// and goes beside it, or to the account it is, when it isn't. A WorkBuddy
+// account its vendor now named another way was added again under the new
+// name, its own row still saying to sign in again (Yanzhongixuy on X).
+func AuthorizeAgain(ctx context.Context, provider string, method int, inputs map[string]string, again string) (Authorization, error) {
+	return authorize(ctx, provider, method, inputs, NewAccount, again)
+}
+
+func authorize(ctx context.Context, provider string, method int, inputs map[string]string, account, again string) (Authorization, error) {
 	var r struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 		Authorization
 	}
-	if err := Call(ctx, "authorize", map[string]any{"provider": provider, "method": method, "inputs": inputs, "account": account, "proxy": proxyOf(ctx)}, &r); err != nil {
+	args := map[string]any{"provider": provider, "method": method, "inputs": inputs, "account": account, "proxy": proxyOf(ctx)}
+	if again != "" {
+		args["again"] = again
+	}
+	if err := Call(ctx, "authorize", args, &r); err != nil {
 		return Authorization{}, err
 	}
 	if !r.OK {
@@ -1592,12 +1627,26 @@ func Finish(ctx context.Context, session, code string) (Saved, error) {
 // APIKey signs in to account (a key, or NewAccount) with a key, as an
 // "api" method does, through the proxy ctx names.
 func APIKey(ctx context.Context, provider string, method int, inputs map[string]string, key, account string) (Saved, error) {
+	return apiKey(ctx, provider, method, inputs, key, account, "")
+}
+
+// APIKeyAgain is APIKey for a new account, started for the account again
+// (its key), as AuthorizeAgain.
+func APIKeyAgain(ctx context.Context, provider string, method int, inputs map[string]string, key, again string) (Saved, error) {
+	return apiKey(ctx, provider, method, inputs, key, NewAccount, again)
+}
+
+func apiKey(ctx context.Context, provider string, method int, inputs map[string]string, key, account, again string) (Saved, error) {
 	var r struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 		Saved
 	}
-	if err := Call(ctx, "apiKey", map[string]any{"provider": provider, "method": method, "inputs": inputs, "key": key, "account": account, "proxy": proxyOf(ctx)}, &r); err != nil {
+	args := map[string]any{"provider": provider, "method": method, "inputs": inputs, "key": key, "account": account, "proxy": proxyOf(ctx)}
+	if again != "" {
+		args["again"] = again
+	}
+	if err := Call(ctx, "apiKey", args, &r); err != nil {
 		return Saved{}, err
 	}
 	if !r.OK {
@@ -1864,19 +1913,24 @@ type Usage struct {
 
 // UsageAction is a button a plugin's usage card shows: ID is what the
 // plugin is asked to run, Label what the button says, and Confirm, when
-// set, the question the user answers before it runs.
+// set, the question the user answers before it runs. Labels and Confirms
+// are the same words in the window's other languages, by language code.
 type UsageAction struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Confirm string `json:"confirm,omitempty"`
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Confirm  string            `json:"confirm,omitempty"`
+	Labels   map[string]string `json:"labels,omitempty"`
+	Confirms map[string]string `json:"confirms,omitempty"`
 }
 
 // ActionResult is what came of a card action: Message is the plugin's
-// word on it, URL an https page to open in the browser after the click
-// (the vendor's own, for what magpie doesn't do).
+// word on it (Messages the same in other languages), URL an https page
+// to open in the browser after the click (the vendor's own, for what
+// magpie doesn't do).
 type ActionResult struct {
-	Message string `json:"message"`
-	URL     string `json:"url"`
+	Message  string            `json:"message"`
+	Messages map[string]string `json:"messages,omitempty"`
+	URL      string            `json:"url"`
 }
 
 // AccountAction runs the card action id for provider's account, as the

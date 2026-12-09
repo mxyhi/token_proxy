@@ -2785,10 +2785,11 @@ Routing history's headings and coin labels follow the chosen font's
 The new solid Dim, Kettu and Orca logos use the tile inset, checked against
 every logo's actual ink coverage by `icon-tile.test.cjs`.
 
-Editor alignment and header fitting write their layout changes after
+Editor alignment, segmented-control thumbs and header fitting write their layout changes after
 ResizeObserver delivery. Dialog recentering is queued once per frame while
-untouched; after a press, mutation handling still holds the pressed control
-synchronously. This avoids WebKit observer loops without letting a key
+untouched; after a press, mutation handling holds the control immediately
+and defers only the dialog's height cap. Changes made by resize observers
+therefore cannot resize the dialog during their own delivery. This avoids WebKit observer loops without letting a key
 switch drift (`egress-ways-out`, `header-centre`, `modal-centred-late`,
 `modal-centred-resize` and `key-switch` tests).
 
@@ -2797,6 +2798,11 @@ leaves the page at the top. A larger shift follows the control within the
 available scroll. The threshold uses the full content displacement, so a
 new Library failure card cannot make a clamped view alternate between zero
 and its foot. `group-template`, `library-all` and `click-scroll` cover this.
+
+The scroll capsule moves above overlapping group-editor buttons, from the lowest
+control upward, while staying available beside a long editor.
+`routing-editor-foot.test.cjs` and `view-ends-relayout.test.cjs` check both
+its availability and the controls it must leave clear.
 
 ## Verification
 
@@ -2905,3 +2911,7 @@ saves, narrow layouts and all five languages in Chromium and WebKit.
 - A gateway port another program holds names that program (pluoki on X). `gateway.NoteHeld` reads the holder with `proc.PortHolder` (lsof on the Mac, /proc on Linux, Get-NetTCPConnection on Windows) and, when the daemon is root's and unreadable, falls back to `tailscale serve status --json` for the port. Tailscale's line carries `tailscale serve --https=<other> http://127.0.0.1:<port>`. The sentence (`PortHeld.Sentence`) goes to the `magpie serve` standby line and bind error, the app's log, `gatewayHeld` in `/api/state` (Gateway page) and Start's `taken` answer. A holder that can't be read says nothing, and the old wording stands. Nothing is killed or touched. See `TestWhoHolds`, `TestListenErrorNamesTheHolder`, `TestPortHolderNamesTheProgram` and `gateway-port-holder.test.cjs`.
 - The Gateway card waits for both its first state and providers reads. A state read that failed stays unknown; it does not imply an unoccupied port. `load` calls Gateway's `state` hook after applying state, even while Providers has its Add sheet open. That hook updates a previously opened card when `gatewayHeld` changes, including behind another page, without rebuilding unchanged controls or key editors. `gateway-state-order.test.cjs` holds each response order, changes only the holder behind Providers, and retries a failed first state read in both engines.
 - A port Windows reserves (a Hyper-V, WSL, Docker or winnat excluded range) is said as that, not as another program (Shen Bao on Discord: netstat showed nothing on 3425). bind answers WSAEACCES (10013) with no holder, and `proc.PortReserved` is the one check for it, shared by the gateway's listen (`listenHeld` in `portbusy.go`: `PortHeld.Reserved`, Start's `reserved` answer), Settings' port (`errPortBlocked`), the app's page in a browser (`busySays`, `StartWeb`), the MCP OAuth callback and the sign-in callback (`callbackBlocked`). A program bound with SO_EXCLUSIVEADDRUSE gets the same errno, so the holder is still asked first, once per reserved port while the GUI retries. The line names another port in Settings and `net stop winnat` / `net start winnat` as administrator. magpie never moves to another port by itself: agents, scripts and remote magpies are pointed at the one set. See `TestPortReserved`, `TestListenErrorSaysWindowsReservesThePort`, `TestGatewayStartSaysAReservedPort`, `TestReservedPortsAreNotCalledTaken` and the reserved cases in `gateway-port-holder.test.cjs` and `gateway-port.test.cjs`.
+
+A provider editor's automatic body scroll does not dismiss its open menu.
+Only the reader's scroll outside that menu closes it, matching views and Model
+settings (`scrollCloses`, `budget.test.cjs`).

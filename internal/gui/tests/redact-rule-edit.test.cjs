@@ -89,6 +89,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const b = await loc.boundingBox();
           await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
           await page.waitForTimeout(50);
+          // The focus scroll and the click guard settle on animation frames.
+          // A fixed pause can stop between them on a busy WebKit renderer.
+          await settled(page);
           assert.deepEqual(await scroll(), before, "the click moved nothing");
         };
 

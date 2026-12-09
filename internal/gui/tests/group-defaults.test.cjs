@@ -12,6 +12,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const reader = require("./reader.cjs");
 // the rows a group's editor folds under Advanced, opened
 const openAdvanced = async (page) => {
   const d = page.locator(".rt-gedit .rt-gadv");
@@ -90,19 +91,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const card = page.locator(".rt-group", { hasText: "Sol" });
       await card.waitFor();
       const tr = (k, v) => page.evaluate(([k, v]) => t(k, v), [k, v]);
-      // at 420 the page runs past the window's foot, and WebKit doesn't
-      // scroll the page's own scroller to a click: wheel it into view
       const reach = async (loc) => {
-        await loc.waitFor();
-        await page.mouse.move(width / 2, 600);
-        for (let i = 0; i < 30; i++) {
-          const b = await loc.boundingBox();
-          // in sight is above the view's foot bar, which sits over the page
-          const foot = await page.evaluate(() => document.querySelector(".view-foot")?.getBoundingClientRect().top ?? 2000);
-          if (b && b.y >= 0 && b.y + b.height <= Math.min(foot, 2000)) return loc;
-          await page.mouse.wheel(0, b && b.y < 0 ? -400 : 400);
-          await page.waitForTimeout(50);
-        }
+        await reader.reach(page, loc);
         return loc;
       };
       const on = async (row) => (await row.locator(".opt.on").textContent()).trim();

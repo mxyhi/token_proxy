@@ -17,6 +17,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const options = [
@@ -248,6 +249,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // omp's named profile: its roles share the square as well
       const work = '.row.agent[data-id="omp#work"]';
+      await reach(page, page.locator(`${work} .ag-link`));
       await page.locator(`${work} .ag-link`).click();
       const workSquare = page.locator(`${work} .extras-cell .field.extra[data-key="tiers"]`);
       await workSquare.waitFor();
@@ -256,6 +258,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       // OpenCode's small model doesn't follow the model: a picker, not a square
       const oc = '.row.agent[data-id="opencode"]';
+      await reach(page, page.locator(`${oc} .ag-link`));
       await page.locator(`${oc} .ag-link`).click();
       await page.locator(`${oc} .ag-exp`).waitFor();
       assert.equal(await page.locator(`${oc} .field.extra`).count(), 0);

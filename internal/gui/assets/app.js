@@ -9289,7 +9289,7 @@ function holdModal(later) {
 }
 {
   // Recentring can change maxHeight and resize the observed dialog.
-  // Apply it after observer delivery, including mutations made by peers.
+  // Defer the cap, but hold a pressed control before the next paint.
   let queued = false;
   const m = $("#modal"), d = m.firstElementChild, later = () => {
     if (queued) return;
@@ -9306,7 +9306,7 @@ function holdModal(later) {
     modalHold.box = box;
     later();
   }).observe(m);
-  new MutationObserver(() => modalHold.touched ? holdModal() : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
+  new MutationObserver(() => modalHold.touched ? holdModal(true) : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
   // the reader's own press or key: from here the dialog holds its place
   m.addEventListener("pointerdown", (e) => { modalHold.touched = true; modalMark(e.target); }, true);
   m.addEventListener("keydown", () => { modalHold.touched = true; }, true);
@@ -15629,9 +15629,9 @@ function scrollCloses(box, e) {
   // A field or clipped label can scroll internally as focus changes
   // (including a badge inside .name). Its box has not moved the menu.
   if (e.target.matches?.("input, textarea") || e.target instanceof Element && /hidden|clip/.test(getComputedStyle(e.target).overflowY)) return false;
-  // nor a view or Model settings' sheet scrolled by no reader: a row in it
-  // drawn shorter as its menu opened
-  return !e.target.matches?.(".view,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
+  // nor a view, editor body or Model settings' sheet scrolled by no reader:
+  // a row in it drawn shorter as its menu opened
+  return !e.target.matches?.(".view,.ebody,.msheet>*") || readerTurn() && purposeUntil !== guardUntil;
 }
 // openProtoMenu picks one of opts, or several when value is a list (ticked
 // in turn, menu kept open; live: choose after each tick). Several with an

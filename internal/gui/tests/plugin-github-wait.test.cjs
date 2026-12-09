@@ -82,7 +82,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     t.after(() => browser.close());
     for (const lang of Object.keys(L)) {
       for (const width of [980, 440]) {
-        await t.test(lang + " " + width, async () => {
+        await t.test(lang + " " + width, async (t) => {
           const w = L[lang];
           const open = async (gh, urls) => {
             const ctx = await browser.newContext({ viewport: { width, height: 860 } });

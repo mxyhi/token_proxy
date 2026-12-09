@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [redact-formal]
+        probe: [accent-trace, accent-drawn, rest-frame]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8

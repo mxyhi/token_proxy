@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [budget-autoscroll, redact-unroll, redact-trace]
+        probe: [formal-modal, formal-other, formal-menu, header-repeat]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8

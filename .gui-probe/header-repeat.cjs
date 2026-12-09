@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "header-centre", "env": {"BROWSER": "webkit"}, "replacements": [["for (const platform of [\"Win32\", \"Linux x86_64\"]) for (const lang of [\"zh\", \"en\"]) for (const zoom of [1, 1.1, 1.25]) {", "for (const platform of Array(10).fill(\"Win32\")) for (const lang of [\"zh\"]) for (const zoom of [1.1]) {"]]});

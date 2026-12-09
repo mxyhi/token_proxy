@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  GUI_SOURCE_SHA: bcad97531747f8548b780cd5105061dc4ea89cf4
+  GUI_SOURCE_SHA: ffa93a60add18ba381d12fbbb0f05f21129d5377
   BASE_REF: b43e6602efec1608b7d4861dbd70a99532202990
   LANG: en_US.UTF-8
   LC_ALL: en_US.UTF-8
@@ -38,7 +38,7 @@ jobs:
       - name: 检出固定待交付提交
         uses: actions/checkout@v5
         with:
-          ref: bcad97531747f8548b780cd5105061dc4ea89cf4
+          ref: ffa93a60add18ba381d12fbbb0f05f21129d5377
           fetch-depth: 0
           persist-credentials: false
 

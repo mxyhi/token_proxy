@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [add, rest, gallery, partners, plugincheckin]
+        probe: [checkin-thumb, codex-thumb, plugincheckin-thumb, skill-thumb, gallery-ready]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
@@ -29,7 +29,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/gui-deps" --no-audit --no-fund --package-lock=false playwright@1.62.1
           "$RUNNER_TEMP/gui-deps/node_modules/.bin/playwright" install --with-deps chromium webkit
       - name: 记录窄范围轨迹
+        shell: bash
         run: |
+          set -o pipefail
           export NODE_PATH="$RUNNER_TEMP/gui-deps/node_modules"
           export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
           gui_probe_home="$RUNNER_TEMP/gui-home"

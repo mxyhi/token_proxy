@@ -120,6 +120,8 @@ key of theirs keeps it (`TestProjectCursorHookIsScoped`,
 
 ## Constraints and failure behavior
 
+- Find skills 单独保存正在输入的来源地址；后台刷新或窗口重新获得焦点时，重绘保留草稿，已有搜索结果不覆盖新输入。取消搜索或成功安装后清空草稿。`library-pick-scroll` 覆盖首次搜索前及保留旧结果时的刷新。
+
 - MCP 调用详情在打开前加载与 Agent 详情共用的 `agentsheet.js`，服务器工具列表和失败详情的首次展开、收起不依赖先访问 Agents；加载失败沿用页面错误提示。`library-mcp-calls` 从新页面直接进入并验证两类折叠。
 
 - MCP 名称与固定高度的状态标签共享首行时，名称保留完整行盒，不应用通用的 `text-box-trim`；否则文字会单独上移，状态标签仍留在原处。此例外只作用于 `.row.with-lines > .lib-srvwho > .name`，由 `library-mcp-health-room` 和相邻的 `icon-text-top`、`library-browser-ask` 测试覆盖。

@@ -73,6 +73,7 @@ const BARS = [
   ["the Library's MCP meter", 4, `<div class="lib-mcpmeter" data-m><i></i></div>`],
 ];
 const SPOTS = 16; // each bar 1/16 of a CSS pixel lower than the one before
+const BAR_GAP = 120; // narrow wrappers may wrap; one kind must not paint over the next
 // a bar in solid black, so its rows are told from the ground in any theme;
 // its size and place are its rule's
 const INK = `[data-m], [data-m] * { background: #000 !important; box-shadow: none !important; opacity: 1 !important; transition: none !important; }`;
@@ -80,7 +81,7 @@ function barsPage() {
   const css = ["app.css", "plugins/routing/routing.css", "plugins/library/library.css", "context.css"].map((f) => `<link rel="stylesheet" href="/${f}">`).join("");
   let body = "";
   BARS.forEach(([, , html], b) => {
-    for (let i = 0; i < SPOTS; i++) body += `<div class="spot" data-bar="${b}" style="position:absolute;left:${10 + i * 24}px;top:${10 + b * 40 + i / SPOTS}px;width:20px">${html}</div>`;
+    for (let i = 0; i < SPOTS; i++) body += `<div class="spot" data-bar="${b}" style="position:absolute;left:${10 + i * 24}px;top:${10 + b * BAR_GAP + i / SPOTS}px;width:20px">${html}</div>`;
   });
   return `<!doctype html><html data-theme="light"><head><meta charset="utf-8">${css}<style>${INK} body{margin:0;background:#fff} .spot *{min-width:0;margin:0} .spot :is(ul, li, .rt-ctx-s, .ctx-card){display:block;padding:0;border:0;background:none;content-visibility:visible} .spot [data-m]{flex:none;width:20px;min-width:0;max-width:none}</style></head><body>${body}<script src="/layout.js"></script></body></html>`;
 }
@@ -217,7 +218,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`${engine}: every thin bar paints as many device rows wherever it falls`, async (t) => {
     for (const scale of SCALES) await t.test(`at ${scale}x`, async () => {
-      const { browser, page } = await open(engine, scale, 600, BARS.length * 40 + 40);
+      const { browser, page } = await open(engine, scale, 600, BARS.length * BAR_GAP + BAR_GAP);
       try {
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));

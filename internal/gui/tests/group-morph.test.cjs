@@ -95,8 +95,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.route("**/*", serve(lang, new Promise((r) => { release = r; })));
       await page.goto("http://magpie.test/?view=groups");
       const row = page.locator(".rt-group[data-id=b]");
-      await row.waitFor();
-      const rowH = (await row.boundingBox()).height;
+      // A refresh can replace the row between finding it and reading its box.
+      const rowH = await (await page.waitForFunction(() =>
+        document.querySelector(".rt-group[data-id=b]")?.getBoundingClientRect().height || false
+      )).jsonValue();
 
       // opening: the editor grows from the row's height to its own
       await reach(page, row);

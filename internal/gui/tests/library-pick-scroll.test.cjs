@@ -153,6 +153,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const { page, errors } = await open(engine, lang, t, st);
       const src = page.locator('#view-library input[data-lib="source"]');
       await src.fill("mattpocock/skills");
+      // A return to the window may redraw the page before Enter is pressed.
+      await src.evaluate((e) => { e.dataset.old = "1"; });
+      st.moved = true;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page.waitForFunction(() => {
+        const e = document.querySelector('input[data-lib="source"]');
+        return e && !e.dataset.old;
+      });
+      assert.equal(await src.inputValue(), "mattpocock/skills", "a refresh keeps the address being typed");
       await src.press("Enter");
       const probe = page.locator("#view-library .lib-probe");
       await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-probe .lib-pick").length === 40);
@@ -169,12 +178,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the page drawn anew
       await list().evaluate((l) => { l.dataset.old = "1"; });
       const loads = st.loads;
-      st.moved = true;
+      st.moved = false;
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await page.waitForFunction(() => { const l = document.querySelector("#view-library .lib-probe .lib-picks"); return l && !l.dataset.old; });
       assert(st.loads > loads, "the library was read again");
       assert.equal(await list().evaluate((l) => l.scrollTop), top, "drawn again, the list keeps its place");
       assert.equal(await probe.locator(".lib-pick input:checked").count(), 40);
+      await src.fill("another/repository");
+      await src.evaluate((e) => { e.dataset.old = "1"; });
+      st.moved = true;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await page.waitForFunction(() => {
+        const e = document.querySelector('input[data-lib="source"]');
+        return e && !e.dataset.old;
+      });
+      assert.equal(await src.inputValue(), "another/repository", "old results do not overwrite a new address");
+      assert.equal(await probe.locator(".lib-pick").count(), 40, "typing does not change the earlier results");
+      await src.press("Escape");
+      assert.equal(await src.inputValue(), "", "cancelling clears the address");
+      assert.equal(await probe.count(), 0);
       assert.deepEqual(errors, []);
     });
   }

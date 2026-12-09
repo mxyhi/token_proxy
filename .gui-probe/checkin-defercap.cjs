@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "plugin-checkin", "env": {"BROWSER": "webkit"}, "replacements": [["for (const lang of [\"en\", \"zh\", \"zh-TW\", \"ja\", \"de\"]) {", "for (const lang of Array(20).fill(\"zh-TW\")) {"]], "assets": {"/app.js": [["new MutationObserver(later).observe(d,", "new MutationObserver(() => modalHold.touched ? holdModal(true) : later()).observe(d,"]]}});

@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "key-switch", "env": {"BROWSER": "webkit"}, "assets": {"/app.js": [["new MutationObserver(later).observe(d,", "new MutationObserver(() => modalHold.touched ? holdModal(true) : later()).observe(d,"]]}});

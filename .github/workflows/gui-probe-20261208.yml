@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [redact-settled]
+        probe: [formal-modal, formal-other, formal-menu]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
@@ -39,7 +39,11 @@ jobs:
           export HOME="$gui_probe_home" USERPROFILE="$gui_probe_home" ZDOTDIR="$gui_probe_home"
           export XDG_CONFIG_HOME="$gui_probe_home/.config" XDG_CACHE_HOME="$gui_probe_home/.cache"
           export XDG_DATA_HOME="$gui_probe_home/.local/share" XDG_STATE_HOME="$gui_probe_home/.local/state"
-          node --test --test-concurrency=1 --test-force-exit --test-reporter=tap ".gui-probe/${{ matrix.probe }}.cjs" 2>&1 | tee "$RUNNER_TEMP/probe.log"
+          if [[ "${{ matrix.probe }}" == formal-* ]]; then
+            node ".gui-probe/${{ matrix.probe }}.cjs" 2>&1 | tee "$RUNNER_TEMP/probe.log"
+          else
+            node --test --test-concurrency=1 --test-force-exit --test-reporter=tap ".gui-probe/${{ matrix.probe }}.cjs" 2>&1 | tee "$RUNNER_TEMP/probe.log"
+          fi
       - uses: actions/upload-artifact@v6
         if: always()
         with:

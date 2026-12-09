@@ -129,6 +129,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const head = view.locator(".rt-gal-head");
         const sort = head.locator(".mk-sort");
         await view.locator(".rt-gal-card[data-id=busy]").waitFor();
+        // The width observer applies the narrow layout on the next frame.
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         assert.equal((await sort.textContent()).trim(), w("Most used"));
         assert.equal(await sort.getAttribute("aria-label"), w("Sort") + ": " + w("Most used"));
         assert.equal(asked.filter(([a]) => a === "community").at(-1)[1].sort, "top");

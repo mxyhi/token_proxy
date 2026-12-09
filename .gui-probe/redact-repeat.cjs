@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "redact-rule-edit", "env": {"BROWSER": "webkit"}, "replacements": [["for (const lang of Object.keys(words)) {", "for (const lang of Array(20).fill(\"de\")) {"], ["for (const width of [1100, 420]) {", "for (const width of [420]) {"]]});

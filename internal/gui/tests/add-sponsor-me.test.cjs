@@ -9,6 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const MAIL = "mailto:yetoneful@gmail.com?subject=Sponsoring%20magpie";
@@ -81,8 +82,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(w.clear, "clear of the heading's light");
         assert(w.gridNext, "the partners' tiles follow the heading's row");
 
+        const sponsor = page.locator("#addSheet .sponsor-me");
+        await reach(page, sponsor);
         const asked = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/open");
-        await page.locator("#addSheet .sponsor-me").click();
+        await sponsor.click();
         await asked;
         assert.deepEqual(opened, [MAIL]);
         // the sheet stays open

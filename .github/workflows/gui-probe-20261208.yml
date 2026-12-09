@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [budget-events]
+        probe: [key-current, key-sync, key-framecap, budget-close, redact-repeat]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8

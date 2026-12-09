@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "key-switch", "env": {"BROWSER": "webkit"}, "replacements": [["for (const lang of Object.keys(words)) {", "for (const lang of [\"en\", \"en\", \"en\"]) {"], ["for (const width of [420, 900]) {", "for (const width of [900]) {"]], "assets": {"/app.js": []}});

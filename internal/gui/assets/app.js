@@ -9306,7 +9306,7 @@ function holdModal(later) {
     modalHold.box = box;
     later();
   }).observe(m);
-  new MutationObserver(() => modalHold.touched ? holdModal() : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
+  new MutationObserver(later).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
   // the reader's own press or key: from here the dialog holds its place
   m.addEventListener("pointerdown", (e) => { modalHold.touched = true; modalMark(e.target); }, true);
   m.addEventListener("keydown", () => { modalHold.touched = true; }, true);
@@ -9549,9 +9549,10 @@ function thumbRefit(box) {
   thumbPut(th, to);
   if (control) thumbs.set(control, { th, pick, to });
 }
-const thumbFit = new ResizeObserver((es) => {
+// Placing a thumb writes layout; let this resize delivery finish first.
+const thumbFit = new ResizeObserver((es) => requestAnimationFrame(() => {
   for (const { target: box } of es) box.isConnected ? thumbRefit(box) : thumbFit.unobserve(box);
-});
+}));
 addEventListener("resize", () => document.querySelectorAll(".segs").forEach(thumbRefit));
 function slide(box, key) { slides([[box, key]]); }
 // every read, then every write

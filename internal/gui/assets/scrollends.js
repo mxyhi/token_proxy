@@ -46,13 +46,16 @@
     }
     box.style.right = Math.max(8, innerWidth - r.right + bar + (gutter ? (pad - box.offsetWidth) / 2 : 10)) + "px";
     box.style.bottom = bottom + "px";
-    // With no side margin, a group editor can occupy the whole corner.
-    // Leave its controls clear until it closes or scrolls past the capsule.
+    // Clear the editor's controls from the bottom up, keeping the capsule
+    // available when a long editor fills the page's corner.
     if (!gutter && on && !held) {
-      const at = box.getBoundingClientRect();
-      for (const editor of v.querySelectorAll(".rt-gedit")) {
-        const e = editor.getBoundingClientRect();
-        if (e.left < at.right && e.right > at.left && e.top < at.bottom && e.bottom > at.top) { box.classList.remove("on"); break; }
+      const controls = [...v.querySelectorAll(".rt-gedit button")].filter((b) => b.offsetParent)
+        .map((b) => b.getBoundingClientRect()).sort((a, b) => b.top - a.top);
+      for (const b of controls) {
+        const at = box.getBoundingClientRect();
+        if (b.left < at.right && b.right > at.left && b.top < at.bottom && b.bottom > at.top) {
+          box.style.bottom = innerHeight - b.top + 8 + "px";
+        }
       }
     }
     up.setAttribute("aria-disabled", v.scrollTop < 1);

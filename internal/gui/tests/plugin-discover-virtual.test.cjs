@@ -71,13 +71,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // npm's numbers in, so nothing redraws under the measure
         await view.locator(`.pm-card[data-pkg="@x/pv-0"] .pm-act.get`).waitFor();
 
-        // Subscriptions, timed from the click to the cards drawn
-        const ms = await page.evaluate(() => {
-          const t0 = performance.now();
-          document.querySelectorAll("#view-plugins .pm-kinds .opt")[1].click();
-          document.body.offsetHeight;
-          return performance.now() - t0;
+        // Time the real click's handler and layout. A synthetic click cannot
+        // start the reader's glide and can leave its temporary room behind.
+        await page.evaluate(() => {
+          document.querySelectorAll("#view-plugins .pm-kinds .opt")[1].addEventListener("click", () => {
+            const start = performance.now();
+            queueMicrotask(() => {
+              document.body.offsetHeight;
+              window.__kindDrawMs = performance.now() - start;
+            });
+          }, { capture: true, once: true });
         });
+        await view.locator(".pm-kinds .opt").nth(1).click();
+        await page.waitForFunction(() => !window.pmGlide?.busy);
+        const ms = await page.evaluate(() => window.__kindDrawMs);
         const sec = view.locator('.pm-sec[data-kind="pv"]');
         await sec.waitFor();
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));

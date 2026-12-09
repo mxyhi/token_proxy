@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [checkin, codex, accent, cors, group, library-all, library-pick, thin]
+        probe: [add, rest, gallery, partners, plugincheckin]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8

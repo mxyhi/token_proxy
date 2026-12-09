@@ -9390,10 +9390,11 @@ magpie usage                      # the last 30 days: tokens and cost per agent,
 magpie usage today                # or 7d, 30d, all
 magpie usage --last 24h           # a window ending now (90m, 1.5 days…)
 magpie usage --csv 7d             # every request as CSV
-magpie usage --csv --account  30d
+magpie usage --csv --account <name> 30d
+magpie usage --csv --provider <id> 30d
 ```
 
-`--last` and `--days` count a window ending now, not from a midnight. Each CSV row is one request: the model asked for, sent and served, tokens, cost, time, status and account.
+`--last` and `--days` count a window ending now, not from a midnight. `--account` and `--provider` keep one account's or one provider's calls. Each CSV row is one request: the model asked for, sent and served, tokens, cost, time, status and account.
 
 ## What each session cost
 
@@ -10855,7 +10856,9 @@ magpie gateway-key add remote-box
 magpie gateway-key memory <id> on
 ```
 
-While magpie is shared, that agent uses `http://<this computer>:3425/mcp/magpie/memory` with `Authorization: Bearer <key>`, or finds `magpie-memory` in the MCP router. What it saves goes into every agent’s instructions here, so no other key gets it: not the sharing key, a read-only, issued or short-lived key, nor a web page, with the key or without.
+While magpie is shared, that agent uses `http://<this computer>:3425/mcp/magpie/memory` with `Authorization: Bearer <key>`, or finds `magpie-memory` in the MCP router. What it saves goes into every agent’s instructions here, so no other key gets it: not the sharing key, a read-only, issued or short-lived key, nor a web page, with the key or without. In the app, the sharing key’s Advanced shows Magpie Memory turned off and says why.
+
+Through the MCP router, the same key is also given the Library’s skills (`get_skill`), even when it is held to some models, accounts or a spend limit, as long as it isn’t held to some MCP servers. See [Skills on other computers](https://usemagpie.ai/docs/docker#skills). At `127.0.0.1` there is no `get_skill`: an agent there is on this computer, and the Library puts the skills in its own folder.
 
 The Library’s other MCP servers through the MCP router: a key with a model, account or spend limit isn’t given the ones that run as programs on the shared computer. See [From another computer](https://usemagpie.ai/docs/mcp-router#away).
 
@@ -10979,7 +10982,7 @@ An app on the host or another machine reaches the [MCP router](https://usemagpie
 
 ## Skills on other computers
 
-An agent on a computer with no magpie of its own gets the Library’s skills from the container in two ways. Both need a gateway key with no model, account, spend or MCP limit (a key for MCP servers only is fine); a key with such a limit is told it gets none (the pull below stops at `curl: (22) … 403`; at `401`, the key isn’t one of that magpie’s).
+An agent on a computer with no magpie of its own gets the Library’s skills from the container in two ways. Both need a gateway key with no MCP limit, and either no model, account or spend limit (a key for MCP servers only is fine) or [Magpie Memory](https://usemagpie.ai/docs/remote#memory) allowed from any computer, which marks the key as yours; any other key is told it gets none and how to get them (the pull below stops at `curl: (22) … 403`; at `401`, the key isn’t one of that magpie’s).
 
 **Through the MCP router.** An agent connected to the [MCP router](https://usemagpie.ai/docs/mcp-router) is told the skills in its instructions and given a `get_skill` tool, which gives a skill’s `SKILL.md` and each of its files. Nothing is installed on that computer. At `/mcp/magpie/hub/claude` it gets the skills ticked for Claude Code and those ticked for no agent, which in a container is every skill.
 
@@ -11333,11 +11336,11 @@ Requests go straight through when the vendor speaks your API, and are translated
 
 ### The key names your app
 
-On this machine the gateway takes any key. Send `magpie-<your-app-id>` (`Authorization: Bearer magpie-acme`, or `x-api-key`) and every call is counted as `acme` in Usage, the Requests log and the routing rules that match on agents. Without it, magpie counts the call by the first word of your `User-Agent` (`Acme/1.4 (darwin)` is `Acme`); an SDK’s own User-Agent (`OpenAI/JS …`, `ai-sdk/…`) would count it as that SDK. From another computer (Settings → Share on local network) the key must be one of the user’s gateway keys, and the User-Agent names your app.
+On this machine the gateway takes any key. Send `magpie-<your-app-id>` (`Authorization: Bearer magpie-acme`, or `x-api-key`) and every call is counted as `acme` in Usage, the Requests log and the routing rules that match on agents. Without it, magpie counts the call by the first word of your `User-Agent` (`Acme/1.4 (darwin)` is `Acme`); an SDK’s own User-Agent (`OpenAI/JS …`, `ai-sdk/…`) would count it as that SDK. With an SDK’s User-Agent or none, a gateway key the user made names the call by its own name (a key named `Home Assistant` counts as `Home-Assistant`); an Electron app is counted by the name its User-Agent gives before Chrome’s, and a web page by its site. From another computer (Settings → Share on local network) the key must be one of the user’s gateway keys, and the User-Agent, or else the key’s name, names your app.
 
 ### Models
 
-`GET /v1/models` lists what the user has turned on: `id` (`provider/model`, or a routing group’s name, sent as it is), `display_name`, `owned_by` (the provider), `reasoning` and `supported_reasoning_levels` (`[{"effort":"low"},…]`, and the same as plain names in `reasoning_levels`), `context_window` and `max_output_tokens` when known, and `modalities` when magpie knows whether it takes images. List them from there rather than shipping a list: the user adds and removes providers in magpie. Reasoning is asked in your API’s own field (`reasoning_effort`, `reasoning.effort`, Anthropic’s `thinking` or `output_config.effort`). `?format=text` gives the ids one a line. The list holds chat models alone: ask for image, video, embedding, rerank, text-to-speech and speech-to-text models with `?kind=image,video,embedding,rerank,speech,transcription` (or `?kind=all`). Each is marked `"kind": "image"`, `"video"`, `"embedding"`, `"rerank"`, `"speech"` or `"transcription"` and goes to `/v1/images/generations`, `/v1/videos`, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech` or `/v1/audio/transcriptions`, not a chat route. Cherry Studio, which can’t ask and tells an image or embedding model from a chat one by its id, is listed every kind but speech and transcription.
+`GET /v1/models` lists what the user has turned on: `id` (`provider/model`, or a routing group’s name, sent as it is), `display_name`, `owned_by` (the provider), `reasoning` and `supported_reasoning_levels` (`[{"effort":"low"},…]`, and the same as plain names in `reasoning_levels`), `context_window` and `max_output_tokens` when known, and `modalities` when magpie knows whether it takes images. List them from there rather than shipping a list: the user adds and removes providers in magpie. Reasoning is asked in your API’s own field (`reasoning_effort`, `reasoning.effort`, Anthropic’s `thinking` or `output_config.effort`). `?format=text` gives the ids one a line. The list holds chat models alone: ask for image, video, embedding, rerank, text-to-speech and speech-to-text models with `?kind=image,video,embedding,rerank,speech,transcription` (or `?kind=all`). Each is marked `"kind": "image"`, `"video"`, `"embedding"`, `"rerank"`, `"speech"` or `"transcription"` and goes to `/v1/images/generations`, `/v1/videos`, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech` or `/v1/audio/transcriptions`, not a chat route. Cherry Studio, which can’t ask and tells an image or embedding model from a chat one by its id, is listed every kind but speech and transcription. So is a gateway key set to in magpie (Gateway keys › the key’s menu › Advanced › Models listed, or `magpie gateway-key kinds <id> all`), for an app that can’t ask either, and only the models the key may use. `GET /v1/models/{id}` finds a model of any kind by its id.
 
 A vendor’s own fields: `/v1/images/generations` and `/v1/videos` take OpenAI’s fields and pass the others on to a vendor that takes them, such as Volcengine Ark’s `content` (reference video and audio, `draft_task`), `ratio`, `resolution`, `duration: -1`, `tools`, `watermark` and `sequential_image_generation`, and a video’s answer carries Ark’s own fields (`content.last_frame_url`, `usage`). For the rest of a vendor’s API use `/v1/magpie/native/<provider>/<path>`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, with `<path>` joined to the provider’s host (not its base URL), in the vendor’s own shape on the user’s key for that provider, a stream as it comes; Ark’s task list is `GET /v1/magpie/native/ark/api/v3/contents/generations/tasks`. It serves a provider added with an API key, not a subscription or sign-in, and Ark’s short paths (`images/generations`, `contents/generations/tasks`) still work under the key’s base. It takes the same gateway key as every route, and a key held to models, accounts or a budget is refused it.
 

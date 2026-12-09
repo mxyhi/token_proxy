@@ -358,10 +358,16 @@ function gatewayKeyMore(k) {
       // shows only once it is
       ...(k.browser || k.readOnly ? [] : [{ name: "Sessions at once", icon: SESSIONS_GLYPH, run: () => gatewaySessionsPick(k, more) }]),
       { name: "Rotate key", icon: ROTATE_GLYPH, run: () => askGatewayKey(k, true) },
-      // the management API (#6307, ljayic on X) and Magpie Memory from
-      // other computers (Niapyaya on X), seldom set, so under Advanced;
-      // only a key the user made can hold them (access's adminOf, memoryOf)
-      ...(gatewayKeyCanAdmin(k) ? [{ name: "Advanced", icon: ADVANCED_GLYPH, run: () => gatewayAdvanced(k, more) }] : []),
+      // the management API (#6307, ljayic on X), Magpie Memory from
+      // other computers (Niapyaya on X) and the kinds of model the key's
+      // /v1/models lists (hanzai on Discord), seldom set, so under
+      // Advanced; only a key the user made can hold the first two
+      // (access's adminOf, memoryOf). The sharing key is the one this
+      // computer's own agents are given, whose chat pickers offer every
+      // model listed, so it lists chat models alone; its Advanced shows
+      // Magpie Memory off, with why, as that is where it is looked for
+      // (Kautism on Discord found it on one key only, and no reason)
+      ...(gatewayKeyCanList(k) || k.lan ? [{ name: "Advanced", icon: ADVANCED_GLYPH, run: () => gatewayAdvanced(k, more) }] : []),
       { name: "Remove", icon: REMOVE_GLYPH, sep: true, run: () => askGatewayKey(k, false) },
     ]);
   };
@@ -375,12 +381,44 @@ const ADVANCED_GLYPH = "M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6M10 3v3M6 10v
 function gatewayKeyCanAdmin(k) {
   return !k.lan && !k.browser && !k.readOnly && !k.issuer && !k.expires;
 }
-// gatewayAdvanced is a key's seldom-set grants, each its own pick
+// gatewayAdvanced is a key's seldom-set grants, each its own pick. Magpie
+// Memory is shown off, with why, on a key that can't hold it but uses
+// models: the sharing key, an issued or expiring one
 function gatewayAdvanced(k, anchor) {
   openRowMenu(anchor, [
-    { name: "Management API", icon: ADVANCED_GLYPH, run: () => gatewayAdminPick(k, anchor) },
-    { name: "Magpie Memory", icon: MEMORY_GLYPH, run: () => gatewayMemoryPick(k, anchor) },
+    ...(!gatewayKeyCanList(k) ? [] : [{ name: "Models listed", icon: LIST_GLYPH, run: () => gatewayKindsPick(k, anchor) }]),
+    ...(gatewayKeyCanAdmin(k) ? [{ name: "Management API", icon: ADVANCED_GLYPH, run: () => gatewayAdminPick(k, anchor) }] : []),
+    { name: "Magpie Memory", icon: MEMORY_GLYPH, run: () => gatewayMemoryPick(k, anchor), off: !gatewayKeyCanAdmin(k), why: gatewayMemoryWhyNot(k) },
   ]);
+}
+// gatewayMemoryWhyNot is why k can't use Magpie Memory from other
+// computers, as access's memory-key refuses it, "" when it can
+function gatewayMemoryWhyNot(k) {
+  if (gatewayKeyCanAdmin(k)) return "";
+  return t(k.lan ? "The sharing key is given to agents, so it can't use memory from other computers: add a key for that" : "An issued or expiring key can't use memory from other computers: add a key of your own for that");
+}
+// gatewayKeyCanList: a key whose /v1/models may list more than chat
+// models: one that uses models, not the sharing key (gatewayKindsPick).
+// Every key gatewayKeyCanAdmin passes passes it too.
+function gatewayKeyCanList(k) {
+  return !k.lan && !k.browser && !k.readOnly;
+}
+const LIST_GLYPH = "M3 4.5h10M3 8h10M3 11.5h6";
+// gatewayKindsPick sets which models the key's /v1/models lists: chat
+// models alone, as for every client, or its image, video, embedding and
+// rerank models too, as for Cherry Studio, for an app that tells them
+// apart and can't ask for them with ?kind= (hanzai on Discord). Only
+// models the key may use are listed either way.
+function gatewayKindsPick(k, anchor) {
+  const opts = [
+    { v: "", name: "Chat models" },
+    { v: "all", name: "Image and video models too" },
+  ];
+  openProtoMenu(anchor, opts, k.kinds ? "all" : "", async (v) => {
+    if (v === (k.kinds ? "all" : "")) return;
+    const out = await gatewayKeyAction("kinds-key", { key: k.id, kinds: v === "all" });
+    if (out) status(t(v ? "{name} lists image and video models too" : "{name} lists chat models", { name: k.name }), "ok");
+  }, "Models listed", "sess-menu");
 }
 const MEMORY_GLYPH = "M3 3.5h10v9H3zM5.5 6h5M5.5 8h5M5.5 10h3";
 // gatewayMemoryPick sets whether the key's agents on other computers may
@@ -401,7 +439,7 @@ function gatewayMemoryPick(k, anchor) {
 // row, always: what it saves goes into every agent's instructions here
 function gatewayMemoryTag() {
   const tag = el("span", "amodels key-readonly key-memory set", t("Memory from any computer"));
-  tag.title = t("This key's agents on other computers can read and save Magpie Memory while magpie is shared");
+  tag.title = t("This key's agents on other computers can read and save Magpie Memory, and are given the Library's skills, while magpie is shared");
   return tag;
 }
 // gatewayAdminPick sets how the key may use the management API

@@ -22,6 +22,11 @@
 /* a flowing wire is drawn by its copy in .rt-flows, a layer of its own, so
    the wires that don't move aren't drawn again each frame (#3164) */
 .rt-wires path.flown { visibility: hidden; animation: none; }
+/* a live wire with no d (one of its ends isn't laid out: a key folded
+   away or out of the list) draws nothing, and its dashes moving still
+   had Chromium paint the wires every frame: in Edge, with five requests
+   in flight, 3 or 4 such wires repainted .rt-wires 546 times in 10s */
+.rt-wires path.live:not([d]), .rt-wires path.live[d=""] { animation: none; }
 .rt-flows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; will-change: transform; }
 /* its dashes move by --rt-dash, which a timer sets 15 times a second
    (slowTick): an animated offset was drawn again every frame. With motion
@@ -54,6 +59,7 @@
 .rt-flier .rt-lift { animation: rtcome .3s ease-out; transition: transform .45s cubic-bezier(.3, 0, .2, 1), opacity .45s; }
 /* motion reduced: the magpie only fades in and out, wings still (opacity alone) */
 .rt-flier.calm .wing { animation: none; }
+.rt-sky.tucked .rt-flier { display: none; }
 .rt-flier.calm .rt-lift { animation: rtfade .2s cubic-bezier(.23, 1, .32, 1); transition: opacity .25s cubic-bezier(.23, 1, .32, 1); }
 .rt-flier.calm.away .rt-lift { transform: none; opacity: 0; }
 @keyframes rtfade { from { opacity: 0; } }
@@ -104,7 +110,8 @@
    last drew it (content-visibility), and in a column as wide as its rows
    "No request yet" held the page as wide as a wider window had it, a
    scrollbar under it (young02036 on Discord) */
-.rt-accts { position: relative; z-index: 1; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; }
+/* held taller than its cards (holdList in client.js), the cards stay at its top */
+.rt-accts { position: relative; z-index: 1; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 7px; min-width: 0; }
 /* a row's name, plan and model as wide as they are, and what it says the
    rest: a long status (an intent smart routing picked it for) is what is
    cut short, never the model, which says what answered (yi_time on
@@ -202,8 +209,12 @@
    cards under it slide there by transform (nudge in client.js, li.nudge),
    the line fading in: unscientific-9 on Discord saw cards "repeatedly
    stretched and resized" when they jumped. A card the line left keeps
-   its room (li.hold) until no line has moved for a while, so requests
-   coming one after another move the line, not the cards (chen: 鸟多的时候).
+   its room (li.hold) until no line has moved for a while and no request
+   is under way, so requests coming one after another move the line, not
+   the cards (chen: 鸟多的时候); with requests under way the first line to
+   come gives every card its room at once, so the cards don't grow one by
+   one under the reader as the requests reach them (unscientific-9 on
+   Discord: the page jumps up and down).
    An open fold has none: its accounts' cards say it */
 .rt-accts li > .pick { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; color: var(--fg-2); font-variant-numeric: tabular-nums; animation: rtpick .18s cubic-bezier(.23, 1, .32, 1); }
 .rt-accts li > .pick:empty { display: none; }
@@ -483,6 +494,9 @@ body.side-nav #view-groups:not(.rt-gfrom) .rt-gback { display: none; }
 @keyframes rtpii { from { filter: blur(0); opacity: 1; } }
 #view-routing .rt { margin: 0; }
 .rt-more { padding-bottom: 12px; }
+/* Keep the requests and accounts out of the stage's layout work (#9157)
+   No paint containment: overflow stays visible, and row menus live on body */
+#rtMore { contain: layout style; }
 .rt-cols { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; }
 /* side by side, the accounts end where the requests do and scroll like
    them, not run on down the page beside an empty column: of no height of

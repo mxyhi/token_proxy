@@ -90,6 +90,10 @@ type candidate struct {
 	// it is in (weightedUnits), for affinity to charge the member that
 	// keeps a conversation (weightedKept)
 	seats []wrrSeat
+	// probes are the pools routed Speed first whose orders counted the
+	// request toward their next probe (routes.Probing), for affinity to
+	// take back when it keeps a conversation where it was (speedKept)
+	probes []speedProbe
 	// firstToken is the FirstToken of the innermost group of those the
 	// member is in that sets one (#2246): a group in a group times its own
 	// members' first tokens, the group asked for only those that set none
@@ -264,7 +268,7 @@ func (c candidate) pooledIn(read func(string) map[string]provider.Allowance, now
 	if c.p.Account == nil {
 		return false
 	}
-	return read(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.model, provider.SpentShareOf(c.p.Routing), now)
+	return read(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now)
 }
 
 // who is the key or account itself, however many the provider has on: a
@@ -889,7 +893,12 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 				}
 			}
 		}
-		pl.left = append(pl.left, barredOf(barred, m.Provider, false, from, m.Groups())...)
+		for _, w := range barredOf(barred, m.Provider, false, from, m.Groups()) {
+			// it passed the group's hold above: one the group may use
+			// (groupsHeldError, #8603)
+			w.groupMay = true
+			pl.left = append(pl.left, w)
+		}
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
 		*asides = append(*asides, aside...)
@@ -1002,7 +1011,12 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 			at[c.seat()] = at[c.seat()][1:]
 			u := units[k]
 			if u.cs != nil {
-				out = append(out, u.cs...)
+				// what the group's order counted, its head carries: each
+				// of the unit's carries it too, for affinity (speedKept)
+				for _, uc := range u.cs {
+					uc.probes = append(slices.Clip(uc.probes), c.probes...)
+					out = append(out, uc)
+				}
 				pl.order = append(pl.order, u.order...)
 				continue
 			}
@@ -1112,12 +1126,13 @@ func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
 		return nil
 	}
 	al, known := allowances(a.UsageAgent())[a.User]
-	h := al.CapHeld(model, caps, now)
+	m := acct.OwnModelID(model)
+	h := al.CapHeld(m, caps, now)
 	if h == nil {
 		if p.CapCareful {
 			// what can't be told is not spent (plugins#349)
-			if why := carefulDoubt(a, al, known, model, caps, now); why != "" {
-				used, _ := al.For(model, now)
+			if why := carefulDoubt(a, al, known, m, caps, now); why != "" {
+				used, _ := al.For(m, now)
 				return &capHold{cap: capShare(caps), used: used, unread: why}
 			}
 		}
@@ -1464,7 +1479,7 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 				w.CapBack = &h.back
 			}
 		} else {
-			w.Barred = true
+			w.Barred, w.barredAccount = true, [2]string{c.p.ID, c.p.AccountID()}
 		}
 		out = append(out, w)
 	}
@@ -2517,6 +2532,9 @@ func elsewhereWeighed(left []candidate, w []Weighed, c candidate) ([]candidate, 
 // that failed this way: the vendor was busy, out of quota or failing, or
 // this key or provider can't serve it — not the request itself at fault.
 func retryable(status int, body []byte) bool {
+	if bodyArrivalTimeout(status, body) {
+		return true
+	}
 	raw := body
 	// the words are matched decoded, too (#1669)
 	body = wordsOf(body)
@@ -2928,6 +2946,22 @@ var longestPause = 8 * time.Second
 // each pause after is twice the one before.
 var retryPause = time.Second
 
+// bodyArrivalTimeout is Command Code's upload timeout, whose request can
+// be sent again after a pause (#9146).
+func bodyArrivalTimeout(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error.Code == "invalid_request" &&
+		e.Error.Message == "The request body did not arrive in time."
+}
+
 // passing says whether a failure is one that may be gone a moment later,
 // and how long to wait before trying the same one again, the again'th time.
 // An upstream that answered a stream request with a whole reply
@@ -2943,6 +2977,8 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 	switch {
 	case wait > longestPause:
 		return 0, false
+	case bodyArrivalTimeout(status, body):
+		return wait, again < lastRetries
 	case busyStatus(status):
 		if restrictedSaid(status, body) {
 			// an account its vendor restricted is out till the vendor
@@ -3098,11 +3134,11 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 	if len(windows) < 2 || least == 0 || len(body)/4 < least {
 		return cs, pl, nil, nil
 	}
-	req, err := parse(from, body)
-	if err != nil {
+	f := parsedOf(from, body, false)
+	if !f.ok {
 		return cs, pl, nil, nil
 	}
-	tokens := estimate(req)
+	tokens := f.tokens
 	var order []Weighed
 	parallel := len(pl.order) == len(cs)
 	for i, c := range cs {
@@ -3335,6 +3371,9 @@ type holdWriter struct {
 	// the agent's shape, was WorkBuddy's 400 11133 (wbModelState): the
 	// told body no longer has the code (writeVendorErrorFrom)
 	modelState bool
+	// arrivalError keeps an upload timeout's original code and message for
+	// retry classification before writeVendorErrorFrom adds context
+	arrivalError []byte
 	// budgeted says firstWait was cut to what was left of the walk's
 	// total time (groupBudget), so its running out is the budget's end,
 	// not this member being slow (#5113)
@@ -4242,6 +4281,9 @@ func (h *holdWriter) errBody() []byte {
 	if h.failure != 0 {
 		return []byte(h.failMsg)
 	}
+	if len(h.arrivalError) > 0 {
+		return h.arrivalError
+	}
 	return h.held.Bytes()
 }
 
@@ -4759,6 +4801,7 @@ const refusedStatus = http.StatusBadRequest
 var filterReasons = map[string]string{
 	"refusal":                  "refusal",
 	"content_filter":           "content_filter",
+	"content-filter":           "content_filter",
 	"content_policy_violation": "content_filter",
 	// Factory's usage policy check, a 403 whose code droid 0.245.0 tells
 	// apart from an account's 403 the same way (the Factory plugin keeps

@@ -5677,7 +5677,8 @@ body.panel .modal { padding: 16px 12px; }
 .editor.importapps { grid-template-columns: minmax(0, 1fr); }
 .editor.importapps .appnote { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .editor.importapps .applist { display: flex; flex-direction: column; gap: 14px; max-height: min(56vh, 460px); overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
-.editor.importapps .apptabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--pill); overflow-x: auto; scrollbar-width: none; }
+/* Keep the scrollbar available to a mouse when the app sources overflow (#9078) */
+.editor.importapps .apptabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--pill); overflow-x: auto; }
 .editor.importapps .apptab { flex: 1 1 0; min-width: max-content; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 12px; border-radius: 7px; font-size: 12.5px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); white-space: nowrap; }
 .editor.importapps .apptab:hover { color: var(--fg); }
 .editor.importapps .apptab.on { background: var(--mark-fill, var(--seg-thumb)); color: var(--mark); box-shadow: var(--seg-edge); }
@@ -6146,7 +6147,7 @@ body.window .row + .row.agent.conn > .who { min-height: 41px; } /* the line abov
 .ag-conn-gap { flex: none; width: 32px; margin-left: 10px; }
 .row.agent.conn.unplugged .ag-handle .ic { opacity: .7; }
 /* opened: the settings as named lines on the row's quieter ground */
-.ag-exp { flex: 0 0 calc(100% + 26px); margin: 7px -12px -7px -14px; padding: 4px 16px 14px 50px; border-top: 1px solid var(--line-2); background: var(--card-2); cursor: default; }
+.ag-exp { flex: 0 0 calc(100% + 26px); min-width: 0; margin: 7px -12px -7px -14px; padding: 4px 16px 14px 50px; border-top: 1px solid var(--line-2); background: var(--card-2); cursor: default; }
 /* the labels and values in one grid, the label column as wide as its longest
    label (#1169); the space between the columns is the label's own padding,
    so each line over a row runs unbroken across both */
@@ -6236,9 +6237,9 @@ details.adv-fold { display: block; }
 .ag-vl .field.ag-eff:disabled, .ag-vl .field.ag-eff:disabled:hover { background: var(--pill); opacity: .5; cursor: default; }
 .ag-vl .field.ag-pick .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .ag-exp .extras-cell { justify-content: flex-start; }
-.ag-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 6px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; color: var(--fg-2); }
+.ag-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 8px; border-radius: 6px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
 .ag-chip .ic { width: 13px !important; height: 13px !important; }
-.ag-chip .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ag-chip .n { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ag-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--line-2); font-size: 12px; color: var(--muted); }
 .ag-files { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ag-path { color: var(--fg-2); }
@@ -6287,7 +6288,7 @@ details.adv-fold { display: block; }
   body.window .row.agent.conn { display: flex; }
   /* the name beside its logo; the link and the switch wrap under it when short of room */
   body.window .row.agent.conn > .who { width: auto; flex: 1 1 160px; min-width: 0; }
-  .ag-exp { padding-left: 16px; min-width: 0; }
+  .ag-exp { padding-left: 16px; }
   .ag-settings { display: block; }
   .ag-kv { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 11px 0; border-top: 1px solid var(--line-2); }
   .ag-kv:first-child { border-top: 0; }

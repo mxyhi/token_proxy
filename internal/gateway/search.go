@@ -350,8 +350,8 @@ func searchAsked(proto provider.Protocol, body []byte) bool {
 	if !bodyHas(body, "web_search") && !bodyHas(body, "oogle_search") && !bodyHas(body, "googleSearch") {
 		return false
 	}
-	req, err := parse(proto, body)
-	return err == nil && req.WebSearch
+	f := parsedOf(proto, body, false)
+	return f.ok && f.search
 }
 
 // chatWebSearchAsked is whether a Chat body asks for web search in Chat's
@@ -1454,10 +1454,7 @@ func textCallRound(ask round) round {
 func (s *Server) searchReply(w http.ResponseWriter, r *http.Request, from provider.Protocol, p provider.Provider, req *Request, usage *Usage, ask round, search bool) (int, string) {
 	ctx, cancel := context.WithCancel(withWebAccess(context.WithValue(r.Context(), searchForKey{}, &CallFor{Agent: callerOf(r).agent, Model: unprefixed(req.Model)}), req.WebAccess))
 	defer cancel()
-	if req.Advisor != "" {
-		// its advisor calls are recorded in its session
-		ctx = withAdviseFor(ctx, r.Header)
-	}
+	ctx = withAdviseFor(ctx, r.Header)
 	q := *req
 	q.Tools = slices.Clone(q.Tools)
 	var tool Tool

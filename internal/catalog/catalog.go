@@ -1675,7 +1675,14 @@ func Spelling(id string) string {
 // list's own, or the id.
 // Already named models in reserved count toward collisions but stay as given.
 func Named(ms []Model, reserved ...Model) []Model {
-	out := slices.Clone(ms)
+	return NamedOwned(slices.Clone(ms), reserved...)
+}
+
+// NamedOwned is Named for a list the caller owns, named where it lies: a
+// provider's list fresh from Decorate was copied again whole for its
+// names, 1.2 GB of what a live magpie allocated in two hours.
+func NamedOwned(ms []Model, reserved ...Model) []Model {
+	out := ms
 	fallback := make([]string, len(ms))
 	for i, m := range ms {
 		if m.Name == "" || m.Name == m.ID {
@@ -1694,13 +1701,18 @@ func Named(ms []Model, reserved ...Model) []Model {
 // name. The ids are reserved too, so falling back to one cannot collide
 // with another model's supplemented name. The caller owns ms.
 func fillNames(ms []Model, fallback []string, reserved ...Model) {
-	owners := make(map[string]string)
-	collisions := make(map[string]bool)
+	// each model claims its id and its name: sized for them at once, not
+	// grown by doubling on every list
+	owners := make(map[string]string, 2*(len(ms)+len(reserved)))
+	var collisions map[string]bool
 	claim := func(name, id string) {
 		if name == "" {
 			return
 		}
 		if owner, ok := owners[name]; ok && owner != id {
+			if collisions == nil {
+				collisions = map[string]bool{}
+			}
 			collisions[name] = true
 		}
 		owners[name] = id
@@ -2673,7 +2685,7 @@ func ImagesAPI(id string) bool {
 	if m := bareID(id); m == "z-image" || strings.HasPrefix(m, "z-image-") {
 		return true
 	}
-	for _, w := range []string{"gpt-image", "chatgpt-image", "dall-e", "imagen", "imagine", "qwen-image", "wanx", "wan2", "seedream", "cogview", "flux", "stable-diffusion", "sdxl", "kolors", "hidream", "sensenova-u1", "hy-image", "h3-image"} {
+	for _, w := range []string{"gpt-image", "chatgpt-image", "dall-e", "imagen", "imagine", "muse-image", "qwen-image", "wanx", "wan2", "seedream", "cogview", "flux", "stable-diffusion", "sdxl", "kolors", "hidream", "sensenova-u1", "hy-image", "h3-image"} {
 		if strings.Contains(id, w) {
 			return true
 		}

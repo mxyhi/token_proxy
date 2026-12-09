@@ -138,7 +138,7 @@ async function api(path, body, heads, signal) {
   path = path.replace(/#/g, "%23");
   const same = body === undefined && readsSame(path);
   const had = same ? sameReads.get(path) : undefined;
-  const res = await fetch("/api/" + path, {
+  const res = await fetch("api/" + path, {
     method: body === undefined ? "GET" : "POST",
     headers: had ? { "Content-Type": "application/json", "X-Magpie-Had": had.tag } : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -393,7 +393,7 @@ function icon(name, lazy) {
     // a picture the user gave their own provider
     const img = el("img");
     if (lazy) img.loading = "lazy";
-    img.src = "/api/icons/" + encodeURIComponent(name.slice(5));
+    img.src = "api/icons/" + encodeURIComponent(name.slice(5));
     img.alt = "";
     img.draggable = false;
     img.onerror = () => e.replaceWith(icon("generic"));
@@ -4497,6 +4497,9 @@ async function load(again) {
     }
     state = next;
     load.done = true;
+    // gateway mode as this read finds it: an agent installed, or the last
+    // one gone, while the page is open
+    if (web && typeof state.gatewayMode === "boolean" && state.gatewayMode !== gatewayMode) setGatewayMode(state.gatewayMode);
     // the sidebar's gateway follows a port moved outside the page (#8856)
     self.sideGwMoved?.(state.gateway);
     // the library may have drawn itself before the saved language was known
@@ -4749,7 +4752,7 @@ async function backAsNew(was) {
   if (!web) return;
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    const u = await fetch("/api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const u = await fetch("api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (u && u.current !== was) return location.reload();
   }
 }
@@ -4779,7 +4782,8 @@ function updateStuck(u) {
 // ---------- what's new ----------
 // After an update the window (or magpie web) shows each release's changes
 // since the one last run, once; Settings' version row opens it again.
-const ISSUES = "https://github.com/mxyhi/token_proxy/issues/";
+const REPO = "https://github.com/mxyhi/token_proxy";
+const ISSUES = REPO + "/issues/";
 let whatsNewAsked = false;
 // cliBehindOnce: the terminal's magpie is a copy, not the installer's
 // link, so it can't follow updates (#531); advice once per load, window only
@@ -6898,7 +6902,7 @@ function accountPlan(a) {
 // shows the text to copy by hand.
 async function copy(text, what, btn, message) {
   const done = () => { status(message || t("{what} copied", { what }), "ok"); flashCopied(btn); };
-  const res = await fetch("/api/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => null);
+  const res = await fetch("api/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => null);
   if (res && res.ok) return done();
   try { await navigator.clipboard.writeText(text); return done(); } catch {}
   if (copyByCommand(text)) return done();
@@ -17798,6 +17802,9 @@ function renderPanelQuota(lazy) {
   const parts = [], groups = new Map();
   for (const q of cards) {
     if (away.has(q.provider)) continue;
+    // an account turned off or paused isn't one to spend (off, 蛋仔 on
+    // Discord), unless its menu bar cell asked for it
+    if (q.off && trayCardID(q) !== panelPeek) continue;
     // a balance with windows (Command Code's credits beside its 5-hour and
     // weekly windows) is the windows' card; a balance alone, a figure
     if (q.balance && !q.windows?.length) {
@@ -20376,7 +20383,7 @@ function renderSettings() {
     row(who, t("MAGPIE_PUBLIC_URL: where other computers reach the gateway, with a gateway key"), s.publicURL, copyBtn(s.publicURL, who)).id = "publicURLRow";
   }
   const site = el("button", "text", t("Open"));
-  site.onclick = () => api("open", { url: "https://github.com/mxyhi/token_proxy/releases" }).catch(() => {});
+  site.onclick = () => api("open", { url: REPO + "/releases" }).catch(() => {});
   row(t("Website"), t("downloads, docs and what's new"), "mxyhi/token_proxy", site);
   const lic = el("button", "text", t("View"));
   lic.onclick = showNotices;
@@ -20386,16 +20393,16 @@ function renderSettings() {
   repo.innerHTML = GITHUB_SVG;
   repo.append(el("span", "", "GitHub"));
   repo.title = "github.com/mxyhi/token_proxy";
-  repo.onclick = () => api("open", { url: "https://github.com/mxyhi/token_proxy" }).catch(() => {});
+  repo.onclick = () => api("open", { url: REPO }).catch(() => {});
   row(t("Community"), t("questions, ideas and feedback, on Discord or GitHub"), "", repo);
   // the facts that help a fix, copied (never put in the link), then the
   // feedback post on X, to reply to there (River_WLan on X)
   const report = el("button", "text", t("Open"));
   report.onclick = async () => {
-    const f = await fetch("/api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
+    const f = await fetch("api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!f) return status(t("Couldn't read the details to copy"), "err");
     await copy(f.text, "", report, t("Details copied. Paste them in your reply"));
-    api("open", { url: "https://github.com/mxyhi/token_proxy/issues/new" }).catch(statusErr);
+    api("open", { url: ISSUES + "new" }).catch(statusErr);
   };
   row(t("Report a problem"), "", "", report);
   // magpie uninstall, from the app (Jevik_AI on X deleted magpie's folders
@@ -24064,7 +24071,7 @@ function loadBack() {
 // and one gone from view, hidden or closed (which hides it first), says
 // so: what its Sessions and Usage pages keep goes 30 s later unless a page
 // asks again (pageAwayFor)
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { playViews(); loadBack(); wag(); refreshLanes(); } else fetch("/api/page-away", { method: "POST", keepalive: true }).catch(() => {}); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { playViews(); loadBack(); wag(); refreshLanes(); } else fetch("api/page-away", { method: "POST", keepalive: true }).catch(() => {}); });
 // an agent's config can be rewritten, or the agent run round magpie, while the
 // window is up: ask what drifted now and then, and redraw only on a change —
 // never under an open menu

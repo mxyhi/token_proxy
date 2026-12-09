@@ -266,27 +266,27 @@ func GatewayBegin(ctx context.Context, body []byte, info GatewayContext) *Gatewa
 	checkList()
 	// Provider discovery may already be starting the shared host. Wait within
 	// the same hook budget rather than skipping recall on the first request.
-	if hostMu.LockCtx(start) != nil {
-		return nil
-	}
-	if start.Err() != nil {
-		hostMu.Unlock()
-		return nil
-	}
-	h, err := getLocked(start)
-	hostMu.Unlock()
-	if err != nil || start.Err() != nil {
-		return nil
-	}
-	total, cancel := context.WithTimeout(ctx, gatewayWait())
-	defer cancel()
 	var out struct {
 		ID        string          `json:"id"`
 		Token     string          `json:"token"`
 		Unchanged bool            `json:"unchanged"`
 		Body      json.RawMessage `json:"body"`
 	}
-	err = h.call(total, "gatewayRequest", map[string]any{"operation": "begin", "body": json.RawMessage(body), "context": info}, &out)
+	params := newParams(len(body))
+	if !params.raw("body", body) {
+		return nil
+	}
+	line, err := params.with(map[string]any{"operation": "begin", "context": info})
+	if err != nil {
+		return nil
+	}
+	var h *host
+	err = onHost(func() (*host, error) { return gatewayHost(start) }, func(got *host) error {
+		h = got
+		total, cancel := context.WithTimeout(ctx, gatewayWait())
+		defer cancel()
+		return h.call(total, "gatewayRequest", line, &out)
+	})
 	if err != nil || out.ID == "" || out.Token == "" {
 		return nil
 	}
@@ -320,13 +320,23 @@ func (r *GatewayRun) Finish(ctx context.Context, reply json.RawMessage, success 
 	}
 	r.finished, r.closed = true, true
 	r.mu.Unlock()
-	if !json.Valid(reply) {
-		reply = json.RawMessage("null")
+	// the reply and request are compacted into the call's params here,
+	// which is the copy the call needs of the caller's bytes
+	size := len(reply)
+	if len(request) != 0 {
+		size += len(request[0])
+	}
+	b := newParams(size)
+	if len(reply) == 0 || !b.raw("reply", reply) {
+		b.raw("reply", []byte("null"))
 		success = false
 	}
-	params := map[string]any{"operation": "finish", "id": r.id, "token": r.token, "reply": append(json.RawMessage(nil), reply...), "success": success}
-	if len(request) != 0 && json.Valid(request[0]) {
-		params["request"] = append(json.RawMessage(nil), request[0]...)
+	if len(request) != 0 && len(request[0]) != 0 {
+		b.raw("request", request[0])
+	}
+	params, err := b.with(map[string]any{"operation": "finish", "id": r.id, "token": r.token, "success": success})
+	if err != nil {
+		return
 	}
 	wait := gatewayWait()
 	go func() {
@@ -380,16 +390,29 @@ func GatewaySignIn(ctx context.Context, ev SignInEvent) {
 		start, cancelStart := context.WithTimeout(ctx, gatewayStart)
 		defer cancelStart()
 		checkList()
-		if hostMu.LockCtx(start) != nil {
-			return
-		}
-		h, err := getLocked(start)
-		hostMu.Unlock()
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(ctx, total)
-		defer cancel()
-		_ = h.call(ctx, "gatewayRequest", map[string]any{"operation": "signIn", "event": ev}, nil)
+		_ = onHost(func() (*host, error) { return gatewayHost(start) }, func(h *host) error {
+			// the hooks' budget starts once the host has started (#7379)
+			ctx, cancel := context.WithTimeout(ctx, total)
+			defer cancel()
+			return h.call(ctx, "gatewayRequest", map[string]any{"operation": "signIn", "event": ev}, nil)
+		})
 	}()
+}
+
+// gatewayHost is the host a gateway hook goes to, started (or waited for,
+// when provider discovery is starting it) within start.
+func gatewayHost(start context.Context) (*host, error) {
+	if err := hostMu.LockCtx(start); err != nil {
+		return nil, err
+	}
+	if err := start.Err(); err != nil {
+		hostMu.Unlock()
+		return nil, err
+	}
+	h, err := getLocked(start)
+	hostMu.Unlock()
+	if err == nil {
+		err = start.Err()
+	}
+	return h, err
 }

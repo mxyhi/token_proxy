@@ -514,9 +514,11 @@ the time from the first output to the last, summed per request: the
 tokens of every timed request over the sum of their windows, so concurrent
 subagents never add up. The first output is the earlier of the first content
 and the first sign the stream gave of reasoning (a reasoning item's or a
-thinking block's start, or reasoning deltas over 100 ms or more; a summary is
-no sign). A reply whose stream didn't show its reasoning being written (none
-of it streamed, sealed thinking first, a summary, or deltas that came at once
+thinking block's start — a vendor's `encrypted_content` on the item seals it
+only when no reasoning follows the start — or reasoning deltas over 100 ms or
+more; a summary is no sign). A reply whose stream didn't show its reasoning
+being written (none of it streamed, sealed thinking that came whole, a start
+with nothing after it, a summary, or deltas that came at once
 or showed far fewer bytes than the reasoning tokens counted) is timed from
 when its request went to the vendor: its reasoning was written before the
 stream showed anything, so counting it in a window that starts after it read
@@ -589,7 +591,8 @@ tokens and cost, by the account that actually answered — the one that took
 over after a failover, the one `X-Magpie-Account` pinned. The account is named
 as the Routing view names it (its email or login, never a token); the CSV
 adds `provider_account` (JSON `providerAccount`), `magpie usage --csv
---account <name>` keeps one account's calls, and the app's Usage page has an
+--account <name>` keeps one account's calls (`--provider <id>` one provider's,
+by the CSV's `provider` column), and the app's Usage page has an
 Accounts list and an Account filter on Requests. An older record names the
 account its call went out as when its host says so (`chatgpt.com as
 dee@example.com`); otherwise it appears as **account not recorded**, never
@@ -755,6 +758,7 @@ magpie gateway-key groups set Work codex/me@example.com   # every key naming Wor
 magpie gateway-key mcp <id> github fs/read_file   # only these MCP servers and tools
 magpie gateway-key mcp <id> none        # no MCP server (all: every one)
 magpie gateway-key quotas <id> on      # told the quotas of what it may use
+magpie gateway-key kinds <id> all      # /v1/models lists its image, video, embedding and rerank models too (chat: chat models alone)
 magpie gateway-key admin <id> local     # may manage magpie through /v1/magpie/admin/, from this computer (any: from the network too; off)
 ```
 
@@ -2578,7 +2582,9 @@ each of these groups ordered by the share used.
   half-life), and ranks them by the time a 200-token reply would take.
   Those within a tenth of each other count as alike and keep their order.
   One with no answer in the last hour isn't measured: one request in five
-  goes to such a one, so a channel that was slow once is tried again. One
+  goes to such a one, so a channel that was slow once is tried again, and
+  so it is before any is measured. A conversation kept where it is for its
+  cache isn't counted in the five. One
   resting after a failure goes behind the others, as in any routing.
   Replies that aren't streamed tell no speed, and a restart starts the
   measuring over. The Routing page says why the first went first:
@@ -3189,7 +3195,8 @@ with a balance or read on another computer.
 
 `GET /v1/magpie/quotas?kept=1` answers the same list from what magpie last
 read, asking no vendor and never waiting for a read, for something that asks
-often. `magpie statusline` is built on it for Claude Code's status line
+often; `&holds=0` leaves out each window's whole (`holds`, `spend`), a pass
+over the usage log that a status line doesn't show. `magpie statusline` is built on it for Claude Code's status line
 (#1997): Claude Code runs it on every message with the session's JSON on
 stdin, and it prints one line, the model the session's latest turn went to
 (from `/v1/magpie/route`), then each subscription and plan with its windows'

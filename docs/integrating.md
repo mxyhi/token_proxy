@@ -47,9 +47,13 @@ Send `magpie-<your-app-id>` (`Authorization: Bearer magpie-acme`, or
 log and the routing rules that match on agents. Without it, magpie counts
 the call by the first word of your `User-Agent` (`Acme/1.4 (darwin)` is
 `Acme`); an SDK's own User-Agent (`OpenAI/JS …`, `ai-sdk/…`) would count it
-as that SDK. From another computer (Settings → Network and sharing → Share on local network) the
-key must be one of the user's gateway keys, and the User-Agent names your
-app.
+as that SDK. With an SDK's User-Agent or none, a gateway key the user made
+names the call by its own name (a key named `Home Assistant` counts as
+`Home-Assistant`); an Electron app is counted by the name its User-Agent
+gives before Chrome's, and a web page by its site. From another computer
+(Settings → Network and sharing → Share on local network) the key must be
+one of the user's gateway keys, and the User-Agent, or else the key's name,
+names your app.
 
 **Models.** `GET /v1/models` lists what the user has turned on: `id`
 (`provider/model`, or a routing group's name, which you send as it is),
@@ -70,7 +74,11 @@ rerank, text-to-speech and speech-to-text models with
 `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech` or
 `/v1/audio/transcriptions`, never to a chat route. Cherry Studio, which
 can't ask and tells an image or embedding model from a chat one by its
-id, is listed every kind but speech and transcription.
+id, is listed every kind but speech and transcription. So is a gateway
+key set to (Gateway keys › the key's menu › Advanced › Models listed, or
+`magpie gateway-key kinds <id> all`), for an app that can't ask either,
+and only the models the key may use. `GET /v1/models/{id}` finds a model
+of any kind by its id.
 
 **A vendor's own fields.** `/v1/images/generations` and `/v1/videos`
 take OpenAI's fields and pass the others on to a vendor that takes them:

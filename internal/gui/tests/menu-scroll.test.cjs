@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const date = "2026-09-28";
@@ -39,6 +40,8 @@ async function serve(route) {
   if (url.pathname === "/api/groups") return json({ groups: [] });
   // the Routing card's savings, and the page saying it went from view: none
   if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/page-away") return json({});
+  // the Routing card's 14 days of group tokens: none
+  if (url.pathname === "/api/usage/groups") return json({});
   if (url.pathname === "/api/gateway/trace") return json({ mine: false, now: date, totals: { requests: 0, rerouted: 0, errors: 0 } });
   if (url.pathname === "/api/plugins/updates") return json({ waiting: [] });
   if (url.pathname === "/api/agents/install") return json({ agents: [], packageManager: "npm" });
@@ -95,7 +98,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     page.setDefaultTimeout(5000);
     page.setDefaultNavigationTimeout(60000);
     const errors = [];
-    page.on("pageerror", e => errors.push(e.message));
+    recordNavigationErrors(page, engine, errors);
     await page.route("**/*", serve);
     await page.addInitScript(() => localStorage.setItem("magpie.usageTab", "sessions"));
     await context.tracing.start({ screenshots: true, snapshots: true });

@@ -545,6 +545,48 @@ func pluginTalks(m plugin.Model) bool {
 	return slices.ContainsFunc(m.Outputs, func(k string) bool { return k == "text" || k == "image" || k == "video" })
 }
 
+// PluginServing is the audio or retrieval API model is made for on p's
+// plugin, as the plugin says what it gives, and found is whether the
+// plugin lists it at all (by its id, or by the apiId a local id stands
+// for). A model that gives audio alone is a speech model whatever its
+// id says (ElevenLabs' eleven_multilingual_v2, #8663); one that gives
+// audio beside something else, or says it gives no audio, is never one
+// because its id has "tts" in it, so a chat model that also speaks stays
+// a chat model. A model said nothing of is judged by its id
+// (catalog.ServesOf), as before.
+func PluginServing(p Provider, model string) (kind string, found bool) {
+	if !p.IsPlugin() {
+		return "", false
+	}
+	pp := *p.Account.plugin
+	if cur, ok := PluginOf(p.ID); ok {
+		pp = cur
+	}
+	m, ok := pluginModel(pp, model)
+	if !ok {
+		own := p.OwnModelID(model)
+		for _, listed := range pp.Models {
+			if listed.APIID != "" && listed.APIID == own {
+				m, ok = listed, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	kind = catalog.ServesOf(m.ID)
+	if m.OutputsSaid {
+		if len(m.Outputs) == 1 && m.Outputs[0] == "audio" {
+			return catalog.ServesSpeech, true
+		}
+		if kind == catalog.ServesSpeech || slices.Contains(m.Outputs, "audio") {
+			return "", true
+		}
+	}
+	return kind, true
+}
+
 // pluginPrice is m's price as its plugin gives it (m.Cost), if it gives
 // one: OpenCode's price of a model it has none for is 0, so only an input
 // or output price above it is one. A cache price of 0 is none given.
@@ -842,15 +884,10 @@ func pluginFetch(pp plugin.Provider, account string, req *http.Request) (*http.R
 	ctx := req.Context()
 	var body []byte
 	if req.Body != nil {
-		// read into the length said: io.ReadAll grows from 512 bytes, so a
-		// 1 MB request was some 3 MB read (#3472)
-		buf := bytes.NewBuffer(make([]byte, 0, max(req.ContentLength, 0)+bytes.MinRead))
-		_, err := buf.ReadFrom(req.Body)
-		req.Body.Close()
-		if err != nil {
+		var err error
+		if body, err = requestBody(req); err != nil {
 			return nil, err
 		}
-		body = buf.Bytes()
 	}
 	rest := strings.TrimPrefix(req.URL.String(), pluginBase+pp.ID)
 	model := bodyModel(body)
@@ -1040,8 +1077,12 @@ const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 // landed on doesn't know while its other channels serve it, code
 // invalid_model, words 「上游不认识这个模型」: an underscore isn't "invalid
 // model", and 不认识 wasn't among the Chinese words, so a group ended at
-// that member.
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
+// that member. And the agy plugin's bridge, refusing a model one signed-in
+// agy account lacks while another lists it, "agy bridge: model X is
+// unavailable to this agy account" (#9129): that account's model, not the
+// account or the request, so the next account is asked and only the model
+// rests there.
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid

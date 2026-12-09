@@ -55,7 +55,7 @@ func TestReinforcedOncePerDay(t *testing.T) {
 	propose := func(session string) *Memory {
 		t.Helper()
 		text := "Uses pnpm for now."
-		m, _, err := Save(Input{Text: &text, Kind: &k, Scope: &g, Status: &cand}, FromInferred, &Source{Agent: "codex", Session: session}, nil)
+		m, _, err := Save(Input{Text: &text, Kind: &k, Scope: &g, Status: &cand}, FromInferred, &Source{Agent: "codex", Session: session, Project: "github.com/a/" + session}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,10 +182,11 @@ func TestDigestFitsTheWholeBudget(t *testing.T) {
 		save(t, text, Fact, Global)
 		globals = append(globals, text)
 	}
+	roots := map[string]string{"small": t.TempDir(), "big": t.TempDir(), "third": t.TempDir()}
 	saveIn := func(key, text string) {
 		t.Helper()
 		*at = at.Add(time.Minute)
-		p := &Project{Key: "github.com/u/" + key, Name: key, Roots: []string{"/w/" + key}}
+		p := &Project{Key: "github.com/u/" + key, Name: key, Roots: []string{roots[key]}}
 		if _, _, err := Save(Input{Text: str(text), Kind: str(Fact), Scope: str(ScopeOf(p))}, FromAgent, nil, p); err != nil {
 			t.Fatal(err)
 		}

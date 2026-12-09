@@ -125,6 +125,7 @@ function routingPage(part) {
   const hubSub = el("small"), chip = el("i");
   hub.append(logo, el("b", "", "magpie"), hubSub, chip);
   const list = el("ol", "rt-accts");
+  const listHold = { key: "", hs: [], t: 0, f: 0, on: false }; // its room held (holdList)
   // the magpies fly over the nodes, the wires run under them
   const sky = document.createElementNS(NS, "svg");
   sky.setAttribute("class", "rt-sky");
@@ -2234,6 +2235,9 @@ function routingPage(part) {
   try { keysShut = new Set(JSON.parse(localStorage.getItem("magpie.routingFolded") || "[]")); } catch {}
   const isOpen = (k, dflt) => keysShut.has(k) ? false : keysOpen.has(k) ? true : dflt;
   function keepOpen(k, open) {
+    // the reader's own fold: the list's held room goes (holdList)
+    listHold.hs = [];
+    list.style.minHeight = "";
     if (open) { keysOpen.add(k); keysShut.delete(k); } else { keysOpen.delete(k); keysShut.add(k); }
     keepFolds();
   }
@@ -2712,7 +2716,7 @@ function routingPage(part) {
     return a <= 0 && z >= len ? "" : `0 ${a} ${"3 5 ".repeat((z - a) / 8)}0 ${Math.ceil(len) + 64}`;
   };
   let scrollAt = -1e9; // when the reader last scrolled the page or its list (bird)
-  $("#view-routing").addEventListener("scroll", (e) => { scrolled = e.currentTarget.scrollTop; scrollAt = performance.now(); flowSoon(); if (win) placeSoon(); }, { passive: true });
+  $("#view-routing").addEventListener("scroll", (e) => { scrolled = e.currentTarget.scrollTop; scrollAt = performance.now(); tuck(); flowSoon(); if (win) placeSoon(); }, { passive: true });
 
   // with hundreds of keys open (#3164) only the keys near sight are in the
   // list: a run of the others is one gap as tall as they are, and a key in
@@ -3536,6 +3540,10 @@ function routingPage(part) {
     // reads laid the stage out again, once a row of hundreds (#3164)
     // (a row still sliding from the last move is read where it slides to)
     const dys = still() ? [] : placed.map(([id, li]) => before.has(id) ? before.get(id) - li.getBoundingClientRect().top + (slides.has(li) ? slid(slides.get(li)) : 0) : 0);
+    // a route gone from the stage took its rows with it: the list keeps its
+    // room, read with the rows just read, before anything is moved (once
+    // what it reads is there: storyW is declared further down)
+    if (listHold.on) holdList();
     // each slides from there by its transform's transition (routing.css),
     // which says how far it has come (slid) without the page being laid
     // out to read it. A slide made with li.animate() instead painted the
@@ -3649,16 +3657,21 @@ function routingPage(part) {
     if (what.childElementCount !== 2 || what.firstChild.textContent !== name || what.lastChild.textContent !== tail) what.replaceChildren(el("b", "", name), el("span", "", tail));
     // keys that read their own windows are weighed as accounts are
     setText(mode, none ? noneWhy(r) : lone ? t(LONE) : g && routing === "order" ? t(GROUP_ORDER) : g && routing === "weight" ? t(GROUP_WEIGHT) : t(!routing && f?.kind === "key" && !r.order.some((x) => x.known) && !g ? KEYS_SMART : m[1]));
-    holdMode(r);
+    holdMode();
   }
-  // holdMode keeps the line under the head, live, as tall as the last
-  // few requests told it, as holdStory does the story: it sits over the
-  // list, so a request picked whose line is shorter (one nothing took
-  // says so in a line, where one account on gave three) pulled the list
-  // up under the reader's click. A layout is read only when the line's
-  // words or the width change, not on each second's telling (#3164)
+  // holdMode keeps the line under the head, live, as tall as the tallest
+  // of the lines it said in the last minute: it sits over the list, so a
+  // request picked whose line is shorter (one nothing took says so in a
+  // line, where one account on gave three) pulled the list up under the
+  // reader's click. Held by the words and when they were last said, not
+  // by the last few requests: with several providers and groups the line
+  // takes turns between one line and three, and the last three alone let
+  // it shrink and grow again, moving the whole stage 36px each time
+  // (unscientific-9 on Discord: the page jumped up and down). A layout is
+  // read only when new words or a new width come (#3164)
+  const MODE_HELD = 6e4;
   let modeHold = { key: "", told: new Map() };
-  function holdMode(r) {
+  function holdMode() {
     const w = storyW;
     if (rp || day || !w) {
       if (mode.style.minHeight) mode.style.minHeight = "";
@@ -3667,15 +3680,19 @@ function routingPage(part) {
     }
     const key = JSON.stringify([w, document.documentElement.lang]);
     if (key !== modeHold.key) modeHold = { key, told: new Map() };
-    if (modeHold.told.get(r.id)?.[0] !== mode.textContent) {
+    const at = performance.now();
+    let own = modeHold.told.get(mode.textContent);
+    if (!own) {
       mode.style.minHeight = "";
-      modeHold.told.set(r.id, [mode.textContent, mode.getBoundingClientRect().height]);
-      const ids = [...modeHold.told.keys()].sort((x, y) => y - x);
-      for (const id of ids.slice(3)) if (id !== r.id) modeHold.told.delete(id);
+      modeHold.told.set(mode.textContent, own = [mode.getBoundingClientRect().height, at]);
     }
-    const own = modeHold.told.get(r.id)[1];
-    const held = Math.max(...[...modeHold.told.values()].map((h) => h[1]));
-    const min = held > own ? held + "px" : "";
+    own[1] = at;
+    let held = 0;
+    for (const [words, h] of modeHold.told) {
+      if (at - h[1] > MODE_HELD) modeHold.told.delete(words);
+      else held = Math.max(held, h[0]);
+    }
+    const min = held > own[0] ? held + "px" : "";
     if (mode.style.minHeight !== min) mode.style.minHeight = min;
   }
   // goTo makes what names a routing a way to where it is set: a provider's
@@ -3761,7 +3778,7 @@ function routingPage(part) {
     // the cards whose last request's line (.pick) came or went this pass:
     // only those change height, and nudge slides the cards under them
     const grew = [];
-    let lineGone = false;
+    let lineGone = false, lineCame = false;
     // a line that came takes a line's room, unless its card still holds
     // it; one another card took over leaves its room held (li.hold) until
     // the lines have been still a while (unhold): with requests coming
@@ -3770,7 +3787,7 @@ function routingPage(part) {
     // 鸟多的时候). A fold opened gives its line's room back at once.
     const lineMoved = (li, had, has, now) => {
       if (had === has) return;
-      if (has) { if (li.classList.contains("hold")) li.classList.remove("hold"); else grew.push(li); }
+      if (has) { if (li.classList.contains("hold")) li.classList.remove("hold"); else { grew.push(li); lineCame = true; } }
       else if (now) grew.push(li);
       else { li.classList.add("hold"); lineGone = true; }
     };
@@ -3812,6 +3829,7 @@ function routingPage(part) {
       // rest of one model only: the account's other models' rows don't
       // rest with it (#1960)
       const r = src().get(row.rid) || pinned || cur, { answered, rests, gave, went } = findings(r);
+      const active = trying.get(id);
       const w = row.w, rest = rests.get(w.id) || rests.get(w.id + "\u0000" + (w.model || "")), resting = rest && at(rest.until) > n;
       // v: w as its bar says it, the plan's window (planSeat); f: the
       // window its words say, v but where routing held it back by its own
@@ -3831,16 +3849,16 @@ function routingPage(part) {
       if (!w.unlisted && !resting && !w.window) {
         // a row another request weighed, answering that one: the header
         // tells of this request, so it says the answer is not this one's
-        if (trying.has(id)) {
+        if (active) {
           // this request's progress beside the account answering it; not
           // when the account answers another request, whose numbers they are
-          const live = r.id === cur.id ? liveParts(r).map(([value]) => value).join(" · ") : "";
+          const live = active.id === cur.id ? liveParts(active).map(([value]) => value).join(" · ") : "";
           // gone quiet, it says the numbers only: "answering…" would read as
           // the vendor still writing
-          const hushed = live && r.contentAt && Date.now() - r.contentAt >= liveQuietMs;
+          const hushed = live && active.contentAt && Date.now() - active.contentAt >= liveQuietMs;
           p = hushed ? live
-            : (r.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (said && " · " + said) + (live ? " · " + live : "");
-          named = titleOf(trying.get(id));
+            : (active.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (said && " · " + said) + (live ? " · " + live : "");
+          named = titleOf(active);
         } else if (answered.has(id)) { p = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said); named = titleOf(r); }
       }
       // mine: the row says its own words, unless this request has it say
@@ -3983,7 +4001,7 @@ function routingPage(part) {
       lightRow(row.li, row.wire, on, flying);
       // quiet: the reply is still out but no content came for liveQuietMs;
       // the dot stops pulsing, as it has not failed
-      const quiet = flying && r.id === cur.id && !cur.done && cur.contentAt && Date.now() - cur.contentAt >= liveQuietMs;
+      const quiet = flying && (active || r).id === cur.id && !cur.done && cur.contentAt && Date.now() - cur.contentAt >= liveQuietMs;
       row.li.classList.toggle("quiet", !!quiet);
       row.li.classList.toggle("low", !!(tiered(w) && w.known && group(w) !== "fine"));
       row.li.classList.toggle("rest", !!resting || gave.has(id));
@@ -4080,17 +4098,79 @@ function routingPage(part) {
       tint(s.wire, lit?.wire);
     }
     for (const [id, a] of agents) a.wire.classList.toggle("live", busy.has(id));
+    // a line come to a card holding no room for it while requests are
+    // under way: every card takes a line's room with it, at once. Held
+    // card by card, each card the requests reached first grew under the
+    // reader, and with 20 accounts and a few requests at once the list
+    // grew by a line, then another, and gave them all back in the next
+    // pause: the cards slid up and down all the time (unscientific-9 on
+    // Discord: the page jumps up and down). One request at a time, the
+    // others keep no empty line (chen, routing-card-rows). Past VIRT_AT
+    // the rows out of sight are measured by those without a line (usual),
+    // so there it stays card by card.
+    answering = trying.size;
+    if (lineCame && answering && !win) {
+      for (const li of list.children) {
+        if (li.classList.contains("hold") || li.classList.contains("rt-fold") && li.classList.contains("open")) continue;
+        const p = li.lastElementChild;
+        if (!p?.classList.contains("pick") || p.firstChild) continue;
+        li.classList.add("hold");
+        grew.push(li);
+        lineGone = true;
+      }
+    }
     if (grew.length) nudge(grew);
     if (lineGone) { clearTimeout(unholdT); unholdT = setTimeout(unhold, HOLD); }
     flowSoon();
     if (tallSoon) measureTall();
+    if (!listHold.f) listHold.f = requestAnimationFrame(holdList);
+  }
+  // holdList keeps the accounts' list, live, as tall as it was at its
+  // tallest in the last minute, the cards at its top. The list has a
+  // section for each route the agents on the stage last asked (staged), and
+  // with several providers and models in use, about five requests at once,
+  // the routes come and go with the requests: each time one went, the list
+  // shrank by its fold and its cards, and the agents, magpie and the
+  // requests under the stage went up with it, then down again with the
+  // next, 100 to 400px a few times a minute (unscientific-9 on Discord,
+  // Windows, 3-4 providers and 20+ accounts: the page jumps up and down).
+  // The tallest is kept as long as the head's line is (holdMode, MODE_HELD)
+  // and let go when it lapses; a fold the reader opens or shuts (keepOpen)
+  // lets it go at once, so what they shut gives its room back. Read as
+  // rebuild puts the rows in, where they are read anyway (read in the next
+  // frame instead, WebKit painted the list shrunk for a frame first), and
+  // in the frame after a render, whose lines change the cards' heights
+  function holdList() {
+    clearTimeout(listHold.t);
+    listHold.f = 0;
+    if (!list.isConnected || !list.offsetParent) return;
+    if (!cur || rp || day || win || !storyW) {
+      if (list.style.minHeight) list.style.minHeight = "";
+      listHold.hs = [];
+      return;
+    }
+    const key = JSON.stringify([storyW, document.documentElement.lang, openTo]);
+    if (key !== listHold.key) { listHold.key = key; listHold.hs = []; }
+    const last = list.lastElementChild, own = last ? last.offsetTop + last.offsetHeight : 0;
+    const at = performance.now();
+    // the heights still held, tallest first: one as tall or less than the
+    // one now is let go after it, so it need not be kept
+    const hs = listHold.hs = listHold.hs.filter((h) => h[0] > own && at - h[1] < MODE_HELD);
+    hs.push([own, at]);
+    const min = hs[0][0] > own + .5 ? hs[0][0] + "px" : "";
+    if (list.style.minHeight !== min) list.style.minHeight = min;
+    // let go when it lapses, even if nothing is drawn until then
+    if (min) listHold.t = setTimeout(holdList, hs[0][1] + MODE_HELD - at + 50);
   }
   // the room held for lines gone, given back together once no line has
-  // moved for HOLD ms: one slide when the requests stop, none while they
-  // come
+  // moved for HOLD ms and no request is under way: one slide when the
+  // requests stop, none while they come. A pause between an agent's
+  // requests, others still answering, gave it back and the next request
+  // took it again (unscientific-9)
   const HOLD = 1500;
-  let unholdT = 0;
+  let unholdT = 0, answering = 0;
   function unhold() {
+    if (answering) { unholdT = setTimeout(unhold, HOLD); return; }
     const back = [];
     for (const li of list.querySelectorAll(":scope > li.hold")) {
       li.classList.remove("hold");
@@ -4210,7 +4290,7 @@ function routingPage(part) {
     bodiesGot.set(id, pending);
     let got;
     try {
-      const res = await fetch("/api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" });
+      const res = await fetch("api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" });
       if (res.status === 404) got = { gone: true };
       else if (!res.ok) got = { error: (await res.json().catch(() => null))?.error || res.statusText || String(res.status) };
       else got = await res.json();
@@ -4295,6 +4375,7 @@ function routingPage(part) {
   // scrollbar's width off it before the first live request)
   const STORY_HELD = 3;
   let storyHold = { key: "", told: new Map() }, storyDrawn = "", storyW = 0;
+  listHold.on = true;
   function holdStory() {
     const follow = !pinned && !rp && !day;
     // the width as the observer below last found it: read here, it laid
@@ -4698,7 +4779,7 @@ function routingPage(part) {
     const r = routes.get(id);
     if (r) return Promise.resolve(r);
     if (!read.has(id)) {
-      read.set(id, fetch("/api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(String(time).slice(0, 10)))
+      read.set(id, fetch("api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(String(time).slice(0, 10)))
         .then((res) => res.ok ? res.json() : null).catch(() => null));
     }
     return read.get(id);
@@ -4707,7 +4788,7 @@ function routingPage(part) {
   window.openRoute = async (id, time, o = {}) => {
     let r = routes.get(id);
     if (!r) {
-      const res = await fetch("/api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(time.slice(0, 10)));
+      const res = await fetch("api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(time.slice(0, 10)));
       if (res.status === 404) throw new Error(t("Routing history for this request is no longer available."));
       if (!res.ok) throw new Error(await res.text());
       r = whole(await res.json());
@@ -4973,7 +5054,7 @@ function routingPage(part) {
   // there is one
   async function loadCallerKeys() {
     try {
-      const res = await fetch("/api/caller-keys");
+      const res = await fetch("api/caller-keys");
       if (!res.ok) return;
       const ks = ((await res.json()).keys || []).map((k) => ({ id: k.id, name: k.name }));
       if (JSON.stringify(ks) === JSON.stringify(callerKeys)) return;
@@ -5019,7 +5100,7 @@ function routingPage(part) {
   };
   async function loadDays(d) {
     try {
-      const got = await fetch("/api/gateway/history?day=" + encodeURIComponent(d || ""));
+      const got = await fetch("api/gateway/history?day=" + encodeURIComponent(d || ""));
       await window.skelHold?.();
       const res = await got.json();
       days = res.days || [];
@@ -5091,7 +5172,7 @@ function routingPage(part) {
     const keys = [...new Set(listed().map(ownKey).filter(Boolean))].slice(0, 2000);
     if (!keys.length) return false;
     for (const k of keys) { askedTitles.add(k); namesDue.delete(k); }
-    const res = await fetch("/api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [], routeIds: [], sessions: keys }) });
+    const res = await fetch("api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [], routeIds: [], sessions: keys }) });
     if (!res.ok) return false;
     const titles = (await res.json()).titles || {};
     let changed = false;
@@ -5120,7 +5201,7 @@ function routingPage(part) {
       for (let i = 0; i < rs.length; i += 2000) {
         const batch = rs.slice(i, i + 2000), ids = [...new Set(batch.map(groupSession).filter(Boolean))];
         for (const id of ids) namesDue.delete("codex\u0000" + id);
-        const res = await fetch("/api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, groups: true, routeIds: batch.map((r) => r.id), day: sourceDay }) });
+        const res = await fetch("api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, groups: true, routeIds: batch.map((r) => r.id), day: sourceDay }) });
         if (!res.ok) return;
         const part = await res.json();
         if (day !== sourceDay) return;
@@ -5703,7 +5784,7 @@ function routingPage(part) {
     if (winSoon || !reqs.classList.contains("win")) return;
     winSoon = requestAnimationFrame(() => { winSoon = 0; if (reqs.classList.contains("win")) drawList(); });
   };
-  reqs.addEventListener("scroll", () => { scrollAt = performance.now(); redrawList(); }, { passive: true });
+  reqs.addEventListener("scroll", () => { scrollAt = performance.now(); tuck(); redrawList(); }, { passive: true });
   new ResizeObserver(redrawList).observe(reqs);
   // morphRow makes old what neu is, keeping old's nodes wherever they are
   // of the same kind (context.js's morph); a row's handler is its own,
@@ -6710,12 +6791,17 @@ function routingPage(part) {
     + '<path class="bar" d="M-14.6 -5.6C-15.4 -10.4 -13.8 -14.4 -10.4 -17.2"/></g>'
     + "</g></g>";
 
-  // A magpie flies only while there is room in the sky and the reader
-  // isn't scrolling: with dozens of requests under way, each one's magpie
-  // beat its wings in every frame, and scrolling through the accounts the
-  // page stuttered and flashed (@shittosurunano on X: 喜鹊飞出的时候 页面
-  // 来回闪烁). The request's dot still flies its whole way, so every one is
-  // seen going and coming back; only the magpie carrying it is left out.
+  // While the reader scrolls, the magpies are tucked away (not drawn,
+  // their wings still) and fly on with their dots once the scroll stops:
+  // with dozens of requests under way, each one's magpie beat its wings in
+  // every frame, and scrolling through the accounts the page stuttered
+  // and flashed (@shittosurunano on X: 喜鹊飞出的时候 页面来回闪烁). A
+  // request made then gets its magpie all the same: left out, two in three
+  // requests made while scrolling never got one (unscientific-9 on
+  // Discord: 发出了请求但是没有喜鹊飞出). Tucking only the ones made during
+  // the scroll left the ones already up drawn, three times as many with
+  // every request given one, and in Edge on Windows the frames over 33ms
+  // while scrolling went from 16 and 39 to 127 and 116 (of ~870).
   // With the sky full, the newest request's magpie flies all the same,
   // and the one longest in the air lets go of its dot and flies off: left
   // out, the newest went without, and with requests coming every 90ms
@@ -6724,7 +6810,7 @@ function routingPage(part) {
   const ALOFT = 8, SCROLLED = 300;
   const aloft = new Set(); // the magpies carrying, the oldest first
   function bird(kind) {
-    if (!shown() || performance.now() - scrollAt < SCROLLED) return null;
+    if (!shown()) return null;
     for (const b of aloft) if (!b.isConnected) aloft.delete(b);
     if (aloft.size >= ALOFT) away(aloft.values().next().value, true);
     const g = document.createElementNS(NS, "g");
@@ -6735,6 +6821,20 @@ function routingPage(part) {
     sky.appendChild(g);
     aloft.add(g);
     return g;
+  }
+  // tuck hides the magpies as a scroll starts; untuck draws them again
+  // once it has stopped for SCROLLED
+  let untuckAt = 0;
+  function tuck() {
+    if (untuckAt) return;
+    sky.classList.add("tucked");
+    untuckAt = setTimeout(untuck, SCROLLED);
+  }
+  function untuck() {
+    const left = SCROLLED - (performance.now() - scrollAt);
+    if (left > 0) { untuckAt = setTimeout(untuck, left); return; }
+    untuckAt = 0;
+    sky.classList.remove("tucked");
   }
   // off it goes, up and away, once it has let go of the dot
   // (now: making room for a newer one, it goes at once)
@@ -7176,6 +7276,10 @@ function routingPage(part) {
       for (const tr of now_) {
         if (tr.g !== gen) { tr.res(); continue; }
         const k = tr.ms ? Math.min(1, Math.max(0, (ts - tr.t0) / tr.ms)) : 1;
+        // the sky tucked away while the page scrolls: nothing is drawn, so
+        // nothing is measured along the wires either; it flies on in time
+        // and is posed where it is by then once the page stops
+        if (untuckAt && k < 1) { trips.push(tr); continue; }
         try {
           pose(tr, (1 - Math.cos(Math.PI * k)) / 2); // eased in and out, as a bird glides to land
         } catch { tr.res(); continue; } // one that can't be flown ends, and the rest fly on
@@ -7322,7 +7426,7 @@ function routingPage(part) {
         caught = true;
       }
       try {
-        const res = await fetch(`/api/gateway/trace?after=${seq}${loaded ? "&wait=1" : ""}${owners === null ? "" : "&owners=" + owners}`);
+        const res = await fetch(`api/gateway/trace?after=${seq}${loaded ? "&wait=1" : ""}${owners === null ? "" : "&owners=" + owners}`);
         const d = await res.json();
         heard = true;
         owners = d.owners ?? null;
@@ -8323,7 +8427,8 @@ function routingPage(part) {
   // balances alone have no bar
   function memberCards(i) {
     const read = (q) => q.error || q.windows?.length;
-    const of = (list) => list.some(read) ? list.filter((q) => read(q) || q.balance) : [];
+    // an account turned off or paused (off) is none the group can use (蛋仔 on Discord)
+    const of = (list) => list.some(read) ? list.filter((q) => !q.off && (read(q) || q.balance)) : [];
     if (!i.cards) return { key: i.provider, subs: of(quotas.filter((q) => !q.from && q.provider === i.provider)) };
     for (let k = i.cards; k.length > i.provider.length && k.includes("/"); k = k.slice(0, k.lastIndexOf("/"))) {
       const subs = of(quotas.filter((q) => q.from && q.provider === k));
@@ -9537,7 +9642,7 @@ function routingPage(part) {
     const tick = async () => {
       if (gSmartAbort !== ctl) return;
       try {
-        const r = await fetch("/api/groups/draft?job=" + job, { signal: ctl.signal });
+        const r = await fetch("api/groups/draft?job=" + job, { signal: ctl.signal });
         if (r.status === 200 && gSmartAbort === ctl) gSmartStep = await r.json();
       } catch { /* the draft's own request says what went wrong */ }
       if (gSmartAbort !== ctl) return;

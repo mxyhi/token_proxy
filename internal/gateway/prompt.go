@@ -39,8 +39,16 @@ const (
 	PartFiles   = "files"   // files and images the tools read in
 	PartResults = "results" // the tools' other output
 	PartChat    = "chat"    // what the user and the model said, the model's calls
+	// PartUpstream is what the vendor counted beyond the agent's request:
+	// added on its way, by the provider or its plugin (an agy-cli
+	// plugin's agy puts its own system prompt and tools before the
+	// agent's) or by magpie. It has no items and no text: the body the
+	// card reads is the agent's (addedUpstream).
+	PartUpstream = "upstream"
 )
 
+// partOrder is the parts of the request the agent sent; PartUpstream,
+// shown last, isn't one of them.
 var partOrder = []string{PartSystem, PartTools, PartSkills, PartMemory, PartFiles, PartResults, PartChat}
 
 // Prompt is a request's prompt, part by part.
@@ -487,9 +495,66 @@ func (p *Prompt) calibrate(counted, window int) {
 	if counted <= 0 || p.Counted {
 		return
 	}
-	if p.scale(counted) {
+	if p.addedUpstream(counted) || p.scale(counted) {
 		p.Counted = true
 	}
+}
+
+// A count at least upstreamRatio times the estimate, and upstreamMin
+// tokens over it, is more than the agent sent: the rest was added on the
+// way (PartUpstream). The estimate is chars/4 (tokensOf); real tokenizers
+// count the same text at 0.74x to 1.28x of it (o200k, Gemma 3, DeepSeek
+// V3, Qwen3 and the legacy Claude tokenizer over eleven agents' requests
+// in testdata, and Chinese prose), and Claude's newer tokenizer
+// counts up to 1.35x what the one before did: 1.73x at most. 2x is past
+// that, and the 1024 tokens past a vendor's own few hundred per request
+// (Anthropic's tool-use system prompt is 346), so a small request with
+// tools isn't one. supermc5657 on Discord: Pi's 1.5K prompt through the
+// agy-cli plugin was counted 11.3K, and spread over Pi's parts its
+// 651-token prompt showed as 5K.
+const (
+	upstreamRatio = 2.0
+	upstreamMin   = 1024
+)
+
+// addedUpstream keeps the parts at their size and puts what counted has
+// over them in a part of its own, when that is more than the estimate
+// can be off by (upstreamRatio); false, and p as it was, when it isn't,
+// or when p names a previous response the vendor holds (Held: the rest
+// is those turns), or already has the part (anchored brought it along:
+// the counted prompt is scaled as a whole).
+func (p *Prompt) addedUpstream(counted int) bool {
+	if p.Held || p.Tokens <= 0 || p.Upstream() > 0 {
+		return false
+	}
+	if float64(counted) < upstreamRatio*float64(p.Tokens) || counted-p.Tokens < upstreamMin {
+		return false
+	}
+	p.Parts = append(p.Parts, PromptPart{Kind: PartUpstream, Tokens: counted - p.Tokens})
+	p.Tokens = counted
+	return true
+}
+
+// Upstream is the tokens added on the request's way (PartUpstream).
+func (p *Prompt) Upstream() int {
+	if p == nil {
+		return 0
+	}
+	for _, x := range p.Parts {
+		if x.Kind == PartUpstream {
+			return x.Tokens
+		}
+	}
+	return 0
+}
+
+// Sent is the prompt less what was added on its way: the agent's request,
+// as the parts' sizes have it. The card's text scales its items to it.
+func (p *Prompt) Sent() int {
+	if p == nil {
+		return 0
+	}
+	return p.Tokens - p.Upstream()
 }
 
 // scale scales the parts to counted tokens, the largest taking what rounding
@@ -1678,11 +1743,16 @@ func (b *promptBuilder) responsesItem(raw json.RawMessage) {
 		Summary   []struct {
 			Text string `json:"text"`
 		} `json:"summary"`
-		Encrypted string          `json:"encrypted_content"`
+		// Encrypted: a string, read for its length alone (sealedLen)
+		Encrypted json.RawMessage `json:"encrypted_content"`
 		Action    json.RawMessage `json:"action"`
 	}
 	if decodeJSONView(raw, &it) != nil {
 		return
+	}
+	sealed, ok := sealedLen(it.Encrypted)
+	if !ok {
+		return // no string: the item was not read, as decoding it failed
 	}
 	if it.Type == "" && it.Role != "" {
 		it.Type = "message"
@@ -1693,6 +1763,16 @@ func (b *promptBuilder) responsesItem(raw json.RawMessage) {
 			b.responsesTool(t)
 		}
 	case "message":
+		if !b.keep && it.Role != "system" && it.Role != "developer" && it.Role != "user" {
+			// what the assistant said, a piece a part, counted off the JSON
+			var stack [16]partCount
+			if parts, ok := partsCounted(it.Content, false, stack[:0]); ok {
+				for _, p := range parts {
+					b.chat(p.tokens, PromptPiece{Role: "assistant", Size: p.size})
+				}
+				return
+			}
+		}
 		parts := responsesContent(it.Content)
 		switch it.Role {
 		case "system", "developer":
@@ -1722,10 +1802,10 @@ func (b *promptBuilder) responsesItem(raw json.RawMessage) {
 			n += tokensOf(s.Text)
 			said = append(said, s.Text)
 		}
-		n += sealedTokens(len(it.Encrypted))
+		n += sealedTokens(sealed)
 		pc := txt("thinking", strings.Join(said, "\n\n"))
-		if len(it.Encrypted) > 0 {
-			pc.Size = len(it.Encrypted)
+		if sealed > 0 {
+			pc.Size = sealed
 		}
 		b.chat(n, pc)
 	case "function_call", "custom_tool_call", "local_shell_call", "tool_search_call":
@@ -1739,6 +1819,17 @@ func (b *promptBuilder) responsesItem(raw json.RawMessage) {
 		b.calls[it.CallID] = callOf(it.Name, input)
 		b.chat(tokensOf(it.Name)+(len(input)+3)/4, rawPiece("call", it.Name, input))
 	case "function_call_output", "custom_tool_call_output", "local_shell_call_output", "tool_search_output":
+		if it.Type == "tool_search_output" {
+			for _, t := range it.Tools {
+				b.responsesTool(t)
+			}
+		}
+		if !b.keep {
+			if n, size, ok := chatTextsCounted(it.Output, true); ok {
+				b.result(it.CallID, n, PromptPiece{Role: "result", Size: size})
+				return
+			}
+		}
 		n := 0
 		var s string
 		if decodeJSONView(it.Output, &s) == nil {
@@ -1755,17 +1846,32 @@ func (b *promptBuilder) responsesItem(raw json.RawMessage) {
 			}
 			s = strings.Join(texts, "\n")
 		}
-		if it.Type == "tool_search_output" {
-			for _, t := range it.Tools {
-				b.responsesTool(t)
-			}
-		}
 		b.result(it.CallID, n, txt("result", s))
 	case "compaction", "compaction_summary":
 		b.add(PartChat, "compacted", "compacted", rawTokens(raw), sealedPiece(len(raw)))
 	default:
 		b.chat(rawTokens(raw), rawPiece("", it.Type, raw))
 	}
+}
+
+// sealedLen is the length of a reasoning item's encrypted_content, the
+// string raw, read off the JSON: decoding it was a copy of every sealed
+// item of the conversation (KBs of base64 each, one a step on Codex) on
+// every request, only for its length. ok is false when raw is no string,
+// as decoding it into one failed.
+func sealedLen(raw json.RawMessage) (int, bool) {
+	raw = trimJSON(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, true
+	}
+	if _, n, ok := tokensAndLenJSONString(raw); ok {
+		return n, true
+	}
+	var s string
+	if decodeJSONView(raw, &s) != nil {
+		return 0, false
+	}
+	return len(s), true
 }
 
 type rPart struct {
@@ -1839,8 +1945,10 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 			Role       string          `json:"role"`
 			Content    json.RawMessage `json:"content"`
 			ToolCallID string          `json:"tool_call_id"`
-			Reasoning  string          `json:"reasoning_content"`
-			ToolCalls  []struct {
+			// Reasoning: a string, read only for its size unless the
+			// pieces are kept (chatReasoningCounted)
+			Reasoning json.RawMessage `json:"reasoning_content"`
+			ToolCalls []struct {
 				ID       string `json:"id"`
 				Function struct {
 					Name      string `json:"name"`
@@ -1859,13 +1967,13 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 		b.responsesTool(t)
 	}
 	for _, m := range req.Messages {
-		parts := responsesContent(m.Content)
 		switch m.Role {
 		case "system", "developer":
-			for _, p := range parts {
+			for _, p := range responsesContent(m.Content) {
 				b.systemText(p.text, "prompt")
 			}
 		case "user":
+			parts := responsesContent(m.Content)
 			if slices.ContainsFunc(parts, func(p rPart) bool { return p.image || userSays(p.text) }) {
 				b.newTurn()
 			}
@@ -1877,9 +1985,15 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 				b.userText(p.text)
 			}
 		case "tool", "function":
+			if !b.keep {
+				if n, size, ok := chatTextsCounted(m.Content, true); ok {
+					b.result(m.ToolCallID, n, PromptPiece{Role: "result", Size: size})
+					continue
+				}
+			}
 			n := 0
 			var texts []string
-			for _, p := range parts {
+			for _, p := range responsesContent(m.Content) {
 				if p.image {
 					b.add(PartFiles, "image", "image", b.partImage(p), imgPiece(p.src))
 					continue
@@ -1890,21 +2004,147 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 			b.result(m.ToolCallID, n, txt("result", strings.Join(texts, "\n")))
 		default:
 			// its reasoning, what it said and its calls, a piece each
-			b.chat(tokensOf(m.Reasoning), txt("thinking", m.Reasoning))
-			n := 0
-			var texts []string
-			for _, p := range parts {
-				n += tokensOf(p.text)
-				texts = append(texts, p.text)
+			if !b.chatReasoning(m.Reasoning) {
+				return false
 			}
-			b.chat(n, txt("assistant", strings.Join(texts, "\n")))
+			b.chatSaid(m.Content)
 			for _, c := range m.ToolCalls {
-				b.calls[c.ID] = callOf(c.Function.Name, []byte(c.Function.Arguments))
-				b.chat(tokensOf(c.Function.Name)+tokensOf(c.Function.Arguments), rawPiece("call", c.Function.Name, []byte(c.Function.Arguments)))
+				args := []byte(c.Function.Arguments) // one copy for both
+				b.calls[c.ID] = callOf(c.Function.Name, args)
+				b.chat(tokensOf(c.Function.Name)+tokensOf(c.Function.Arguments), rawPiece("call", c.Function.Name, args))
 			}
 		}
 	}
 	return true
+}
+
+// chatReasoning adds a Chat assistant message's reasoning_content, raw:
+// counted off the JSON when only sizes are read, its text when the pieces
+// are kept. false when it is no string, as decoding it into one failed.
+func (b *promptBuilder) chatReasoning(raw json.RawMessage) bool {
+	raw = trimJSON(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return true
+	}
+	if !b.keep {
+		if n, size, ok := tokensAndLenJSONString(raw); ok {
+			b.chat(n, PromptPiece{Role: "thinking", Size: size})
+			return true
+		}
+	}
+	var think string
+	if decodeJSONView(raw, &think) != nil {
+		return false
+	}
+	b.chat(tokensOf(think), txt("thinking", think))
+	return true
+}
+
+// chatSaid adds what a Chat assistant message said: every part's text,
+// a newline between them.
+func (b *promptBuilder) chatSaid(content json.RawMessage) {
+	if !b.keep {
+		if n, size, ok := chatTextsCounted(content, false); ok {
+			b.chat(n, PromptPiece{Role: "assistant", Size: size})
+			return
+		}
+	}
+	n := 0
+	var texts []string
+	for _, p := range responsesContent(content) {
+		n += tokensOf(p.text)
+		texts = append(texts, p.text)
+	}
+	b.chat(n, txt("assistant", strings.Join(texts, "\n")))
+}
+
+// chatTextsCounted is the tokens and bytes of a Chat message's content as
+// responsesContent reads it, every part's text joined by a newline,
+// counted off the JSON as sent: decoding each text into a string of its
+// own, only to count it, was a copy of every tool result and answer of
+// the conversation on every request (a quarter of what a long Chat
+// request allocated). ok is false where only decoding can say (partsCounted).
+func chatTextsCounted(c json.RawMessage, images bool) (tokens, size int, ok bool) {
+	var stack [16]partCount
+	parts, ok := partsCounted(c, images, stack[:0])
+	if !ok {
+		return 0, 0, false
+	}
+	for _, p := range parts {
+		tokens += p.tokens
+		size += p.size
+	}
+	if len(parts) > 1 {
+		size += len(parts) - 1
+	}
+	return tokens, size, true
+}
+
+// partCount is one content part's text, counted: its tokens and its length.
+type partCount struct{ tokens, size int }
+
+// partsCounted is each part of a content responsesContent reads, its text
+// counted off the JSON, appended to parts: one for a string or null, one a
+// part for a list of objects. ok is false where only decoding can say: no
+// content at all, a shape other than those, a field of another type or
+// spelled in another case, and, with images, an image part, which is
+// counted apart.
+func partsCounted(c json.RawMessage, images bool, parts []partCount) (_ []partCount, ok bool) {
+	c = trimJSON(c)
+	switch {
+	case len(c) == 0:
+		return parts, false
+	case string(c) == "null":
+		return append(parts, partCount{}), true
+	case c[0] == '"':
+		n, l, ok := tokensAndLenJSONString(c)
+		return append(parts, partCount{n, l}), ok
+	case c[0] != '[' || (!inHeldBody(c) && !jsonValid(c)):
+		return parts, false
+	}
+	ok = true
+	eachElement(c, func(el []byte) bool {
+		if len(el) == 0 || el[0] != '{' {
+			ok = false
+			return false
+		}
+		var typ, text []byte
+		eachMember(el, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				typ, ok = stringBytes(v)
+			case keyIs(k, "text"):
+				text = nil
+				if string(v) != "null" {
+					text, ok = v, len(v) > 0 && v[0] == '"'
+				}
+			case keyIs(k, "detail"):
+				ok = string(v) == "null" || len(v) > 0 && v[0] == '"'
+			case isFoldOnlyKey(k, "type"), isFoldOnlyKey(k, "text"), isFoldOnlyKey(k, "detail"), isFoldOnlyKey(k, "image_url"):
+				ok = false
+			}
+			return ok
+		})
+		if !ok {
+			return false
+		}
+		if images {
+			if t := string(typ); t == "input_image" || t == "input_file" || t == "image_url" {
+				ok = false
+				return false
+			}
+		}
+		var pc partCount
+		if text != nil {
+			pc.tokens, pc.size, ok = tokensAndLenJSONString(text)
+			if !ok {
+				return false
+			}
+		}
+		parts = append(parts, pc)
+		return true
+	})
+	return parts, ok
 }
 
 // --- Gemini ---
@@ -2057,8 +2297,18 @@ func anchored(routes []*Route, r *Route, p *Prompt) *Prompt {
 	if at == nil {
 		return p
 	}
+	// what was added on the earlier request's way is added on this one's
+	// too: the agent's parts go on from that request's, and the part
+	// added comes along as it was counted (a session through the
+	// agy-cli plugin keeps its agy prompt apart as the conversation
+	// grows past twice it)
 	c := p.copied()
-	c.scale(at.Tokens + p.est - at.est)
+	up := at.Upstream()
+	c.scale(at.Tokens - up + p.est - at.est)
+	if up > 0 {
+		c.Parts = append(c.Parts, PromptPart{Kind: PartUpstream, Tokens: up})
+		c.Tokens += up
+	}
 	return c
 }
 

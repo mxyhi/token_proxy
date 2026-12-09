@@ -3,7 +3,10 @@ package sessions
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
+	"hash"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,10 +302,14 @@ func loadCodexTitles(path string) bool {
 	defer file.Close()
 	appendOnly := codexTitles.path == path && codexTitles.file != nil && os.SameFile(codexTitles.file, info) && info.Size() > codexTitles.size
 	if !appendOnly {
+		hint := min(max(int(info.Size()/120), 16), titleApplicationLimit)
 		codexTitles.offset = 0
-		codexTitles.names = map[string]string{}
-		codexTitles.last = map[string]TitleApplication{}
-		codexTitles.recipients = map[string][]titleRecipient{}
+		codexTitles.names = make(map[string]string, hint)
+		// only renames from the last 31 days go in these two, often a
+		// fifth of the chats or less: sized for every chat they held
+		// ~5 MB of empty room for 16k chats
+		codexTitles.last = make(map[string]TitleApplication)
+		codexTitles.recipients = make(map[string][]titleRecipient)
 		codexTitles.writes, codexTitles.overflow = 0, false
 	}
 	if _, err := file.Seek(codexTitles.offset, 0); err != nil {
@@ -319,6 +326,8 @@ func loadCodexTitles(path string) bool {
 		return 0, nil, nil // never commit an unterminated row
 	})
 	cutoff := time.Now().AddDate(0, 0, -31)
+	var fpHash hash.Hash
+	fpChecked := false
 	for scan.Scan() {
 		line := scan.Bytes()
 		id, rawName, updated, ok := parseCodexTitleRow(line)
@@ -351,7 +360,13 @@ func loadCodexTitles(path string) bool {
 		if updated.Before(cutoff) || codexTitles.overflow {
 			continue
 		}
-		a := TitleApplication{codexFingerprint("title", name), updated}
+		if !fpChecked {
+			fpChecked = true
+			if key := codexTitleKey(); len(key) > 0 {
+				fpHash = hmac.New(sha256.New, key)
+			}
+		}
+		a := TitleApplication{codexFingerprintWithHash(fpHash, "title", name), updated}
 		prev, seen := codexTitles.last[id]
 		if seen && prev == a {
 			continue

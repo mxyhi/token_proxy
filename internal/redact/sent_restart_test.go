@@ -129,21 +129,65 @@ func TestSentMaskingOutlivesARestart(t *testing.T) {
 // A file cut short or not one of ours is not read: what it held is
 // unknown, and the texts are masked as with nothing remembered.
 func TestSentFileCutShortIsNotRead(t *testing.T) {
-	m := map[[32]byte][]span{{1}: {{start: 3, end: 9, kind: "SECRET", by: ByRule}}, {2}: nil}
+	m := map[sentKey][]span{{1}: {{start: 3, end: 9, kind: "SECRET", by: ByRule}}, {2}: nil}
 	b := encodeSent(m)
-	got, err := decodeSent(b)
-	if err != nil || len(got) != 2 || len(got[[32]byte{1}]) != 1 || got[[32]byte{1}][0].kind != "SECRET" {
+	got, err := decodeSpans(b)
+	if err != nil || len(got) != 2 || len(got[sentKey{1}]) != 1 || got[sentKey{1}][0].kind != "SECRET" {
 		t.Fatalf("whole: %v %v", got, err)
 	}
 	for n := len(sentMagic); n < len(b); n++ {
-		if got, err := decodeSent(b[:n]); err == nil {
+		if got, err := decodeSpans(b[:n]); err == nil {
 			t.Fatalf("cut at %d of %d read as %v", n, len(b), got)
 		}
 	}
-	if _, err := decodeSent(append(b, 0)); err == nil {
+	if _, err := decodeSpans(append(b, 0)); err == nil {
 		t.Error("a file with more after it was read")
 	}
-	if _, err := decodeSent([]byte("{}")); err == nil {
+	if _, err := decodeSpans([]byte("{}")); err == nil {
 		t.Error("another file was read")
+	}
+}
+
+// A change of where what was sent is kept stops the save waiting for the
+// old place, and writes nothing there after. Left armed, the timer an
+// earlier test's gateway set fired inside a later test and wrote
+// redact-sent into a folder that test's cleanup was removing (#9474,
+// #9506; the stack named sentChanged.func1 -> FlushSent). What was
+// waiting goes with the next write, to the new place.
+func TestSentPathChangeStopsTheOldSave(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	mu.Lock()
+	oldKey, oldPath := keyOf, keyPath
+	mu.Unlock()
+	t.Cleanup(func() {
+		FlushSent()
+		SetSentPath("")
+		Forget()
+		mu.Lock()
+		keyOf, keyPath = oldKey, oldPath
+		mu.Unlock()
+	})
+	restartRedact(t, a)
+	MaskJSON([]byte(`{"messages":[{"role":"user","content":"DB_PASSWORD=Wm6cacheCc29qy"}]}`), Options{Secrets: true, Personal: true, Route: "a"})
+	sentFile.Lock()
+	armed := sentFile.timer != nil
+	sentFile.Unlock()
+	if !armed {
+		t.Fatal("masking armed no save")
+	}
+
+	SetSentPath(filepath.Join(b, "redact-sent"))
+	sentFile.Lock()
+	armed = sentFile.timer != nil
+	sentFile.Unlock()
+	if armed {
+		t.Error("the old path's save is still armed after the path changed")
+	}
+	if _, err := os.Stat(filepath.Join(a, "redact-sent")); err == nil {
+		t.Error("a's file was written after the path left it")
+	}
+	FlushSent()
+	if _, err := os.Stat(filepath.Join(b, "redact-sent")); err != nil {
+		t.Errorf("what was waiting never reached the new path: %v", err)
 	}
 }

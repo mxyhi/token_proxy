@@ -1,0 +1,1 @@
+require("./runner.cjs")({"test": "budget", "env": {"BROWSER": "chromium"}, "replacements": [["for (const lang of Object.keys(words)) {", "for (const lang of Array(12).fill(\"zh\")) {"], ["for (const width of [1100, 420]) {", "for (const width of [1100]) {"]]});

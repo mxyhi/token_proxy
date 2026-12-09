@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        probe: [modal-later, modal-off, align-off, virtual-json, virtual-trim]
+        probe: [virtual-click, foot-trace, budget-trace]
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8

@@ -513,8 +513,8 @@ type providerJSON struct {
 	// RestartApp: magpie restarts the Codex app's app-server for an
 	// account change it makes by itself (provider.Provider.RestartApp)
 	RestartApp bool `json:"restartApp,omitempty"`
-	// AutoSwitch: under SwitchOnly, magpie moves Codex's sign-in or signs
-	// agy in to the next account with room by itself
+	// AutoSwitch: under SwitchOnly, magpie moves Codex's or Claude Code's
+	// sign-in, or signs agy in, to the next account with room by itself
 	// (provider.Provider.AutoSwitchOn)
 	AutoSwitch bool `json:"autoSwitch"`
 	// AgyWait: the switch AutoSwitch waits to make until agy and the
@@ -638,6 +638,9 @@ type providerJSON struct {
 	TranscribeIDs []string          `json:"transcribeIds,omitempty"`
 	SpeechIDs     []string          `json:"speechIds,omitempty"`
 	AudioNames    map[string]string `json:"audioNames,omitempty"`
+	// those of the four kinds unticked in its editor
+	// (provider.HiddenAPIModels)
+	HiddenAPIModels []string `json:"hiddenApiModels,omitempty"`
 	// whether it has any of those four kinds: the core's one test for
 	// drawing their rows (retrievalRows), which costs it no room
 	APIModels bool `json:"apiModels,omitempty"`
@@ -1748,6 +1751,13 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		}
 	}
 	out.APIModels = len(out.EmbedIDs)+len(out.RerankIDs)+len(out.TranscribeIDs)+len(out.SpeechIDs) > 0
+	for _, ids := range [][]string{out.EmbedIDs, out.RerankIDs, out.TranscribeIDs, out.SpeechIDs} {
+		for _, id := range ids {
+			if p.APIModelHidden(id) {
+				out.HiddenAPIModels = append(out.HiddenAPIModels, id)
+			}
+		}
+	}
 	if len(out.Models) == 0 {
 		// a vendor of embedding and rerank models alone (heatonz)
 		out.Retrieval = len(out.EmbedIDs) + len(out.RerankIDs)
@@ -2805,8 +2815,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// back to Smart (fflake33 on Discord)
 				pr.Routing, pr.Affinity, pr.Sink = in.Routing, in.Affinity, in.Sink
 				pr.Unlisted = in.Unlisted
-				pr.HiddenDrawers = in.HiddenDrawers
-				pr.HiddenVideomakers = in.HiddenVideomakers
+				// the models unticked in its editor; a body that leaves a
+				// kind out (its editor drew without modelorder.js, whose
+				// mediaHidden sends them) keeps it, and [] clears it
+				for _, h := range []struct{ to, in *[]string }{{&pr.HiddenDrawers, &in.HiddenDrawers}, {&pr.HiddenVideomakers, &in.HiddenVideomakers}, {&pr.HiddenAPIModels, &in.HiddenAPIModels}} {
+					if *h.in != nil {
+						*h.to = *h.in
+					}
+				}
 				pr.AccountProxies = in.AccountProxies
 				if in.Name != "" {
 					pr.Name = in.Name
@@ -3228,6 +3244,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				if in.HiddenVideomakers == nil && old != nil {
 					in.HiddenVideomakers = old.HiddenVideomakers
+				}
+				if in.HiddenAPIModels == nil && old != nil {
+					in.HiddenAPIModels = old.HiddenAPIModels
 				}
 				// a Zhipu key's team likewise: {} clears it
 				if in.ZhipuTeam == nil && old != nil {
@@ -3710,8 +3729,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				return
 			}
 		case "autoswitch":
-			// Codex moved to the next account by itself, or left to the
-			// manual pick (#8542); agy keeps its off-by-default switch (#1908)
+			// Codex or Claude Code moved to the next account by itself, or
+			// left to the manual pick (#8542); agy keeps its off-by-default
+			// switch (#1908)
 			if err := provider.SetAutoSwitch(in.ID, in.AutoSwitch); err != nil {
 				fail(rw, err)
 				return

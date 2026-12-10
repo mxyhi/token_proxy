@@ -33,9 +33,10 @@ function server(lang, posts, web) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
-    // Opening Advanced previews the draft without saving any settings.
     if (url.pathname === "/api/groups/plan") return json({ rows: [], out: [] });
-    if (req.method() !== "GET" && url.pathname !== "/api/update/using" && url.pathname !== "/api/page-away" && url.pathname !== "/api/egress/check") posts.push(url.pathname);
+    // a group editor's plan preview is a dry plan that writes nothing
+    // (groups/plan, d2648efa65): the editor opened here asks for it (#9376)
+    if (req.method() !== "GET" && !["/api/update/using", "/api/page-away", "/api/egress/check", "/api/groups/plan"].includes(url.pathname)) posts.push(url.pathname);
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:${web},textSize:100};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json(state);

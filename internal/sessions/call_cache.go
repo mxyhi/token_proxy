@@ -205,7 +205,7 @@ func pruneCalls(files []file) {
 	}
 	// what a file gone on its own held stays in Usage (kept_gone.go)
 	hold := keepGone(root, on, shards)
-	sweepCallPacks(root, on)
+	sweepCallPacks(root, on, hold)
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
 		if e.IsDir() || hold[e.Name()] {
@@ -660,7 +660,7 @@ func (s callDiskState) restore() *callFile {
 		}
 	}
 	if s.PiOn {
-		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel, s.PiStepTimes}
+		st.Pi = &piCarry{Header: s.PiHeader, Cwd: s.PiCwd, Since: s.PiSince, Provider: s.PiProvider, Model: s.PiModel, StepTimes: s.PiStepTimes}
 	}
 	if s.GrokOn {
 		st.Grok = &grokCallCarry{Since: s.GrokSince, Model: s.GrokModel, Asked: s.GrokAsked}

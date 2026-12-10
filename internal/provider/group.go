@@ -237,6 +237,14 @@ type Group struct {
 	Placed   []string `json:"placed,omitempty"`
 	Routing  string   `json:"routing,omitempty"`  // as Provider.Routing, over all the members' keys and accounts; or Manual
 	Affinity string   `json:"affinity,omitempty"` // as Provider.Affinity
+	// NoReroute is, under Stays: Strict, that a conversation whose key or
+	// account is gone (switched off, removed, taken out of the group, or,
+	// for a member that pins one account on another magpie by its own
+	// X-Magpie-Account header, pinned to another) is refused rather than
+	// routed anew: the agent is told to start a new conversation, which
+	// is routed as usual (Anifalak on Discord). Unset under any other
+	// Stays.
+	NoReroute bool `json:"noReroute,omitempty"`
 	// RoutedAt is when the user last changed Routing (SaveGroup): a
 	// conversation the group last answered before it is routed the new
 	// way at its next turn under Stays: Auto, whatever its old member
@@ -1519,13 +1527,48 @@ func FallbackModels(p Provider) []Member {
 // (gateway's namedProvider, Anotiaww on X).
 func GroupsAfter(id string) []string {
 	var out []string
+	EachGroupAfter(id, func(gid string, _ []Member) { out = append(out, gid) })
+	return out
+}
+
+// GroupProviders is a group GroupsAfter has, and the provider of each of
+// its members, in the members' order.
+type GroupProviders struct {
+	ID        string
+	Providers []string
+}
+
+// GroupsAfterProviders is EachGroupAfter's groups for id with their
+// members' providers, kept across requests while the files stay the same
+// (keptOf, a minute at most), as GroupHasNative is. A masked request's
+// route wants only these ids, and finding every member of each group
+// (each a whole Provider) was ~60 KB of every request to a model in
+// groups of 20 members between them. Shared: only for reading.
+func GroupsAfterProviders(id string) []GroupProviders {
+	return keptOf("groups after providers "+id, func() []GroupProviders {
+		var out []GroupProviders
+		EachGroupAfter(id, func(gid string, ms []Member) {
+			ps := make([]string, len(ms))
+			for i, m := range ms {
+				ps[i] = m.Provider.ID
+			}
+			out = append(out, GroupProviders{gid, ps})
+		})
+		return out
+	})
+}
+
+// EachGroupAfter calls each with every group GroupsAfter has for id, in
+// its order, and the members FallbackGroup found it: a caller that wants
+// the members too asked FallbackGroup for each group a second time, a
+// whole walk of its members on every request.
+func EachGroupAfter(id string, each func(gid string, ms []Member)) {
 	for _, gid := range MemberGroups()[id] {
 		g, ms, ok := FallbackGroup(gid)
 		if ok && !g.Auto && slices.ContainsFunc(ms, func(m Member) bool { return m.Provider.ID+"/"+m.Model != id }) {
-			out = append(out, gid)
+			each(gid, ms)
 		}
 	}
-	return out
 }
 
 // GroupFor is the group a model's id without a provider in it names, as
@@ -2581,6 +2624,9 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	}
 	if !slices.Contains(Affinities, g.Affinity) {
 		g.Affinity = ""
+	}
+	if g.Affinity != AffinityStrict {
+		g.NoReroute = false
 	}
 	if g.Pick = strings.TrimPrefix(strings.TrimSpace(g.Pick), "magpie/"); g.Pick != "" {
 		g.Pick = cleanMember(entries, g.Pick)

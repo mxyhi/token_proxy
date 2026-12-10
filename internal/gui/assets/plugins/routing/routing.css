@@ -30,7 +30,7 @@
 .rt-flows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; will-change: transform; }
 /* its dashes move by --rt-dash, which a timer sets 15 times a second
    (slowTick): an animated offset was drawn again every frame. With motion
-   reduced they stand still and the layer's opacity fades instead */
+   reduced they stand still, and nothing fades them */
 .rt-flows path { fill: none; stroke: var(--agent, var(--muted)); stroke-width: 1.5; stroke-dasharray: 3 5; stroke-dashoffset: var(--rt-dash, 0); }
 @keyframes rtflow { to { stroke-dashoffset: -8; } }
 /* the magpies: one carries each request out, another brings its answer
@@ -441,6 +441,9 @@
 }
 /* the toolbar's Hide plans: every group's quota lines folded */
 .rt-groups.rt-noplans .rt-gquota, .rt-groups.rt-noplans .rt-gtok { display: none; }
+/* every group's Tokens row put away by its Hide this line (Settings ›
+   General › Advanced brings it back), over the row's grid below */
+:root[data-group-tokens="off"] .rt-groups .rt-group .mem.rt-gplan.rt-gtok { display: none; }
 /* a group's members line: with the plans shown, only the members no bar
    stands for (rt-grest, planRest); hidden, the whole line (rt-gall) */
 .rt-groups.rt-noplans .rt-grest, .rt-groups:not(.rt-noplans) .rt-gall { display: none; }
@@ -507,10 +510,14 @@ body.side-nav #view-groups:not(.rt-gfrom) .rt-gback { display: none; }
    (#860, huoranxuanyuan). Where the page is 1150px wide or more and the
    requests, tried beside, keep their numbers on one line (sideFit in
    client.js: normalcoder_ on X saw a wider window put each request on two
-   lines where a narrower one kept it on one). Kept to
-   28%, no more than 360px: in a page kept to 1200px the accounts had room
-   to spare while the requests' models were cut (#1926, hibaliqya-yonma) */
-:where(.rt-more.min1150) .rt-cols { grid-template-columns: minmax(0, 1fr) clamp(260px, 28%, 360px); }
+   lines where a narrower one kept it on one). The accounts take 34%, no
+   more than 480px (#9175, bibibiu-84): a page kept to 1200px leaves the
+   requests ~776px, enough for their one-line rows and a whole answered
+   model (#1926), instead of ~850px while the accounts had 336px. Never
+   more than leaves the requests 764px (their 760px one-line floor plus
+   rounding room), so a page only just wide enough still sits beside them
+   rather than squeezing them onto three lines. */
+:where(.rt-more.min1150) .rt-cols { grid-template-columns: minmax(0, 1fr) minmax(260px, min(34%, 480px, calc(100% - 780px))); }
 :where(.rt-more.min1150) .rt-cols:not(.solo) .rt-col:last-child { display: flex; flex-direction: column; }
 :where(.rt-more.min1150) .rt-cols:not(.solo) .rt-acts { flex: 1 1 auto; height: 0; min-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
 /* each column sized by its own width: a request's row lays itself out by
@@ -889,7 +896,7 @@ button.rt-session { cursor: pointer; }
    own grey, more use being neither good nor bad */
 .rt-gtok .fig { display: flex; align-items: center; gap: 8px; }
 .rt-gtok .fig .say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gtok .fig .trend, .rt-gtok .fig .of { color: var(--muted); }
+.rt-gtok .fig .trend, .rt-gtok .fig .of, .rt-gtok .fig .unknown { color: var(--muted); }
 .rt-gtok .fig .part { white-space: nowrap; }
 .rt-gtok .fig .part + .part { margin-inline-start: .4em; }
 .rt-gspark { flex: none; width: 76px; height: 12px; overflow: visible; }

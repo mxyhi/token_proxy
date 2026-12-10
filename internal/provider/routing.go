@@ -253,40 +253,44 @@ func SetSwitchOnly(id string, on bool) error {
 	return Save(*p)
 }
 
-// AutoSwitchOn reports the automatic switch in force. Codex configurations
-// saved before #8542 had no explicit choice and keep #1907's automatic
-// switch. agy keeps its off-by-default choice (#1908).
+// AutoSwitchOn reports the automatic switch in force. Codex and Claude
+// Code configurations saved before the choice existed (#8542; Claude's,
+// xiaoyumuxi on Discord) had none, and keep #1907's automatic switch.
+// agy keeps its off-by-default choice (#1908).
 func (p Provider) AutoSwitchOn() bool {
-	if p.ID == "codex" {
+	if slices.Contains(switchedAgents, p.ID) {
 		return !p.AutoSwitchSet || p.AutoSwitch
 	}
 	return p.AutoSwitch
 }
 
-// codexAutoSwitchOn reports the automatic switch when Codex is in
-// SwitchOnly. Outside SwitchOnly, the ordinary failover and sign-in rules
-// are unchanged.
-func codexAutoSwitchOn() bool {
+// autoSwitchOn says whether magpie moves agent's own sign-in (Codex's or
+// Claude Code's) to another account by itself. Only under SwitchOnly can
+// the user turn it off here; outside it the switch is KeepLogin, and the
+// ordinary failover and sign-in rules are unchanged.
+func autoSwitchOn(agent string) bool {
 	for _, p := range storedFile().Providers {
-		if p.ID == "codex" {
+		if p.ID == agent {
 			return !p.SwitchOnly || p.AutoSwitchOn()
 		}
 	}
 	return true
 }
 
-// SetAutoSwitch has magpie move Codex's sign-in, or sign agy in, to the
-// next account with room by itself. Codex's explicit choice also works as
-// an off switch under Only switch, while its account rows remain the
-// manual pick. agy keeps its #1908 off-by-default choice.
+// SetAutoSwitch has magpie move Codex's or Claude Code's sign-in, or sign
+// agy in, to the next account with room by itself. Codex's and Claude
+// Code's explicit choice also works as an off switch under Only switch,
+// while their account rows remain the manual pick: a user who wants one
+// account used up before another is never moved off it (xiaoyumuxi on
+// Discord). agy keeps its #1908 off-by-default choice.
 func SetAutoSwitch(id string, on bool) error {
 	p, err := Find(id)
 	if err != nil {
 		return err
 	}
-	if p.ID == "codex" && p.Account != nil && p.Account.Agent == p.ID {
+	if slices.Contains(switchedAgents, p.ID) && p.Account != nil && p.Account.Agent == p.ID {
 		if on && !p.SwitchOnly {
-			return fmt.Errorf("turn on \"Only switch Codex's sign-in\" first: magpie switches Codex's account by itself only then")
+			return fmt.Errorf("turn on \"Only switch %s's sign-in\" first: magpie switches %s's account by itself only then", loginAgentName(p.ID), loginAgentName(p.ID))
 		}
 		p.AutoSwitch, p.AutoSwitchSet = on, true
 		return Save(*p)
@@ -652,12 +656,20 @@ func (a Allowance) For(model string, now time.Time) (used float64, renews []time
 // again, while what a week has left is lost at its reset, so a week at
 // 90% renewing today is spent first, not kept for last
 // (ysicing_01858 on Discord). A window whose reset has passed is empty.
+// Credits with no reset and no span that tell when they expire
+// (Limit.RunsOut) are a budget too, not a rate cap: what is left is lost
+// as they expire, so an account at 93% of them whose daily credits end
+// this week is spent first, not kept behind one with a third left that
+// keeps for months (bitssly, plugins#2298: 小浣熊's daily pool).
 func (a Allowance) CapUsed(model string, now time.Time) float64 {
 	model = strings.ToLower(model)
 	used := 0.0
 	for _, l := range a {
 		if !l.applies(model) || l.Span >= budgetSpan {
 			continue
+		}
+		if l.Span == 0 && l.Resets.IsZero() && !l.RunsOut.IsZero() {
+			continue // credits that expire on their own days: a budget
 		}
 		if !l.Resets.IsZero() && !l.Resets.After(now) {
 			continue
@@ -981,7 +993,9 @@ const FreshPace = 100 / (7 * 24.0)
 // renews, zero when it isn't known. A window not started, or whose reset
 // isn't known, is taken to run its whole span from now; one that doesn't
 // say how long it runs (a plugin may not) is a budget, for as long as its
-// reset says, else a week. The hours until a reset are never taken as
+// reset says, else a week, or until its soonest credits lapse when it
+// tells that and it is later (Limit.RunsOut: nothing it has is lost
+// before, #9706). The hours until a reset are never taken as
 // fewer than one, or a window a minute from renewing would outweigh all
 // the rest. An account whose vendor tells no budget window, only a short
 // one (Claude Enterprise's five hours), has nothing longer to keep for:
@@ -1084,6 +1098,14 @@ func (a Allowance) pace(model string, now time.Time) paceRead {
 		until, renews := l.Span, time.Time{}
 		if until == 0 {
 			until = weekSpan
+			// credits that lapse on their own days, with no reset: none
+			// of what is left is lost before the soonest of them lapse,
+			// so a purchase that keeps for months goes by those months,
+			// not a week, behind daily credits that end this week
+			// (bitssly, plugins#2298; #9706)
+			if l.Resets.IsZero() && l.RunsOut.After(now.Add(weekSpan)) {
+				until, renews = l.RunsOut.Sub(now), l.RunsOut
+			}
 		}
 		if l.Resets.After(now) {
 			until, renews = l.Resets.Sub(now), l.Resets

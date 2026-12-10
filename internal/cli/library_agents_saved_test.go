@@ -19,6 +19,8 @@ func TestLibraryAgentSelectionSavedWithoutLocalWrites(t *testing.T) {
 	for k, v := range map[string]string{"HOME": h, "USERPROFILE": h, "XDG_CONFIG_HOME": filepath.Join(h, ".config"), "CLAUDE_CONFIG_DIR": "", "CODEX_HOME": "", "APPDATA": "", "LOCALAPPDATA": ""} {
 		t.Setenv(k, v)
 	}
+	// This headless fixture must not discover the developer's OpenCode CLI.
+	t.Setenv("PATH", t.TempDir())
 	src := filepath.Join(h, "src", "review")
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)

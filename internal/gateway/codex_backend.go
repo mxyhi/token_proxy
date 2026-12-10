@@ -1189,7 +1189,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	holdKey := ""
 	if r.Method == http.MethodPost && (rest == "/responses" || rest == "/responses/compact") {
 		holdKey = codexHoldKey(base, on)
-		if h, ok := codexHeld(holdKey, start); ok {
+		h, ok := codexHeld(holdKey, start)
+		if !ok && rest == "/responses" && base == provider.CodexBase && on == nil {
+			// the model the backend said is overloaded, past the turn's
+			// retries, rests on the one account (noteCodexOverload)
+			h, ok = codexHeld(codexOverKey(holdKey, modelOf(body0)), start)
+		}
+		if ok {
 			if rest == "/responses" && base == provider.CodexBase && on == nil && s.codexFallsBack(r, body0) {
 				// Codex's own sign-in held, and somewhere for the turn to
 				// go on to: the fallbacks answer, as they did the refusal
@@ -1253,8 +1259,18 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	// nothing yet (#1418), which Codex doesn't ask again for — is asked
 	// again of it, as the accounts loop asks its last account, the same
 	// bytes with the same sign-in, and then of the subscription's
-	// fallbacks; nobody rests for it (夜松云 on Discord)
+	// fallbacks (夜松云 on Discord). One its vendor said is overloaded
+	// past those retries rests the model on the account (restOver), and
+	// the turns after it are answered from that rest (#9333)
 	overload := r.Method == http.MethodPost && rest == "/responses" && base == provider.CodexBase && on == nil
+	overRested := false
+	// restOver rests the model after an overload the turn ends on, once
+	restOver := func(status int, header http.Header, msg []byte) {
+		if overload && !overRested && vendorOverloaded(status, msg) {
+			overRested = true
+			noteCodexOverload(holdKey, modelOf(body0), status, header, msg)
+		}
+	}
 	streams := streamOf(body)
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
 	busyAgain := 0     // times the turn was asked again for an overload
@@ -1527,6 +1543,12 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				for _, v := range accept {
 					req.Header.Add("Accept", v)
 				}
+				// what holds for the sign-in's account alone stays with
+				// the sign-in, as in codexHeader: its plan's allowance
+				// used up, its turn's routing, its workspace residency
+				for _, k := range []string{"x-openai-codex-luna-reserve", "x-codex-turn-state", "x-openai-account-routing-override"} {
+					req.Header.Del(k)
+				}
 			}
 			if rest == "/responses" && base == provider.CodexBase {
 				// the model and tier the turn goes at, which magpie may
@@ -1720,6 +1742,9 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// its credits and resets looked at above, a 429 that names
 			// when the account is back holds it till then (codexHolds)
 			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on))
+			if codexBusy(res.StatusCode, msg) {
+				restOver(res.StatusCode, res.Header, msg)
+			}
 			if overload && codexBusy(res.StatusCode, msg) && s.codexFallsBack(r, body) {
 				// still too busy once asked again: the fallbacks answer
 				said := provider.APIError(msg, res.Status)
@@ -1842,6 +1867,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				}
 				continue
 			}
+			restOver(hw.failure, res.Header, hw.errBody())
 			if s.codexFallsBack(r, body) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
@@ -1905,6 +1931,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the backend's response.failed (or error event) under a 200:
 		// what it said, as serve tells a routed reply's (#4866)
 		call.Error, errType = sniff.failed, uu.ErrType
+		restOver(streamStatus(sniff.failed), res.Header, []byte(sniff.failed))
 	} else if said := codexStreamCut(res, sniff, began, r.Context()); said != "" {
 		// the stream's bytes stopped mid-reply, no failure said and no
 		// last event reached: the client still there hears it as the
@@ -1915,6 +1942,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// take the events streamError writes into its data (#2446, #2580)
 		w.Write([]byte("\n\n"))
 		streamError(w, provider.Responses, call.Model, call.Status, said)
+	}
+	if overload && call.Status < 400 && call.Error == "" {
+		// answered: an overload after this is a new spell (restOverload)
+		codexOverloadAnswered(holdKey, modelOf(body0))
 	}
 	if line := codexEndedEarly(res, sniff, call.Model, callerOf(r).agent, began, passed, readErr, writeErr, r.Context()); line != "" {
 		log.Print(line)
@@ -2537,12 +2568,16 @@ func hopHeader(k string) bool {
 // the session. Never a sign-in: the account's own goes in its place, and
 // Codex's device attestation is its own sign-in's. Nor what holds for
 // Codex's own account alone: x-openai-codex-luna-reserve, which says its
-// plan's allowance is used up (another account's may not be), and
-// x-codex-turn-state, the backend's routing of the turn for that account.
+// plan's allowance is used up (another account's may not be),
+// x-codex-turn-state, the backend's routing of the turn for that account,
+// and x-openai-account-routing-override, the data residency of its
+// workspace (codex-rs sends it for "us" and "us_cr"), which a pool
+// account's workspace may not have (#9325).
 func codexHeader(k string) bool {
 	k = strings.ToLower(k)
 	if strings.Contains(k, "authorization") || k == "x-oai-attestation" ||
-		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" {
+		k == "x-openai-codex-luna-reserve" || k == "x-codex-turn-state" ||
+		k == "x-openai-account-routing-override" {
 		return false
 	}
 	switch k {
@@ -2897,7 +2932,8 @@ func codexMerged(own []any, cached bool) []any {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
 			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
-			if n, most, ok := window(slug, int(base)); ok {
+			top, _ := o["max_context_window"].(float64)
+			if n, most, ok := window(slug, int(base), int(top)); ok {
 				codexcat.Window(o, n, most)
 			} else {
 				// none the user set: the longest context for every model

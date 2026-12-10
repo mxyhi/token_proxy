@@ -385,6 +385,8 @@ type stateJSON struct {
 	// Connected is how the 「接入」 switch chose the model the agent starts
 	// on, in the answer to agents/connect (agent.Connection)
 	Connected *agent.Connection `json:"connected,omitempty"`
+	// Added is the row agents/claude-folder made or found, to show
+	Added string `json:"added,omitempty"`
 	// CLIBehind is the terminal's magpie command, told to the user when
 	// it's a copied file rather than the installer's link: a copy can't
 	// follow updates (#531's lesson). "" when it's the link or absent, or
@@ -1247,8 +1249,8 @@ func settingsState() settingsJSON {
 		}
 	}
 	shownRefs(s.Settings, s.VideoGenModels)
-	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissing(catalog.ServesTranscription), audioRefs(catalog.ServesTranscription)
-	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissing(catalog.ServesSpeech), audioRefs(catalog.ServesSpeech)
+	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissing(catalog.ServesTranscription), audioRefs(catalog.ServesTranscription, s.SpeechToText)
+	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissing(catalog.ServesSpeech), audioRefs(catalog.ServesSpeech, s.TextToSpeech)
 	shownRefs(s.Settings, s.SpeechToTextModels)
 	shownRefs(s.Settings, s.TextToSpeechModels)
 	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
@@ -1495,6 +1497,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		if s.NoGroupSavings {
 			boot["noGroupSavings"] = true
+		}
+		if s.NoGroupTokens {
+			boot["noGroupTokens"] = true
 		}
 		// and the sidebar's groups folded, Plugins' among them, so their
 		// pages are away from the first paint (layout.js)
@@ -1943,6 +1948,42 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, state())
 	})
+	// another Claude Code: a config folder of its own, ~/.claude-<name>,
+	// listed as its own row (claude#<name>). A new one is connected as the
+	// claude row is, so it starts on magpie as Claude Code does here; one
+	// already there is left as the user has it.
+	mux.HandleFunc("POST /api/agents/claude-folder", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Name string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		id, created, err := agent.NewClaudeFolder(in.Name)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		var how *agent.Connection
+		if created {
+			a, err := agent.Find(id)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			if main, err := agent.Find("claude"); err == nil && main.Wired() {
+				c, err := a.ConnectHow()
+				if err != nil {
+					fail(rw, err)
+					return
+				}
+				how = &c
+				resumeOnWire(a)
+			}
+		}
+		s := state()
+		s.Connected, s.Added = how, id
+		writeJSON(rw, s)
+	})
 	mux.HandleFunc("POST /api/agents/{action}/{id}", func(rw http.ResponseWriter, r *http.Request) {
 		a, err := agent.Find(r.PathValue("id"))
 		if err != nil {
@@ -1967,7 +2008,8 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				resumeOnWire(a)
 			}
 		case "disconnect":
-			err = a.Disconnect()
+			// the user's own: what magpie made for it goes too (Leave)
+			err = a.Leave()
 		default:
 			http.NotFound(rw, r)
 			return
@@ -2163,6 +2205,26 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
+		wakeQuotaEvery() // which holds the background refresh too
+		writeJSON(rw, settingsState())
+	})
+	// how often the allowances are read in the background, 0 for off
+	// (Axel Burks on Discord)
+	mux.HandleFunc("POST /api/settings/quota-every", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Every int `json:"every"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		s.QuotaEvery = in.Every
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		wakeQuotaEvery()
 		writeJSON(rw, settingsState())
 	})
 	// whether magpie searches for a model whose provider searches by itself
@@ -2177,6 +2239,24 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		s := settings.Load()
 		s.SearchAll = in.On
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether a search turn whose model has no fetch tool of its own gets
+	// magpie's guarded web_fetch (Settings › Models › Web search, #9030)
+	mux.HandleFunc("POST /api/settings/search-fetch", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		s.SearchFetch = in.On
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -2445,6 +2525,56 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.Groups != nil {
 			s.NoGroupSavings = !*in.Groups
 		}
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether every routing group's Tokens row is shown (NoGroupTokens,
+	// chen on Discord, 12-09): the row's right-click Hide this line and
+	// Settings › General › Advanced's Tokens on group cards
+	mux.HandleFunc("POST /api/settings/group-tokens", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil {
+			http.Error(rw, `send "on"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.NoGroupTokens = !*in.On
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether a plain open of magpie shows its window (OpenInTray; Alex on
+	// Discord): Settings › General › Advanced › Show window when magpie
+	// opens, read at the app's next start (plainOpenInTray)
+	mux.HandleFunc("POST /api/settings/open-window", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil {
+			http.Error(rw, `send "on"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.OpenInTray = !*in.On
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

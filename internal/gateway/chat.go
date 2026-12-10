@@ -134,7 +134,11 @@ func readChat(body []byte, facts bool) (*Request, error) {
 	body = liftMessageTools(body) // a request handle didn't see (#2322)
 	body = shapeChatTools(body)   // and its tools in another API's shape (#2622)
 	var c cRequest
-	if err := decodeJSONView(body, &c); err != nil {
+	decode := decodeJSONView
+	if facts {
+		decode = decodeJSONFacts
+	}
+	if err := decode(body, &c); err != nil {
 		return nil, fmt.Errorf("invalid request: %v", err)
 	}
 	r := &Request{Model: c.Model, MaxTokens: c.MaxCompletionTokens, Temp: c.Temperature, TopP: c.TopP,
@@ -1529,10 +1533,11 @@ type cUsage struct {
 	// its model is Usage.Counted (quotaModel). Raw, so a quota of another
 	// shape spoils none of the counts above. It is read, never told.
 	Quota json.RawMessage `json:"quota,omitempty"`
-	// what a plugin's step collected of its conversation's earlier steps,
-	// which their own replies couldn't count (the Cursor plugin's usage
-	// events that showed late, yetone/magpie#1053): billed with the step,
-	// never its prompt, which a client reads as how full its context is
+	// what a plugin's step or multi-call turn collected of earlier calls
+	// (the Cursor plugin's usage events that showed late, yetone/magpie#1053):
+	// billed with the step and told apart as magpie_deferred (billable,
+	// never context, #9584), never added to prompt_tokens, which a client
+	// reads as how full its context is
 	MagpieDeferred *struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
@@ -1554,6 +1559,12 @@ type cUsage struct {
 	// token_usage naming no cache field (yetone/magpie#3991, #3979).
 	// It is read, never told: chat() leaves it out.
 	MagpieCacheUnknown bool `json:"magpie_cache_unknown"`
+	// MagpieSearches: how many web searches a plugin's vendor ran inside
+	// this reply (the Cursor plugin's web_search_tool_call completions,
+	// #9584). Read into Usage.searches and searchTally, and told on every
+	// Chat reply under the same name (chat(); a relayed one as it came,
+	// toldSearches): for billing only, never context, left out at zero.
+	MagpieSearches int `json:"magpie_searches"`
 }
 
 func (u cUsage) usage() Usage {
@@ -1565,7 +1576,7 @@ func (u cUsage) usage() Usage {
 // from the cache and written to it (OpenAI's way, and every other's but
 // a relay's in Anthropic's names that counts less than its cache).
 func (u cUsage) counted() (Usage, bool) {
-	out := Usage{Output: u.CompletionTokens, cacheUnknown: u.MagpieCacheUnknown}
+	out := Usage{Output: u.CompletionTokens, cacheUnknown: u.MagpieCacheUnknown, searches: max(u.MagpieSearches, 0)}
 	if d := u.PromptTokensDetails; d != nil {
 		out.CacheRead, out.CacheWrite = d.CachedTokens, d.CacheWriteTokens
 	}
@@ -1617,9 +1628,21 @@ func (u cUsage) streamed(p *promptCount) Usage {
 
 func (u Usage) chat() map[string]any {
 	in := u.prompt()
-	return map[string]any{"prompt_tokens": in, "completion_tokens": u.Output, "total_tokens": in + u.Output,
+	out := map[string]any{"prompt_tokens": in, "completion_tokens": u.Output, "total_tokens": in + u.Output,
 		"prompt_tokens_details":     map[string]any{"cached_tokens": u.CacheRead, "cache_write_tokens": u.CacheWrite},
 		"completion_tokens_details": map[string]any{"reasoning_tokens": u.Reasoning}}
+	if d := u.Deferred; d != nil && d.prompt()+d.Output > 0 {
+		out["magpie_deferred"] = map[string]any{"prompt_tokens": d.prompt(), "completion_tokens": d.Output,
+			"cached_tokens": d.CacheRead, "cache_write_tokens": d.CacheWrite}
+	}
+	// the web searches that ran in this reply (Usage.searches, page
+	// fetches not among them), which Chat has no field of its own for:
+	// told as magpie_searches, the name a plugin's relayed reply carries
+	// (#9584), for billing only, never context, left out at zero
+	if u.searches > 0 {
+		out["magpie_searches"] = u.searches
+	}
+	return out
 }
 
 // chatDecoder turns a Chat Completions stream into events. Tool calls come
@@ -1969,7 +1992,7 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 			emit(Event{Kind: KStop, Stop: stopFromChat(c.FinishReason)})
 		}
 	}
-	if ch.Usage != nil && (ch.Usage.PromptTokens > 0 || ch.Usage.CompletionTokens > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil) {
+	if ch.Usage != nil && (ch.Usage.PromptTokens > 0 || ch.Usage.CompletionTokens > 0 || ch.Usage.MagpieDeferred != nil || ch.Usage.Credit != nil || ch.Usage.MagpieSearches > 0) {
 		emit(Event{Kind: KUsage, Usage: ch.Usage.streamed(&d.prompt)})
 	}
 	return nil

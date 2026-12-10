@@ -187,7 +187,8 @@ func refuseBind(t *testing.T, addr func() string, held *atomic.Bool) {
 func offLoopback(p int) (at string, tried bool) {
 	for _, ip := range hostIPs() {
 		// a link-local IPv6 address needs its interface named to be dialled
-		if ip.IsLinkLocalUnicast() {
+		// A proxy's TUN can accept a dial even after our listener is gone.
+		if ip.IsLinkLocalUnicast() || fakeIP(ip) {
 			continue
 		}
 		tried = true

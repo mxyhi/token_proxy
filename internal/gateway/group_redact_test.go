@@ -155,3 +155,44 @@ func TestGroupRedactSurvivesASaveThatDoesNotKnowIt(t *testing.T) {
 		t.Fatalf("follow left %q", g.Redact)
 	}
 }
+
+// The route a masked request is kept on names every provider it may reach:
+// p, and the members of a group built around its model that it goes on to
+// (provider.GroupsAfter), so a text sent masked to near isn't sent as it
+// went to far, which the group may hand it to.
+func TestMaskedRouteNamesTheGroupAfterTheModel(t *testing.T) {
+	groupRedactFixture(t, "", "")
+	near, err := provider.Find("near")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := maskedRoute(*near, "m", false, nil), "far\x00near\x00near2"; got != want {
+		t.Errorf("route of near/m: %q, want %q", got, want)
+	}
+	if got, want := maskedRoute(*near, "", false, nil), "near"; got != want {
+		t.Errorf("route of near with no model: %q, want %q", got, want)
+	}
+	// kept across the requests a held catalog serves, and found again
+	// once the group changes: far taken out of it leaves the route
+	release := provider.Hold()
+	defer release()
+	if got, want := maskedRoute(*near, "m", false, nil), "far\x00near\x00near2"; got != want {
+		t.Errorf("held: route of near/m: %q, want %q", got, want)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "mixed", Name: "Mixed", Members: []string{"near/m", "near2/m"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := maskedRoute(*near, "m", false, nil), "near\x00near2"; got != want {
+		t.Errorf("held, far taken out of mixed: route of near/m: %q, want %q", got, want)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "mixed", Name: "Mixed", Members: []string{"near/m", "far/m"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, ms, ok := provider.FallbackGroup("group/mixed")
+	if !ok {
+		t.Fatal("group/mixed not found")
+	}
+	if got, want := maskedRoute(*near, "m", true, ms), "far\x00near"; got != want {
+		t.Errorf("route of group mixed: %q, want %q", got, want)
+	}
+}

@@ -108,6 +108,9 @@ type aRequest struct {
 		DeferLoading bool            `json:"defer_loading,omitempty"`
 		// an advisor's (advisor_20260301): the model it runs on
 		Model string `json:"model,omitempty"`
+		// a web_search tool's domain restrictions
+		AllowedDomains []string `json:"allowed_domains,omitempty"`
+		BlockedDomains []string `json:"blocked_domains,omitempty"`
 	} `json:"tools,omitempty"`
 	ToolChoice *struct {
 		Type                   string `json:"type"`
@@ -339,7 +342,7 @@ func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
 func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error) {
 	decode := decodeJSON
 	if facts {
-		decode = decodeJSONView
+		decode = decodeJSONFacts
 	}
 	var a aRequest
 	if err := decode(body, &a); err != nil {
@@ -375,8 +378,12 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 	if facts && len(a.Messages) > 0 {
 		partArena = make([]Part, 0, len(a.Messages))
 	}
+	// the cards magpie showed, sent back as the client's own calls
+	// (ownCardCall): nothing, as the cards are, with their results
+	var cardsGone map[string]bool
 	for mi, m := range a.Messages {
 		msg := Message{Role: m.Role}
+		cards := 0 // the blocks of such cards in this message
 		if facts && m.Role == "assistant" {
 			r.Messages = append(r.Messages, msg)
 			continue
@@ -394,7 +401,7 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 				continue
 			}
 		}
-		if facts && !clientMarks && !advised && len(trimmed) > 0 && trimmed[0] == '[' {
+		if facts && !clientMarks && !advised && len(trimmed) > 0 && trimmed[0] == '[' && !bodyHas(trimmed, srvtoolPrefix) {
 			start := len(partArena)
 			if next, ok := anthropicFactBlocksInto(partArena, trimmed); ok {
 				partArena = next
@@ -449,8 +456,22 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 						msg.Parts = append(msg.Parts, Part{Kind: File, MediaType: b.Source.MediaType, URL: b.Source.URL, block: true})
 					}
 				case "tool_use":
+					if ownCardCall(b.Name, b.ID) {
+						if cardsGone == nil {
+							cardsGone = map[string]bool{}
+						}
+						cardsGone[b.ID] = true
+						cards++
+						break
+					}
 					msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: anthropicInID(b.ID), Name: b.Name, Args: b.Input, block: true})
 				case "tool_result":
+					// facts never read the assistant's calls: an id of
+					// magpie's is enough there
+					if cardsGone[b.ToolUseID] || facts && ownCardID(b.ToolUseID) {
+						cards++
+						break
+					}
 					if facts {
 						msg.Parts = append(msg.Parts, Part{Kind: ToolResult, CallID: anthropicInID(b.ToolUseID)})
 						break
@@ -491,6 +512,11 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 				}
 			}
 		}
+		if cards > 0 && len(msg.Parts) == 0 {
+			// a message of the cards alone, as Kelivo puts their
+			// results, is no message at all
+			continue
+		}
 		if advised && msg.Role == "assistant" {
 			r.Messages = append(r.Messages, adviceApart(msg)...)
 			continue
@@ -503,6 +529,9 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			// noted for those that can search by themselves
 			if strings.HasPrefix(t.Type, "web_search") {
 				r.WebSearch = true
+				if len(t.AllowedDomains) > 0 || len(t.BlockedDomains) > 0 {
+					r.WebSearchScoped = true
+				}
 			}
 			if strings.HasPrefix(t.Type, "advisor_") {
 				if advised {
@@ -1703,17 +1732,29 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			d.server[ev.Index] = ev.ContentBlock.Type == "server_tool_use"
 			d.whole[ev.Index] = false
 			delete(d.searchInputs, ev.Index)
-			if b := ev.ContentBlock; b.Type == "server_tool_use" && b.Name == "web_search" && b.ID != "" {
-				if d.searches == nil {
-					d.searchInputs = map[int]*strings.Builder{}
-					d.searches = map[string]*strings.Builder{}
+			if b := ev.ContentBlock; b.Type == "server_tool_use" && (b.Name == "web_search" || b.Name == "deepseek_web_search") && b.ID != "" {
+				track := true
+				if b.Name == "deepseek_web_search" && fullInput(b.Input) {
+					if act := gjson.GetBytes(b.Input, "action").String(); act != "" && act != "search" {
+						track = false
+					}
 				}
-				input := &strings.Builder{}
-				if fullInput(b.Input) {
-					input.Write(b.Input)
-					d.whole[ev.Index] = true
+				if track {
+					if d.searches == nil {
+						d.searchInputs = map[int]*strings.Builder{}
+						d.searches = map[string]*strings.Builder{}
+					}
+					input := &strings.Builder{}
+					if fullInput(b.Input) {
+						input.Write(b.Input)
+						d.whole[ev.Index] = true
+					}
+					d.searchInputs[ev.Index], d.searches[b.ID] = input, input
 				}
-				d.searchInputs[ev.Index], d.searches[b.ID] = input, input
+			}
+			if b := ev.ContentBlock; b.Type == "web_fetch_tool_result" {
+				delete(d.searches, b.ToolUseID)
+				return nil
 			}
 			if b := ev.ContentBlock; b.Type == "web_search_tool_result" {
 				input := d.searches[b.ToolUseID]
@@ -1722,7 +1763,9 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 					return nil
 				}
 				var query struct {
-					Query string `json:"query"`
+					Action  string   `json:"action"`
+					Query   string   `json:"query"`
+					Queries []string `json:"queries"`
 				}
 				var results []struct {
 					Type string `json:"type"`
@@ -1731,13 +1774,20 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 				if decodeJSON([]byte(input.String()), &query) != nil || decodeJSON(b.Content, &results) != nil || results == nil {
 					return nil // an error result is no completed search
 				}
+				if query.Action != "" && query.Action != "search" {
+					return nil
+				}
+				q := query.Query
+				if q == "" && len(query.Queries) > 0 {
+					q = strings.Join(query.Queries, "; ")
+				}
 				hits := make([]Hit, 0, len(results))
 				for _, r := range results {
 					if r.Type == "web_search_result" && r.URL != "" {
 						hits = append(hits, r.Hit)
 					}
 				}
-				emit(Event{Kind: KSearch, Text: query.Query, Hits: hits})
+				emit(Event{Kind: KSearch, Text: q, Hits: hits})
 				return nil
 			}
 			if ev.ContentBlock.Type == "tool_use" && fullInput(ev.ContentBlock.Input) {
@@ -1903,6 +1953,10 @@ type aUsage struct {
 	// reads from Claude Code. A vendor that leaves it out is told by its
 	// stream (hidesReasoning, #4545)
 	OutputTokensDetails *aOutputDetails `json:"output_tokens_details,omitempty"`
+	// ServerToolUse says how many web searches the reply ran with its
+	// provider's own tool, as Anthropic tells them (#5448, #9584); none
+	// run, no field
+	ServerToolUse *aServerToolUse `json:"server_tool_use,omitempty"`
 	// Iterations lists the reply's sampling steps when a server-side tool
 	// ran one of its own: Anthropic's advisor tool. The counts above are
 	// the executor's alone; an advisor_message entry is the advisor
@@ -1921,21 +1975,26 @@ type aUsage struct {
 	// never booked (Usage.real). It is read, never told: anthropic()
 	// leaves it out.
 	Estimated *aCounts `json:"magpie_estimated,omitempty"`
-	// Deferred: what a plugin counted of its vendor's calls the counts
-	// above leave out, as cUsage's MagpieDeferred: agy-cli's reply that
-	// spans two native calls tells the latest call's prompt, the
-	// context's size, and the earlier call's comes here. Booked, never
-	// told (Usage.billed); anthropic() leaves it out.
+	// Deferred: what a plugin or multi-call turn counted of earlier
+	// upstream calls the counts above leave out, as cUsage's
+	// MagpieDeferred: agy-cli's reply that spans two native calls tells
+	// the latest call's prompt, the context's size, and the earlier
+	// call's comes here. Booked in Usage.billed and told apart as
+	// usage.magpie_deferred (billable, never context; #9584).
 	Deferred *aCounts `json:"magpie_deferred,omitempty"`
+	// MagpieSearches: as cUsage's, read into Usage.searches and told as
+	// server_tool_use.web_search_requests; anthropic() leaves this field 0.
+	MagpieSearches int `json:"magpie_searches,omitempty"`
 }
 
 // aCounts is a plugin's private count of a reply's tokens, in Anthropic's
 // names (aUsage's Estimated and Deferred).
 type aCounts struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	InputTokens              int             `json:"input_tokens"`
+	OutputTokens             int             `json:"output_tokens"`
+	CacheReadInputTokens     int             `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int             `json:"cache_creation_input_tokens"`
+	CacheCreation            *aCacheCreation `json:"cache_creation,omitempty"`
 }
 
 // usage is c as magpie counts, nil when it counts nothing.
@@ -1945,10 +2004,27 @@ func (c *aCounts) usage() *Usage {
 	}
 	u := Usage{Input: max(c.InputTokens, 0), Output: max(c.OutputTokens, 0),
 		CacheRead: max(c.CacheReadInputTokens, 0), CacheWrite: max(c.CacheCreationInputTokens, 0)}
+	if cc := c.CacheCreation; cc != nil {
+		m5, h := max(cc.Ephemeral5m, 0), max(cc.Ephemeral1h, 0)
+		u.CacheWrite = max(u.CacheWrite, m5+h)
+		u.CacheWrite1h = min(h, u.CacheWrite)
+	}
 	if u == (Usage{}) {
 		return nil
 	}
 	return &u
+}
+
+func (u *Usage) aCounts() *aCounts {
+	if u == nil || u.Input+u.Output+u.CacheRead+u.CacheWrite == 0 {
+		return nil
+	}
+	out := &aCounts{InputTokens: u.Input, OutputTokens: u.Output,
+		CacheReadInputTokens: u.CacheRead, CacheCreationInputTokens: u.CacheWrite}
+	if h := min(u.CacheWrite1h, u.CacheWrite); h > 0 {
+		out.CacheCreation = &aCacheCreation{Ephemeral5m: u.CacheWrite - h, Ephemeral1h: h}
+	}
+	return out
 }
 
 // aIteration is one entry of usage.iterations: "message" for the
@@ -1973,6 +2049,10 @@ type aOutputDetails struct {
 	ThinkingTokens int `json:"thinking_tokens"`
 }
 
+type aServerToolUse struct {
+	WebSearchRequests int `json:"web_search_requests"`
+}
+
 func (u aUsage) usage() Usage {
 	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
 		Counted: quotaModel(u.Quota)}
@@ -1984,6 +2064,12 @@ func (u aUsage) usage() Usage {
 	}
 	if d := u.OutputTokensDetails; d != nil {
 		out.Reasoning = d.ThinkingTokens
+	}
+	if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests > 0 {
+		out.searches = u.ServerToolUse.WebSearchRequests
+	}
+	if u.MagpieSearches > out.searches {
+		out.searches = u.MagpieSearches
 	}
 	out.Estimated, out.Deferred = u.Estimated.usage(), u.Deferred.usage()
 	// the list is cumulative, so one with no advisor call in it says
@@ -2017,6 +2103,10 @@ func (u Usage) anthropic() aUsage {
 	if u.Reasoning > 0 {
 		out.OutputTokensDetails = &aOutputDetails{ThinkingTokens: u.Reasoning}
 	}
+	if u.searches > 0 {
+		out.ServerToolUse = &aServerToolUse{WebSearchRequests: u.searches}
+	}
+	out.Deferred = u.Deferred.aCounts()
 	return out
 }
 
@@ -2333,6 +2423,20 @@ func (e *anthropicEncoder) event(ev Event) {
 		e.cite.hits = append(e.cite.hits, ev.Hits...)
 		e.w.event("content_block_stop", map[string]any{"type": "content_block_stop", "index": e.index})
 		e.index++
+	case KFetch:
+		// as Anthropic's own web_fetch tells it: its call with the URL,
+		// then the page read (search_fetch_card.go)
+		e.close()
+		id := fetchCardID()
+		e.w.event("content_block_start", map[string]any{"type": "content_block_start", "index": e.index,
+			"content_block": fetchCallBlock(id, ev.Text, false)})
+		e.delta(map[string]any{"type": "input_json_delta", "partial_json": ev.Text})
+		e.w.event("content_block_stop", map[string]any{"type": "content_block_stop", "index": e.index})
+		e.index++
+		e.w.event("content_block_start", map[string]any{"type": "content_block_start", "index": e.index,
+			"content_block": fetchResultBlock(id, ev.Hits, ev.Code)})
+		e.w.event("content_block_stop", map[string]any{"type": "content_block_stop", "index": e.index})
+		e.index++
 	case KAdvice:
 		// as Anthropic's own advisor tells it: its call, then its result
 		e.close()
@@ -2434,6 +2538,9 @@ func renderAnthropic(res Result, model string) []byte {
 				map[string]any{"type": "server_tool_use", "id": id, "name": "web_search", "input": map[string]any{"query": p.Text}},
 				searchResultBlock(id, p.Hits))
 			cite.hits = append(cite.hits, p.Hits...)
+		case Fetch:
+			id := fetchCardID()
+			content = append(content, fetchCallBlock(id, p.Text, true), fetchResultBlock(id, p.Hits, p.Name))
 		case Advice:
 			content = append(content,
 				map[string]any{"type": "server_tool_use", "id": p.ID, "name": advisorTool, "input": map[string]any{}},

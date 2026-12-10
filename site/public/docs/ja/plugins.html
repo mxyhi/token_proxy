@@ -655,6 +655,8 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     runsOutAt: <span class="s">"2026-10-05T00:00:00Z"</span>, runsOut: 120, <span class="c">// when the soonest credits left are lost, and how many</span>
     outlasts: 80,               <span class="c">// how much of what is left, in unit, outlasts the reset (extra credits in a total that renews with the plan's)</span>
     balance: 6291,              <span class="c">// a prepaid wallet: what is left, in unit; no used or limit</span>
+    balanceText: <span class="s">"6,291"</span>,        <span class="c">// with balance: the words shown in place of “6,291 points left”</span>
+    marker: 28.2,               <span class="c">// メーター上に線を引く使用率（0–100）：ベンダーが示す枠内の位置</span>
   }],
   resets: { count: 2, until: <span class="s">"…"</span>, byWindow: false, fiveHour: 1, weekly: 1 }, <span class="c">// resets the account may spend</span>
   signIn: <span class="s">"kept"</span>,               <span class="c">// as X-Magpie-Sign-In</span>
@@ -663,6 +665,8 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     </div>
     <p>時刻は ISO 文字列か、秒またはミリ秒のエポック数値です。<code>signIn</code> がない場合、再サインインを求める <code>error</code> はアカウントに記録を付け、問題なく読み取れれば記録は消えます。</p>
     <p>ベンダーが <code>used</code> を示さないときは省略し、「不明」の意味で 0 を送らないでください。<code>used</code> を省略して <code>amount</code> と <code>limit</code> を送ると、使用率はそこから計算されます（1000 のうち 370 なら 37）。数値もない場合、ウィンドウは <code>display</code> の表示だけになり、ルーティングは読みません。すべてのウィンドウが何も示さないアカウントは、残りが最も多いものではなく、まだ読み取っていないものとして扱われます。<code>aside: true</code> のウィンドウは、使用率と数値とともにアカウントのカードと <code>GET /v1/magpie/quotas</code> に表示されますが、ルーティングは読みません。<code>amount</code> や <code>limit</code> が何であっても、使い切ってもアカウントは止まらず、ほかのアカウントとの比較で不利にもなりません。アカウントが実際に止まるウィンドウには <code>aside</code> を付けないでください。</p>
+    <p><code>balance</code> のあるウィンドウはプリペイドの残高です。magpie は「残り 6,291 ポイント」と表示し、ルーティングはその数値で決まります。残りの多いアカウントが先に使われ、0 のものは使い切りとして扱われます。ウィンドウ名がすでに残りを示している場合（「积分」など）は、表示したい形の数値を <code>balanceText</code> で一緒に送ってください（「6,291」）。magpie は自分の表記の代わりにそれを表示し、ルーティングは引き続き <code>balance</code> で決まります。このために数値を <code>display</code> だけに入れないでください。<code>used</code>、数値、<code>balance</code> のどれもないウィンドウは文字だけになり、ルーティングは読みません。</p>
+    <p>ウィンドウは <code>marker</code>（0〜100 の使用率）を送れます。メーターのその位置に細い線が引かれ、経過時間の目盛りとは別に表示されます。プランの超過前に付与されるクレジットなど、ベンダーが枠内で示す位置に使います。表示だけで、ルーティングは読みません。比率のないウィンドウ（<code>display</code> だけ）が送った場合は、空のメーターにその線が引かれます。</p>
 
     <h2 id="checkin"><a class="anchor" href="#checkin">チェックイン</a></h2>
     <p>毎日のチェックインでクレジットをくれるベンダーなら、プラグインが <code>auth.checkin</code> で押せます。magpie 独自の hook です（OpenCode は無視します）。ユーザーがそのプロバイダーのチェックインをオンにしている間、magpie はサインイン済みの各アカウントについて北京時間の 1 日に 1 回呼び、結果をアカウントの使用量カードと設定に表示します。</p>
@@ -685,10 +689,10 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
       <tr><td><code>done</code></td><td>今日はチェックイン済み。受け取るものがなく 2xx を返すベンダーは <code>failed</code> ではなく <code>done</code> です。</td></tr>
       <tr><td><code>ineligible</code></td><td>このアカウントは参加できない。</td></tr>
       <tr><td><code>inactive</code></td><td>チェックインが実施されていない。</td></tr>
-      <tr><td><code>captcha</code></td><td>ベンダーが CAPTCHA を求めている。解かないでください：ユーザーがベンダー自身のアプリでチェックインします。</td></tr>
+      <tr><td><code>captcha</code></td><td>ベンダーが CAPTCHA を求めている。解かないでください：ユーザーが自分で答えます。どこで答えるか（アプリやページ、期限）を <code>message</code> に書くと、magpie は「公式アプリでチェックインしてください」の代わりにそれを表示します。</td></tr>
       <tr><td><code>failed</code></td><td>うまくいかなかった。magpie はその日のうちにもう一度試します。</td></tr>
     </table></div>
-    <p><code>streak</code> は連続日数、<code>message</code> はそのまま表示されます。例外を投げた hook や、上の表にない outcome を返したものは <code>failed</code> です。アカウントのスコープで実行されるので、<code>client.auth.set</code> で更新したトークンはそのアカウントに保存されます。</p>
+    <p><code>streak</code> は連続日数、<code>message</code> はプレーンテキストとして 300 文字までそのまま表示されます。例外を投げた hook や、上の表にない outcome を返したものは <code>failed</code> です。アカウントのスコープで実行されるので、<code>client.auth.set</code> で更新したトークンはそのアカウントに保存されます。</p>
 
     <h2 id="card-actions"><a class="anchor" href="#card-actions">カードのアクション</a></h2>
     <p>アカウントの使用量カードには、プラグイン独自のボタンを付けられます。たとえばベンダーの貯めたリセットを 1 回使う、ベンダーのチャージページを開く、などです。<code>auth.usage</code> が <code>actions</code> でそれを示し、magpie 独自の hook である <code>auth.action</code>（OpenCode は無視します）が、ユーザーのクリックでひとつを実行します。magpie はそれを自分のカードのボタンと同じ場所に表示します：使用量ページ、メニューバーのパネル、ターミナルの使用量ページ（<kbd>a</kbd>）、そして <code>magpie quota action &lt;provider&gt;[/&lt;account&gt;] [&lt;id&gt;]</code>。アクションはユーザーのクリックでだけ実行され、タイマーや使用量の読み取り、リクエストで実行されることはありません。</p>
@@ -920,13 +924,13 @@ magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}
 }</pre>
     </div>
     <h3>フックが失敗したとき</h3>
-    <p>フックの持ち時間は、リクエスト、プロバイダへの 1 回の試行、または応答全体で 250 ms、1 イベントで 50 ms、読み込みで 1 秒です。例外を投げたフック、時間切れになったフック、想定外の値を返したフックは、なかったものとして扱われます。つまりリクエストやイベントは元のまま送られます。設定 → プラグインには、ミドルウェアごとのフック、呼び出し回数、1 回あたりの平均時間、失敗回数と直近のエラーが表示されます。フックが見るのは、エージェントが送ったものと受け取るものそのものです。送信時は magpie のマスキングより前、受信時はマスク解除の後です。magpie 自身のリクエスト（スレッドのタイトル、ルーターの分類器、エージェントのリクエストのために行うウェブ検索と画像の説明）はミドルウェアを通りません。</p>
+    <p>フックの持ち時間は、リクエスト、アカウント、またはプロバイダへの 1 回の試行で 15 秒、応答全体で 5 秒、1 イベントで 1 秒、読み込みで 15 秒です。フックが実際に必要とする時間よりずっと長いので、コンピュータが忙しくても途中で打ち切られません。リクエストは元のまま送られてプロバイダのプロンプトキャッシュを外すより、少し待つほうを選びます。例外を投げたフック、時間切れになったフック、想定外の値を返したフックは、なかったものとして扱われます。つまりリクエストやイベントは元のまま送られます。時間切れになったミドルウェアは、そのリクエストの残りでは呼ばれません。設定 → プラグインには、ミドルウェアごとのフック、呼び出し回数、1 回あたりの平均時間、失敗回数と直近のエラーが表示されます。フックが見るのは、エージェントが送ったものと受け取るものそのものです。送信時は magpie のマスキングより前、受信時はマスク解除の後です。magpie 自身のリクエスト（スレッドのタイトル、ルーターの分類器、エージェントのリクエストのために行うウェブ検索と画像の説明）はミドルウェアを通りません。</p>
 
     <h3 id="gateway-points"><a class="anchor" href="#gateway-points">ルーティングと使用量の行</a></h3>
     <p>同じモジュールは <code>strategies</code> と <code>onUsage</code> もエクスポートできます。そのファイルは <code>*.gateway.js</code> と名付けてもよく、パッケージなら <code>"magpie": { "gateway": "./gw.js" }</code> と書けます。</p>
     <ul>
-      <li><b>ルーティング。</b><code>strategies[name]</code> はそれぞれ <code>&lt;プラグイン&gt;/&lt;name&gt;</code> という名前のルーティングになり（パッケージの短い名前、または <code>.gateway.js</code> を除いたファイル名）、プラグインがオンの間、プロバイダ・プール・グループのルーティング選択に並びます。関数 <code>(pool, seats, options)</code> か <code>order</code> を持つオブジェクトで、席を試す順番をインデックスで返します。各席には <code>key</code>、<code>account</code>、<code>known</code>、<code>learns</code>、<code>used</code>、<code>soon</code>（枠が更新される時刻、ms）、<code>pace</code>、<code>weight</code>、<code>resting</code>、<code>tokens</code>（最近送った量）があります。持ち時間は 20 ms で、例外・時間切れ・それ以外の値のときは一覧の順に試します。オフにすると、それでルーティングするプロバイダやグループも一覧の順になります。</li>
-      <li><b>使用量。</b><code>onUsage(row, options)</code> は各リクエストの終了後に使用量の行を受け取ります：プロバイダ、アカウントとキー、モデル、トークン、<code>ms</code>、<code>ttftMs</code>、ステータス、エラーの種類、コスト。本文・プロンプト・エラーの文面は含みません。別に動くのでリクエストが待つことはなく、処理中にキューがあふれた行は破棄して数えます。持ち時間は 250 ms です。</li>
+      <li><b>ルーティング。</b><code>strategies[name]</code> はそれぞれ <code>&lt;プラグイン&gt;/&lt;name&gt;</code> という名前のルーティングになり（パッケージの短い名前、または <code>.gateway.js</code> を除いたファイル名）、プラグインがオンの間、プロバイダ・プール・グループのルーティング選択に並びます。関数 <code>(pool, seats, options)</code> か <code>order</code> を持つオブジェクトで、席を試す順番をインデックスで返します。各席には <code>key</code>、<code>account</code>、<code>known</code>、<code>learns</code>、<code>used</code>、<code>soon</code>（枠が更新される時刻、ms）、<code>pace</code>、<code>weight</code>、<code>resting</code>、<code>tokens</code>（最近送った量）があります。持ち時間は 5 秒で、例外・時間切れ・それ以外の値のときは一覧の順に試します。オフにすると、それでルーティングするプロバイダやグループも一覧の順になります。</li>
+      <li><b>使用量。</b><code>onUsage(row, options)</code> は各リクエストの終了後に使用量の行を受け取ります：プロバイダ、アカウントとキー、モデル、トークン、<code>ms</code>、<code>ttftMs</code>、ステータス、エラーの種類、コスト。本文・プロンプト・エラーの文面は含みません。別に動くのでリクエストが待つことはなく、処理中にキューがあふれた行は破棄して数えます。持ち時間は 1 秒です。</li>
     </ul>
     <div class="code">
       <span class="lang">spread.gateway.js</span>

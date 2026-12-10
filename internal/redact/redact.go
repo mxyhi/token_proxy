@@ -1918,7 +1918,9 @@ func (r rule) takes(s string, a, b int, ok func(string) bool) bool {
 // apply swaps each of found in s for what put makes of its value, the
 // first and longest where they overlap, nothing inside a placeholder. A
 // value o allows is left as it is, and one of a kind o warns of is left
-// and told. o.Seen, where set, is told of each.
+// and told. A warned value does not hide a mask or a block inside it:
+// it is left and told, and the inner value is masked too (#9232).
+// o.Seen, where set, is told of each.
 //
 // Where one of two overlapping values is the user's own (a rule or a
 // word of theirs), what the other has past it is masked still, as a
@@ -1959,6 +1961,9 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 	var b strings.Builder
 	last, next, n := 0, 0, 0 // next: where the next value may start
 	kept := 0                // the end of a value let go; only a word is masked before it
+	// the end of a value a Never mask pattern let go: a key inside it,
+	// which no pattern lets go, is masked still (keyInPattern)
+	keptWild := 0
 	// a text sent on a route keeps what was masked in it before, Never
 	// mask added since or not (allowkept.go): its hash, once one is needed
 	remember := o.sent && o.Route != ""
@@ -1970,7 +1975,13 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		return text
 	}
 	nextBy := "" // the finder of the value that ends at next
+	warnEnd := 0 // the end of the value warned of before
+	warnBy := "" // the finder of that value
 	for _, f := range found {
+		act := o.Actions[f.kind]
+		if act != Warn && act != Block {
+			act = ""
+		}
 		if f.start < next {
 			a, ok := pastUsers(s, f, next, nextBy)
 			if !ok {
@@ -1978,7 +1989,18 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			}
 			f.start = a
 		}
+		if act == Warn && f.start < warnEnd {
+			// a warn inside a value warned of is not told again
+			a, ok := pastUsers(s, f, warnEnd, warnBy)
+			if !ok {
+				continue
+			}
+			f.start = a
+		}
 		if f.start < kept && f.by != ByWord {
+			continue
+		}
+		if f.start < keptWild && f.by != ByWord && !keyInPattern(f) {
 			continue
 		}
 		v := s[f.start:f.end]
@@ -1989,23 +2011,26 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 			kind = ""
 		}
 		if f.by != ByWord && o.allows(kind, v) && (!remember || !maskedBefore(textOf(), v)) {
-			kept = max(kept, f.end)
+			if o.allowsWhole(v) {
+				kept = max(kept, f.end)
+			} else {
+				keptWild = max(keptWild, f.end)
+			}
 			continue
-		}
-		next, nextBy = f.end, f.by
-		act := o.Actions[f.kind]
-		if act != Warn && act != Block {
-			act = ""
 		}
 		h := Hit{Kind: f.kind, By: f.by, Action: act}
 		h.Head, h.Len = Hint(f.kind, v)
 		if act == Warn {
+			// a value warned of goes as written, and so moves no cursor:
+			// a mask or a block inside it still masks (#9232)
+			warnEnd, warnBy = f.end, f.by
 			if o.Seen != nil {
 				h.Placeholder = tag(f.kind, v)
 				o.Seen(h)
 			}
 			continue
 		}
+		next, nextBy = f.end, f.by
 		if b.Cap() == 0 {
 			b.Grow(len(s) + 64)
 		}
@@ -2075,6 +2100,31 @@ func (o Options) allows(kind, v string) bool {
 		}
 	}
 	return false
+}
+
+// allowsWhole says v is on Never mask written out in full: all of it goes
+// as written, whatever is found inside it. A value a pattern lets go keeps
+// what no pattern lets go masked inside it (keyInPattern).
+func (o Options) allowsWhole(v string) bool {
+	for _, a := range o.Allow {
+		if a = strings.TrimSpace(a); a != "" && strings.EqualFold(a, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyInPattern says f, found inside a value a Never mask pattern let go,
+// is masked still: a value no pattern lets go on its own (a vendor's key,
+// a rule of the user's own; wildKind), as it would be with the pattern
+// taken out. "deploy*" for a deploy name the local model found let the
+// GitHub key in deploy.ghp_… go as written.
+func keyInPattern(f span) bool {
+	kind := f.kind
+	if f.by == ByYours {
+		kind = ""
+	}
+	return !wildKind(kind)
 }
 
 // minLiteral is how many characters other than * a pattern on the Never

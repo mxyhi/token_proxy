@@ -2749,6 +2749,14 @@ magpie.plugin("library", (ctx) => {
       if (biliUpdateErr && !biliUpdating) card.append(el("p", "lib-rtk-note lib-rtk-err lib-bili-update-err", t("The upgrade failed: {why}", { why: biliUpdateErr })));
       card.append(el("p", "lib-rtk-gain", t("An agent switched on here can't also run billion-context-pi or opencode-acp.")));
       if (bili.listErr) card.append(el("p", "lib-rtk-note lib-rtk-err", t("magpie couldn't read which agents have it: {why}", { why: bili.listErr })));
+      // bili's own page, at the loopback origin of the bili that answered
+      // (#9568): a page seen from another computer would open the
+      // viewer's own loopback, so it has none
+      if (bili.panelUrl && !remotePage) {
+        const acts = el("div", "lib-acts");
+        acts.append(button(t("Open control panel"), "action lib-bili-panel", () => browse(bili.panelUrl)));
+        card.append(acts);
+      }
     } else {
       card.append(el("p", "lib-rtk-gain", biliInstalling
         ? t("Installing billion-context… this can take a minute.")
@@ -5238,13 +5246,23 @@ magpie.plugin("library", (ctx) => {
   // and the hub's servers synced here keep their names: the router gives
   // an agent the Library's own and leaves the remote's copy out (twinTool
   // in bridge_mcp.go; starballl on X: every hub tool twice). The router's
-  // row names those it leaves out, once its tools are known.
+  // row names those it leaves out, once its tools are known. A tool of
+  // magpie's own that can only say how to set it up (the view's `dead`)
+  // is the exception: through the router, the router's copy is given in
+  // its place (deadOwn), unless the user turned it off there (#9478).
   const routerPrefix = (n) => n.replace(/[^A-Za-z0-9_-]+/g, "-") + "__";
   function twinsOf(name) {
     const s = lib.servers.find((x) => x.name === name), tools = toolList(name);
-    if (!s?.bridge || !lib.mcpHub || s.hub === "direct" || s.hidden || !tools.length) return [];
-    return lib.servers.filter((o) => !o.bridge && !o.hidden && (o.agents || []).some((a) => (s.agents || []).includes(a)) &&
-      tools.some((tl) => tl.name.startsWith(routerPrefix(o.name)))).map((o) => o.name);
+    const out = { twins: [], through: [] };
+    if (!s?.bridge || !lib.mcpHub || s.hub === "direct" || s.hidden || !tools.length) return out;
+    for (const o of lib.servers) {
+      if (o.bridge || o.hidden || !(o.agents || []).some((a) => (s.agents || []).includes(a))) continue;
+      const p = routerPrefix(o.name), mine = tools.filter((tl) => tl.name.startsWith(p)).map((tl) => tl.name.slice(p.length));
+      const dead = o.hub === "direct" ? [] : (o.dead || []).filter((d) => mine.includes(d) && !toolsOffOf(o.name).includes(d));
+      if (mine.some((n) => !dead.includes(n))) out.twins.push(o.name);
+      out.through.push(...dead);
+    }
+    return out;
   }
   function twinsEl(name) {
     const box = el("div", "sub lib-twins");
@@ -5253,10 +5271,13 @@ magpie.plugin("library", (ctx) => {
     return box;
   }
   function paintTwins(box) {
-    const name = box.dataset.server, twins = twinsOf(name);
-    box.hidden = !twins.length;
-    box.textContent = twins.length ? t("Agents get {servers} from this Library, not again through {name}", { servers: twins.join(", "), name }) : "";
-    box.title = twins.length ? t("{name} lists the same servers, run on the other magpie. Its copies are left out, and given only while this Library's own can't list its tools", { name }) : "";
+    const name = box.dataset.server, { twins, through } = twinsOf(name);
+    box.hidden = !twins.length && !through.length;
+    // a line each: what is left out, and what comes through it instead
+    box.replaceChildren(...[twins.length ? t("Agents get {servers} from this Library, not again through {name}", { servers: twins.join(", "), name }) : "",
+      through.length ? t("Agents get {tools} through {name}, as this Library's own can only explain the setup", { tools: through.join(", "), name }) : ""].filter(Boolean).map((x) => el("div", "", x)));
+    box.title = box.hidden ? "" : through.length ? t("{name} lists the same servers, run on the other magpie. Its copies are left out, and given while this Library's own can't list its tools, or for a tool of magpie's own that can only say how to set it up", { name })
+      : t("{name} lists the same servers, run on the other magpie. Its copies are left out, and given only while this Library's own can't list its tools", { name });
   }
 
   // Whether a server goes through the MCP router, on its row: a click
@@ -6890,7 +6911,7 @@ magpie.plugin("library", (ctx) => {
     const a = agentOf(f.agent);
     if (a) { const i = agentIcon(a.icon); i.title = a.name; have.append(i); }
     row.append(glyph(GLYPH.hook), who, have);
-    const b = button(t("Bring in"), "action", () => change("hooks/import", { names: [f.key] }, t("{name} is in the library now", { name: f.hook.name })));
+    const b = button(t("Bring in"), "action", (e, b) => bringInMenu(b, "hooks", [f]));
     if (f.hook) {
       b.title = f.joins ? t("It is {name} of the library: {agent} is ticked for it", { name: f.joins, agent: a?.name || f.agent })
         : t("Keeps it in the library as {name}: {agent} goes on running it, and you can give it to the others", { name: f.hook.name, agent: a?.name || f.agent });
@@ -8185,6 +8206,15 @@ magpie.plugin("library", (ctx) => {
     const text = el("pre", "lib-mkttext", "…");
     if (kind === "rules") ed.append(...field(t("Only for files"), paths));
     ed.append(...field(t(kind === "rules" ? "Rule" : "Instructions"), text));
+    // the text as it reads, its markdown drawn (headings, lists, bold), with
+    // anything that looks like HTML kept as words; as written where the
+    // renderer isn't loaded
+    const shown = (s) => {
+      if (!window.pluginMarkdown) { text.textContent = s; return; }
+      const md = window.mdRender(s, { literal: true });
+      md.classList.add("lib-mkttext", "lib-mktmd");
+      text.replaceWith(md);
+    };
     const src = el("div", "mk-hint");
     src.append(el("span", "", t("From")), extLink(c.url, c.url.replace(/^https?:\/\//, "")));
     ed.append(src);
@@ -8210,8 +8240,8 @@ magpie.plugin("library", (ctx) => {
         const r = p.item.rule;
         if (r.paths?.length) paths.textContent = r.paths.join("\n");
         else paths.replaceWith(el("span", "note", t("Every conversation")));
-        text.textContent = r.body;
-      } else text.textContent = p.item.instructions.text;
+        shown(r.body);
+      } else shown(p.item.instructions.text);
     } catch (e) { text.textContent = e.message; }
   }
 
@@ -12403,39 +12433,43 @@ magpie.plugin("library", (ctx) => {
   // Twins (one skills folder or MCP file) are one line, named as their
   // chip is; an agent not chosen on the Agents page is listed only when
   // it has them, or no agent is chosen. A click outside brings in nothing.
+  // A found hook (#9245) is its agent's, and the library hook's it joins;
+  // an agent that can't take it is greyed, saying why, as its chip is.
   function bringInMenu(b, kind, found) {
     if (changing || !found.length) return;
-    const skills = kind === "skills", items = skills ? found : found.map((f) => f.server);
-    const has = (it) => skills ? [...it.agents, ...(it.copies || [])] : it.agents || [];
-    const all = skills ? skillAgents() : mcpAgents(), seen = new Set(), opts = [], add = [];
+    const skills = kind === "skills", hooks = kind === "hooks", items = skills || hooks ? found : found.map((f) => f.server);
+    const has = (it) => skills ? [...it.agents, ...(it.copies || [])] : hooks ? [it.agent, ...(lib.hooks || []).find((h) => h.name === it.joins)?.agents || []] : it.agents || [];
+    const all = skills ? skillAgents() : hooks ? hookAgents() : mcpAgents(), seen = new Set(), opts = [], add = [];
     for (const a of all) {
       if (seen.has(a.id)) continue;
       const ids = [a.id, ...(a.twins || []).filter((id) => all.some((x) => x.id === id))];
       for (const id of ids) seen.add(id);
-      if (!skills && !items.some((s) => reaches(s)(a))) continue;
+      if (!skills && !hooks && !items.some((s) => reaches(s)(a))) continue;
       const name = ids.map(nameOf).reduce((m, x) => (x.length < m.length ? x : m));
+      const no = hooks && items.map((f) => hookBlocked(f.hook)(a)).find(Boolean);
       if (items.every((it) => ids.some((id) => has(it).includes(id)))) opts.push({ v: "\x00", ticked: true, name, literalName: true, note: "" });
-      else add.push({ a, o: { v: a.id, ids, name, literalName: true, note: "" } });
+      else add.push({ a, o: no ? { v: "\x00", ticked: false, off: true, name, literalName: true, note: no } : { v: a.id, ids, name, literalName: true, note: "" } });
     }
     const listed = chosenOf(add.map((x) => x.a));
     opts.push(...add.filter((x) => listed.includes(x.a)).map((x) => x.o));
     opts.push({ v: "\x02", go: true, always: true, name: t("Bring in"), literalName: true, note: "" });
-    openProtoMenu(b, opts, [], (ids) => bringIn(kind, items.map((x) => x.name), ids.flatMap((v) => opts.find((o) => o.v === v).ids), opts.filter((o) => o.ticked || ids.includes(o.v)).map((o) => o.name), b),
+    openProtoMenu(b, opts, [], (ids) => bringIn(kind, items.map((x) => hooks ? x.hook.name : x.name), ids.flatMap((v) => opts.find((o) => o.v === v).ids), opts.filter((o) => o.ticked || ids.includes(o.v)).map((o) => o.name), b, hooks && items.map((f) => f.key)),
       "Agents", "", "right", false, opts.length > 9 ? "Find an agent" : "");
   }
 
   // brought into the library, then given to the agents ticked, each agent
   // the ones it can be (a skill it reads itself from ~/.agents/skills is
   // left as it is). One that couldn't be brought in is said, stays in the
-  // agents' list, and isn't given.
-  async function bringIn(kind, names, agents, who, b) {
+  // agents' list, and isn't given. Hooks are brought in by their keys
+  // (all of them or none), and given by the names they have then.
+  async function bringIn(kind, names, agents, who, b, keys) {
     if (changing) return;
     const skills = kind === "skills", one = names.length === 1;
     changing = true;
     b.disabled = true;
     saving(b, t("Bringing in…"));
     try {
-      let v = await api("library/" + kind + "/" + (one ? "import" : skills ? "import-all" : "import-some"), one ? { name: names[0] } : { names });
+      let v = await api("library/" + kind + "/" + (one || keys ? "import" : skills ? "import-all" : "import-some"), keys ? { names: keys } : one ? { name: names[0] } : { names });
       take(v);
       const first = v.result || {}, no = first.unimported || [];
       const what = (p) => p.what.replace(/^(skill|mcp):/, "");

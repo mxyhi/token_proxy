@@ -159,7 +159,7 @@ func TestTokenPlansNameEveryKind(t *testing.T) {
 		if got := ids(p.PlanDrawers()); !strings.Contains(strings.Join(got, ","), "qwen-image-3.0-pro") {
 			t.Fatalf("%s draws with %v", preset, got)
 		}
-		if got := ids(p.PlanVideos()); strings.Join(got, ",") != "wan3.0-video,happyhorse-1.1-t2v,happyhorse-1.1-i2v,happyhorse-1.1-r2v" {
+		if got := ids(p.PlanVideos()); strings.Join(got, ",") != "wan3.0-video,happyhorse-1.1-t2v,happyhorse-1.1-i2v,happyhorse-1.1-r2v,happywan" {
 			t.Fatalf("%s films with %v", preset, got)
 		}
 		if got := ids(p.PlanSpeakers()); strings.Join(got, ",") != "qwen-audio-3.0-tts-plus" {
@@ -168,7 +168,7 @@ func TestTokenPlansNameEveryKind(t *testing.T) {
 		if got := ids(p.PlanTranscribers()); strings.Join(got, ",") != "qwen-audio-3.0-asr-flash" {
 			t.Fatalf("%s transcribes with %v", preset, got)
 		}
-		if !filmsDashScope(p) || !makesDashScopeVideo(p, "wan3.0-video") || makesDashScopeVideo(p, "qwen3.8-max") {
+		if !filmsDashScope(p) || !makesDashScopeVideo(p, "wan3.0-video") || !makesDashScopeVideo(p, "happywan") || makesDashScopeVideo(p, "qwen3.8-max") {
 			t.Fatalf("%s isn't asked for videos at DashScope", preset)
 		}
 		if !dashScopeAudio(p, "qwen-audio-3.0-tts-plus", catalog.ServesSpeech) || !dashScopeAudio(p, "qwen-audio-3.0-asr-flash", catalog.ServesTranscription) || dashScopeAudio(p, "qwen-audio-3.0-asr-flash", catalog.ServesSpeech) {
@@ -386,6 +386,51 @@ func TestTokenPlanMakesVideos(t *testing.T) {
 	code, obj, raw, _ = request(t, s, http.MethodGet, "/v1/videos/"+obj["id"].(string), "", "")
 	if code != 200 || obj["status"] != "failed" || !strings.Contains(string(raw), "inappropriate content") {
 		t.Fatalf("failed: %d %s", code, raw)
+	}
+}
+
+// A Token Plan model the user marked Video is one of its video models
+// (Hank on Discord: happywan, in the plan's fetched list and marked Video
+// in its editor, was in neither the editor's Video models nor Settings ›
+// Models' video list, which took the plan's own list alone), and is made at
+// the plan's video-synthesis API as the plan's own are; a plan video model
+// the user marked another kind leaves the list.
+func TestTokenPlanMakesTheVideoModelTheUserMarks(t *testing.T) {
+	up := newFakeDashScopeMedia(t)
+	p := tokenPlan(t, "qwen-token-plan", up)
+	if err := catalog.SaveLive("qwen", p.Chat, []catalog.Model{{ID: "decision-model"}, {ID: "happywan"}, {ID: "happyhorse-1.1-r2v"}}); err != nil {
+		t.Fatal(err)
+	}
+	for ref, kind := range map[string]string{"qwen/happywan": provider.KindVideo, "qwen/happyhorse-1.1-r2v": provider.KindImage} {
+		if err := provider.SetModelKind(ref, kind); err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+	}
+	var ids []string
+	for _, m := range Videomakers(p) {
+		if !m.Films || m.Provider != "qwen" {
+			t.Fatalf("%+v isn't a video model of qwen's", m)
+		}
+		ids = append(ids, m.ID)
+	}
+	if !slices.Contains(ids, "happywan") || slices.Contains(ids, "happyhorse-1.1-r2v") || !slices.Contains(ids, "wan3.0-video") || slices.Contains(ids, "decision-model") {
+		t.Fatalf("videomakers %v", ids)
+	}
+	if !makesDashScopeVideo(p, "happywan") || makesDashScopeVideo(p, "decision-model") {
+		t.Fatal("a marked video model isn't made at DashScope, or an unmarked chat model is")
+	}
+	s := New()
+	code, obj, raw, _ := request(t, s, http.MethodPost, "/v1/videos", "application/json", `{"model":"qwen/happywan","prompt":"一只喜鹊落在枝头"}`)
+	if code != 200 || obj["status"] != "queued" || obj["model"] != "qwen/happywan" {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	paths, bodies, async := up.seen()
+	var sent struct {
+		Model string `json:"model"`
+	}
+	json.Unmarshal([]byte(bodies[0]), &sent)
+	if paths[0] != "POST /api/v1/services/aigc/video-generation/video-synthesis" || async[0] != "enable" || sent.Model != "happywan" {
+		t.Fatalf("paths %v body %s", paths, bodies[0])
 	}
 }
 

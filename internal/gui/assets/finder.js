@@ -295,7 +295,11 @@ function places() {
       landAt($(sel(id)), go, v);
     } });
   };
-  tabs("library", LIB_TABS, (id) => `#view-library .lib-tabs .opt[data-seg="${id}"]`);
+  // only the Library's tabs it shows: one for no agent here, or hidden
+  // in its Sections, has nothing to open (ManTouMT, #9384)
+  const libShown = magpie.call("library", "tabs");
+  const libIds = Array.isArray(libShown) ? new Set(libShown.map(([id]) => id)) : null;
+  tabs("library", libIds ? LIB_TABS.filter(([id]) => libIds.has(id)) : LIB_TABS, (id) => `#view-library .lib-tabs .opt[data-seg="${id}"]`);
   tabs("usage", USE_TABS, (id) => `#usageTab .opt[data-seg="${id}"]`);
   if (pageOn("providers")) {
     for (const p of providers?.providers || []) {

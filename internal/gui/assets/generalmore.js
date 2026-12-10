@@ -50,6 +50,19 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
     $("#gpuSegs").replaceChildren(gpu.env?.length ? "" : segs([["off", t("Off")], ["on", t("On")]], (s.gpuRendering ?? gpu.auto) ? "on" : "off",
       (v) => savePrefs({ ...keep, gpuRendering: (v === "on") === gpu.auto ? null : v === "on" })));
   }
+  // Show window when magpie opens (Alex on Discord, whose updater opens
+  // magpie again after each update): Off, a plain open shows the menu
+  // bar or tray icon alone, as at login, and the icon or opening magpie
+  // again shows the window (settings.OpenInTray). The app's own
+  const tray = !web && !!s.openInTray;
+  $("#openWindowRow").hidden = web;
+  $("#openWindowRow .who").title = t(document.body.classList.contains("mac")
+    ? "Off: magpie opens in the menu bar. Click its icon, or open magpie again, for the window"
+    : "Off: magpie opens in the tray. Click its icon, or open magpie again, for the window");
+  $("#openWindowSegs").replaceChildren(web ? "" : segsOO(!tray, (on) =>
+    writingPrefs(api("settings/open-window", { on }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); })
+      .catch(settingsErr)));
   // Model IDs as names (#8645): the agents' lists name each model by the
   // id it is asked for by, "openai/sol", a name the user gave as they
   // wrote it (provider.SuffixID). It is set over Provider in model names,
@@ -80,8 +93,16 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
     writingPrefs(api("settings/savings", { groups: on }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
       .catch(settingsErr)));
+  // Tokens on group cards: every routing group's Tokens row (chen on
+  // Discord, 12-09); the row's right-click Hide this line turns it off
+  // and says to come here
+  const tokensOff = !!s.noGroupTokens && !featuresOff.has("routing") && !featuresOff.has("groups");
+  $("#groupTokensSegs").replaceChildren(segsOO(!tokensOff, (on) =>
+    writingPrefs(api("settings/group-tokens", { on }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
+      .catch(settingsErr)));
   // the fallback font's row is in every mode, so the fold is too
   const fallback = drawFallbackFont(s);
   $("#generalMore").hidden = false;
-  if (((ids || first) && !gatewayMode) || fallback || groupsOff) $("#generalMore").open = true;
+  if (((ids || first) && !gatewayMode) || fallback || groupsOff || tokensOff || tray) $("#generalMore").open = true;
 };

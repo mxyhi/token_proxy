@@ -85,6 +85,17 @@ type QuotaWindow struct {
 	// usage cap, Amount of Limit and Used are what the wallet spent in the
 	// cap's period instead (wallet_spend.go, #5770), for the cap to hold.
 	Balance *float64 `json:"balance,omitempty"`
+	// BalanceText is what a wallet's window says in place of "6,291 积分
+	// left" (BalanceText), when the plugin words the figure itself: a
+	// vendor that tells a balance and no total, whose name already says
+	// what is left (MusicBuddy's 积分, #9532). The window is still a
+	// wallet's: routing goes by Balance, and one at 0 is used up.
+	BalanceText string `json:"balanceText,omitempty"`
+	// Marker is a share used, 0 to 100, the window's meter draws a line
+	// at: a position its plugin names on the allowance, beside the fill
+	// or, with no share told, alone on an empty track (#9314). Display
+	// only; routing never reads it.
+	Marker *float64 `json:"marker,omitempty"`
 	// Spent is, on a wallet's window (Balance), how much of it magpie saw
 	// go since SpentSince, the first reading of the period a cap counts it
 	// over: the window's own until its reset, else the local day
@@ -146,6 +157,15 @@ type QuotaWindow struct {
 	// CapID is, beside Capped, how the window is known to a cap of its
 	// own (WindowCapID), for the GUI to set and show one.
 	CapID string `json:"capId,omitempty"`
+	// Plugin is the OpenCode provider id of a community plugin that
+	// serves what the window tells of in another way, and PluginSays the
+	// words of the GUI's link to it on the window's second line: it opens
+	// the plugin on the Plugins page, or its sign-in once it is installed,
+	// and is gone once the plugin is signed in. A Mistral Vibe key's row
+	// on magpie's own requests names the Mistral Vibe plugin, which spends
+	// the Vibe month (dalek on Discord asked how to use it).
+	Plugin     string `json:"plugin,omitempty"`
+	PluginSays string `json:"pluginSays,omitempty"`
 	// OwnCap is set beside Capped on a window set aside: only a cap the
 	// user set on it itself holds the account there (WindowCaps.own),
 	// never the account's, and the GUI offers none new.
@@ -397,6 +417,9 @@ type SubscriptionQuota struct {
 	// glmPlan marks a key's quota read from the GLM Coding Plan endpoint,
 	// including custom providers. Only these can share ZCode's allowance.
 	glmPlan bool
+	// notRead marks a plugin usage reply that made no request (agy-cli's
+	// usageCmdOnly when its agy has no `agy usage`).
+	notRead bool
 }
 
 var subscriptionUsageCache struct {
@@ -448,7 +471,7 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 	c := &subscriptionUsageCache
 	c.Lock()
 	have, fresh := c.data != nil, time.Since(c.at) < time.Minute
-	held := heldRead(ctx)
+	held := servedKept(ctx) // or kept only (KeptOnly)
 	if held && have {
 		// allowances read only when asked (#1518): the cards stand as
 		// they were last read till the user asks again

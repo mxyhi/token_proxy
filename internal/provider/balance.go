@@ -2,7 +2,7 @@ package provider
 
 // What is left on an API key, as the vendor's own balance endpoint tells
 // it: DeepSeek, Kimi, OpenRouter, StepFun, Command Code, Ollama Cloud,
-// Xiaomi MiMo,
+// Xiaomi MiMo, Vercel AI Gateway,
 // AiHubMix and Zhipu/Z.ai pay-as-you-go keys are known by their hosts
 // (AiHubMix tells the whole account's to its access token, BalanceToken;
 // SiliconFlow's query is gone, siliconFlowRetired);
@@ -75,7 +75,9 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		case "api.moonshot.ai":
 			return balanceSource{"https://api.moonshot.ai/v1/users/me/balance", readMoonshot("$"), "", nil, nil, nil}, true
 		case "openrouter.ai":
-			return balanceSource{"https://openrouter.ai/api/v1/credits", readOpenRouter, "", nil, readOpenRouterSplit, nil}, true
+			return balanceSource{openRouterCredits, readOpenRouter, "", nil, readOpenRouterSplit, nil}, true
+		case "ai-gateway.vercel.sh":
+			return balanceSource{"https://ai-gateway.vercel.sh/v1/credits", readVercelCredits, "", nil, readVercelSplit, nil}, true
 		case "api.siliconflow.cn":
 			return balanceSource{"https://api.siliconflow.cn/v1/user/info", readSiliconFlow("¥"), "", siliconFlowGone("https://cloud.siliconflow.cn", " (余额充值 → 代金券)"), nil, nil}, true
 		case "api.siliconflow.com":
@@ -466,6 +468,9 @@ const (
 	// SplitGrants is a part the vendor's API doesn't tell: OpenRouter's
 	// grants (readOpenRouterSplit), with no amount and why as its Error
 	SplitGrants = "Grants not included"
+	// SplitTokenPass is Vercel's Token Pass credit, spent before the
+	// balance and not in it (readVercelSplit): a product's name, as is
+	SplitTokenPass = "Token Pass"
 )
 
 // SplitWords is a balance's split on one line, in English, for the TUI
@@ -514,6 +519,11 @@ func BalanceRepeated(q SubscriptionQuota) bool {
 			left = w.Limit - w.Amount
 		}
 		money := w.Unit == "USD" || w.Unit == "CNY" || w.Unit == "EUR" || w.Unit == "GBP"
+		if cur != "" && w.Unit == "requests" {
+			// requests left are never money: OpenRouter's $0.00 beside
+			// its free models' 50 of 50 used is no repeat (#4599)
+			continue
+		}
 		if math.Abs(left-n) <= near && (cur == "" || !money || w.Unit == cur) {
 			return true
 		}
@@ -582,6 +592,112 @@ func readOpenRouter(b []byte) (string, error) {
 	}
 	used, _ := number(r.Data.Usage)
 	return money("$", credits-used), nil
+}
+
+// OpenRouter's account credits, and the asking key's own reads (its
+// limits, and the free models' requests a day) at /key, with the same key.
+const (
+	openRouterCredits = "https://openrouter.ai/api/v1/credits"
+	openRouterKey     = "https://openrouter.ai/api/v1/key"
+)
+
+// readOpenRouterFreeDaily reads the free models' requests a day from
+// OpenRouter's /key (leon38998 on Discord, #4599):
+// {"data":{…,"free_model_daily_requests":{"used":12,"limit":50,
+// "remaining":38}}}, "requests recorded so far in the current UTC day",
+// "allowed per UTC day" (openrouter.ai/docs/api_reference/limits). 50 a
+// day before 10 credits are bought, 1000 after; the requests are those to
+// a model whose id ends in ":free". It is a window of its own, in
+// requests, beside the dollar balance, starting again at 00:00 UTC. Used
+// may pass the limit (the docs' own example has 1004 of 1000): the count
+// is told as it is, the share held at 100%. Its numbers may come as
+// strings. No field, or a limit that isn't one, is no window: unknown,
+// never zero. Using it up stops the free models only, so it is Aside.
+func readOpenRouterFreeDaily(b []byte, now time.Time) (QuotaWindow, bool) {
+	var r struct {
+		Data struct {
+			Free *struct {
+				Used      any `json:"used"`
+				Limit     any `json:"limit"`
+				Remaining any `json:"remaining"`
+			} `json:"free_model_daily_requests"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(b, &r) != nil || r.Data.Free == nil {
+		return QuotaWindow{}, false
+	}
+	limit, ok := number(r.Data.Free.Limit)
+	if !ok || limit <= 0 || math.IsInf(limit, 0) || math.IsNaN(limit) {
+		return QuotaWindow{}, false
+	}
+	used, ok := number(r.Data.Free.Used)
+	if !ok {
+		left, ok := number(r.Data.Free.Remaining)
+		if !ok {
+			return QuotaWindow{}, false
+		}
+		used = limit - left
+	}
+	used = max(0, used)
+	reset := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	return QuotaWindow{
+		Name:     "Free models",
+		Span:     24 * time.Hour,
+		Used:     min(100, used/limit*100),
+		Amount:   used,
+		Limit:    limit,
+		Unit:     "requests",
+		ResetsAt: &reset,
+		Aside:    true,
+	}, true
+}
+
+// vercelCredits is Vercel AI Gateway's /v1/credits, asked with the key as
+// Bearer (vercel.com/docs/ai-gateway/sdks-and-apis/rest-api, Credits;
+// leon38998 on Discord): {"balance":"95.50","token_pass":{"remaining":
+// "12.34","resets_at":"2026-12-01T00:00:00.000Z"},"total_used":"4.50"},
+// its amounts in US dollars and as strings. balance is what is left of
+// the team's AI Gateway credits, Token Pass credit not in it; token_pass
+// is null with no pass, and its remaining null when Vercel can't read it.
+type vercelCredits struct {
+	Balance   any `json:"balance"`
+	TokenPass *struct {
+		Remaining any `json:"remaining"`
+	} `json:"token_pass"`
+}
+
+// readVercelCredits is the team's AI Gateway credits left, in dollars. A
+// reply without a balance that reads as a number is an error, never $0.
+func readVercelCredits(b []byte) (string, error) {
+	var r vercelCredits
+	if err := json.Unmarshal(b, &r); err != nil {
+		return "", err
+	}
+	v, ok := number(r.Balance)
+	if !ok || math.IsInf(v, 0) || math.IsNaN(v) {
+		return "", errors.New("no balance in the reply")
+	}
+	return money("$", v), nil
+}
+
+// readVercelSplit is the Token Pass credit left beside the balance, which
+// leaves it out: Vercel spends the pass first and the credits after it
+// (vercel.com/docs/ai-gateway/token-pass: when the pass's credit runs
+// out, requests "fall back to your AI Gateway credits"). No pass, or a
+// remaining Vercel couldn't read, adds nothing.
+func readVercelSplit(b []byte) []BalancePart {
+	if _, err := readVercelCredits(b); err != nil {
+		return nil
+	}
+	var r vercelCredits
+	if json.Unmarshal(b, &r) != nil || r.TokenPass == nil {
+		return nil
+	}
+	v, ok := number(r.TokenPass.Remaining)
+	if !ok || math.IsInf(v, 0) || math.IsNaN(v) {
+		return nil
+	}
+	return []BalancePart{{Label: SplitTokenPass, Text: money("$", v)}}
 }
 
 // openRouterNoGrants is why an OpenRouter balance leaves its grants out.
@@ -1826,7 +1942,29 @@ func balanceReadMain(ctx context.Context, p Provider, seen *balanceSeen) (amount
 	if err == nil && src.split != nil {
 		split = src.split(b)
 	}
-	return amount, nil, split, nil, balanceAccountWide(p, src, b), true, err
+	if err == nil {
+		ws = balanceWindowsOf(ctx, p, src)
+	}
+	return amount, nil, split, ws, balanceAccountWide(p, src, b), true, err
+}
+
+// balanceWindowsOf is what a vendor's balance query leaves to another of
+// its reads, told as windows beside the balance once the balance was
+// read: OpenRouter's free models' requests a day. Nothing when that read
+// fails: the balance stands, and the window is unknown, never zero.
+func balanceWindowsOf(ctx context.Context, p Provider, src balanceSource) []QuotaWindow {
+	if src.url != openRouterCredits || p.BalanceURL != "" {
+		return nil
+	}
+	b, err := balanceAsk(ctx, p, src, openRouterKey, http.MethodGet)
+	if err != nil {
+		return nil
+	}
+	w, ok := readOpenRouterFreeDaily(b, time.Now())
+	if !ok {
+		return nil
+	}
+	return []QuotaWindow{w}
 }
 
 // balanceAsk asks u with method as src, p's balance query, is asked: with
@@ -1910,7 +2048,8 @@ func balanceAsk(ctx context.Context, p Provider, src balanceSource, u, method st
 // It goes by what was asked, never the vendor's name: an account query
 // asked with its token; a vendor's own query magpie knows (DeepSeek's
 // /user/balance, Moonshot's /users/me/balance, OpenRouter's /credits,
-// SiliconFlow's, StepFun's, Command Code's and Ollama's), all but
+// SiliconFlow's, StepFun's, Command Code's, Ollama's and Vercel AI
+// Gateway's /v1/credits, the team's), all but
 // AiHubMix's /dashboard/billing/remain, which tells the key's own; and a
 // sub2api key's /v1/usage when the key has no quota or limits of its own
 // (mode "unrestricted"), which tells the user's wallet or the group's
@@ -2045,7 +2184,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 	c.Lock()
 	// with allowances read only when asked, the cards stand as they were
 	// last read till the user asks (#1518)
-	if !again && c.data != nil && (time.Since(c.at) < time.Minute || heldRead(ctx)) {
+	if !again && c.data != nil && (time.Since(c.at) < time.Minute || servedKept(ctx)) {
 		defer c.Unlock()
 		return c.data
 	}

@@ -245,6 +245,14 @@ func (p Provider) DecideOnly() bool {
 // also serves. A dedicated decision API may use any model name, and a
 // plugin's are the ones it marks besides Jev's (#1514).
 func (p Provider) DecidesModel(model string) bool {
+	return p.decidesModel(model, func() bool {
+		return slices.ContainsFunc(catalog.LiveByID(p.ID, model), func(m catalog.Model) bool { return m.Decides })
+	})
+}
+
+// decidesModel is DecidesModel, marked saying whether p's own list marks
+// model a decision model (OpenCode Go's "type": "decision").
+func (p Provider) decidesModel(model string, marked func() bool) bool {
 	if !p.Decides() {
 		return false
 	}
@@ -277,7 +285,7 @@ func (p Provider) DecidesModel(model string) bool {
 	}
 	// a provider that marks decision models in the same list as its chat
 	// models (OpenCode Go's "type": "decision")
-	if slices.ContainsFunc(catalog.LiveByID(p.ID, model), func(m catalog.Model) bool { return m.Decides }) {
+	if marked() {
 		return true
 	}
 	return jevID(model) || p.DecideVia() == ViaCloudflare && CloudflareClef(model)
@@ -388,7 +396,7 @@ func (p Provider) DecisionModels() []catalog.Model {
 // liveMarksDecisions reports whether p's fetched model list marks any of
 // its conversation provider's models as decision models.
 func (p Provider) liveMarksDecisions() bool {
-	live, _, ok := catalog.Live(p.ID)
+	live, _, ok := catalog.LiveShared(p.ID) // only read: no copy
 	return ok && slices.ContainsFunc(live, func(m catalog.Model) bool { return m.Decides })
 }
 
@@ -410,7 +418,8 @@ func (p Provider) decideListDue() bool {
 	} else {
 		return false
 	}
-	live, _, ok := catalog.Live(id)
+	// only read, every minute (KeepNewListed): the list as read, no copy
+	live, _, ok := catalog.LiveShared(id)
 	if p.serverMarksDecisions() {
 		// a server with no decision model loaded lists none, for good
 		return !ok
@@ -530,7 +539,7 @@ func (p Provider) Jev() string {
 	// (OpenCode Zen's jev-1.13): the one its list has, the free one where
 	// it is asked with no key of the user's
 	if !p.DecideOnly() {
-		if live, _, ok := catalog.Live(p.ID); ok {
+		if live, _, ok := catalog.LiveShared(p.ID); ok { // only read
 			var jevs []string
 			for _, m := range live {
 				if jevID(m.ID) {
@@ -641,13 +650,24 @@ func (p Provider) decideListed() []catalog.Model {
 		}
 		return []catalog.Model{{ID: OpenRouterJev, Name: "Jev"}}
 	}
-	if live, _, ok := catalog.Live(p.ID); ok && len(live) > 0 {
-		if p.DecideOnly() {
+	if p.DecideOnly() {
+		if live, _, ok := catalog.Live(p.ID); ok && len(live) > 0 {
 			return live
+		}
+	} else if live, _, ok := catalog.LiveShared(p.ID); ok && len(live) > 0 {
+		// the few decision models among a gateway's chat ones, read from
+		// the list as read: a copy of it all, and the list looked through
+		// again for each model's marker, was ~3 MB each time the deciders
+		// were listed for a gateway of 300 models
+		marked := map[string]bool{}
+		for _, m := range live {
+			if m.Decides {
+				marked[m.ID] = true
+			}
 		}
 		var out []catalog.Model
 		for _, m := range live {
-			if p.DecidesModel(m.ID) {
+			if p.decidesModel(m.ID, func() bool { return marked[m.ID] }) {
 				out = append(out, m)
 			}
 		}
@@ -866,8 +886,13 @@ func deciders(keep func(id string) bool) []Entry {
 		if !p.Decides() || !p.On() || p.ServesNone() && !p.DecideOnly() {
 			continue
 		}
-		ms := p.Exposed()
-		if !p.DecideOnly() && (len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
+		// Exposed only where it is what's offered: built for a provider
+		// whose decideModels are offered instead, it was its whole list
+		// decorated for nothing, twice a load of the Routing page
+		var ms []catalog.Model
+		if p.DecideOnly() || !(len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
+			ms = p.Exposed()
+		} else {
 			ms = p.decideModels() // the conversation picker's limit does not hide Jev
 			// a vendor's own one decision model (Bailian's, Ark's) is no
 			// list to pick from: its chat models picked, it is offered
@@ -898,7 +923,7 @@ func deciders(keep func(id string) bool) []Entry {
 // IsDecider reports whether a classifier ("provider/model") is a decision
 // provider's model.
 func IsDecider(id string) bool {
-	p, model, ok := Resolve(id)
+	p, model, _, ok := resolveRef(id) // only read
 	return ok && p.DecidesModel(model)
 }
 
@@ -1266,7 +1291,7 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	status, b := DecideResult(via, res.StatusCode, b)
+	status, b := DecideResult(via, model, res.StatusCode, b)
 	if status < 300 {
 		b = names.Answer(b)
 	}

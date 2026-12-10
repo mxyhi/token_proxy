@@ -266,10 +266,53 @@ func biliURLOn(agents []*agent.Agent) bool {
 	return false
 }
 
+// biliLanesSeen are the agents detected with a lane through bili's prefix,
+// as last looked for: which agents are on this machine changes when one is
+// installed or taken out, not each 30 s tick, and each look built and
+// detected every agent magpie knows, ~0.9 MB a tick where bili is
+// installed. Whether a lane goes through bili is read each tick still.
+var biliLanesSeen struct {
+	sync.Mutex
+	home  string
+	at    time.Time
+	lanes []*agent.Agent
+}
+
+// biliLanesEvery is how long the agents biliLaneAgents found are kept.
+const biliLanesEvery = 5 * time.Minute
+
+// biliLaneAgents are the detected agents biliURLOn asks about, looked for
+// again after biliLanesEvery, in another home, or after setBiliURL.
+func biliLaneAgents() []*agent.Agent {
+	home, _ := os.UserHomeDir()
+	s := &biliLanesSeen
+	s.Lock()
+	defer s.Unlock()
+	if s.home == home && !s.at.IsZero() && time.Since(s.at) < biliLanesEvery {
+		return s.lanes
+	}
+	var lanes []*agent.Agent
+	for _, a := range biliAgents(detected()) {
+		if _, ok := biliURLLanes[a.ID]; ok {
+			lanes = append(lanes, a)
+		}
+	}
+	s.home, s.at, s.lanes = home, time.Now(), lanes
+	return lanes
+}
+
+// forgetBiliLanes has biliLaneAgents look again on its next call.
+func forgetBiliLanes() {
+	biliLanesSeen.Lock()
+	biliLanesSeen.at = time.Time{}
+	biliLanesSeen.Unlock()
+}
+
 // setBiliURL puts an agent's magpie provider through bili's prefix, with
 // bili start answering there first, or back on the gateway, and ends
 // magpie's bili start when nothing goes through it any more.
 func setBiliURL(a *agent.Agent, agents []*agent.Agent, bin string, on bool) (*BiliView, error) {
+	defer forgetBiliLanes()
 	b := newBackups()
 	if err := b.keep(a.ID, a.Path); err != nil {
 		return nil, err
@@ -307,11 +350,15 @@ func keepBiliServe(ctx context.Context) {
 		biliServer.ctx = ctx
 	}
 	biliServer.Unlock()
-	if !biliURLOn(detected()) {
-		return
-	}
+	// bili's path first: it is kept (proc.FindTools, biliOwn), while
+	// which agents go through bili is every agent detected again and
+	// Grok's whole config parsed, ~1.7 MB each 30 s tick, for the many
+	// who never installed bili.
 	bin := biliPath()
 	if bin == "" {
+		return
+	}
+	if !biliURLOn(biliLaneAgents()) {
 		return
 	}
 	if biliServing() {

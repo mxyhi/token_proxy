@@ -33,6 +33,12 @@ const (
 	// (advisor_serve.go): ID the call's, Text the advice, or Name an
 	// error_code and nothing in Text
 	Advice Kind = "advisor"
+	// Fetch is a page magpie's web_fetch read for the model in a Claude
+	// subscription's search turn (search_fetch_card.go): Text the call's
+	// input as JSON (the URL, and the offset and max_chars of a piece),
+	// Hits the page read (its title, the URL it was read
+	// from, the start of its text in Cited), or Name an error_code
+	Fetch Kind = "web_fetch"
 )
 
 // Part is one block of a message.
@@ -343,6 +349,9 @@ type Request struct {
 	ThinkOff  bool
 	Parallel  *bool // parallel tool calls allowed
 	WebSearch bool  // the client offered its provider's own web search
+	// WebSearchScoped is set when the client's web_search tool named
+	// allowed_domains or blocked_domains (search_deepseek.go).
+	WebSearchScoped bool
 	// GoogleTools are Gemini's own tools other than googleSearch (which
 	// is WebSearch) that the client offered, each one tool object as
 	// Google spells it — {"urlContext":{}}, {"codeExecution":{}},
@@ -529,6 +538,11 @@ const (
 	// KAdvice: Claude Code's advisor run by magpie (advisor_serve.go), ID
 	// the call's, Text the advice, or Code its error_code
 	KAdvice
+	// KFetch: a page magpie's web_fetch read for the model
+	// (search_fetch_card.go), Text the call's input as JSON (the URL, and
+	// the offset and max_chars of a piece), Hits the page read,
+	// or Code its error_code
+	KFetch
 )
 
 // Event is one thing a streaming reply said.
@@ -601,8 +615,9 @@ type Usage struct {
 	// (a plugin's magpie_cache_unknown), so a CacheRead of 0 is not a miss
 	cacheUnknown bool
 	// searches: the web searches the reply says its model ran with its
-	// provider's own tool (searchTally), for the request log's Web search
-	// rows; told nowhere else
+	// provider's own tool (searchTally, Claude Code's WebSearch), for the
+	// request log's Web search rows and Anthropic's server_tool_use
+	// (#5448, #9584)
 	searches int
 	// restart: the usage of a request that goes on with a reply another
 	// began (after): its prompt counts are the reply's from now on, a
@@ -636,8 +651,10 @@ type Usage struct {
 	// "" when it says none
 	Tier string `json:"tier,omitempty"`
 	// Deferred is what the reply counted of earlier requests of its
-	// conversation, which their own replies couldn't (cUsage's
-	// MagpieDeferred): billed with this one, never told as its prompt
+	// conversation or turn, which their own replies couldn't (cUsage's
+	// MagpieDeferred, Usage.after): billed with this one and told apart as
+	// magpie_deferred (billable, never context, #9584), never added to its
+	// prompt
 	Deferred *Usage `json:"deferred,omitempty"`
 	// Estimated is how much of the counts above is a plugin's estimate
 	// rather than its vendor's count (cUsage's MagpieEstimated,
@@ -989,6 +1006,9 @@ func (c *collector) add(ev Event) {
 	case KAdvice:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Advice, ID: ev.ID, Text: ev.Text, Name: ev.Code})
+	case KFetch:
+		c.closeTool()
+		c.res.Parts = append(c.res.Parts, Part{Kind: Fetch, Text: ev.Text, Hits: ev.Hits, Name: ev.Code})
 	}
 	switch ev.Kind {
 	case KStart, KUsage, KError, KAlive:

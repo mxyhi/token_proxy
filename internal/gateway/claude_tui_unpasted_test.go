@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/provider"
@@ -26,14 +27,17 @@ func unpastedHarness(t *testing.T) (*resumeHarness, string) {
 	return tuiThirdPartyHarness(t, "", "")
 }
 
+// imageParts is a user message's content: one PNG and a question.
+var imageParts = `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` +
+	base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nred")) + `"}},{"type":"text","text":"what colour?"}]`
+
 // askImage asks h's Claude subscription a first turn with one PNG, or
 // with text alone.
 func askImage(t *testing.T, h *resumeHarness, image, stream bool) (int, string, string, Usage) {
 	t.Helper()
 	content := `"what is it?"`
 	if image {
-		content = `[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` +
-			base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nred")) + `"}},{"type":"text","text":"what colour?"}]`
+		content = imageParts
 	}
 	s := ""
 	if stream {
@@ -102,6 +106,100 @@ func TestClaudeTUIUnpastedImagesRunAsPrint(t *testing.T) {
 	}
 }
 
+// askRules asks h's Claude subscription msgs, a conversation under the
+// system prompt h.ask gives "rules", and fails t on anything but its "ok".
+func askRules(t *testing.T, h *resumeHarness, msgs string) {
+	t.Helper()
+	body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"rules","tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":[` + msgs + `]}`
+	rec := httptest.NewRecorder()
+	var u Usage
+	code, msg := h.s.serveClaudeSubscription(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)), provider.Anthropic, h.p, "claude-sonnet-5", []byte(body), &u)
+	if code != 200 || !strings.Contains(rec.Body.String(), "ok") {
+		t.Fatalf("%d %.300s %.300s", code, msg, rec.Body.String())
+	}
+}
+
+// textOnlyHarness is tuiThirdPartyHarness whose interactive Claude Code
+// answers a turn of text and fails a turn with an image as one whose
+// image it didn't take, as a console that doesn't pass pasting through.
+func textOnlyHarness(t *testing.T) (*resumeHarness, string) {
+	t.Helper()
+	tuiThirdPartyText = strings.ReplaceAll(tuiUnpastedResult, "'", `'"'"'`)
+	t.Cleanup(func() { tuiThirdPartyText = tuiThirdPartyRefusal })
+	return tuiThirdPartyHarness(t, `case $line in *'"type":"image"'*) ;; *)
+      echo "told $line" >> $log
+      echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","model":"claude-sonnet-5","usage":{"input_tokens":1}}}}'
+      echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}}'
+      echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}}'
+      echo '{"type":"stream_event","event":{"type":"message_stop"}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":""}'
+      continue ;;
+    esac`, "")
+}
+
+// Once this machine's interactive Claude Code didn't take an image, an
+// image turn of a conversation whose interactive run waits goes straight
+// to claude -p and is answered. Before, it went to that run, the paste
+// failed there, and, the request already marked unpasted, redoable never
+// asked it again as -p: the client had a 400 (#6814).
+func TestClaudeTUIUnpastedImageTurnSkipsTheWaitingRun(t *testing.T) {
+	h, started := textOnlyHarness(t)
+	h.ask("rules", "first turn")
+	if n := helperStarts(started); n != 1 {
+		t.Fatalf("the interactive mode started %d times, want once", n)
+	}
+	h.s.subscription.unpasted.Store(time.Now().UnixNano())
+	msgs := `{"role":"user","content":"first turn"},{"role":"assistant","content":"ok"},{"role":"user","content":` + imageParts + `}`
+	body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"rules","tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":[` + msgs + `]}`
+	rec := httptest.NewRecorder()
+	var u Usage
+	code, msg := h.s.serveClaudeSubscription(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)), provider.Anthropic, h.p, "claude-sonnet-5", []byte(body), &u)
+	if code != 200 || !strings.Contains(rec.Body.String(), "ok") {
+		t.Fatalf("the image turn wasn't answered: %d %.300s %.300s", code, msg, rec.Body.String())
+	}
+	if n := helperStarts(started); n != 1 {
+		t.Fatalf("the interactive mode started %d times, want once", n)
+	}
+	runs := h.runs()
+	if len(runs) != 2 {
+		t.Fatalf("%d runs, want two: the interactive one, then claude -p for the image: %v", len(runs), runs)
+	}
+	sent := 0
+	for _, log := range runs {
+		if strings.Contains(log, `"type":"image"`) {
+			sent++
+			if strings.Count(log, "\ntold ") != 1 {
+				t.Fatalf("the image went to a run told more than its turn:\n%s", log)
+			}
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("the image went to %d runs, want claude -p's alone: %v", sent, runs)
+	}
+}
+
+// A turn of text alone still goes on in the waiting interactive run, its
+// conversation's earlier image there already.
+func TestClaudeTUIUnpastedTextTurnKeepsTheWaitingRun(t *testing.T) {
+	h, started := tuiHelperHarness(t, "")
+	first := `{"role":"user","content":` + imageParts + `}`
+	askRules(t, h, first)
+	h.s.subscription.unpasted.Store(time.Now().UnixNano())
+	askRules(t, h, first+`,{"role":"assistant","content":"ok"},{"role":"user","content":"second turn"}`)
+	if n := helperStarts(started); n != 1 {
+		t.Fatalf("the interactive mode started %d times, want once", n)
+	}
+	runs := h.runs()
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, want the interactive one alone: %v", len(runs), runs)
+	}
+	for _, log := range runs {
+		if n := strings.Count(log, "\ntold "); n != 2 {
+			t.Fatalf("the interactive run was told %d turns, want both:\n%s", n, log)
+		}
+	}
+}
+
 // A failure to paste the message that does reach the client is a 400 no
 // account rests for and the client doesn't ask again, never a 502: the
 // same message fails the same way every try.
@@ -166,5 +264,55 @@ func TestClaudeUnpastedPrintRunKeepsItsConversation(t *testing.T) {
 	h.ask("other rules", "another conversation")
 	if n := helperStarts(started); n != 2 {
 		t.Fatalf("the interactive mode started %d times, want twice: a new conversation still tries it", n)
+	}
+}
+
+// A turn sent again while the claude -p run started for its
+// conversation's unpasted message is busy answering it goes on in a branch
+// of that run's session, as -p, told only the turn (#7616). Before, the
+// branch (retryBranch) took no -p run with the interactive mode on, so the
+// retry went to a new interactive run told the whole conversation, which
+// pasted the message the interactive mode didn't take once again.
+func TestClaudeUnpastedPrintRunsTurnSentAgainBranchesOffIt(t *testing.T) {
+	h := newBusyRetryHarness(t, "unpasted")
+	logs := keepLog(t)
+	first := h.ask(`[` + rmsg("user", "the conversation so far, told at length. fix the bug") + `]`)
+	if !strings.Contains(first, "turn 1") {
+		t.Fatalf("the first turn: %q\nmagpie log:\n%s", first, logs.String())
+	}
+	conv := `[` + rmsg("user", "the conversation so far, told at length. fix the bug") + `,` + rmsg("assistant", first) + `,` + rmsg("user", "and run the tests") + `]`
+	firstTold := h.heard()
+	done := h.send(conv)
+	t.Cleanup(func() {
+		h.s.subscription.abortAll() // the busy run holds to the end: stop it
+		<-done
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(h.read(), "and run the tests") || h.heard() == firstTold {
+		if time.Now().After(deadline) {
+			t.Fatalf("the -p run was never told the turn:\n%s\nmagpie log:\n%s", h.read(), logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	before := h.toldBy()
+	if again := h.ask(conv); !strings.Contains(again, "turn 1") {
+		t.Fatalf("the retry was answered %q\nmagpie log:\n%s", again, logs.String())
+	}
+	interactive, started := 0, 0
+	for name, told := range h.toldBy() {
+		if strings.Contains(told, "\nmode interactive\n") {
+			interactive++
+		}
+		if _, ok := before[name]; ok {
+			continue
+		}
+		started++
+		if !strings.Contains(told, "\nmode print\n") || !strings.Contains(told, "--resume ") ||
+			strings.Contains(told, "the conversation so far") || !strings.Contains(told, "and run the tests") {
+			t.Errorf("the retry's run %s, want -p resumed from a branch and told only the turn:\n%.600s", name, told)
+		}
+	}
+	if interactive != 1 || started != 1 {
+		t.Fatalf("the interactive mode started %d times, want once; the retry started %d runs, want one\nmagpie log:\n%s", interactive, started, logs.String())
 	}
 }

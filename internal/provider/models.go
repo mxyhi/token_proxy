@@ -288,7 +288,9 @@ func (p Provider) live() ([]catalog.Model, time.Time, bool) {
 		at time.Time
 		ok bool
 	}
-	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.Live(p.ID); return live{ms, at, ok} })
+	// the list read, not a copy: every caller only reads it, as one held
+	// is shared by a request's callers anyway
+	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
 	return l.ms, l.at, l.ok
 }
 
@@ -740,6 +742,40 @@ var newFetches = struct {
 // restarted by hand).
 var newFetchRetry = time.Minute
 
+// newFetchMost is how long, at most, a background ask (KeepNewListed's
+// minute, the panel's FetchNewSoon, the Providers page's FetchNewBehind)
+// leaves an account whose list keeps failing. Each failure in a row
+// doubles newFetchRetry up to it: an account its vendor refuses for good
+// (a Gemini CLI sign-in Google no longer serves) was asked every minute,
+// 1,440 requests and log lines a day, each answered the same. A sign-in's
+// wait, start-up and the terminal still ask after newFetchRetry, and a
+// list that comes resets the count.
+var newFetchMost = 30 * time.Minute
+
+// newFailed counts each account's fetches by FetchNew that failed in a
+// row, by its id; newFetches held.
+var newFailed = map[string]int{}
+
+// newFailWhy is each failing account's last reason, logged when it
+// changes; newFetches held.
+var newFailWhy = map[string]string{}
+
+// newFetchWait is how long after a failed try an account is left before
+// it is asked again: newFetchRetry, or for a background ask (patient)
+// that doubled for each failure in a row before the last, up to
+// newFetchMost.
+func newFetchWait(id string, patient bool) time.Duration {
+	n := newFailed[id]
+	if !patient || n <= 1 {
+		return newFetchRetry
+	}
+	d := newFetchRetry
+	for i := 1; i < n && d < newFetchMost; i++ {
+		d *= 2
+	}
+	return min(d, max(newFetchMost, newFetchRetry))
+}
+
 // fetchingNew is set while a FetchNew started in the background
 // (FetchNewSoon, FetchNewBehind) picks the accounts due or runs; newSoonAt
 // is when the last one started.
@@ -766,7 +802,7 @@ func FetchNewSoon(timeout time.Duration) {
 	// until FetchNew counts itself
 	go func() {
 		defer fetchingNew.Store(false)
-		FetchNew(timeout)
+		fetchNew(timeout, true)
 	}()
 }
 
@@ -799,11 +835,11 @@ func fetchNewGo(timeout time.Duration) {
 	}
 	if !newFetches.TryLock() {
 		// behind a FetchNew under way, which the page doesn't wait on
-		run(func() { FetchNew(timeout) })
+		run(func() { fetchNew(timeout, true) })
 		return
 	}
-	ps := All()
-	due, _ := newDue(ps)
+	ps := sharedAll()
+	due, _ := newDueWaiting(ps, true)
 	relist := pluginListDue(ps)
 	if len(due) == 0 && !relist {
 		newFetches.Unlock()
@@ -839,11 +875,15 @@ func FetchingNew() bool { return newRunning.Load() > 0 || fetchingNew.Load() }
 // whether an account is left without its list (one that failed, or that
 // failed less than newFetchRetry ago), for a caller with no page to ask
 // again from (the terminal, magpie serve) to try once more later.
-func FetchNew(timeout time.Duration) (missing bool) {
+func FetchNew(timeout time.Duration) (missing bool) { return fetchNew(timeout, false) }
+
+// fetchNew is FetchNew; patient for a page's background ask, which leaves
+// an account that keeps failing longer (newFetchWait).
+func fetchNew(timeout time.Duration, patient bool) (missing bool) {
 	newRunning.Add(1)
 	defer newRunning.Add(-1)
 	newFetches.Lock()
-	missing = fetchNewHeld(context.Background(), timeout)
+	missing = fetchNewHeld(context.Background(), timeout, patient)
 	newFetches.Unlock()
 	// the plugins' listing, one every caller shares, is waited for
 	// outside the lock: a page's read after a sign-in isn't held behind
@@ -855,8 +895,8 @@ func FetchNew(timeout time.Duration) (missing bool) {
 }
 
 // fetchNewHeld is FetchNew with newFetches held.
-func fetchNewHeld(ctx context.Context, timeout time.Duration) (missing bool) {
-	due, skipped := newDue(All())
+func fetchNewHeld(ctx context.Context, timeout time.Duration, patient bool) (missing bool) {
+	due, skipped := newDueWaiting(sharedAll(), patient)
 	if fetchDue(ctx, due, timeout) {
 		missing = true
 	}
@@ -902,7 +942,7 @@ func waitPluginLists(ctx context.Context, timeout time.Duration) bool {
 func PluginListsComing() bool {
 	// first: All may ask Cached, which begins the listing when none is
 	// under way
-	return pluginListDue(All()) && plugin.Relisting()
+	return pluginListDue(sharedAll()) && plugin.Relisting()
 }
 
 // newFetch is a provider FetchNew asks for its list, and whether for its
@@ -914,7 +954,14 @@ type newFetch struct {
 
 // newDue is those of ps FetchNew asks for their lists now, and those
 // skipped as they failed less than newFetchRetry ago; newFetches held.
-func newDue(ps []Provider) (due, skipped []newFetch) {
+func newDue(ps []Provider) (due, skipped []newFetch) { return newDueWaiting(ps, false) }
+
+// newDueWaiting is newDue, an account that failed left newFetchWait. ps
+// may be sharedAll's, only read: a due one is fetched from a copy of its
+// own (clone), and every other is passed over uncopied. All copied every
+// provider, each model list, key and header, for the minute's look that
+// fetches none (~1.3 MB a look on an idle magpie with its accounts).
+func newDueWaiting(ps []Provider, patient bool) (due, skipped []newFetch) {
 	for _, p := range ps {
 		// a list of decision models fetched before magpie kept their
 		// windows and input, or not fetched yet (ARNO on Discord)
@@ -936,11 +983,11 @@ func newDue(ps []Provider) (due, skipped []newFetch) {
 		if p.IsPlugin() && AskedOnly(p.PluginProvider()) && !decide {
 			continue
 		}
-		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchRetry {
+		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchWait(p.ID, patient) {
 			skipped = append(skipped, newFetch{p, decide})
 			continue
 		}
-		due = append(due, newFetch{p, decide})
+		due = append(due, newFetch{p.clone(), decide})
 	}
 	return due, skipped
 }
@@ -966,8 +1013,16 @@ func fetchDue(ctx context.Context, due []newFetch, timeout time.Duration) (faile
 			_, err = p.Fetch(fctx)
 		}
 		if err != nil {
-			log.Println(p.ID + ": " + err.Error())
+			newFailed[p.ID]++
+			// said once per change of reason, not on every try
+			if newFailWhy[p.ID] != err.Error() {
+				log.Println(p.ID + ": " + err.Error())
+			}
+			newFailWhy[p.ID] = err.Error()
 			failed = true
+		} else {
+			delete(newFailed, p.ID)
+			delete(newFailWhy, p.ID)
 		}
 		cancel()
 	}
@@ -2007,14 +2062,27 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 	if p.ServesNone() || p.waitsForPicks() {
 		return nil
 	}
-	byID := make(map[string]catalog.Model, len(avail))
-	for _, m := range avail {
-		byID[m.ID] = m
+	// where each id's model is: its place in avail, or past avail's end
+	// its place in what pick adds. A map of the models themselves copied
+	// each one (a catalog.Model is several hundred bytes) and grew with
+	// them: ~70 KB of every request's look at a provider of 20 picks.
+	listed := avail
+	at := make(map[string]int, len(listed))
+	for i, m := range listed {
+		at[m.ID] = i
 	}
 	pick := func(ids []string) []catalog.Model {
-		var unlisted []catalog.Model
+		missing := 0
 		for _, id := range ids {
-			if _, ok := byID[id]; !ok {
+			if _, ok := at[id]; !ok {
+				missing++
+			}
+		}
+		// sized at once: grown by doubling, a provider's 20 picks the
+		// vendor doesn't list were copied five times over
+		unlisted := make([]catalog.Model, 0, missing)
+		for _, id := range ids {
+			if _, ok := at[id]; !ok {
 				// with the levels the gateway fits an effort to (Known),
 				// not the none effortsOf takes a vendor's word for: the
 				// vendor's list doesn't have it, so it gave no word (#597)
@@ -2025,14 +2093,26 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		if !p.IsAzure() {
 			// Available has already named the listed models. Reserve their
 			// names and ids without refilling ones it left as ids.
-			unlisted = catalog.NamedOwned(unlisted, avail...)
+			unlisted = catalog.NamedOwned(unlisted, listed...)
 		}
-		for _, m := range unlisted {
-			byID[m.ID] = m
+		for i, m := range unlisted {
+			at[m.ID] = len(listed) + i
+		}
+		if len(unlisted) == len(ids) && len(at) == len(listed)+len(unlisted) {
+			// every pick unlisted, each once: unlisted is already them,
+			// in their order, and the copy below would be the same
+			return unlisted
 		}
 		out := make([]catalog.Model, 0, len(ids))
 		for _, id := range ids {
-			out = append(out, byID[id])
+			switch i, ok := at[id]; {
+			case !ok:
+				out = append(out, catalog.Model{})
+			case i < len(listed):
+				out = append(out, listed[i])
+			default:
+				out = append(out, unlisted[i-len(listed)])
+			}
 		}
 		return out
 	}
@@ -2045,7 +2125,7 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		// too: a pick made while its list had gpt-5.5 stayed offered after
 		// the list dropped it, and the backend refused every request for
 		// it (#4772). It comes back when the list has it again.
-		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := byID[id]; return !ok })
+		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := at[id]; return !ok })
 	} else if p.Account != nil && p.Account.unusable != nil {
 		// with no list fetched, a pick the account can't be served (a
 		// ZCode Start Plan account's GLM-5.3) is left out all the same
@@ -2400,15 +2480,7 @@ func (p Provider) FreeModel(model string) bool {
 	if p.CountFree {
 		return true
 	}
-	for _, m := range p.Available() {
-		if strings.EqualFold(m.ID, model) {
-			if m.Free {
-				return true
-			}
-			break
-		}
-	}
-	return p.listedAtZero(model)
+	return p.keptFree()[strings.ToLower(model)] || p.listedAtZero(model)
 }
 
 // listedAtZero is FreeModel's word for a model the vendor's list doesn't
@@ -2428,19 +2500,40 @@ func (p Provider) FreeModels() func(model string) bool {
 	var free map[string]bool
 	return func(model string) bool {
 		if free == nil {
-			// the first of an id, as FreeModel's loop finds it
-			ms := p.Available()
-			free = make(map[string]bool, len(ms))
-			for _, m := range ms {
-				id := strings.ToLower(m.ID)
-				if _, ok := free[id]; !ok {
-					free[id] = m.Free
-				}
-			}
+			free = p.keptFree()
 		}
 		return free[strings.ToLower(model)] || p.listedAtZero(model)
 	}
 }
+
+// keptFree is each of p's models' free word by its lowercased id, the
+// first of an id as FreeModel's loop finds it, kept across requests with
+// the catalog (keptOf) for p as the catalog gives it: a load of the
+// Routing page built p's whole list for it twice, for its groups and
+// for their savings (/api/groups/savings), and again on the next load.
+// What it gives is shared, so read only.
+func (p Provider) keptFree() map[string]bool {
+	key := "free\x00" + p.ID + "\x00" + p.Key
+	if a := p.Account; a != nil {
+		key += "\x00" + a.Agent + "\x00" + a.User
+	}
+	return keptOf(key, func() map[string]bool {
+		freeBuilt.Add(1)
+		ms := p.Available()
+		free := make(map[string]bool, len(ms))
+		for _, m := range ms {
+			id := strings.ToLower(m.ID)
+			if _, ok := free[id]; !ok {
+				free[id] = m.Free
+			}
+		}
+		return free
+	})
+}
+
+// freeBuilt counts the free words keptFree built from a provider's whole
+// list, for a test that counts them.
+var freeBuilt atomic.Int64
 
 // PricedFree says model is listed at $0 on p (ListPrice) on every count
 // and at every size: a free model a catalog prices at 0 there, as
@@ -3387,14 +3480,17 @@ func BaseKeyPriceIn(s settings.Settings, providerID, keyID, model string) (catal
 // BaseCallPriceIn is BaseKeyPriceIn for a call that went out on the API
 // endpoint (EndpointCalled), at that API's own price rate when it has one
 // and the key none the user typed (atCallRate, @iXerol on X). An empty
-// endpoint is BaseKeyPriceIn.
+// endpoint is BaseKeyPriceIn. A key billed at its read rate has its
+// group's peak hours among the windows (#7286), for RateAt to read each
+// record's time against on the relay's clock.
 func BaseCallPriceIn(s settings.Settings, providerID, keyID string, endpoint Protocol, model string) (catalog.Price, bool, []RateWindow) {
 	p, known := byIDOrWas(providerID)
 	if !known {
 		p = Provider{ID: providerID}
 	}
-	pr, ok := priceOf(s, p.atCallRate(keyID, endpoint), known, model, time.Time{})
-	return pr, ok, p.RateWindowsForModel(model)
+	q := p.atCallRate(keyID, endpoint)
+	pr, ok := priceOf(s, q, known, model, time.Time{})
+	return pr, ok, q.pricedWindows(s, model)
 }
 
 // UserBasePriceIn is BasePriceIn without the catalogs' word: the price the
@@ -3426,7 +3522,7 @@ func UserBasePriceIn(s settings.Settings, providerID, model string) (catalog.Pri
 func priceOf(s settings.Settings, p Provider, known bool, model string, at time.Time) (catalog.Price, bool) {
 	pr, ok := tariffOf(s, p, known, model)
 	if ok && !at.IsZero() {
-		if w := p.RateAtModel(model, at); w > 0 && w != 1 {
+		if w := RateAt(p.pricedWindows(s, model), at); w > 0 && w != 1 {
 			pr = pr.Times(w)
 		}
 	}
@@ -4561,18 +4657,31 @@ func ServedEntryOf(id string) (Entry, bool) {
 		return Entry{}, false
 	}
 	p, err := Find(pid)
-	if err != nil || !p.serves(model) {
+	if err != nil {
 		return Entry{}, false
 	}
-	s := settings.Load()
-	for _, ms := range [][]catalog.Model{p.Available(), p.Exposed()} {
-		for _, m := range ms {
-			if m.ID == model {
-				return entryFor(*p, m, s), true
-			}
+	// the vendor's list, else what is exposed of it: what p.serves asks,
+	// read once. serves read both and this read both again, so a request
+	// built the exposed list twice.
+	avail := p.Available()
+	m, ok := modelOf(avail, model)
+	if !ok {
+		m, ok = modelOf(p.ExposedOf(avail), model)
+	}
+	if !ok {
+		return Entry{}, false
+	}
+	return entryFor(*p, m, settings.Load()), true
+}
+
+// modelOf is the first model of ms with id.
+func modelOf(ms []catalog.Model, id string) (catalog.Model, bool) {
+	for _, m := range ms {
+		if m.ID == id {
+			return m, true
 		}
 	}
-	return Entry{}, false
+	return catalog.Model{}, false
 }
 
 func entryIn(entries []Entry, id string) (Entry, bool) {
@@ -4603,6 +4712,28 @@ func entryIn(entries []Entry, id string) (Entry, bool) {
 // provider's, served by none while it takes no request (resolveIn).
 // A group's id resolves to its first member.
 func Resolve(id string) (Provider, string, bool) {
+	return ownResolved(resolveRef(id))
+}
+
+// ownResolved is a resolved provider as Resolve and resolveIn give it: one
+// of the user's own providers (All's) a copy of its own, the caller's to
+// change; an entry's as the entry holds it.
+func ownResolved(p *Provider, model string, own, ok bool) (Provider, string, bool) {
+	switch {
+	case !ok:
+		return Provider{}, "", false
+	case own:
+		return p.clone(), model, true
+	}
+	return *p, model, true
+}
+
+// resolveRef is Resolve without its copy, only for reading: own says p is
+// one of the providers the request holds (sharedAll's), which Resolve
+// copies. IsDecider asked it of each member of each group on every load
+// of the Routing page, and the copy of the provider's keys, headers and
+// maps was all it allocated.
+func resolveRef(id string) (p *Provider, model string, own, ok bool) {
 	// Claude Code's mark for a model with a 1M window; it drops it before
 	// asking, but a value in its settings still has it
 	id = ThroughSelf(strings.TrimSuffix(strings.TrimSpace(id), "[1m]"))
@@ -4612,30 +4743,35 @@ func Resolve(id string) (Provider, string, bool) {
 		// poll, every 15s)
 		entries := providerEntries()
 		if e, ok := entryIn(groupEntries(entries), id); ok {
-			return *e.Provider, e.Model, true
+			return e.Provider, e.Model, false, true
 		}
 		if e, ok := entryIn(Catalog(), id); ok {
-			return *e.Provider, e.Model, true
+			return e.Provider, e.Model, false, true
 		}
 		// a group renamed from it (Former) answers for it, as routing does
 		if gid, ok := GroupIDOf(id); ok {
 			if g, ok := routedGroupOf(sharedGroupsIn(entries), gid); ok && g.ID != gid {
 				if e, ok := entryIn(groupEntries(entries), "group/"+g.ID); ok {
-					return *e.Provider, e.Model, true
+					return e.Provider, e.Model, false, true
 				}
 			}
 		}
-		return Provider{}, "", false
+		return nil, "", false, false
 	}
-	return resolveIn(providerEntries(), id)
+	return resolveInRef(providerEntries(), id)
 }
 
 func resolveIn(entries []Entry, id string) (Provider, string, bool) {
+	return ownResolved(resolveInRef(entries, id))
+}
+
+// resolveInRef is resolveIn without its copy (resolveRef's).
+func resolveInRef(entries []Entry, id string) (p *Provider, model string, own, ok bool) {
 	// by index: an Entry, its Provider in it, is large, and a copy of each
 	// one looked past was most of a group's members resolved (membersIn)
 	for i := range entries {
 		if e := &entries[i]; e.ID == id {
-			return *e.Provider, e.Model, true
+			return e.Provider, e.Model, false, true
 		}
 	}
 	if pid, model, ok := strings.Cut(id, "/"); ok {
@@ -4643,7 +4779,7 @@ func resolveIn(entries []Entry, id string) (Provider, string, bool) {
 		// model not listed lands here
 		if p := lookIn(sharedAll(), pid); p != nil {
 			if p.On() && !p.ServesNone() {
-				return p.clone(), model, true
+				return p, model, true, true
 			}
 			// it names one of the user's providers, which takes no
 			// request now: that provider's model, served by none. Read
@@ -4654,28 +4790,29 @@ func resolveIn(entries []Entry, id string) (Provider, string, bool) {
 			// so off it is no other vendor's either; an id whose first
 			// part names no provider of the user's is still looked up
 			// whole below.
-			return Provider{}, "", false
+			return nil, "", false, false
 		}
 	}
 	for i := range entries {
 		if e := &entries[i]; e.Model == id {
-			return *e.Provider, e.Model, true // the first that serves it
+			return e.Provider, e.Model, false, true // the first that serves it
 		}
 	}
 	// not exposed, but some provider lists it
-	var found []Provider
+	var found *Provider
+	n := 0
 	// kept across requests, as the catalog is: built again for each model
 	// value no entry has (an agent's bare "gpt-5.5"), every provider's whole
 	// list was 835 MB of a live magpie's 33 GB in 53 minutes
 	for _, p := range heldOf("listed", func() map[string][]*Provider { return keptOf("listed", listedBy) })[id] {
 		if !p.OnlyDecides(id) {
-			found = append(found, *p)
+			found, n = p, n+1
 		}
 	}
-	if len(found) == 1 {
-		return found[0], id, true
+	if n == 1 {
+		return found, id, false, true
 	}
-	return Provider{}, "", false
+	return nil, "", false, false
 }
 
 // listedBy is the providers on that list each model, in order, each once.

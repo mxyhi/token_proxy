@@ -55,10 +55,14 @@ func On() int {
 // Run is the middleware of one request. Each middleware's hooks run in
 // one runtime for the whole request, so they share ctx.state.
 type Run struct {
-	set      *set
-	info     []byte // Info as JSON
-	insts    []*inst
-	ctxs     []moejs.Value
+	set   *set
+	info  []byte // Info as JSON
+	insts []*inst
+	ctxs  []moejs.Value
+	// out are the middleware that ran out of time in this request: each
+	// sits out the rest of it, its later hooks given nothing and what
+	// they would have had going on as it was
+	out      []bool
 	rejected *Reject
 	status   int
 }
@@ -71,7 +75,7 @@ func Begin(info Info) *Run {
 		return nil
 	}
 	b, _ := json.Marshal(info)
-	return &Run{set: s, info: b, insts: make([]*inst, len(s.list)), ctxs: make([]moejs.Value, len(s.list))}
+	return &Run{set: s, info: b, insts: make([]*inst, len(s.list)), ctxs: make([]moejs.Value, len(s.list)), out: make([]bool, len(s.list))}
 }
 
 // End gives the runtimes back.
@@ -110,6 +114,12 @@ func (r *Run) acquire(i int) (*inst, moejs.Value, error) {
 	m := r.set.list[i]
 	in, err := m.get()
 	if err != nil {
+		if errors.Is(err, errTimeout) {
+			// a runtime whose load ran out: the middleware sits out the
+			// rest of the request, or each later hook and event would
+			// load one again and wait out loadLimit for it
+			r.out[i] = true
+		}
 		return nil, moejs.Undefined(), err
 	}
 	in.run = r
@@ -153,15 +163,16 @@ func (r *Run) reject(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (moe
 
 // Request runs each onRequest on body, in turn: what one returns is the
 // body the next is given, and undefined leaves it as it was. A hook that
-// throws or takes too long leaves it as it was too. A non-nil Reject is a
-// request a hook turned away.
+// throws or takes too long leaves it as it was too, and one that took too
+// long sits out the rest of the request. A non-nil Reject is a request a
+// hook turned away.
 func (r *Run) Request(body []byte) ([]byte, *Reject) {
 	if r == nil {
 		return body, nil
 	}
 	defer r.letGo()
 	for i, m := range r.set.list {
-		if !m.hasReq {
+		if !m.hasReq || r.out[i] {
 			continue
 		}
 		out, err := r.apply(i, m.onReq, requestLimit, body, nil)
@@ -192,7 +203,7 @@ func (r *Run) Tried(body []byte, to gwmw.To) []byte {
 	defer r.letGo()
 	b, _ := json.Marshal(to)
 	for i, m := range r.set.list {
-		if !m.hasProv {
+		if !m.hasProv || r.out[i] {
 			continue
 		}
 		in, ctx, err := r.acquire(i)
@@ -250,6 +261,9 @@ func (r *Run) apply(i int, h moejs.Hook, limit time.Duration, data []byte, statu
 	}
 	res, err := in.call(h, limit, v, ctx)
 	switch {
+	case errors.Is(err, errTimeout):
+		r.out[i] = true
+		return nil, err
 	case err != nil:
 		return nil, err
 	case res.IsUndefined():
@@ -388,10 +402,10 @@ func (rw *writer) finish() {
 	case whole:
 		body := rw.buf.Bytes()
 		for i, m := range rw.run.set.list {
-			if !m.hasResp {
+			if !m.hasResp || rw.run.out[i] {
 				continue
 			}
-			out, err := rw.run.apply(i, m.onResp, requestLimit, body, &rw.status)
+			out, err := rw.run.apply(i, m.onResp, responseLimit, body, &rw.status)
 			switch {
 			case errors.Is(err, errDropped):
 				m.fail("onResponse", errors.New("returned null; a whole reply can't be dropped"))
@@ -420,7 +434,7 @@ func (rw *writer) event(ev []byte) error {
 	}
 	changed := false
 	for i, m := range rw.run.set.list {
-		if !m.hasEv || m.events != nil && !m.events[name] {
+		if !m.hasEv || m.events != nil && !m.events[name] || rw.run.out[i] {
 			continue
 		}
 		out, err := rw.run.apply(i, m.onEv, eventLimit, data, nil)

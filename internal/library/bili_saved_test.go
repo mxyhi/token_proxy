@@ -74,9 +74,12 @@ func TestBiliSavedFromRunningBili(t *testing.T) {
 	}
 	t.Cleanup(func() { biliFetch = fetch })
 
-	s := readBiliSaved()
+	s, panelURL := readBiliSaved()
 	if s == nil {
 		t.Fatal("nothing read from a running bili")
+	}
+	if panelURL != live.URL {
+		t.Fatalf("panel URL %q, want %q", panelURL, live.URL)
 	}
 	want := BiliSaved{Net: 166285, Gross: 166390, HasFolds: true, Folds: 7, Sessions: 1, Requests: 10, Input: 175279,
 		At: "2026-11-10T07:21:30Z", Live: true, Version: "0.1.213"}
@@ -90,16 +93,19 @@ func TestBiliSavedFromRunningBili(t *testing.T) {
 	// no bili runs: the last answer, marked as kept
 	live.Close()
 	asked = nil
-	s = readBiliSaved()
+	s, panelURL = readBiliSaved()
 	want.Live = false
 	if s == nil || *s != want {
 		t.Fatalf("with no bili running read %+v, want %+v", s, want)
 	}
+	if panelURL != "" {
+		t.Fatalf("cached savings kept panel URL %q", panelURL)
+	}
 
 	// a kept answer that doesn't parse is no answer, never zeros
 	write(t, filepath.Join(settings.Dir(), "bili-saved.json"), `{"net":`)
-	if s := readBiliSaved(); s != nil {
-		t.Fatalf("read %+v from a half-written file", *s)
+	if s, panelURL := readBiliSaved(); s != nil || panelURL != "" {
+		t.Fatalf("read %+v and panel URL %q from a half-written file", s, panelURL)
 	}
 }
 
@@ -118,9 +124,12 @@ func TestBiliSavedNoFolds(t *testing.T) {
 	live := biliServeOverview(t, b)
 	biliRegister(t, h, "live", live.URL, 1)
 
-	s := readBiliSaved()
+	s, panelURL := readBiliSaved()
 	if s == nil || s.HasFolds || s.Net != 0 || s.Folds != 0 || s.Requests != 3 || s.Input != 1200 || !s.Live {
 		t.Fatalf("read %+v", s)
+	}
+	if panelURL != live.URL {
+		t.Fatalf("panel URL %q, want %q", panelURL, live.URL)
 	}
 }
 
@@ -133,8 +142,8 @@ func TestBiliSavedNoneYet(t *testing.T) {
 		return nil, nil
 	}
 	t.Cleanup(func() { biliFetch = fetch })
-	if s := readBiliSaved(); s != nil {
-		t.Fatalf("read %+v with no bili", *s)
+	if s, panelURL := readBiliSaved(); s != nil || panelURL != "" {
+		t.Fatalf("read %+v and panel URL %q with no bili", s, panelURL)
 	}
 }
 
@@ -148,9 +157,29 @@ func TestBiliSavedOnThePage(t *testing.T) {
 	if v.Saved == nil || v.Saved.Net != 166285 {
 		t.Fatalf("saved %+v", v.Saved)
 	}
+	if v.PanelURL != live.URL {
+		t.Fatalf("panel URL %q, want %q", v.PanelURL, live.URL)
+	}
 	b, _ := json.Marshal(v)
 	if !strings.Contains(string(b), `"saved":{"net":166285,"gross":166390,"hasFolds":true,"folds":7,`) {
 		t.Fatalf("the page gets %s", b)
+	}
+	if !strings.Contains(string(b), `"panelUrl":"`+live.URL+`"`) {
+		t.Fatalf("the page gets no live panel URL: %s", b)
+	}
+
+	// with no bili running the cached savings stay, but the link does not
+	live.Close()
+	v = readBili(nil)
+	if v.Saved == nil || v.Saved.Net != 166285 || v.Saved.Live {
+		t.Fatalf("cached saved %+v", v.Saved)
+	}
+	if v.PanelURL != "" {
+		t.Fatalf("cached savings kept panel URL %q", v.PanelURL)
+	}
+	b, _ = json.Marshal(v)
+	if strings.Contains(string(b), `"panelUrl"`) {
+		t.Fatalf("cached page still has panelUrl: %s", b)
 	}
 }
 
@@ -171,5 +200,65 @@ func TestBiliLoopback(t *testing.T) {
 		if got := biliLoopback(origin); got != want {
 			t.Errorf("biliLoopback(%q) = %v, want %v", origin, got, want)
 		}
+	}
+}
+
+// TestBiliInstanceOrigin: an instance file's origin is asked and linked
+// only as http://127.0.0.1, localhost or [::1] with a port, built again
+// from its parts (#9568).
+func TestBiliInstanceOrigin(t *testing.T) {
+	for origin, want := range map[string]string{
+		"http://127.0.0.1:18799":         "http://127.0.0.1:18799",
+		"http://127.0.0.1:18799/":        "http://127.0.0.1:18799",
+		"http://localhost:8787":          "http://localhost:8787",
+		"http://[::1]:8787/":             "http://[::1]:8787",
+		"http://127.0.0.2:8787":          "",
+		"http://[::ffff:127.0.0.1]:8787": "",
+		"http://192.0.2.7:8787":          "",
+		"https://127.0.0.1:8787":         "",
+		"javascript:alert(1)":            "",
+		"http://evil.localhost:8787":     "",
+		"http://LOCALHOST:8787":          "",
+		"http://127.0.0.1":               "",
+		"http://127.0.0.1:0":             "",
+		"http://127.0.0.1:65536":         "",
+		"http://me@127.0.0.1:8787":       "",
+		"http://evil.example@[::1]:8787": "",
+		"http://127.0.0.1:8787?next=x":   "",
+		"http://127.0.0.1:8787/?":        "",
+		"http://127.0.0.1:8787#x":        "",
+		"http://127.0.0.1:1/__bili/x":    "",
+		"http:127.0.0.1:8787":            "",
+		"":                               "",
+	} {
+		if got := biliInstanceOrigin(origin); got != want {
+			t.Errorf("biliInstanceOrigin(%q) = %q, want %q", origin, got, want)
+		}
+	}
+}
+
+// TestBiliPanelOnlyLoopback: the card's control panel is the bili that
+// answered, at its loopback origin and nothing more; a newer instance
+// file naming that bili with a user, a query or a fragment is passed over
+// rather than linked, and with no bili answering there is no link (#9568).
+func TestBiliPanelOnlyLoopback(t *testing.T) {
+	h := sandbox(t)
+	newFakeBili(t, h)
+	live := biliServeOverview(t, biliOverviewFixture(t))
+	host := strings.TrimPrefix(live.URL, "http://")
+	biliRegister(t, h, "live", live.URL+"/", 1)
+	biliRegister(t, h, "user", "http://evil.example@"+host, 2)
+	biliRegister(t, h, "query", live.URL+"?next=https://evil.example", 3)
+	biliRegister(t, h, "fragment", live.URL+"/#x", 4)
+
+	b, _ := json.Marshal(readBili(nil))
+	if !strings.Contains(string(b), `"panelUrl":"`+live.URL+`"`) {
+		t.Fatalf("the page gets no panelUrl of %s alone: %s", live.URL, b)
+	}
+
+	live.Close()
+	b, _ = json.Marshal(readBili(nil))
+	if !strings.Contains(string(b), `"saved":{`) || strings.Contains(string(b), `"panelUrl"`) {
+		t.Fatalf("with no bili answering the page gets %s", b)
 	}
 }

@@ -239,6 +239,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		GatewayMode:             "off",
 		QuotaReads:              "asked",
 		SearchAll:               true,
+		SearchFetch:             true,
 		SearchCount:             9,
 		PageReader:              "crawl-search:crawl",
 		NoAccountDiscovery:      true,
@@ -284,6 +285,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.RedactModelDevice = "1"                       // Privacy's Advanced › the GPU the model runs on, set by its own route
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	was.QuotaEvery = 15                               // Settings > Usage's Advanced › Background refresh, settings/quota-every
 	// Privacy's Advanced › how long and how much recorded gateway
 	// conversations are kept, each sent by its own row alone (wangdepan on X)
 	was.GatewayKeepDays, was.GatewayKeepMB = 45, 2048
@@ -310,6 +312,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.NoSavingsCard = true  // a small savings card's ×, settings/savings
 	was.NoSavingsPanel = true // the Routing groups page's panel's Hide, settings/savings
 	was.NoGroupSavings = true // a group's saving line's Hide this line, settings/savings
+	was.NoGroupTokens = true  // a group's Tokens row's Hide this line, settings/group-tokens
+	was.OpenInTray = true     // General's Advanced Show window when magpie opens, settings/open-window
 	if err := settings.Save(was); err != nil {
 		t.Fatal(err)
 	}

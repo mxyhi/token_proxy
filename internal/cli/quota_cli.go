@@ -12,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/termsafe"
 )
 
 const quotaUsage = `usage: magpie quota [<provider>…] [--json]
@@ -206,10 +207,12 @@ func printQuotas(qs []provider.Quota) {
 			line += "  " + actionsCell(q.Actions)
 		}
 		if q.Error != "" {
-			line += "  " + muted.Render(q.Error)
+			line += "  " + muted.Render(termsafe.Text(q.Error))
 		}
 		line += quotaReadingCell(q.AsOf, q.ReadAt, q.Windows)
-		fmt.Println(line)
+		// a vendor's or plugin's words (a plan, a window's name or text,
+		// a balance) can't drive the terminal; magpie's colours stay
+		fmt.Println(termsafe.Frame(line))
 	}
 	fmt.Println(faint.Render("  % is how much of a window is used · ↻ when it starts again · --json for scripts, or GET /v1/magpie/quotas on the gateway"))
 }

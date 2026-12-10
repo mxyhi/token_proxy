@@ -9645,8 +9645,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 		}
 		if len(fs) == 0 && len(ms) == 0 && proto == provider.Responses && itemIDRefusal(b) {
-			// and an input item's id with a character OpenAI's don't
-			// have, which a relay in front of OpenAI turns away as it
+			// and an input item's id with a prefix, character or length
+			// OpenAI doesn't take, which a relay turns away as it
 			// does (echo_ts): asked once more with ids it takes, and so
 			// from then on
 			if nb := plainItemIDs(boundCallIDs(body)); !bytes.Equal(nb, body) {
@@ -11320,8 +11320,8 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			}
 		}
 		if to == provider.Responses && badRequest(res.StatusCode) && itemIDRefusal(b) {
-			// an input item's id or call_id turned away for its characters or
-			// length by an unknown validator (a relay in front of OpenAI,
+			// an input item's id or call_id turned away for its prefix,
+			// characters or length by an unknown validator (a relay in front of OpenAI,
 			// #5812): asked again with ids it takes, and so from then on —
 			// the build above reads the refusal. With no id left to change,
 			// the refusal is returned.

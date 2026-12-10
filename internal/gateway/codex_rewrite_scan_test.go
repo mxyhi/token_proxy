@@ -594,13 +594,18 @@ func wasPlainItemIDs(body []byte) []byte {
 	if json.Unmarshal(q["input"], &items) != nil {
 		return body
 	}
+	refs := referencedItemIDs(items)
 	changed := false
 	kept := items[:0:0]
 	for _, raw := range items {
 		var it map[string]json.RawMessage
 		var typ, id string
-		if json.Unmarshal(raw, &it) != nil || json.Unmarshal(it["id"], &id) != nil || id == "" ||
-			len(id) <= itemIDCap && safeIDChars.MatchString(id) {
+		if json.Unmarshal(raw, &it) != nil || json.Unmarshal(it["id"], &id) != nil || id == "" {
+			kept = append(kept, raw)
+			continue
+		}
+		dropPrefix := !refs[id] && optionalItemPrefixWrong(raw)
+		if len(id) <= itemIDCap && safeIDChars.MatchString(id) && !dropPrefix {
 			kept = append(kept, raw)
 			continue
 		}
@@ -609,6 +614,8 @@ func wasPlainItemIDs(body []byte) []byte {
 			continue
 		}
 		switch {
+		case dropPrefix:
+			delete(it, "id")
 		case len(id) > itemIDCap && idOptional[typ]:
 			delete(it, "id")
 		case len(id) > itemIDCap:

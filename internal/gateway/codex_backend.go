@@ -3774,6 +3774,8 @@ func callItemIDs(body []byte) []byte {
 // A call_id over the 64 is refused in the same words under
 // 'input[n].call_id' ("got a string with length 87", IotXws97689 on X),
 // which boundCallIDs mends as plainItemIDs mends an id.
+// A generic item_ ID on a message or function call is refused by prefix
+// too: "Expected an ID that begins with 'msg'" (or 'fc', cgaz).
 // It is the tail within 1000 characters of the head: the regexp
 // .{0,1000}? it was unrolled to 88kB of program, held from start to exit.
 func itemIDRefusal(b []byte) bool {
@@ -3795,17 +3797,18 @@ func itemIDRefusal(b []byte) bool {
 var itemIDRefusalHead = lazyre.New(`Invalid 'input\[\d+\]\.(?:call_)?id'`)
 
 // itemIDRefusalTails are the tails an item id refusal words itself in:
-// the id had a character OpenAI's don't have, or was longer than they
-// take. The length tail is OpenAI's own for a string over its schema's
+// the id had a character or prefix OpenAI's don't have, or was longer than
+// they take. The length tail is OpenAI's own for a string over its schema's
 // bound, which the head's input[n].id and input[n].call_id hold to ids
 // alone.
 var itemIDRefusalTails = [][]byte{
 	[]byte("Expected an ID that contains letters, numbers, underscores, or dashes"),
 	[]byte("Expected a string with maximum length"),
+	[]byte("Expected an ID that begins with '"),
 }
 
 // itemIDsRefused is how unfit remembers a provider turning away, for
-// model, an input item id with another character in it (plainItemIDs).
+// model, an input item id with an unfit prefix, character or length.
 func itemIDsRefused(model string) string { return "item ids\x00" + model }
 
 // validatesItemIDs reports whether p checks a Responses input item's id
@@ -3909,13 +3912,15 @@ var itemKindPrefix = map[string]string{
 // may be (idOptional), bound when it was long and may not (boundItemID), or
 // with each other character as "_"; a call's call_id, which its output
 // names it by, stays as it was.
+// A complete message or function call with a wrong prefix goes without
+// its optional id too, unless another input item references that id.
 func plainItemIDs(body []byte) []byte {
 	if !bodyHas(body, `"id"`) {
 		return body
 	}
 	if !anyInputItem(body, func(it []byte) bool {
 		id, _ := stringBytes(memberOrNil(it, "id"))
-		return len(id) > itemIDCap || len(id) > 0 && !safeID(id)
+		return len(id) > itemIDCap || len(id) > 0 && (!safeID(id) || optionalItemPrefixWrong(it))
 	}) {
 		return body
 	}
@@ -3927,13 +3932,18 @@ func plainItemIDs(body []byte) []byte {
 	if json.Unmarshal(q["input"], &items) != nil {
 		return body
 	}
+	refs := referencedItemIDs(items)
 	changed := false
 	kept := items[:0:0]
 	for _, raw := range items {
 		var it map[string]json.RawMessage
 		var typ, id string
-		if json.Unmarshal(raw, &it) != nil || json.Unmarshal(it["id"], &id) != nil || id == "" ||
-			len(id) <= itemIDCap && safeIDChars.MatchString(id) {
+		if json.Unmarshal(raw, &it) != nil || json.Unmarshal(it["id"], &id) != nil || id == "" {
+			kept = append(kept, raw)
+			continue
+		}
+		dropPrefix := !refs[id] && optionalItemPrefixWrong(raw)
+		if len(id) <= itemIDCap && safeIDChars.MatchString(id) && !dropPrefix {
 			kept = append(kept, raw)
 			continue
 		}
@@ -3944,6 +3954,8 @@ func plainItemIDs(body []byte) []byte {
 			continue
 		}
 		switch {
+		case dropPrefix:
+			delete(it, "id")
 		case len(id) > itemIDCap && idOptional[typ]:
 			delete(it, "id")
 		case len(id) > itemIDCap:

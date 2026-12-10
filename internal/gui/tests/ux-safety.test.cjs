@@ -87,8 +87,9 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await page.goto("http://magpie.test/?view=providers");
       const dirtyText = lang === "zh" ? /放弃未保存/ : /Discard unsaved/;
       const saveName = lang === "zh" ? "保存" : "Save";
-      const closeName = lang === "zh" ? "关闭" : "Close";
       const cancelName = lang === "zh" ? "取消" : "Cancel";
+      // An editor nobody changed says Close; Cancel once a field waits for Save.
+      const closeName = lang === "zh" ? "关闭" : "Close";
       const row = page.locator('#providers .row.provider[data-id="relay"]');
       await row.click();
       const modal = page.locator("#modal");
@@ -108,7 +109,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await modal.getByRole("button", { name: lang === "zh" ? "模型设置" : "Model settings", exact: true }).click();
       await sheetIn(page);
       await sheetDone(page);
-      await modal.getByRole("button", { name: cancelName, exact: true }).click();
+      await modal.getByRole("button", { name: closeName, exact: true }).click();
       await modal.waitFor({ state: "hidden" }); // opening model settings alone is not an edit
       assert.equal(await page.getByRole("alertdialog").count(), 0);
       await row.click();

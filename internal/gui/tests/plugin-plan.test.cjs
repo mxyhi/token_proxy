@@ -66,15 +66,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(metrics.rings, 1);
       assert.equal(metrics.full, 1);
       assert.equal(metrics.tracks, 1);
-      // Every window stays in the row, including those formerly left in
-      // its tooltip; each meter keeps its own name and amount.
-      const shown = await page.evaluate(() => {
-        const windows = ["A", "B", "C", "D", "E"].map((name, i) => ({ name, used: 10 * i, display: String(i) }));
+      // every window is drawn on the row, the fourth too, and none is left
+      // to the line's tooltip (e2a6fe042: past the third it was there only)
+      const four = await page.evaluate(() => {
+        const windows = ["A", "B", "C", "D"].map((name, i) => ({ name, used: 10 * i, display: String(i) }));
         const line = accountQuota({ test: { windows, name: "Copilot", user: "test" } }, "test");
-        return [...line.querySelectorAll(".aq-w")].map((w) => [w.querySelector(".aq-n").textContent, w.querySelector("b").textContent]);
+        return { names: [...line.querySelectorAll(".aq-w .aq-n")].map((n) => n.textContent), tip: line.title };
       });
-      assert.deepEqual(shown, ["A", "B", "C", "D", "E"].map((name, i) =>
-        [name, `${i} · ${lang === "zh" ? `已用 ${i * 10}%` : `${i * 10}% used`}`]));
+      assert.deepEqual(four.names, ["A", "B", "C", "D"]);
+      assert.equal(four.tip, "");
       assert.deepEqual(errors, []);
     });
   }

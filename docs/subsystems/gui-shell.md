@@ -84,6 +84,14 @@ origin where you trust all other pages, since paths share a browser origin.
 
 ## Constraints and failure behavior
 
+### Inline numeric edits
+
+`pillNumber` in [`app.js`](../../internal/gui/assets/app.js) consumes Enter
+and Escape before saving or restoring an account's cap or concurrency pill.
+A rejected value redraws the pill with its validation message; the same key
+must not activate the replacement button and reopen its menu.
+`account-cap-decimal.test.cjs` checks invalid shares followed by a valid one.
+
 ### Loaded Settings controls redraw with the page
 
 `renderSettings` and `renderTrayUsage` in

@@ -156,7 +156,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const ring = await pcards.first().locator(".pq-ring").nth(1).getAttribute("title");
       assert(ring.includes("Claude Opus 4.6 (Thinking)") && ring.includes("Claude Sonnet 4.6"), "the ring's tooltip lists its models: " + ring);
 
-      // the provider's accounts: all three families on each row
+      // the provider's accounts: every family on each row, as the row draws
+      // every window
       const prov = await open("accounts", "http://magpie.test/?view=providers", { width: 900, height: 700 });
       await prov.locator(".row.provider", { hasText: "Antigravity" }).click();
       await prov.locator(".accts .acc .aq-w").first().waitFor();

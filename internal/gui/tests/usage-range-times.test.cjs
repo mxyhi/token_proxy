@@ -74,6 +74,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await items.nth((await items.count()) - 1).click();
       };
       const menu = page.locator(".range-menu");
+      // the hours-back field above the month is an .rm-time too: only the
+      // pair under the month is the start and the end
       const times = menu.locator(".rm-times:not(.rm-hours) .rm-time");
       const fromT = times.first(), toT = times.last();
       const day = async (d) => {

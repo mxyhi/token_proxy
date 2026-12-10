@@ -44,6 +44,7 @@ var openaiItemID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 type idChecker struct {
 	mu     sync.Mutex
 	check  bool
+	prefix bool
 	inputs [][]map[string]any
 }
 
@@ -75,8 +76,32 @@ func (u *idChecker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `{"error":{"message":"Invalid 'input[`+mustString(int64(i))+`].id': string too long. Expected a string with maximum length 64, but got a string with length `+mustString(int64(len(id)))+` instead.","type":"invalid_request_error","param":"input[`+mustString(int64(i))+`].id","code":"string_too_long"}}`)
 			return
 		}
+		// cgaz checks the kind too: a generic item_ ID is not a message
+		// (msg_) or function call (fc_), even when its characters fit.
+		if u.prefix {
+			typ, _ := it["type"].(string)
+			prefix := map[string]string{"message": "msg", "function_call": "fc"}[typ]
+			if prefix != "" && !strings.HasPrefix(id, prefix) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+					"message": "Invalid 'input[" + strconv.Itoa(i) + "].id': '" + id + "'. Expected an ID that begins with '" + prefix + "'.",
+					"type":    "invalid_request_error", "code": "invalid_value",
+				}})
+				return
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
+	if u.prefix {
+		io.WriteString(w, sse(
+			`data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+			`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}`,
+			`data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_1","delta":"DONE"}`,
+			`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"DONE"}]}}`,
+			`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":5,"output_tokens":1}}}`))
+		return
+	}
 	io.WriteString(w, sse(
 		`data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
 		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"DONE"}]}}`,

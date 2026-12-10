@@ -92,7 +92,8 @@ jobs:
           # Keep the ARM64 package on a native ARM64 runner.
           - {os: macos-15, target: darwin-arm64}
           - {os: macos-15-intel, target: darwin-amd64}
-          - {os: ubuntu-latest, target: linux-amd64}
+          # Match Docker's GTK/WebKit build image; latest moved to 26.04.
+          - {os: ubuntu-24.04, target: linux-amd64}
           - {os: ubuntu-24.04-arm, target: linux-arm64}
           - {os: ubuntu-latest, target: windows}
     runs-on: ${{ matrix.os }}

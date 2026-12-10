@@ -50,8 +50,9 @@ jobs:
       # ubuntu's ~40, the two longest jobs of the run.
       matrix:
         include:
-          - os: ubuntu-latest
-          - {os: ubuntu-latest, part: race}
+          # Ubuntu 26.04 runners lacked the GTK/WebKit packages (2026-12-10).
+          - os: ubuntu-24.04
+          - {os: ubuntu-24.04, part: race}
           - os: windows-latest
           # ARM64 capacity repeatedly left this shard without a runner.
           - {os: macos-15-intel, part: '1/3'}

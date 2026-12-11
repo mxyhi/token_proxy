@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -16,6 +17,7 @@ func codebuddyHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("CODEBUDDY_CONFIG_DIR", "")
+	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
 	if err := provider.Save(provider.Provider{ID: "deepseek", Name: "DeepSeek", Chat: "https://api.deepseek.com/v1", Key: "k", Models: []string{"pro"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +147,139 @@ func TestCodeBuddyCodeNewFile(t *testing.T) {
 	}
 	if s := readJSON(t, filepath.Join(dir, "settings.json")); s["model"] != "deepseek/pro" {
 		t.Fatalf("settings: %v", s)
+	}
+}
+
+// CodeBuddy CN 5.0.0's customModelsUserConfigPath takes models.json from
+// WORKBUDDY_CONFIG_DIR before CODEBUDDY_CONFIG_DIR, then ~/.codebuddy
+// (#9722, Erfan817); settings.json is CodeBuddy's own, in
+// CODEBUDDY_CONFIG_DIR or ~/.codebuddy, never WorkBuddy's. magpie writes and
+// reads the same files, keeping the user's own models and keys there.
+func TestCodeBuddyConfigDirPrecedence(t *testing.T) {
+	for _, c := range []struct {
+		name                 string
+		workbuddy, codebuddy bool
+		blankWorkbuddy       bool
+	}{
+		{name: "workbuddy before codebuddy", workbuddy: true, codebuddy: true},
+		{name: "workbuddy", workbuddy: true},
+		{name: "codebuddy", codebuddy: true},
+		{name: "default"},
+		{name: "blank workbuddy falls back", codebuddy: true, blankWorkbuddy: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := codebuddyHome(t)
+			wd, cd := t.TempDir(), t.TempDir()
+			own := filepath.Join(home, ".codebuddy")
+			if c.codebuddy {
+				t.Setenv("CODEBUDDY_CONFIG_DIR", cd)
+				own = cd
+			}
+			dir, writer := own, "codebuddy"
+			if c.workbuddy {
+				t.Setenv("WORKBUDDY_CONFIG_DIR", wd)
+				dir, writer = wd, "workbuddy"
+			} else if c.blankWorkbuddy {
+				t.Setenv("WORKBUDDY_CONFIG_DIR", " \t ")
+			}
+			models, settings := filepath.Join(dir, "models.json"), filepath.Join(own, "settings.json")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(models, []byte(`{"models":[{"id":"my-model","name":"Mine","vendor":"OpenAI","url":"https://example.com/v1/chat/completions","apiKey":"sk-mine"}],"availableModels":["my-model"]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := codebuddy(home)
+			if err := a.Field("model").Set("magpie/deepseek/pro"); err != nil {
+				t.Fatal(err)
+			}
+			if a.Path != models {
+				_, err := os.Stat(a.Path)
+				t.Fatalf("path: got %s, want %s; magpie's write exists at its path: %v", a.Path, models, err == nil)
+			}
+			m := readJSON(t, models)
+			ms, _ := m["models"].([]any)
+			if len(ms) != 2 || ms[0].(map[string]any)["id"] != "my-model" || ms[0].(map[string]any)["apiKey"] != "sk-mine" {
+				t.Fatalf("models: %v", m)
+			}
+			if pro := ms[1].(map[string]any); pro["id"] != "deepseek/pro" || pro["vendor"] != "magpie" || pro["apiKey"] != agentKey(writer) {
+				t.Fatalf("magpie model, want %s's key: %v", writer, pro)
+			}
+			if s := readJSON(t, settings); s["model"] != "deepseek/pro" {
+				t.Fatalf("settings: %v", s)
+			}
+			if got := a.Field("model").Get(); got != "magpie/deepseek/pro" {
+				t.Fatalf("model field: %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(wd, "settings.json")); !os.IsNotExist(err) {
+				t.Fatalf("WorkBuddy's settings.json written: %v", err)
+			}
+			if dir != filepath.Join(home, ".codebuddy") {
+				if _, err := os.Stat(filepath.Join(home, ".codebuddy", "models.json")); !os.IsNotExist(err) {
+					t.Fatalf("default config written: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// With WORKBUDDY_CONFIG_DIR set, or CODEBUDDY_CONFIG_DIR at WorkBuddy's
+// folder, CodeBuddy and WorkBuddy read one models.json (#9722). Each row's
+// sync leaves the file as the other's left it: CodeBuddy writes it as
+// WorkBuddy's row does, never its own key and list over WorkBuddy's, and
+// its row says the two are on magpie together.
+func TestCodeBuddySharesWorkBuddyModels(t *testing.T) {
+	for _, name := range []string{"WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR at ~/.workbuddy"} {
+		t.Run(name, func(t *testing.T) {
+			home := codebuddyHome(t)
+			wd := filepath.Join(home, ".workbuddy")
+			if name == "WORKBUDDY_CONFIG_DIR" {
+				wd = t.TempDir()
+				t.Setenv("WORKBUDDY_CONFIG_DIR", wd)
+			} else {
+				t.Setenv("CODEBUDDY_CONFIG_DIR", wd)
+			}
+			if err := os.MkdirAll(wd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(wd, "models.json")
+			if err := os.WriteFile(path, []byte(`[{"id":"my-model","name":"Mine","vendor":"OpenAI","url":"https://example.com/v1/chat/completions","apiKey":"sk-mine"}]`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wb, cb := workbuddy(home), codebuddy(home)
+			if wb.Path != path || cb.Path != path {
+				t.Fatalf("paths: WorkBuddy %s, CodeBuddy %s, want %s", wb.Path, cb.Path, path)
+			}
+			if err := wb.Field("provider").Set("magpie"); err != nil {
+				t.Fatal(err)
+			}
+			was, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range []*Agent{cb, wb, cb} {
+				if err := a.Sync(); err != nil {
+					t.Fatal(err)
+				}
+				if now, _ := os.ReadFile(path); string(now) != string(was) {
+					t.Fatalf("%s's sync rewrote WorkBuddy's models.json:\n%s\nwas\n%s", a.Name, now, was)
+				}
+			}
+			// picking one of magpie's models in CodeBuddy moves its own
+			// settings.json only
+			if err := cb.Field("model").Set("magpie/deepseek/pro"); err != nil {
+				t.Fatal(err)
+			}
+			if now, _ := os.ReadFile(path); string(now) != string(was) {
+				t.Fatalf("CodeBuddy's pick rewrote WorkBuddy's models.json:\n%s\nwas\n%s", now, was)
+			}
+			if got := cb.Field("model").Get(); got != "magpie/deepseek/pro" {
+				t.Fatalf("model field: %q", got)
+			}
+			if n := cb.Notice(); !strings.Contains(n, noticeCodebuddyShared.String()) {
+				t.Fatalf("notice: %q", n)
+			}
+		})
 	}
 }
 

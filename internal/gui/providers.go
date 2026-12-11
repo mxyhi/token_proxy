@@ -514,6 +514,9 @@ type providerJSON struct {
 	// Claude's, the accounts are kept to Claude Code's own sign-in and
 	// serve no request through magpie (myduso on Discord)
 	SwitchOnly bool `json:"switchOnly,omitempty"`
+	// Isolated: Claude's accounts are kept apart from Claude Code's own
+	// sign-in, which magpie neither reads nor switches (#9811)
+	Isolated bool `json:"isolated,omitempty"`
 	// KeptTo: the agent whose own sign-in alone its accounts are kept to
 	// (provider.Provider.KeptToAgent), so it serves no request through
 	// magpie; its row says so in place of its models
@@ -681,6 +684,7 @@ type providerJSON struct {
 	// "Only through routing groups" switched off doesn't bring those back
 	KeptBy   map[string][]string `json:"keptBy,omitempty"`
 	Off      bool                `json:"off"`                // switched off: kept, but agents get none of its models
+	OffUntil *time.Time          `json:"offUntil,omitempty"` // switched off for a while: on again by itself then (provider.SetOffFor)
 	Contexts map[string]int      `json:"contexts,omitempty"` // the windows the user set, "*" for all its models
 	Outputs  map[string]int      `json:"outputs,omitempty"`  // the reply limits the user set (provider.OutputsOf)
 	Compacts map[string]int      `json:"compacts,omitempty"` // where Codex and Claude Code compact on its models (provider.CompactsOf)
@@ -1004,9 +1008,14 @@ type gatewayJSON struct {
 	// Lanes are the keys and accounts with requests out or waiting under
 	// a limit on requests at once (#892), by provider#keyid or
 	// provider@account
-	Lanes   map[string]gateway.Lane `json:"lanes,omitempty"`
-	Groups  []gwGroupJSON           `json:"groups"`  // the catalog's routing groups, listed before the models
-	Archive archiveJSON             `json:"archive"` // the request archive's switch, and where it goes
+	Lanes  map[string]gateway.Lane `json:"lanes,omitempty"`
+	Groups []gwGroupJSON           `json:"groups"` // the catalog's routing groups, listed before the models
+	// DecisionGroups are the routing groups of decision models the
+	// gateway answers System One for (provider.ServedDecisionGroups),
+	// which the catalog keeps out: listed after the groups, as System
+	// One's, and offered in its snippets (KaCli on Discord)
+	DecisionGroups []gwGroupJSON `json:"decisionGroups"`
+	Archive        archiveJSON   `json:"archive"` // the request archive's switch, and where it goes
 }
 
 // gwGroupJSON is a routing group as the Gateway view lists it.
@@ -1274,7 +1283,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
 		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, RestCap: p.RestCap, TakesLimitRestOff: p.TakesLimitRestOff(), UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
-		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
+		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
 		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages,
@@ -2037,7 +2046,7 @@ func providersState() providersJSON {
 	}
 	s.PluginPartners = pluginPartners()
 	cat, models := provider.CatalogGroups()
-	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: models, Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
+	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: models, Calls: []gateway.Call{}, Groups: []gwGroupJSON{}, DecisionGroups: []gwGroupJSON{}}
 	shared := settings.Shared()
 	s.Gateway.LAN = shared.LAN || s.Gateway.OnNetwork
 	s.ProviderGroups, s.ProviderUngroupedAt, s.ProviderUngroupedFolded = shared.ProviderGroups, shared.ProviderUngroupedAt, shared.ProviderUngroupedFolded
@@ -2069,6 +2078,19 @@ func providersState() providersJSON {
 			}
 		}
 		s.Gateway.Groups = append(s.Gateway.Groups, g)
+	}
+	for _, d := range provider.ServedDecisionGroups() {
+		g := gwGroupJSON{ID: provider.GroupPrefix + d.Group.ID, Name: cmp.Or(d.Group.Name, d.Group.ID), Icons: []string{}, Providers: []string{}}
+		for _, m := range d.Members {
+			if id := m.Provider.ID + "/" + m.Model; !slices.Contains(g.Members, id) {
+				g.Members = append(g.Members, id)
+			}
+			if !slices.Contains(g.Providers, m.Provider.Name) {
+				g.Providers = append(g.Providers, m.Provider.Name)
+				g.Icons = append(g.Icons, m.Provider.Icon) // each provider once, as a chat group's
+			}
+		}
+		s.Gateway.DecisionGroups = append(s.Gateway.DecisionGroups, g)
 	}
 	s.Gateway.Paused = pausedNow()
 	if gw := served.Load(); gw != nil {
@@ -2668,6 +2690,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// Typed, for test and models: the request carries the editor's
 			// form, which is tried as it stands before a Save (see typed)
 			Typed bool `json:"typed"`
+			// PluginOptions, for models: a plugin provider's options as
+			// the editor's form holds them before a Save (only those
+			// changed), which its Fetch models lists by and saves nowhere
+			// (plugin.WithTypedOptions)
+			PluginOptions map[string]bool `json:"pluginOptions"`
 			// Base, for detect: the base URL typed, asked as each API
 			// takes it where the form has no URL of that API's own
 			Base string `json:"base"`
@@ -2683,6 +2710,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// ListOff, for save: Fetch the model list unticked; a save
 			// that leaves it out keeps it
 			ListOff *bool `json:"listOff"`
+			// Hours, for off: switched off for that many hours, then on
+			// again by itself (provider.SetOffFor); none until switched on
+			Hours float64 `json:"hours"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			fail(rw, err)
@@ -3379,12 +3409,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.KeepLoginAs = old.KeepLoginAs
 					in.SwitchOnly, in.RestartApp = old.SwitchOnly, old.RestartApp       // switchonly, restartapp
 					in.AutoSwitch, in.AutoSwitchSet = old.AutoSwitch, old.AutoSwitchSet // autoswitch
+					in.Isolated = old.Isolated                                          // isolated
 					in.KeepSelf = old.KeepSelf                                          // keepself
 					in.ThisDevice, in.SyncLocal = old.ThisDevice, old.SyncLocal         // thisdevice
 					in.CapStop, in.CapCareful = old.CapStop, old.CapCareful             // capstop, capcareful
 					in.UseFirst = old.UseFirst                                          // usefirst
 					in.NoStandIn = old.NoStandIn                                        // standin
-					in.Off = old.Off                                                    // and this with off and on
+					in.Off, in.OffUntil = old.Off, old.OffUntil                         // and this with off and on
 					if in.Contexts == nil {
 						in.Contexts = old.Contexts // a save that doesn't say
 					}
@@ -3742,6 +3773,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// are moved to another
 			var err error
 			if moved, err = agent.Reseat(func() error {
+				if r.PathValue("action") == "off" && req.Hours > 0 {
+					return provider.SetOffFor(in.ID, time.Now().Add(time.Duration(req.Hours*float64(time.Hour))))
+				}
 				return provider.SetOff(in.ID, r.PathValue("action") == "off")
 			}); err != nil {
 				fail(rw, err)
@@ -3769,6 +3803,15 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// straight to OpenAI, or routes them for failover again
 			// (#1907); the agent's config follows at once
 			if err := provider.SetSwitchOnly(in.ID, in.SwitchOnly); err != nil {
+				fail(rw, err)
+				return
+			}
+			agent.SyncCatalogSoon()
+		case "isolated":
+			// Claude's accounts kept apart from Claude Code's own sign-in,
+			// each in a directory of magpie's, or read and switched again
+			// (#9811)
+			if err := provider.SetClaudeIsolated(in.ID, in.Isolated); err != nil {
 				fail(rw, err)
 				return
 			}
@@ -3854,10 +3897,24 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			rw.WriteHeader(http.StatusNoContent)
 			return
 		case "test":
-			p, err := provider.Find(in.ID)
-			if err != nil {
-				fail(rw, err)
-				return
+			var p *provider.Provider
+			if req.New {
+				// the Add form's provider before its Save (star_flow_ai
+				// on X: a model could be tested only once saved and the
+				// form opened again): asked, never written
+				q, err := unsavedProvider(in, req.CopyOf)
+				if err != nil {
+					fail(rw, err)
+					return
+				}
+				q = withCerts(typed(q, in, req.Proxy, req.InsecureTLS, req.HTTP1), &q, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+				p, req.Typed = &q, false
+			} else {
+				var err error
+				if p, err = provider.Find(in.ID); err != nil {
+					fail(rw, err)
+					return
+				}
 			}
 			// the account or key the test is pinned to (provider.TestOn;
 			// tmr11235 on X: "Test on account…" was posted but never read)
@@ -3894,6 +3951,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 			ctx, cancel := context.WithTimeout(provider.TestAs(ctx, req.As), 25*time.Second)
 			defer cancel()
+			if req.New {
+				// no saved row to draw again
+				writeJSON(rw, map[string]any{"results": p.Test(ctx)})
+				return
+			}
 			writeJSON(rw, struct {
 				Results  []provider.Result `json:"results"`
 				Provider providerJSON      `json:"provider"`
@@ -4106,6 +4168,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// its vendor again (plugin.UserRefresh)
 			ctx, cancel := context.WithTimeout(plugin.UserRefresh(r.Context()), 30*time.Second)
 			defer cancel()
+			// the plugin's options as the form has them, not as saved
+			// (withtee on X: "Free models only" turned off, then Fetch
+			// models, still listed the free models alone until a Save)
+			ctx = plugin.WithTypedOptions(ctx, p.PluginProvider(), req.PluginOptions)
 			ask := *p
 			if req.Typed {
 				ask = withCerts(typed(*p, in, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
@@ -4894,6 +4960,28 @@ func forgetSelectedLogins(rw http.ResponseWriter, r *http.Request) {
 // end the request's context for (RIck on Discord: a test couldn't be
 // stopped)
 var testRuns sync.Map
+
+// unsavedProvider is the provider an Add form would make, before its
+// Save, for a test of it: the one it copies (copyOf) with that one's key,
+// else its preset's, else none, as typed() then fills in from the form.
+// Its id is none, so nothing a test may write back (a base URL given
+// without its /v1, setV1) reaches a saved provider, and no setting kept
+// for a saved one's id is read for it.
+func unsavedProvider(in provider.Provider, copyOf string) (provider.Provider, error) {
+	var p provider.Provider
+	if copyOf != "" {
+		saved, err := provider.Find(copyOf)
+		if err != nil {
+			return p, err
+		}
+		p = *saved
+	} else if pr, err := provider.FromPreset(in.Preset); err == nil {
+		p = pr
+	}
+	p.ID = ""
+	p.Name = cmp.Or(strings.TrimSpace(in.Name), p.Name, "the vendor")
+	return p, nil
+}
 
 // typed is the saved provider p as the editor's form has it (in), for
 // Refresh and Test models before a Save: a key pasted to replace the saved

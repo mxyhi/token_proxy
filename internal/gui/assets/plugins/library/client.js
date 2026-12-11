@@ -2657,15 +2657,25 @@ magpie.plugin("library", (ctx) => {
     const rows = cmode.agents.filter((a) => !isHidden(a));
     const [near, far] = splitChosen(rows, "ctxmode", (a) => a.on);
     // context-mode records an agent by its kind (claude-code, codex…): a
-    // kind with two rows here (two Claude Code folders) can't be told apart
+    // kind with two rows here (two Claude Code folders) can't be told apart;
+    // one in WSL keeps its record in the distro
     const kind = (a) => a.id.split("#")[0].split("@")[0];
     const kinds = new Map();
-    for (const a of rows) kinds.set(kind(a), (kinds.get(kind(a)) || 0) + 1);
+    for (const a of rows) if (!a.wsl && !a.noCLI) kinds.set(kind(a), (kinds.get(kind(a)) || 0) + 1);
     for (const a of near) {
       const row = el("div", "row lib-row");
       const who = el("div", "who");
       who.append(el("div", "name", a.name));
       row.append(icon(a.icon), who, el("span", "grow"));
+      // listed, not switched from here: in WSL, where it runs the distro's
+      // own node and commands, or with no command to install it with
+      if (a.wsl || a.noCLI) {
+        row.append(a.wsl
+          ? tag(t("Not in WSL"), "", t("{agent} in WSL {distro} runs the distro's own Node.js and commands, so magpie can't switch context-mode on there.", { agent: a.name, distro: a.wsl }))
+          : tag(t("CLI not found"), "", t("context-mode is installed with {agent}'s own command line, which isn't on this computer.", { agent: a.name })));
+        list.append(row);
+        continue;
+      }
       if (a.err) row.append(tag(t("Can't read"), "warn", a.err));
       // in use: what context-mode kept out for it; on, but nothing of its
       // recorded yet (it wasn't restarted, or hasn't run a tool)
@@ -2688,6 +2698,8 @@ magpie.plugin("library", (ctx) => {
   async function setCtx(a, on) {
     ctxBusy.add(a.id);
     render();
+    // no claude command here: Claude Code is downloaded for magpie first
+    if (on && a.get) status(t("Downloading Claude Code to install context-mode with… this can take a minute."), "", 600000);
     try {
       cmode = await api("library/ctxmode", { agent: a.id, on });
       status(on ? t("context-mode is on for {agent} — restart it to use it", { agent: a.name }) : t("context-mode is off for {agent} — restart it to see it", { agent: a.name }), "ok", 6000);
@@ -3698,9 +3710,13 @@ magpie.plugin("library", (ctx) => {
     }
     // a project's own: its first text goes to the agents the shared
     // instructions are on for, as a project's first skill does
+    const sent = new Set();
     for (const [dir, v] of projs) {
       const p = lib.projects.find((x) => x.dir === dir);
       if (!p) continue;
+      // the projects sharing a text are saved by the first of them
+      if (sent.has(dir)) { delete projTexts[dir]; render(); continue; }
+      for (const d of p.instrWith || []) if (projTexts[d] === v) sent.add(d);
       const body = { dir, instr: v };
       let agents = p.instrAgents || [];
       if (!agents.length && v.trim()) agents = body.agents = projectInstrDefaults();
@@ -8809,6 +8825,7 @@ magpie.plugin("library", (ctx) => {
         null,
         ...many && all.length ? everyButtons("skills", all).map((b) => [b, GLYPH.power]) : [],
         byAgentRows("skills").length && [byAgentButton("skills"), GLYPH.person],
+        lib.projects?.length && projectAgents().length && [byProjectButton(), GLYPH.folder],
         kept.length > 1 && [handOverButton(kept), GLYPH.skill],
         null,
         many && [removeEveryButton("skills"), GLYPH.trash],
@@ -10321,7 +10338,50 @@ magpie.plugin("library", (ctx) => {
     return p.skillsOff?.[s.name]?.some((id) => s.agents?.includes(id));
   }
 
-  function projectSkillsPick(p, all) {
+  // the agents a skill put in a project goes to: those its skills are for
+  // already, or, in a project with none yet, every agent here that reads a
+  // project's skills (dsh's left out where it reads them further up)
+  function projectSkillAgents(p, all = projectAgents()) {
+    const available = all.filter((a) => !projectSkillBlocked(p, a));
+    const ids = new Set(available.map((a) => a.id));
+    const used = [...new Set(Object.values(p.skills || {}).flat())].filter((id) => ids.has(id));
+    return used.length ? used : chosenOf(available.filter((a) => !a.gone && !a.unseen && !a.asleep)).map((a) => a.id);
+  }
+
+  // Where an install puts its skills (Kxsg79bEYFP4 on X): the agents
+  // themselves, or one project, as its card's Skills menu would, the chips
+  // then the agents that read a project's skills. Only there with a
+  // project to pick. s is the sheet's { dir, agents }; redraw draws it
+  // again once the place changed.
+  const installProject = (s) => (s.dir && (lib.projects || []).find((p) => p.dir === s.dir && !p.missing)) || null;
+  const installAgents = (s) => { const p = installProject(s); return p ? projectAgents().filter((a) => !projectSkillBlocked(p, a)) : skillAgents(); };
+  const installBody = (s, body) => (installProject(s) ? { ...body, dir: s.dir } : body);
+  const installedSay = (s, n) => {
+    const p = installProject(s);
+    if (!p) return n === 1 ? t("1 skill installed") : t("{n} skills installed", { n });
+    return n === 1 ? t("1 skill installed in {name}", { name: p.name }) : t("{n} skills installed in {name}", { n, name: p.name });
+  };
+  function installWhere(s, redraw) {
+    const shown = (lib.projects || []).filter((p) => !p.missing);
+    if (!shown.length) return null;
+    const p = installProject(s);
+    const b = menuButton(p ? p.name : t("Agents"), "lib-installwhere", () => {
+      const opts = [{ v: "", name: t("Agents"), literalName: true, note: "" },
+        ...shown.map((x) => ({ v: x.dir, name: x.name, literalName: true, note: tilde(x.dir) }))];
+      openProtoMenu(b, opts, installProject(s)?.dir || "", (v) => {
+        const to = v ? shown.find((x) => x.dir === v) : null;
+        if ((to?.dir || "") === (installProject(s)?.dir || "")) return;
+        s.dir = to?.dir || "";
+        s.agents = to ? projectSkillAgents(to) : chosenOf(skillAgents()).map((a) => a.id);
+        redraw();
+      }, "Install to");
+    });
+    b.setAttribute("aria-expanded", "false");
+    b.title = t("Install for the agents themselves, or into one project");
+    return b;
+  }
+
+  function projectSkillsPick(p, all, after) {
     const b = menuButton(t("Skills"), "lib-projpick", () => {
       // a skill from the Library is ticked while on in the project for
       // an agent that can have it turned off here; unticking turns it off
@@ -10353,10 +10413,7 @@ magpie.plugin("library", (ctx) => {
           const ids = [...new Set(offs.flatMap((n) => global(byName(n))))];
           await change("projects/skill-off", { dir: p.dir, names: offs, agents: ids }, t("{item} is off in {name} for {agents}", { item: offs.join(", "), name: p.name, agents: ids.map(nameOf).join(", ") }));
         }
-        const available = all.filter((a) => !projectSkillBlocked(p, a));
-        const ids = new Set(available.map((a) => a.id));
-        const used = [...new Set(Object.values(p.skills || {}).flat())].filter((id) => ids.has(id));
-        const agents = used.length ? used : chosenOf(available.filter((a) => !a.gone && !a.unseen && !a.asleep)).map((a) => a.id);
+        const agents = projectSkillAgents(p, all);
         const names = (xs) => xs.join(", ");
         if (adds.length && agents.length) {
           await change("projects/skills", { dir: p.dir, names: adds, agents }, adds.length === 1
@@ -10370,6 +10427,7 @@ magpie.plugin("library", (ctx) => {
             ? t("{skill} is out of {name}", { skill: outs[0], name: p.name })
             : t("{skills} are out of {name}", { skills: names(outs), name: p.name }));
         }
+        after?.();
       }, "Pick the skills it gets", "", "right", false, lib.skills.length > 8 ? "Find a skill" : "");
     });
     b.setAttribute("aria-expanded", "false");
@@ -10704,7 +10762,15 @@ magpie.plugin("library", (ctx) => {
     ta.spellcheck = false;
     ta.value = projTexts[p.dir] ?? p.instr ?? "";
     ta.placeholder = t("What only this project needs — its stack, how to run its tests, what not to touch…");
-    ta.oninput = () => { projTexts[p.dir] = ta.value; renderSaveBars(); };
+    // the projects sharing the text have it as typed too
+    ta.oninput = () => {
+      for (const d of [p.dir, ...(p.instrWith || [])]) {
+        projTexts[d] = ta.value;
+        const o = d !== p.dir && document.querySelector(`textarea[data-lib="projinstr:${CSS.escape(d)}"]`);
+        if (o) o.value = ta.value;
+      }
+      renderSaveBars();
+    };
     ta.onkeydown = (e) => { e.stopPropagation(); if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); saveInstructions(); } };
     autosize(ta, 110);
     det.append(ta);
@@ -10723,10 +10789,39 @@ magpie.plugin("library", (ctx) => {
     det.append(row);
     det.onclick = (e) => e.stopPropagation();
     card.append(det);
+    const share = projectInstrShare(p);
+    if (share) card.append(share);
     card.append(el("p", "lib-aside lib-projfoot", t("Written between two marker lines in the file each agent reads in the project — the rest of the file stays yours. A file magpie makes is kept out of git, its .gitignore untouched.")));
     const skip = shownAgents().filter((a) => a.instructions && !a.projectInstructions);
     if (skip.length) card.append(el("p", "lib-aside lib-projfoot", t("{agents} reads no project instructions file magpie knows of.", { agents: skip.map((a) => a.name).join(", ") })));
     return card;
+  }
+
+  // One text for several projects (yue_chen_0218 on X): the menu picks the
+  // other projects that share this one's, each taking it as saved; a
+  // change to it, from any of their cards, reaches them all.
+  function projectInstrShare(p) {
+    const shared = (p.instrWith || []).filter((d) => lib.projects.some((x) => x.dir === d));
+    const others = lib.projects.filter((x) => x.dir !== p.dir);
+    if (!others.length || !shared.length && !(p.instr || "").trim()) return null;
+    const names = shared.map((d) => lib.projects.find((x) => x.dir === d).name);
+    const b = menuButton(names.length ? t("Also in {projects}", { projects: names.length > 2 ? names.slice(0, 2).join(", ") + " +" + (names.length - 2) : names.join(", ") }) : t("Use in more projects"), "lib-projpick lib-projinstr-with", () => {
+      // a project with instructions of its own, other than these, has
+      // them replaced: said beside it before it is picked
+      const opts = others.map((x) => ({ v: x.dir, name: x.name, literalName: true, title: x.dir, find: x.dir,
+        note: !shared.includes(x.dir) && (x.instr || "").trim() && x.instr !== p.instr ? "Its own instructions are replaced" : "" }));
+      openProtoMenu(b, opts, shared, async (next) => {
+        const said = next.map((d) => lib.projects.find((x) => x.dir === d)?.name || d).join(", ");
+        await change("projects/instructions", { dir: p.dir, with: next }, next.length
+          ? t("{name}'s instructions are shared with {projects}", { name: p.name, projects: said })
+          : t("{name} no longer shares its instructions", { name: p.name }));
+      }, "Projects that share these instructions", "", "left", false, others.length > 8 ? "Find a project" : "");
+    });
+    b.setAttribute("aria-expanded", "false");
+    const bar = el("div", "lib-projopts lib-projinstr-share");
+    bar.onclick = (e) => e.stopPropagation();
+    bar.append(b);
+    return bar;
   }
 
   function confirmRemoveProject(p) {
@@ -10839,9 +10934,9 @@ magpie.plugin("library", (ctx) => {
   // once shown, as the user left it, so switching one back doesn't fold it
   // away from under the pointer.
   function skillMorePart() {
-    const changed = !!(lib.copySkills || lib.sharedSkills || lib.autoUpdateSkills || skillAgents().some((a) => a.howOwn));
+    const changed = !!(lib.copySkills || lib.sharedSkills || lib.autoUpdateSkills || lib.skillOwnWay && lib.skillOwnWay !== "ask" || skillAgents().some((a) => a.howOwn));
     const [more] = advFold({ cls: "lib-skillmore", open: skillMore ?? changed, keep: (o) => { skillMore = o; }, inner: false });
-    more.append(skillHowBar(), skillWhereBar(), ...skillAutoPart());
+    more.append(skillHowBar(), skillWhereBar(), ownWayBar(), ...skillAutoPart());
     return more;
   }
 
@@ -10892,6 +10987,97 @@ magpie.plugin("library", (ctx) => {
     return up.length === 1 ? t("{name} is updated", { name: up[0] }) : up.length ? t("updated: {names}", { names: up.join(", ") }) : "";
   }
 
+  // How an agent's own skill by a library skill's name is settled, kept
+  // (#9872, IceCodeNew; skill_ownway.go): the agent's own kept, the
+  // library's in its place (the agent's with the backups), or asked each
+  // time, as it was before a way was chosen
+  const ownWays = () => [["keep", t("Keep the agent's own")], ["library", t("Use the library's")], ["ask", t("Ask each time")]];
+  // the agents' own skills that the library's is ticked for: what an
+  // update meets
+  const ownInWay = () => (lib.sameNameSkills || []).filter((f) => !f.same && f.given?.length);
+  function waySaid(way) {
+    return way === "keep" ? t("Agents keep their own skills by the library's names")
+      : way === "library" ? t("Agents get the library's skills in place of their own; theirs are kept with the backups")
+      : t("The Library asks about each agent's own skill by a library skill's name");
+  }
+  function ownWayBar() {
+    const bar = el("div", "lib-skillhow lib-ownway");
+    const way = lib.skillOwnWay || "ask";
+    const ways = ownWays();
+    const b = menuButton(ways.find(([v]) => v === way)[1], "lib-ownwaypick", () => openProtoMenu(b,
+      ways.map(([v, name]) => ({ v, name, literalName: true, note: "" })), way, (v) => {
+        if (v === way) return;
+        // the library's put over agents' own asks first, saying whose
+        if (v === "library" && ownInWay().length) askOwnWay(null, "library");
+        else change("skills/own-way", { how: v }, waySaid(v));
+      }, "When an agent has its own by the same name"));
+    bar.append(el("span", "label", t("When an agent has its own by the same name")), b);
+    return bar;
+  }
+  // when a copy last changed, as the reader's language writes it
+  function changedOn(s) {
+    const d = new Date(s || "");
+    return isNaN(d) ? "" : d.toLocaleString(intlLang(), { dateStyle: "medium", timeStyle: "short" });
+  }
+  // a copy's place, and when it last changed
+  function copySrc(p, at, link, who) {
+    const src = el("div", "lib-src");
+    if (who) src.append(el("span", "lib-copywho", who));
+    if (link) src.append(el("span", "", t("linked from")));
+    src.append(pathLink(link || p));
+    const when = changedOn(at);
+    if (when) src.append(el("span", "lib-when", when));
+    return src;
+  }
+  // Each skill in an agent's way, the library's and the agent's with their
+  // places and times, and the three ways: the one picked is kept for every
+  // one from now on, then(), if any, runs. only, a way picked from the
+  // menu, is the one offered beside Cancel.
+  function askOwnWay(then, only) {
+    const list = ownInWay();
+    const names = [...new Set(list.map((f) => f.name))];
+    const agents = [...new Set(list.flatMap((f) => f.given))].map(nameOf).join(", ");
+    const ed = el("div", "editor lib-editor lib-ownask lib-ownwayask");
+    const head = el("div", "ehead");
+    head.append(glyph(GLYPH.skills), el("b", "", names.length === 1 ? t("{agents} has its own {name}", { agents, name: names[0] }) : t("{n} skills of the library's are in your agents as their own", { n: names.length })));
+    ed.append(head);
+    const box = el("div", "lib-owncopies");
+    for (const name of names) {
+      const fs = list.filter((f) => f.name === name);
+      const g = el("div", "lib-owncopy");
+      g.append(el("b", "", name), copySrc(fs[0].libPath, fs[0].libChanged, "", t("Library")));
+      for (const f of fs) g.append(copySrc(f.path, f.changed, f.link, f.given.map(nameOf).join(", ")));
+      box.append(g);
+    }
+    ed.append(box);
+    const says = {
+      keep: t("Keep the agent's own: it stays as it is and isn't given the library's. It's listed under In your agents, marked when the library's is newer."),
+      library: t("Use the library's: the agent's own is moved to magpie's backups, where you can get it back, and the library's goes in its place, at each update too."),
+      ask: t("Ask each time: the Library asks about each one."),
+    };
+    for (const [v] of ownWays()) if (!only || v === only) ed.append(el("p", "lib-confirm", says[v]));
+    const bar = el("div", "bar");
+    const pick = (v) => async () => {
+      if (!(await change("skills/own-way", { how: v }, then ? "" : waySaid(v)))) return;
+      closeLibModal(true);
+      if (then) await then();
+    };
+    bar.append(el("span", "grow"));
+    let safe;
+    if (only) {
+      safe = button(t("Cancel"), "", () => closeLibModal(true));
+      bar.append(safe, button(ownWays().find(([v]) => v === only)[1], "primary", pick(only)));
+    } else {
+      // the safe one first in reach: nothing the user made moves
+      const [keep, use, ask] = ownWays().map(([v, name]) => button(name, v === "keep" ? "primary" : "", pick(v)));
+      bar.append(ask, use, keep);
+      safe = keep;
+    }
+    ed.append(bar);
+    modal = { save: () => safe.click() };
+    openLib(ed);
+  }
+
   function skillAutoPart() {
     const list = el("div", "list lib-list lib-hublist lib-skillauto");
     const row = el("div", "row lib-row lib-hub");
@@ -10899,8 +11085,11 @@ magpie.plugin("library", (ctx) => {
     who.append(el("div", "name", t("Update by themselves")));
     who.append(el("div", "sub wraps", t("Fetch skills from GitHub and git again when they change there. One you changed here stays as it is.")));
     // switched on, it looks at once: what that updated is said first
+    const auto = (on) => change("skills/auto-update", { on }, on ? (res) => [updatedSaid(res), t("Skills update by themselves now")].filter(Boolean).join(" · ") : t("Skills wait for you to update them now"));
+    // the first time on, with agents' own skills in the library's way,
+    // the user says how they're settled, then it's on (#9872)
     row.append(glyph(GLYPH.down), who, toggle(!!lib.autoUpdateSkills, t("Update by themselves"), (on) =>
-      change("skills/auto-update", { on }, on ? (res) => [updatedSaid(res), t("Skills update by themselves now")].filter(Boolean).join(" · ") : t("Skills wait for you to update them now"))));
+      on && !lib.skillOwnWay && ownInWay().length ? askOwnWay(() => auto(true)) : auto(on)));
     list.append(row);
     return [list];
   }
@@ -11151,6 +11340,46 @@ magpie.plugin("library", (ctx) => {
     const b = button(t("By agent"), "action lib-updall lib-byagent", () => openByAgent(kind));
     b.title = kind === "skills" ? t("Turn every skill on or off for one agent") : kind === "subagents" ? t("Turn every subagent on or off for one agent") : t("Turn every server on or off for one agent");
     return b;
+  }
+
+  // Skills by project (Kxsg79bEYFP4 on X), beside By agent: each project
+  // with the skills it has of its own and its card's Skills menu, which
+  // puts several in at once. The project's card under the list has each
+  // one's agents.
+  function byProjectButton() {
+    const b = button(t("By project"), "action lib-updall lib-byproject", () => openByProject());
+    b.title = t("Pick the skills each project gets");
+    return b;
+  }
+
+  function openByProject() {
+    const ed = el("div", "editor lib-editor lib-byagent-sheet lib-byproject-sheet");
+    const head = el("div", "ehead");
+    head.append(glyph(GLYPH.folder), el("b", "", t("Skills by project")));
+    ed.append(head);
+    const list = el("div", "list lib-list lib-byagent-list");
+    const line = (p) => {
+      const row = el("div", "row lib-row lib-byagent-row lib-byproject-row");
+      row.dataset.dir = p.dir;
+      const who = el("div", "who");
+      const name = el("div", "name", p.name);
+      if (p.missing) name.append(tag(t("Folder is gone"), "warn"));
+      const names = Object.keys(p.skills || {}).sort();
+      const sub = el("div", "sub", names.length ? names.join(", ") : t("No skills yet"));
+      sub.title = names.length ? names.join(", ") : tilde(p.dir);
+      who.append(name, sub);
+      row.append(glyph(GLYPH.folder), who, projectSkillsPick(p, projectAgents(), draw));
+      return row;
+    };
+    function draw() { if (ed.isConnected || !list.childElementCount) list.replaceChildren(...(lib.projects || []).map(line)); }
+    draw();
+    ed.append(list);
+    const bar = el("div", "bar");
+    const done = button(t("Done"), "primary", closeLibModal);
+    bar.append(el("span", "grow"), done);
+    ed.append(bar);
+    modal = { save: () => done.click() };
+    openLib(ed);
   }
 
   // kept: agents listed when the sheet opened, which stay listed in it once
@@ -11667,15 +11896,17 @@ magpie.plugin("library", (ctx) => {
     box.append(list);
     const foot = el("div", "lib-probefoot");
     const agentsBox = el("div");
-    const drawAgents = () => agentsBox.replaceChildren(agentChips(skillAgents(), p.agents, sheetPick(agentsBox, "skills", (n) => { p.agents = n; drawAgents(); }), { names: false, all: true }));
+    const drawAgents = () => agentsBox.replaceChildren(agentChips(installAgents(p), p.agents, sheetPick(agentsBox, "skills", (n) => { p.agents = n; drawAgents(); }), { names: false, all: true }));
     drawAgents();
+    const where = installWhere(p, render);
+    if (where) foot.append(where);
     foot.append(el("span", "note", t("for")), agentsBox, el("span", "grow"));
     foot.append(button(t("Cancel"), "", () => { probe = null; render(); }));
     const go = button("", "primary", async () => {
       go.disabled = true;
       go.textContent = t("Installing…");
       const n = p.pick.size;
-      if (await change("skills/install", { source: p.source, paths: [...p.pick], agents: p.agents }, n === 1 ? t("1 skill installed") : t("{n} skills installed", { n }))) { probe = null; render(); }
+      if (await change("skills/install", installBody(p, { source: p.source, paths: [...p.pick], agents: p.agents }), installedSay(p, n))) { probe = null; render(); }
       else { go.disabled = false; syncGo(); }
     });
     const syncGo = () => { const n = p.pick.size; go.textContent = n === 1 ? t("Install 1 skill") : t("Install {n} skills", { n }); go.disabled = !n; };
@@ -12274,17 +12505,22 @@ magpie.plugin("library", (ctx) => {
     const sub = el("div", "sub", skillProblem(f) || f.description || "");
     sub.title = skillProblem(f) || f.description || "";
     who.append(sub);
-    const src = el("div", "lib-src");
-    if (f.link) src.append(el("span", "", t("linked from")));
-    src.append(pathLink(f.link || f.path));
-    who.append(src);
+    who.append(copySrc(f.path, f.changed, f.link));
     const have = el("div", "lib-have");
     haveIcons(have, f.agents, "sameSkills");
     const agents = f.agents.map(nameOf).join(", ");
     row.append(glyph(GLYPH.skills), who, have);
+    // kept, an update doesn't reach it: said when the library's is newer
+    const newer = !f.same && f.changed && f.libChanged && f.libChanged > f.changed;
     row.append(f.same
       ? tag(t("same as the library's"), "", t("{agents} has a copy of the library's {name}, the very same files", { agents, name: f.name }))
+      : newer ? tag(t("the library's is newer"), "warn", t("The library's {name} changed after {agents}'s own", { agents, name: f.name }))
       : tag(t("not the library's"), "warn", t("The library has another skill called {name}; this one is {agents}'s own", { agents, name: f.name })));
+    if (!f.same) {
+      const cmp = button(t("Compare"), "action lib-compare", () => openCopies(f.name));
+      cmp.title = t("The library's and each agent's copy of {name}, what differs, and which one to keep", { name: f.name });
+      row.append(cmp);
+    }
     const own = (ids) => Object.fromEntries(ids.map((id) => [id, [f.name]]));
     const use = button(t("Use the library's"), "action", () => change("skills/use-library-all", { own: own(f.agents) },
       t("{agent} has the library's {name} now; its own is kept with the backups", { agent: agents, name: f.name })));
@@ -12307,6 +12543,8 @@ magpie.plugin("library", (ctx) => {
   function ownFirst(name, go) {
     const differs = (id) => (lib.sameNameSkills || []).some((f) => f.name === name && !f.same && f.agents.includes(id));
     const w = (next, c) => {
+      // a way chosen settles it without asking (#9872)
+      if (lib.skillOwnWay === "keep" || lib.skillOwnWay === "library") return go(next, c);
       const lit = litOf(c.parentElement);
       const ask = next.filter((id) => !lit.includes(id) && differs(id));
       if (!ask.length) return go(next, c);
@@ -12331,14 +12569,9 @@ magpie.plugin("library", (ctx) => {
     const head = el("div", "ehead");
     head.append(glyph(GLYPH.skills), el("b", "", t("{agents} has its own {name}", { agents, name })));
     ed.append(head);
-    for (const id of ids) {
-      const f = (lib.sameNameSkills || []).find((x) => x.name === name && x.agents.includes(id));
-      if (!f) continue;
-      const src = el("div", "lib-src");
-      if (f.link) src.append(el("span", "", t("linked from")));
-      src.append(pathLink(f.link || f.path));
-      ed.append(src);
-    }
+    const fs = ids.map((id) => (lib.sameNameSkills || []).find((x) => x.name === name && x.agents.includes(id))).filter(Boolean);
+    if (fs[0]?.libPath) ed.append(copySrc(fs[0].libPath, fs[0].libChanged, "", t("Library")));
+    for (const f of new Set(fs)) ed.append(copySrc(f.path, f.changed, f.link, ids.length > 1 ? f.agents.filter((id) => ids.includes(id)).map(nameOf).join(", ") : ""));
     ed.append(el("p", "lib-confirm", t("Keep: {agents} goes on with its own, and isn't given the library's.", { agents })));
     ed.append(el("p", "lib-confirm", t("Use the library's: its own is moved to magpie's backups, where you can get it back, and the library's goes in its place.")));
     const bar = el("div", "bar");
@@ -12348,6 +12581,70 @@ magpie.plugin("library", (ctx) => {
     ed.append(bar);
     modal = { save: () => k.click() }; // the safe one: nothing the user made moves
     openLib(ed);
+  }
+
+  // The library's skill and each agent's own copy by its name that
+  // differs, with its place and time (#9872): what differs from the
+  // library's is shown for each copy, and the one used is the library's
+  // and every agent's; each other is kept with the backups.
+  function openCopies(name) {
+    const copies = (lib.sameNameSkills || []).filter((f) => f.name === name && !f.same);
+    if (!copies.length) return;
+    const ed = el("div", "editor lib-editor lib-copies");
+    const head = el("div", "ehead");
+    head.append(glyph(GLYPH.skills), el("b", "", name));
+    ed.append(head);
+    const pick = (from, said) => async () => { if (await change("skills/pick-copy", { name, path: from }, said)) closeLibModal(true); };
+    const line = (who, p, at, link, from) => {
+      const r = el("div", "lib-copy");
+      const w = el("div", "who");
+      w.append(el("div", "name", who), copySrc(p, at, link));
+      r.append(w);
+      if (from) {
+        const wrap = el("div", "ag-diff-wrap lib-diffwrap");
+        wrap.hidden = true;
+        const d = button(t("Differences"), "action lib-diffbtn", () => {
+          wrap.hidden = !wrap.hidden;
+          d.setAttribute("aria-expanded", String(!wrap.hidden));
+          if (!wrap.hidden && !wrap.childElementCount) showDiff(wrap, name, from, who);
+        });
+        d.setAttribute("aria-expanded", "false");
+        r.append(d);
+        r.append(button(t("Use this one"), "action lib-usecopy", pick(from, t("{agent}'s {name} is the library's now; the others are kept with the backups", { agent: who, name }))));
+        return [r, wrap];
+      }
+      r.append(button(t("Use this one"), "action lib-usecopy", pick("", t("Every agent has the library's {name} now; their own are kept with the backups", { name }))));
+      return [r];
+    };
+    ed.append(...line(t("Library"), copies[0].libPath, copies[0].libChanged, ""));
+    for (const f of copies) ed.append(...line(f.agents.map(nameOf).join(", "), f.path, f.changed, f.link, f.path));
+    ed.append(el("p", "lib-confirm", t("The one you use goes to every agent here; each other copy is moved to magpie's backups, where you can get it back.")));
+    modal = { save: () => {} };
+    openLib(ed);
+  }
+  async function showDiff(wrap, name, path, who) {
+    wrap.append(el("div", "ag-diff-loading", t("Comparing…")));
+    let files;
+    try { files = await api("library/skills/diff", { name, path }); } catch (e) { wrap.replaceChildren(el("div", "ag-diff-loading", e.message)); return; }
+    const out = el("div", "ag-diff");
+    out.append(el("div", "lib-diffkey", t("− the library's · + {agent}'s", { agent: who })));
+    for (const f of files || []) {
+      const file = el("div", "ag-diff-file");
+      file.append(el("div", "ag-diff-path", f.path));
+      const row = (op, text, cls) => {
+        const l = el("div", "ag-diff-line" + (cls ? " " + cls : ""));
+        const c = el("code");
+        c.textContent = text;
+        l.append(el("span", "op", op), c);
+        return l;
+      };
+      if (f.binary) file.append(row("", t("Not text; it differs"), "lib-diffnote"));
+      for (const d of f.lines || []) file.append(d.op === "…" ? row("⋯", "", "lib-diffgap") : row(d.op === " " ? "" : d.op === "-" ? "−" : "+", d.text, d.op === "-" ? "del" : d.op === "+" ? "add" : ""));
+      if (f.cut) file.append(row("", t("More differs than is shown"), "lib-diffnote"));
+      out.append(file);
+    }
+    if (!files?.length) out.append(el("div", "ag-diff-loading", t("The same files")));
+    wrap.replaceChildren(out);
   }
 
   // ---------- some found skills, picked, out of the agents at once ----------
@@ -13302,11 +13599,13 @@ magpie.plugin("library", (ctx) => {
     return addSkill(x, undefined, job);
   }
 
-  async function addSkill(x, agents, job) {
-    const body = { source: x.source, id: x.skillId };
+  async function addSkill(x, agents, job, s) {
+    let body = { source: x.source, id: x.skillId };
     if (agents) body.agents = agents;
     if (job) body.job = job;
-    const ok = await change("market/skill", body, t("{name} is in the library now", { name: x.name }));
+    const p = s && installProject(s);
+    if (p) body = installBody(s, body);
+    const ok = await change("market/skill", body, p ? t("{skill} is in {name} for {agents}", { skill: x.name, name: p.name, agents: agents.map(nameOf).join(", ") }) : t("{name} is in the library now", { name: x.name }));
     if (ok) { x.have = x.name; drawMarket("skills"); } // take asked the market again
     return ok;
   }
@@ -13376,8 +13675,13 @@ magpie.plugin("library", (ctx) => {
     const box = el("div", "mk-repopicks");
     ed.append(box);
     const agentsBox = el("div");
-    const drawAgents = () => agentsBox.replaceChildren(agentChips(all, r.agents, sheetPick(agentsBox, "skills", (n) => { r.agents = n; drawAgents(); }), { names: true, all: true }));
+    const drawAgents = () => agentsBox.replaceChildren(agentChips(installAgents(r), r.agents, sheetPick(agentsBox, "skills", (n) => { r.agents = n; drawAgents(); }), { names: true, all: true }));
     drawAgents();
+    // into the agents or one project (installWhere), once there is one
+    const whereBox = el("div");
+    const drawWhere = () => { const w = installWhere(r, drawWhere); whereBox.replaceChildren(...(w ? [w] : [])); drawAgents(); };
+    drawWhere();
+    if (whereBox.firstChild) ed.append(...field(t("Install to"), whereBox));
     ed.append(...field(t("Agents"), agentsBox));
     const bar = el("div", "bar");
     bar.append(el("span", "grow"), button(t("Cancel"), "", closeLibModal));
@@ -13456,13 +13760,13 @@ magpie.plugin("library", (ctx) => {
     draw();
     async function install() {
       const n = r.pick.size;
-      const done = n === 1 ? t("1 skill installed") : t("{n} skills installed", { n });
+      const done = installedSay(r, n);
       go.disabled = true;
       go.textContent = t("Installing…");
       let ok;
       if (r.found) {
         const paths = [...r.pick];
-        ok = await change("skills/install", { source: r.found.source, paths, agents: r.agents }, done);
+        ok = await change("skills/install", installBody(r, { source: r.found.source, paths, agents: r.agents }), done);
         if (ok) for (const c of r.found.candidates) if (paths.includes(c.path)) c.have = true;
       }
       else {
@@ -13470,7 +13774,7 @@ magpie.plugin("library", (ctx) => {
         const picked = g.skills.filter((x) => r.pick.has("m:" + x.skillId));
         ok = true;
         for (const [i, x] of picked.entries()) {
-          if (!await change("market/skill", { source: x.source, id: x.skillId, agents: r.agents }, i === picked.length - 1 ? done : "")) { ok = false; break; }
+          if (!await change("market/skill", installBody(r, { source: x.source, id: x.skillId, agents: r.agents }), i === picked.length - 1 ? done : "")) { ok = false; break; }
           x.have = x.name;
         }
       }
@@ -13658,8 +13962,7 @@ magpie.plugin("library", (ctx) => {
   }
 
   function skillSheet(x) {
-    const all = skillAgents();
-    let agents = chosenOf(all).map((a) => a.id);
+    const s = { dir: "", agents: chosenOf(skillAgents()).map((a) => a.id) };
     const ed = el("div", "editor lib-editor mk-sheet");
     const head = el("div", "mk-sheethead");
     const who = el("div", "mk-who");
@@ -13684,9 +13987,15 @@ magpie.plugin("library", (ctx) => {
       withCheck((c) => c.marketSection(x, check, download));
     }
     const agentsBox = el("div");
-    const drawAgents = () => agentsBox.replaceChildren(agentChips(all, agents, sheetPick(agentsBox, "skills", (n) => { agents = n; drawAgents(); }), { names: true, all: true }));
+    const drawAgents = () => agentsBox.replaceChildren(agentChips(installAgents(s), s.agents, sheetPick(agentsBox, "skills", (n) => { s.agents = n; drawAgents(); }), { names: true, all: true }));
     drawAgents();
-    if (!x.have) ed.append(...field(t("Agents"), agentsBox));
+    if (!x.have) {
+      const whereBox = el("div");
+      const drawWhere = () => { const w = installWhere(s, drawWhere); whereBox.replaceChildren(...(w ? [w] : [])); drawAgents(); };
+      drawWhere();
+      if (whereBox.firstChild) ed.append(...field(t("Install to"), whereBox));
+      ed.append(...field(t("Agents"), agentsBox));
+    }
     const bar = el("div", "bar");
     bar.append(el("span", "grow"), button(t(x.have ? "Close" : "Cancel"), "", closeLibModal));
     let save = () => {};
@@ -13694,7 +14003,7 @@ magpie.plugin("library", (ctx) => {
       const go = button(t("Add to the library"), "primary", async () => {
         go.disabled = true;
         go.textContent = t("Adding…");
-        if (await addSkill(x, agents)) closeLibModal(true);
+        if (await addSkill(x, s.agents, undefined, s)) closeLibModal(true);
         else { go.disabled = false; go.textContent = t("Add to the library"); }
       });
       bar.append(go);

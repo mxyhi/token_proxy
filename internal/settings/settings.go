@@ -1659,7 +1659,10 @@ type Settings struct {
 	// than by its own id, for an id no rule of magpie's matches up
 	// (kyzhouxu, #583), and a call to it that no list prices is costed at
 	// that model's maker's price (provider.SamePriceIn, #2344). Absent
-	// leaves it to its id.
+	// leaves it to its id. At a "*/<lower-cased model>" key (AnyProvider)
+	// it is the model one from any provider is priced like, from the Usage
+	// page's Set price… (provider.SetPriceLike): its price only, never its
+	// window, levels or groups.
 	ModelSameAs map[string]string `json:"modelSameAs,omitempty"`
 	// UsageAliases are the model ids the user counts as one in Usage and
 	// Sessions, from an id to the name it is counted under
@@ -2933,12 +2936,19 @@ func Save(s Settings) error {
 
 // ProviderGroup is one of the user's groups on the Providers page: a name,
 // the providers in it by id (one provider is in one group at most), and
-// whether it is folded under its heading.
+// whether it is folded under its heading. Match collects the providers in
+// no group whose name or id it finds (a regular expression, any case:
+// KaCli on Discord), one added later too; the page applies it, and a
+// provider put somewhere by hand stays there: in a group, it is a member
+// of that one, and taken out to no group, it is in Out of every group
+// whose Match finds it.
 type ProviderGroup struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
 	Members []string `json:"members,omitempty"`
 	Folded  bool     `json:"folded,omitempty"`
+	Match   string   `json:"match,omitempty"`
+	Out     []string `json:"out,omitempty"`
 }
 
 // SessionReads is the user's answer to which agents' session files magpie

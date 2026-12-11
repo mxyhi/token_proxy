@@ -321,7 +321,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
 <span class="c">// options: plugins.json 中这一项的 "options"，没有则为 undefined</span>
 <span class="c">// hooks:   { config?, auth?, provider?, "chat.headers"? }</span></pre>
     </div>
-    <p>导出多个函数，一个插件就能提供多个供应商，每个函数的钩子互不相干。两个插件为同一个供应商提供了 <code>auth</code> 钩子时，后加载的生效，和 OpenCode 一样。</p>
+    <p>导出多个函数，一个插件就能提供多个供应商，每个函数的钩子互不相干。两个插件为同一个供应商提供了 <code>auth</code> 钩子时，后加载的生效，和 OpenCode 一样；只是第三方的包不会因为后添加就从社区插件（<code>@magpie-community/</code>）手里接走这个供应商。</p>
     <h3>package.json 里 magpie 的字段</h3>
     <p>OpenCode 会忽略 <code>magpie</code> 对象，所以给 OpenCode 插件加上它是安全的。</p>
     <div class="table-wrap"><table>
@@ -654,6 +654,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
     aside: false,               <span class="c">// true：用完也不影响账号使用</span>
     runsOutAt: <span class="s">"2026-10-05T00:00:00Z"</span>, runsOut: 120, <span class="c">// 剩余额度中最早作废的一笔何时作废、作废多少</span>
     outlasts: 80,               <span class="c">// 剩余额度中有多少（以 unit 计）在重置后仍然保留（随套餐重置的总额度里的加量包积分）</span>
+    free: false,                <span class="c">// true：剩余额度是免费送的（签到或每月赠送的积分）；免费额度优先的分组会把该账号算作免费</span>
     balance: 6291,              <span class="c">// 预付钱包：剩余多少（按 unit 计），不写 used 和 limit</span>
     balanceText: <span class="s">"6,291"</span>,        <span class="c">// 和 balance 一起：显示这句话，代替“剩余 6,291 积分”</span>
     marker: 28.2,               <span class="c">// 一个已用比例（0–100），在额度条上画一条线：供应商标出的某个位置</span>
@@ -791,7 +792,7 @@ magpie quota                             <span class="c"># acme · Pro · 5h 37%
       <li>agent 用 <code>&lt;id&gt;/&lt;model&gt;</code> 指代插件的模型，id 就是插件的 <code>auth.provider</code>。</li>
       <li>这个 id 在 magpie 里已被占用时，比如内置订阅、预设（<code>google</code>、<code>openai</code>、<code>anthropic</code> 等）或 <code>magpie</code> 本身，插件的供应商会叫 <code>&lt;id&gt;-plugin</code>。请选一个只属于你的 id。</li>
       <li>社区为 magpie 已弃用的内置订阅做的插件是例外。它们用内置订阅的 id（<code>cursor</code>、<code>zed</code> 等），用户迁移到插件后就接管这个 id，agent 无需任何改动。</li>
-      <li>两个已安装的插件登录同一个 id 时（比如已发布的插件和你自己的副本），只由其中一个提供：选定的那个，否则是后添加的那个。两个插件都留在<span class="ui">插件 → 已安装</span>里，各自那一行会写明由哪个提供。在另一行点<span class="ui">用于 …</span>，或运行 <code>magpie plugin use &lt;名字&gt; &lt;id&gt;</code>，即可改选。</li>
+      <li>两个已安装的插件登录同一个 id 时（比如已发布的插件和你自己的副本），只由其中一个提供：选定的那个，否则是后添加的那个；但后添加的第三方包不会从社区插件手里接走这个 id。两个插件都留在<span class="ui">插件 → 已安装</span>里，各自那一行会写明由哪个提供。在另一行点<span class="ui">用于 …</span>，或运行 <code>magpie plugin use &lt;名字&gt; &lt;id&gt;</code>，即可改选。</li>
     </ul>
 
     <h2 id="test"><a class="anchor" href="#test">测试</a></h2>
@@ -984,7 +985,7 @@ magpie group set fast routing=spread/fewest-tokens</pre>
       <pre id="tools-cli">magpie plugin add ./weather-tools
 claude mcp add --transport http magpie-tools http://127.0.0.1:3425/mcp/magpie/tools   <span class="c"># Claude Code；其他智能体填同一个地址</span></pre>
     </div>
-    <p>设置 → 插件里会按这些名字列出每个插件的工具，并能复制服务器地址。<code>args</code> 可以是 zod 字段表（<code>tool.schema</code> 就是 zod）、zod 对象或 JSON Schema 对象。智能体会看到它，magpie 在 <code>execute</code> 运行前按它检查调用的参数；参数不对时回一个写明是哪个参数的错误。<code>ctx</code> 与 OpenCode 的相同，<code>agent</code> 是发起调用的智能体。每个工具最多运行 55 秒，到时 <code>ctx.abort</code> 触发。</p>
+    <p>设置 → 插件里会按这些名字列出每个插件的工具，并能复制服务器地址。<code>args</code> 可以是 zod 字段表（<code>tool.schema</code> 就是 zod）、zod 对象或 JSON Schema 对象。智能体会看到它，magpie 在 <code>execute</code> 运行前按它检查调用的参数；参数不对时回一个写明是哪个参数的错误。<code>ctx</code> 与 OpenCode 的相同，<code>agent</code> 是发起调用的智能体。每个工具最多运行十分钟，到时或智能体不再等待时 <code>ctx.abort</code> 触发。要把图片（比如截图）交给智能体，返回 <code>{output, content: [{type: "image", data, mimeType}]}</code>，即 MCP 的内容块，<code>data</code> 为 base64；也可以用 OpenCode 的 <code>attachments</code>，写 <code>data:</code> URL。</p>
     <p>这个服务器由内置插件 <span class="ui">插件工具</span> 提供。只要有已开启的插件提供工具，它就保持开启；关闭时不列出任何工具，调用会说明它已关闭。用网关密钥发起的调用计入该密钥的限额。工具和提供方插件一样，以你的权限在插件宿主里运行，结果只回给调用它的智能体。</p>
     <p>每个提供工具的插件也会在资料库的 MCP 页里成为一个独立的服务器，以插件的短名命名（如 <code>search1api</code>），不用再手动添加地址。开启 <a href="mcp-router.html">MCP 路由</a>时，它的工具会出现在每个接入路由的智能体里，名为 <code>search1api__search</code>；和资料库里其他服务器一样，可以按智能体开关，或单独关掉某个工具。删掉后，只有把插件移除再重新添加才会再出现。</p>
     <p>想保留插件的供应商、却不把它的工具给任何智能体：在<span class="ui">插件</span> › <span class="ui">已安装</span>里，点它工具那一行的<span class="ui">对智能体隐藏</span>。之后它的服务器不会给任何智能体，也不会给连到路由地址的应用；插件更新、关了再开、重启都保持不变。点<span class="ui">交给智能体</span>，就还给原来那些智能体。</p>

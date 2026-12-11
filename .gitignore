@@ -8,7 +8,9 @@
 /magpie-dev.new
 /internal/update/launcher-*.com
 /internal/gui/assets.zip
+/internal/*/*.json.gz
 /.overlay/
+/.leandeps/
 /internal/conptypair/amd64/
 /internal/conptypair/arm64/
 

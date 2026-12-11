@@ -31,6 +31,9 @@ func TestServingWorkWaitsForTheOtherMagpie(t *testing.T) {
 		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 		}
 		<-ctx.Done()
+		// Cancellation starts cleanup; it does not mean a sign-in or
+		// settings write already in flight has finished.
+		time.Sleep(100 * time.Millisecond)
 		working.Add(-1)
 	}}, oldWork...)
 	t.Cleanup(func() { WhileServing = oldWork })

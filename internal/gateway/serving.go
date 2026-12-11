@@ -29,8 +29,8 @@ import (
 // system keeps on a file in the config folder: a gateway that finds it
 // held answers requests at once, as any magpie may (each refresh and each
 // file change is locked across processes: filelock, host.js lockRenew),
-// and starts the work once the other lets go, as its context ends (a
-// SIGTERM's drain, a quit, a handover) or the process does. A file system
+// and starts the work once the other lets go, after its cancelled
+// workers finish cleanup, or the process ends. A file system
 // that has no locks is read as no other magpie, as before there was one.
 
 // servingLockFile is the lock's file in the config folder.
@@ -99,7 +99,7 @@ func (h *serving) take(path string) (held, done bool) {
 // holdServing runs work once this gateway holds the serving lock: at once
 // when no other magpie holds it, else when that one lets go, never once
 // ctx has ended. The lock is let go by the returned release, which the
-// gateway calls as its context ends.
+// gateway calls once its serving workers finish after cancellation.
 func holdServing(ctx context.Context, path string, work func()) (release func()) {
 	h := &serving{}
 	if held, done := h.take(path); held || done {

@@ -1154,74 +1154,82 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	// what the magpie serving the gateway does, and only it: at once, or
 	// once another magpie on this config folder lets go of it (serving.go:
 	// a Kubernetes rolling update's old pod, draining)
-	releaseServing := holdServing(ctx, servingLockPath(), func() {
+	var servingBG loops
+	servingCtx, stopServingCtx := context.WithCancel(ctx)
+	releaseServing := holdServing(servingCtx, servingLockPath(), func() {
 		// the magpie serving the gateway, and only it, keeps the saved accounts
 		// signed in, so two never refresh one sign-in at once
-		bg.Go("provider.KeepLoginsAlive", func() { provider.KeepLoginsAlive(ctx) })
+		servingBG.Go("provider.KeepLoginsAlive", func() { provider.KeepLoginsAlive(servingCtx) })
 		// and tells the request hooks of an account to sign in again
-		bg.Go("keepHooksToldOfSignIns", func() { keepHooksToldOfSignIns(ctx) })
+		servingBG.Go("keepHooksToldOfSignIns", func() { keepHooksToldOfSignIns(servingCtx) })
 		// and signs Codex and Claude Code in to their next account when the
 		// one they are on is spent
-		bg.Go("provider.KeepOnAnAccountWithRoom", func() { provider.KeepOnAnAccountWithRoom(ctx) })
+		servingBG.Go("provider.KeepOnAnAccountWithRoom", func() { provider.KeepOnAnAccountWithRoom(servingCtx) })
 		// and has the Codex app read its provider again as magpie becomes it
 		// for a used-up ChatGPT account, and after (its Send greys otherwise)
-		bg.Go("provider.KeepCodexAppOnItsProvider", func() { provider.KeepCodexAppOnItsProvider(ctx, s.CodexBusy) })
+		servingBG.Go("provider.KeepCodexAppOnItsProvider", func() { provider.KeepCodexAppOnItsProvider(servingCtx, s.CodexBusy) })
 		// and, when settings say to, starts its accounts' next windows as the last reset
-		bg.Go("provider.KeepCodexWindowsWarm", func() { provider.KeepCodexWindowsWarm(ctx) })
-		bg.Go("provider.KeepClaudeWindowsWarm", func() { provider.KeepClaudeWindowsWarm(ctx, warmClaude) })
+		servingBG.Go("provider.KeepCodexWindowsWarm", func() { provider.KeepCodexWindowsWarm(servingCtx) })
+		servingBG.Go("provider.KeepClaudeWindowsWarm", func() { provider.KeepClaudeWindowsWarm(servingCtx, warmClaude) })
 		// and signs agy in to its next account when the one it is on runs
 		// low, when the user turned that on (#1908)
-		bg.Go("provider.KeepAgyOnAnAccountWithRoom", func() { provider.KeepAgyOnAnAccountWithRoom(ctx) })
+		servingBG.Go("provider.KeepAgyOnAnAccountWithRoom", func() { provider.KeepAgyOnAnAccountWithRoom(servingCtx) })
 		// and keeps Antigravity's fast-tools plugin starting a magpie that
 		// is there, once it is on
-		bg.Go("keepFastTools", keepFastTools)
+		servingBG.Go("keepFastTools", keepFastTools)
 		// and spends a Codex reset about to run out unused, for the accounts
 		// that let it
-		bg.Go("provider.KeepResetsFromRunningOut", func() { provider.KeepResetsFromRunningOut(ctx) })
+		servingBG.Go("provider.KeepResetsFromRunningOut", func() { provider.KeepResetsFromRunningOut(servingCtx) })
 		// and checks the WorkBuddy accounts in for the day's credits
-		bg.Go("provider.KeepWorkBuddyCheckedIn", func() { provider.KeepWorkBuddyCheckedIn(ctx) })
+		servingBG.Go("provider.KeepWorkBuddyCheckedIn", func() { provider.KeepWorkBuddyCheckedIn(servingCtx) })
 		// and the Trae CN accounts (#694), and the MiniMax Code ones (#811)
-		bg.Go("provider.KeepTraeCheckedIn", func() { provider.KeepTraeCheckedIn(ctx) })
-		bg.Go("provider.KeepMiniMaxCheckedIn", func() { provider.KeepMiniMaxCheckedIn(ctx) })
+		servingBG.Go("provider.KeepTraeCheckedIn", func() { provider.KeepTraeCheckedIn(servingCtx) })
+		servingBG.Go("provider.KeepMiniMaxCheckedIn", func() { provider.KeepMiniMaxCheckedIn(servingCtx) })
 		// and the Qoder ones' daily credits
-		bg.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(ctx) })
+		servingBG.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(servingCtx) })
 		// and the accounts of the plugins that check in themselves
-		bg.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(ctx) })
+		servingBG.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(servingCtx) })
 		// and the relays' accounts whose daily check-in the user turned on
-		bg.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(ctx) })
+		servingBG.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(servingCtx) })
 		// and counts the calls those plugins' accounts made outside magpie
 		// (Cursor's editor and cursor-agent) on the Usage page
-		bg.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(ctx) })
+		servingBG.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(servingCtx) })
 		// and moves the built-in subscriptions being retired onto their plugins
-		bg.Go("provider.KeepRetiringMoved", func() { provider.KeepRetiringMoved(ctx) })
+		servingBG.Go("provider.KeepRetiringMoved", func() { provider.KeepRetiringMoved(servingCtx) })
 		// and makes a signed-in plugin's search API the web search's while
 		// none was ever set up (#7632)
-		bg.Go("provider.KeepSearchAdopted", func() { provider.KeepSearchAdopted(ctx) })
+		servingBG.Go("provider.KeepSearchAdopted", func() { provider.KeepSearchAdopted(servingCtx) })
 		// and looks up which region the Claude accounts' way out to the
 		// internet is in, through each of their proxies (internal/egress)
-		bg.Go("egress.Keep", func() { egress.Keep(ctx, provider.ClaudeProxies) })
+		servingBG.Go("egress.Keep", func() { egress.Keep(servingCtx, provider.ClaudeProxies) })
 		// and fetches the partner list every hour, asked for or not
-		bg.Go("provider.KeepPartnersFresh", func() { provider.KeepPartnersFresh(ctx) })
-		bg.Go("provider.KeepPluginsListed", func() { provider.KeepPluginsListed(ctx) }) // models a plugin's vendor drops or adds, while magpie runs
-		bg.Go("provider.KeepNewListed", func() { provider.KeepNewListed(ctx) })         // accounts signed in after the gateway started
+		servingBG.Go("provider.KeepPartnersFresh", func() { provider.KeepPartnersFresh(servingCtx) })
+		servingBG.Go("provider.KeepPluginsListed", func() { provider.KeepPluginsListed(servingCtx) }) // models a plugin's vendor drops or adds, while magpie runs
+		servingBG.Go("provider.KeepNewListed", func() { provider.KeepNewListed(servingCtx) })         // accounts signed in after the gateway started
 		// and renews the plugins' sign-ins as they come due, used or not (#5080)
-		bg.Go("provider.KeepPluginsSignedIn", func() { provider.KeepPluginsSignedIn(ctx) })
+		servingBG.Go("provider.KeepPluginsSignedIn", func() { provider.KeepPluginsSignedIn(servingCtx) })
 		// and those a signed-in account's vendor adds (a ChatGPT plan's new GPT)
-		bg.Go("provider.KeepAccountsListed", func() { provider.KeepAccountsListed(ctx) })
+		servingBG.Go("provider.KeepAccountsListed", func() { provider.KeepAccountsListed(servingCtx) })
 		// and fetches the lists of the providers the user asked to keep fresh (#2135)
-		bg.Go("provider.KeepListsFresh", func() { provider.KeepListsFresh(ctx) })
+		servingBG.Go("provider.KeepListsFresh", func() { provider.KeepListsFresh(servingCtx) })
 		// and follows a Remote magpie's list as it changes there (KaCli)
-		bg.Go("provider.KeepRemoteListsFollowed", func() { provider.KeepRemoteListsFollowed(ctx) })
+		servingBG.Go("provider.KeepRemoteListsFollowed", func() { provider.KeepRemoteListsFollowed(servingCtx) })
 		// and reads the group rate of each key of a relay given a top-up rate (@YIXIE233 on X)
-		bg.Go("provider.KeepKeyRatesRead", func() { provider.KeepKeyRatesRead(ctx) })
+		servingBG.Go("provider.KeepKeyRatesRead", func() { provider.KeepKeyRatesRead(servingCtx) })
 		// and keeps the community's plugins up to date, noting others' updates, and the Bun they run on
-		bg.Go("plugin.KeepUpdated", func() { plugin.KeepUpdated(ctx) })
-		bg.Go("plugin.KeepBunUpdated", func() { plugin.KeepBunUpdated(ctx) })
+		servingBG.Go("plugin.KeepUpdated", func() { plugin.KeepUpdated(servingCtx) })
+		servingBG.Go("plugin.KeepBunUpdated", func() { plugin.KeepBunUpdated(servingCtx) })
 		for _, f := range WhileServing {
-			bg.Go(loopName(f), func() { f(ctx) })
+			servingBG.Go(loopName(f), func() { f(servingCtx) })
 		}
 	})
-	defer releaseServing()
+	stopServing := sync.OnceFunc(func() {
+		stopServingCtx()
+		// Cancellation only asks the workers to stop. Keep ownership
+		// through their cleanup, even if a worker outlives the quit wait.
+		servingBG.endThen(releaseServing)
+	})
+	defer stopServing()
 	// and keeps macOS from App Napping the process the agents wait on (#6261)
 	defer awake.NoNap()()
 	// and, when settings say to, keeps the computer awake while agents work
@@ -1243,8 +1251,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
-		// the work only it does ended with ctx: the next magpie takes it
-		releaseServing()
+		// the next magpie takes ownership after the old work has ended
+		stopServing()
 		s.endStreams()
 		c, cancel := context.WithTimeout(context.Background(), s.drainFor())
 		defer cancel()

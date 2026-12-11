@@ -1064,6 +1064,17 @@ fragmentation, successful searches and opt-outs in
   loop that doesn't end within `loopsEndFor` (10s) is named in the log and
   left running, and none starts once the end has begun
   (`TestGatewayEndWaitsForItsLoops`, `TestGatewayEndBoundsItsWaitForLoops`).
+- Two gateways using one config folder share serving ownership
+  (`holdServing` in [`serving.go`](../../internal/gateway/serving.go)).
+  A waiting gateway can answer requests, but its account renewal, check-in
+  and `WhileServing` loops wait for the previous owner. Cancellation
+  starts cleanup; the lock is released only when those serving loops
+  actually return (`servingBG.endThen`). If the bounded shutdown wait
+  expires, the old process keeps the lock until the workers finish or
+  the process exits. Ordinary file watchers remain independent.
+  `TestServingWorkWaitsForTheOtherMagpie` delays cleanup to catch overlap;
+  `TestLoopEndKeepsCompletionAfterItsWaitExpires` covers a worker that
+  outlives the bounded wait.
 - An agent's turn (Chat, Responses, Messages, Gemini's generateContent and
   Codex's backend `/responses`) that magpie holds before any route is begun
   for it is watched in `counted` ([`unrouted.go`](../../internal/gateway/unrouted.go);

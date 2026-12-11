@@ -122,6 +122,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (!(await more.evaluate((d) => d.open))) await more.locator("> summary").click();
       return more;
     };
+    // A narrow page puts Advanced below its fold. Reach it with the
+    // reader's wheel: the app intentionally restores a click's auto-scroll.
+    const wheelTo = async (page, target, width) => {
+      await settle(page);
+      await page.mouse.move(width / 2, 380);
+      for (let i = 0; i < 40; i++) {
+        const r = await target.boundingBox();
+        if (r && r.y > 80 && r.y + r.height < 600) return;
+        await page.mouse.wheel(0, r && r.y < 80 ? -120 : 120);
+        await page.waitForTimeout(50);
+      }
+      assert.fail("the reader could not scroll to the control");
+    };
 
     for (const lang of langs) for (const width of [980, 420]) {
       const ways = { keep: tr(lang, "Keep the agent's own"), library: tr(lang, "Use the library's"), ask: tr(lang, "Ask each time") };
@@ -197,7 +210,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const posts = [], state = { on: false, way: "keep", own: true, given: ["codex", "claude"] };
         const page = await open(lang, width, state, posts);
         const more = await advanced(page);
-        await more.locator('.lib-skillauto [role="switch"]').click();
+        const sw = more.locator('.lib-skillauto [role="switch"]');
+        await wheelTo(page, sw, width);
+        await sw.click();
         await page.locator("#status").filter({ hasText: autoOn }).waitFor();
         assert.equal(await page.locator("#modal .lib-ownwayask").count(), 0);
         assert.deepEqual(posts, [{ what: "skills/auto-update", body: { on: true } }]);
@@ -209,6 +224,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const page = await open(lang, width, state, posts);
         const more = await advanced(page);
         const b = more.locator(".lib-ownwaypick");
+        await wheelTo(page, b, width);
         await b.click();
         const menu = page.locator(".proto-menu");
         await menu.waitFor();

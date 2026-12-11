@@ -125,7 +125,16 @@ async function wheeled(page, id, dy) {
   if (target === was) return false;
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, dy);
-  await page.waitForFunction(([id, target]) => Math.abs(document.getElementById(id).scrollTop - target) < 1, [id, target], { timeout: 1000 });
+  await page.waitForFunction(([id, target, max]) => {
+    const v = document.getElementById(id);
+    // Opening another row can shorten the page while the wheel is in
+    // flight. Its former end is unreachable; WebKit may clamp before
+    // applying the wheel, Chromium after it.
+    return v.scrollHeight - v.clientHeight !== max || Math.abs(v.scrollTop - target) < 1;
+  }, [id, target, max], { timeout: 1000 });
+  // A changed extent invalidates the target. Wait for the remaining
+  // motion, then let reach measure the control again.
+  if (await page.locator("#" + id).evaluate((v, max) => v.scrollHeight - v.clientHeight !== max, max)) await scrollStill(page.locator("#" + id));
   return true;
 }
 

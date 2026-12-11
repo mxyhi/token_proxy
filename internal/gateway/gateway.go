@@ -825,6 +825,11 @@ type Server struct {
 	// ran, by "<provider>/<model>" (refuseSight): kept for the run alone,
 	// so a vendor that adds sight is asked again after a restart
 	blind sync.Map
+	// toolBlind are the models that turned away an image in a tool's
+	// output while this server ran, by "<provider>/<model>"
+	// (refuseToolImages): each is sent a tool's images in a user turn
+	// after its output (tool_images.go), kept for the run as blind is
+	toolBlind sync.Map
 	// the requests out at each key or account with a MaxConcurrency, and
 	// those waiting their turn (concurrency.go)
 	lanes lanes
@@ -1145,78 +1150,86 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	pruned := make(chan struct{})
 	go func() { defer close(pruned); keepHubPruned(freshCtx) }()
 	defer func() { stopFresh(); <-pruned }()
-	srv := &http.Server{Handler: s.closesWhenHandedOff(s.Front()), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 5 * time.Minute, ConnState: s.unread.note}
+	srv := &http.Server{Handler: s.closesWhenHandedOff(s.Front()), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 5 * time.Minute, ConnState: s.unread.note, ConnContext: callerConn}
 	// what the magpie serving the gateway does, and only it: at once, or
 	// once another magpie on this config folder lets go of it (serving.go:
 	// a Kubernetes rolling update's old pod, draining)
-	releaseServing := holdServing(ctx, servingLockPath(), func() {
+	var servingBG loops
+	servingCtx, stopServingCtx := context.WithCancel(ctx)
+	releaseServing := holdServing(servingCtx, servingLockPath(), func() {
 		// the magpie serving the gateway, and only it, keeps the saved accounts
 		// signed in, so two never refresh one sign-in at once
-		bg.Go("provider.KeepLoginsAlive", func() { provider.KeepLoginsAlive(ctx) })
+		servingBG.Go("provider.KeepLoginsAlive", func() { provider.KeepLoginsAlive(servingCtx) })
 		// and tells the request hooks of an account to sign in again
-		bg.Go("keepHooksToldOfSignIns", func() { keepHooksToldOfSignIns(ctx) })
+		servingBG.Go("keepHooksToldOfSignIns", func() { keepHooksToldOfSignIns(servingCtx) })
 		// and signs Codex and Claude Code in to their next account when the
 		// one they are on is spent
-		bg.Go("provider.KeepOnAnAccountWithRoom", func() { provider.KeepOnAnAccountWithRoom(ctx) })
+		servingBG.Go("provider.KeepOnAnAccountWithRoom", func() { provider.KeepOnAnAccountWithRoom(servingCtx) })
 		// and has the Codex app read its provider again as magpie becomes it
 		// for a used-up ChatGPT account, and after (its Send greys otherwise)
-		bg.Go("provider.KeepCodexAppOnItsProvider", func() { provider.KeepCodexAppOnItsProvider(ctx, s.CodexBusy) })
+		servingBG.Go("provider.KeepCodexAppOnItsProvider", func() { provider.KeepCodexAppOnItsProvider(servingCtx, s.CodexBusy) })
 		// and, when settings say to, starts its accounts' next windows as the last reset
-		bg.Go("provider.KeepCodexWindowsWarm", func() { provider.KeepCodexWindowsWarm(ctx) })
-		bg.Go("provider.KeepClaudeWindowsWarm", func() { provider.KeepClaudeWindowsWarm(ctx, warmClaude) })
+		servingBG.Go("provider.KeepCodexWindowsWarm", func() { provider.KeepCodexWindowsWarm(servingCtx) })
+		servingBG.Go("provider.KeepClaudeWindowsWarm", func() { provider.KeepClaudeWindowsWarm(servingCtx, warmClaude) })
 		// and signs agy in to its next account when the one it is on runs
 		// low, when the user turned that on (#1908)
-		bg.Go("provider.KeepAgyOnAnAccountWithRoom", func() { provider.KeepAgyOnAnAccountWithRoom(ctx) })
+		servingBG.Go("provider.KeepAgyOnAnAccountWithRoom", func() { provider.KeepAgyOnAnAccountWithRoom(servingCtx) })
 		// and keeps Antigravity's fast-tools plugin starting a magpie that
 		// is there, once it is on
-		bg.Go("keepFastTools", keepFastTools)
+		servingBG.Go("keepFastTools", keepFastTools)
 		// and spends a Codex reset about to run out unused, for the accounts
 		// that let it
-		bg.Go("provider.KeepResetsFromRunningOut", func() { provider.KeepResetsFromRunningOut(ctx) })
+		servingBG.Go("provider.KeepResetsFromRunningOut", func() { provider.KeepResetsFromRunningOut(servingCtx) })
 		// and checks the WorkBuddy accounts in for the day's credits
-		bg.Go("provider.KeepWorkBuddyCheckedIn", func() { provider.KeepWorkBuddyCheckedIn(ctx) })
+		servingBG.Go("provider.KeepWorkBuddyCheckedIn", func() { provider.KeepWorkBuddyCheckedIn(servingCtx) })
 		// and the Trae CN accounts (#694), and the MiniMax Code ones (#811)
-		bg.Go("provider.KeepTraeCheckedIn", func() { provider.KeepTraeCheckedIn(ctx) })
-		bg.Go("provider.KeepMiniMaxCheckedIn", func() { provider.KeepMiniMaxCheckedIn(ctx) })
+		servingBG.Go("provider.KeepTraeCheckedIn", func() { provider.KeepTraeCheckedIn(servingCtx) })
+		servingBG.Go("provider.KeepMiniMaxCheckedIn", func() { provider.KeepMiniMaxCheckedIn(servingCtx) })
 		// and the Qoder ones' daily credits
-		bg.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(ctx) })
+		servingBG.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(servingCtx) })
 		// and the accounts of the plugins that check in themselves
-		bg.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(ctx) })
+		servingBG.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(servingCtx) })
 		// and the relays' accounts whose daily check-in the user turned on
-		bg.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(ctx) })
+		servingBG.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(servingCtx) })
 		// and counts the calls those plugins' accounts made outside magpie
 		// (Cursor's editor and cursor-agent) on the Usage page
-		bg.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(ctx) })
+		servingBG.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(servingCtx) })
 		// and moves the built-in subscriptions being retired onto their plugins
-		bg.Go("provider.KeepRetiringMoved", func() { provider.KeepRetiringMoved(ctx) })
+		servingBG.Go("provider.KeepRetiringMoved", func() { provider.KeepRetiringMoved(servingCtx) })
 		// and makes a signed-in plugin's search API the web search's while
 		// none was ever set up (#7632)
-		bg.Go("provider.KeepSearchAdopted", func() { provider.KeepSearchAdopted(ctx) })
+		servingBG.Go("provider.KeepSearchAdopted", func() { provider.KeepSearchAdopted(servingCtx) })
 		// and looks up which region the Claude accounts' way out to the
 		// internet is in, through each of their proxies (internal/egress)
-		bg.Go("egress.Keep", func() { egress.Keep(ctx, provider.ClaudeProxies) })
+		servingBG.Go("egress.Keep", func() { egress.Keep(servingCtx, provider.ClaudeProxies) })
 		// and fetches the partner list every hour, asked for or not
-		bg.Go("provider.KeepPartnersFresh", func() { provider.KeepPartnersFresh(ctx) })
-		bg.Go("provider.KeepPluginsListed", func() { provider.KeepPluginsListed(ctx) }) // models a plugin's vendor drops or adds, while magpie runs
-		bg.Go("provider.KeepNewListed", func() { provider.KeepNewListed(ctx) })         // accounts signed in after the gateway started
+		servingBG.Go("provider.KeepPartnersFresh", func() { provider.KeepPartnersFresh(servingCtx) })
+		servingBG.Go("provider.KeepPluginsListed", func() { provider.KeepPluginsListed(servingCtx) }) // models a plugin's vendor drops or adds, while magpie runs
+		servingBG.Go("provider.KeepNewListed", func() { provider.KeepNewListed(servingCtx) })         // accounts signed in after the gateway started
 		// and renews the plugins' sign-ins as they come due, used or not (#5080)
-		bg.Go("provider.KeepPluginsSignedIn", func() { provider.KeepPluginsSignedIn(ctx) })
+		servingBG.Go("provider.KeepPluginsSignedIn", func() { provider.KeepPluginsSignedIn(servingCtx) })
 		// and those a signed-in account's vendor adds (a ChatGPT plan's new GPT)
-		bg.Go("provider.KeepAccountsListed", func() { provider.KeepAccountsListed(ctx) })
+		servingBG.Go("provider.KeepAccountsListed", func() { provider.KeepAccountsListed(servingCtx) })
 		// and fetches the lists of the providers the user asked to keep fresh (#2135)
-		bg.Go("provider.KeepListsFresh", func() { provider.KeepListsFresh(ctx) })
+		servingBG.Go("provider.KeepListsFresh", func() { provider.KeepListsFresh(servingCtx) })
 		// and follows a Remote magpie's list as it changes there (KaCli)
-		bg.Go("provider.KeepRemoteListsFollowed", func() { provider.KeepRemoteListsFollowed(ctx) })
+		servingBG.Go("provider.KeepRemoteListsFollowed", func() { provider.KeepRemoteListsFollowed(servingCtx) })
 		// and reads the group rate of each key of a relay given a top-up rate (@YIXIE233 on X)
-		bg.Go("provider.KeepKeyRatesRead", func() { provider.KeepKeyRatesRead(ctx) })
+		servingBG.Go("provider.KeepKeyRatesRead", func() { provider.KeepKeyRatesRead(servingCtx) })
 		// and keeps the community's plugins up to date, noting others' updates, and the Bun they run on
-		bg.Go("plugin.KeepUpdated", func() { plugin.KeepUpdated(ctx) })
-		bg.Go("plugin.KeepBunUpdated", func() { plugin.KeepBunUpdated(ctx) })
+		servingBG.Go("plugin.KeepUpdated", func() { plugin.KeepUpdated(servingCtx) })
+		servingBG.Go("plugin.KeepBunUpdated", func() { plugin.KeepBunUpdated(servingCtx) })
 		for _, f := range WhileServing {
-			bg.Go(loopName(f), func() { f(ctx) })
+			servingBG.Go(loopName(f), func() { f(servingCtx) })
 		}
 	})
-	defer releaseServing()
+	stopServing := sync.OnceFunc(func() {
+		stopServingCtx()
+		// Cancellation only asks the workers to stop. Keep ownership
+		// through their cleanup, even if a worker outlives the quit wait.
+		servingBG.endThen(releaseServing)
+	})
+	defer stopServing()
 	// and keeps macOS from App Napping the process the agents wait on (#6261)
 	defer awake.NoNap()()
 	// and, when settings say to, keeps the computer awake while agents work
@@ -1238,8 +1251,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
-		// the work only it does ended with ctx: the next magpie takes it
-		releaseServing()
+		// the next magpie takes ownership after the old work has ended
+		stopServing()
 		s.endStreams()
 		c, cancel := context.WithTimeout(context.Background(), s.drainFor())
 		defer cancel()
@@ -2000,7 +2013,7 @@ type modelRows struct {
 // key, as they are the user's own settings.
 func newModelRows(r *http.Request, shown []provider.Entry) modelRows {
 	told := local(r) || sharedWith(r)
-	rs := modelRows{tiers: codexTiers(shown), prices: told && r.Header.Get(provider.PricesHeader) != ""}
+	rs := modelRows{tiers: codexTiersFor(agentOf(r), shown), prices: told && r.Header.Get(provider.PricesHeader) != ""}
 	if told {
 		rs.priceOf = provider.EntryPricer(settings.Shared(), provider.GroupFinder())
 	}
@@ -2883,8 +2896,9 @@ func (s *Server) countTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// counted as the HEIC photos in it will be sent (heic.go), their
-	// base64 read as it will be sent (base64_input.go)
-	body = heicAsJPEG(provider.Anthropic, stdBase64Body(provider.Anthropic, body))
+	// base64 read as it will be sent (base64_input.go), an image cut short
+	// as the text that goes in its place (broken_image.go)
+	body = brokenImagesOut(provider.Anthropic, heicAsJPEG(provider.Anthropic, stdBase64Body(provider.Anthropic, body)))
 	var err error
 	var model string
 	body, model, err = requestModel(body)
@@ -3379,6 +3393,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// a HEIC photo goes as JPEG (or PNG), which every vendor takes, on
 	// every route below (heic.go)
 	body = heicAsJPEG(from, body)
+	// an image whose bytes end early or don't hold together goes as a
+	// line of text saying so, on every route below: one such image broke
+	// every turn of its conversation (broken_image.go)
+	body = brokenImagesOut(from, body)
 	// the upstream names in force for this request, read once here rather
 	// than once per place a name is looked up below
 	r = withWires(r)
@@ -4354,12 +4372,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		} else if keyWho.Group != "" {
 			call.Error = "every account outside the group's accounts"
 		}
-		msg := keyAccountsError(keyWho, call.Model)
-		if keyWho.Group != "" {
-			// those the group may use may leave the model out of their own
-			// list: that list is what to change, or the group's (#8603)
-			msg = groupBarredError(keyWho, call.Model, pl.left)
-		}
+		// those the key or its group may use may leave the model out of
+		// their own list, the vendor's for their plan or the user's in
+		// magpie: that list is what to change, or the accounts (#8603,
+		// #9749)
+		msg := keyListsError(keyWho, call.Model, pl)
 		writeError(w, from, 403, msg)
 		turnedAway()
 		return
@@ -4397,7 +4414,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if isGroup {
 		inOrder = routingOf(g.Routing) == provider.Ordered
 	}
-	cands, pl, aff, stuck := affine(scope, mode, rotate, spread, inOrder, hit != nil && hit.Ended > 0, r.Header, from, body, plain, cands, pl)
+	// the conversation's id hashes its opening, pictures and all (~2 ms
+	// of a request with three): the account it stays on and the turn's
+	// trace (convOf) read the one hash
+	convID := sync.OnceValue(func() string { return conversationID(r.Header, body) })
+	cands, pl, aff, stuck := affineAt(stickKeyOf(scope, r.Header, affinityIDOf(r.Header, convID)), scope, mode, rotate, spread, inOrder, hit != nil && hit.Ended > 0, r.Header, from, plain, cands, pl)
 	if isGroup && g.NoReroute && mode == provider.AffinityStrict && aff.Why == "gone" {
 		// the key or account a strict conversation is on is gone from
 		// the group, and the user set it to be refused then, not routed
@@ -4620,7 +4641,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		capture.tools = tools
 	}
 	tierAsked := bodyTier(from, body) // the service tier the client asked for (#1784)
-	tr := s.trace.beginFor(r, Route{turn: turn, dirOf: dirOf(from, plain), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, call.Agent), TitleLink: link, Pinned: pinnedName(pin), Time: start, Agent: call.Agent, Session: sessionOf(r.Header), Conv: convOf(r.Header, call.Agent, plain, body), LastConvs: dshLastConvs(call.Agent, body), ParentSession: titleParentSession(r.Header, metadata, call.Kind), Kind: call.Kind, For: call.For, Model: call.Model, Effort: requestEffort(from, body), Tier: tierAsked, Provider: p.ID, Group: group, Rule: hit, Nested: nested, SealedTask: sealedTask, LeadAccount: leadAccount, Compaction: compactionWho(checkpoint), Subagent: subagent, Moved: moved, SubagentEffort: subagentEffort, Sub: subOf(r.Header), SubagentID: subagentID, Affinity: shown, Order: pl.order, Left: append(slices.Clip(pl.left), smallW...)})
+	tr := s.trace.beginFor(r, Route{turn: turn, dirOf: dirOf(from, plain), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, call.Agent), TitleLink: link, Pinned: pinnedName(pin), Time: start, Agent: call.Agent, Session: sessionOf(r.Header), Conv: convOfBy(r.Header, call.Agent, plain, convID), LastConvs: dshLastConvs(call.Agent, body), ParentSession: titleParentSession(r.Header, metadata, call.Kind), Kind: call.Kind, For: call.For, Model: call.Model, Effort: requestEffort(from, body), Tier: tierAsked, Provider: p.ID, Group: group, Rule: hit, Nested: nested, SealedTask: sealedTask, LeadAccount: leadAccount, Compaction: compactionWho(checkpoint), Subagent: subagent, Moved: moved, SubagentEffort: subagentEffort, Sub: subOf(r.Header), SubagentID: subagentID, Affinity: shown, Order: pl.order, Left: append(slices.Clip(pl.left), smallW...)})
 	if watched != nil {
 		watched.routeID = tr.ID
 	}
@@ -5382,6 +5403,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// stays, for it to turn away and the next to be asked
 			attemptBody, _ = textOnlyBody(from, attemptBody)
 		}
+		// sightBody is the try's images where the client put them, before
+		// a tool's are moved into a user turn: a moved one is the tool's
+		// still, not an image of the user's to be turned away for
+		sightBody := attemptBody
+		if s.toolImagesRefused(c.p.ID, c.model) {
+			// a model that took a tool's image only as text ("Only text
+			// tool outputs are supported", xiaoyumuxi on Discord) is sent
+			// it in a user turn after the output, where it sees it
+			// (tool_images.go)
+			attemptBody = toolImagesAsUserTurn(from, attemptBody)
+		}
 		// a middleware's onProvider changes what this provider is sent
 		attemptBody = triedOn(r.Context(), c.p, c.model, attemptBody)
 		// the system prompt the user gave this model goes after the
@@ -5939,12 +5971,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		outgrew := false // a failure that didn't say so was the request's length
 		if !hw.passing && !hw.refused && hw.code() >= 400 {
-			if req, err := parse(from, attemptBody); err == nil {
-				if msg, ok := tooLongUnsaid(c.p, c.model, estimate(req), s.heldOf(c.p.ID, c.model), hw.code(), hw.errBody()); ok {
-					// told as an overflow: not asked again, of this one or
-					// another, and nobody rests
-					hw.failure, hw.failMsg, outgrew = http.StatusBadRequest, msg, true
+			size := func() int {
+				req, err := parse(from, attemptBody)
+				if err != nil {
+					return -1
 				}
+				return estimate(req)
+			}
+			if msg, ok := tooLongUnsaidOf(c.p, c.model, size, s.heldOf(c.p.ID, c.model), hw.code(), hw.errBody()); ok {
+				// told as an overflow: not asked again, of this one or
+				// another, and nobody rests
+				hw.failure, hw.failMsg, outgrew = http.StatusBadRequest, msg, true
 			}
 		}
 		reviewedAs := ""
@@ -6334,6 +6371,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if plainFor == c.who()+"|"+c.model && call.Status > 0 && call.Status < 400 {
 			effortUpdatesRefused(c.who(), c.model)
 		}
+		if !hw.passing && !s.toolImagesRefused(c.p.ID, c.model) && toolImageRefused(hw.code(), hw.errBody()) && hasToolImage(from, sightBody) {
+			// the model takes an image from the user but not in a tool's
+			// output (xiaoyumuxi on Discord, Codex and pi to a DeepSeek
+			// provider: "Only text tool outputs are supported"): it is
+			// asked again at once with the tool's images in a user turn
+			// after it, as every later request to it is, keeping its
+			// place, and doesn't rest
+			s.refuseToolImages(c.p.ID, c.model)
+			try.Fail = failToolImages
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			i--
+			continue
+		}
 		if !hw.passing && !s.sightRefused(c.p.ID, c.model) && imageRefused(hw.code(), hw.errBody()) && hasImage(from, attemptBody) {
 			// the model turned the image away, its list or models.dev
 			// having said it sees: it is text-only from now on (blindTo),
@@ -6359,7 +6409,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					i--
 					continue
 				}
-			} else if _, current := textOnlyBody(from, attemptBody); !current {
+			} else if _, current := textOnlyBody(from, sightBody); !current {
 				// nothing describes them, and the images are a tool's or
 				// an earlier turn's: it is asked again with them omitted
 				// (sightRefused above), keeping its place (aaron0x10 on X)
@@ -7769,6 +7819,12 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if relay && advisedHere(r, p, from, from, model, body, wiresOf(r.Context())) {
 		relay, ownAPI = false, true
 	}
+	// DeepSeek's own Anthropic API search turns that can't swap to native web
+	// tools (client tools present or thinking off) leave relay so searchReply
+	// can offer web_fetch backed solely by DeepSeek's Fetch API (search_deepseek.go)
+	if relay && s.deepseekFetchRelay(r.Context(), p, from, model, provider.UpstreamNameIn(wiresOf(r.Context()), p.ID, model), body) {
+		relay, ownAPI = false, true
+	}
 	// Copilot seals an argument the tools mark "encrypted" (spawn_agent's
 	// message, MultiAgentV2) and then can't open what it sealed: the
 	// subagent's turn came back "Encrypted function output content could
@@ -8031,6 +8087,10 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 				p = q
 				res, err = s.forwardAsSent(ctx, p, to, path, body, in)
 			}
+			if err != nil && ctx.Err() == nil {
+				// what to check on the other magpie's computer (remote_reach.go)
+				err = provider.WithRemoteReachHint(p, err)
+			}
 		}
 		return res, err
 	}
@@ -8065,6 +8125,10 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 			// nobody took the connection: a group passes it over on
 			// this network until it is reachable again (lan_reach.go)
 			noteReach(p, false)
+			// and a Remote magpie's failure says what to check on its
+			// computer, after Go's words (provider's remote_reach.go;
+			// EKvan on Discord)
+			err = provider.WithRemoteReachHint(p, err)
 		}
 	}
 	if err == nil && res.StatusCode >= 400 {
@@ -8269,7 +8333,15 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	// user's own fields and headers for the provider (conversation.go);
 	// its Subagent is the request's Claude Code subagent, for
 	// ${subagentId} in an extra body value (yetone/magpie#2937)
-	conv := provider.Conversation{Session: cmp.Or(sessionOf(in), conversationID(in, body)), Subagent: subOf(in)}
+	// the id derived from the conversation hashes its first user message,
+	// screenshots and all (~3 ms of a request with three), so it is
+	// derived only for a provider that sends it: Mistral's affinity, or a
+	// header or extraBody value naming it. Elsewhere nothing reads it: an
+	// empty Session expands nowhere (provider.SentHeaders)
+	conv := provider.Conversation{Session: sessionOf(in), Subagent: subOf(in)}
+	if conv.Session == "" && (isMistral(p) || p.NamesConversation(ctx)) {
+		conv.Session = conversationID(in, body)
+	}
 	if p.AsksThread(ctx) {
 		conv.Thread = threadOf(in, body)
 	}
@@ -9232,8 +9304,8 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	// nor a system turn in Messages (xai_body.go, #3392)
 	body = xaiBody(p, proto, body)
 	// DeepSeek's own Anthropic API runs web_search_20250305 as a plain search
-	// without reading pages; swap in its own web tools when SearchFetch is on
-	// and thinking / tool constraints allow (search_deepseek.go)
+	// without reading pages; swap in its own web tools when NativeFetch is on,
+	// thinking is enabled, and the request has no client tools (search_deepseek.go)
 	preDeepSeek := body
 	deepseekSwapped := false
 	if s.fits(p.ID, deepseekWebToolsRefused(model), proto) && (upstream == model || s.fits(p.ID, deepseekWebToolsRefused(upstream), proto)) {
@@ -11091,7 +11163,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		// Drop client-replayed srvtoolu_ card pairs before sending to
 		// DeepSeek's Anthropic API (search_deepseek.go)
 		body = deepseekReplayedCardsOut(p, to, body)
-		// DeepSeek's own Anthropic API web tools when SearchFetch is on
+		// DeepSeek's own Anthropic API web tools when NativeFetch is on
 		// (search_deepseek.go), sharing the passthrough rule after thinking
 		// adjustments; skip if the client scoped web_search by domain
 		deepseekSwapped := false
@@ -12173,13 +12245,20 @@ func parseTranslated(p provider.Provider, from, to provider.Protocol, body []byt
 		// was refused 409 (#7264)
 		body = withoutSearchCalls(body)
 	}
+	keepServer := from == provider.Anthropic && isDeepSeekOwnAnthropic(p, to)
+	if keepServer {
+		body = deepseekReplayedCardsOut(p, to, body)
+		if hasDeferredTools(body) {
+			body = withoutDeferredTools(body)
+		}
+	}
 	if from == provider.Anthropic && to == provider.Anthropic && bodyHasBytes(body, cacheControlField) {
-		if req, err := readAdvised(body, true, false, advised); err == nil {
+		if req, err := readAnthropicOpts(body, true, false, advised, keepServer); err == nil {
 			return afterParse(from, body, req)
 		}
 	}
-	if advised && from == provider.Anthropic {
-		req, err := readAdvised(body, false, false, true)
+	if (advised || keepServer) && from == provider.Anthropic {
+		req, err := readAnthropicOpts(body, false, false, advised, keepServer)
 		if err != nil {
 			return nil, err
 		}
@@ -12210,22 +12289,36 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	if request.Advisor != "" {
 		request.Advisor = advisorNamed(r, request.Advisor)
 	}
-	if request.WebSearch {
+	upstream := provider.UpstreamNameIn(wiresOf(r.Context()), p.ID, model)
+	if request.WebSearch && !magpieSearches(r.Context(), p) {
 		// an API on which the provider searches by itself comes first;
 		// without one, its model is given magpie's search. A searcher
 		// asked for another model goes there too: on its first API
 		// (DeepSeek's Chat) it had no search tool and answered from
-		// nothing (#669)
-		for _, t := range s.usable(p, model) {
-			if searchesFor(p, t, model, request) && !magpieSearches(r.Context(), p) {
-				if from == provider.Responses && (to == provider.Responses) != (t == provider.Responses) {
-					request, err = parseTranslated(p, from, t, body, advised)
-					if err != nil {
-						return writeError(w, from, 400, err.Error()), err.Error()
-					}
+		// nothing (#669). When DeepSeek's NativeFetch is on, prefer its
+		// Anthropic API if usable so both native web tools and DeepSeek
+		// Fetch API apply.
+		usable := s.usable(p, model)
+		if p.NativeFetch && slices.Contains(usable, provider.Anthropic) && deepseekWebToolsModel(p, provider.Anthropic, upstream) {
+			if from == provider.Responses && to == provider.Responses {
+				request, err = parseTranslated(p, from, provider.Anthropic, body, advised)
+				if err != nil {
+					return writeError(w, from, 400, err.Error()), err.Error()
 				}
-				to = t
-				break
+			}
+			to = provider.Anthropic
+		} else {
+			for _, t := range usable {
+				if searchesFor(p, t, model, request) {
+					if from == provider.Responses && (to == provider.Responses) != (t == provider.Responses) {
+						request, err = parseTranslated(p, from, t, body, advised)
+						if err != nil {
+							return writeError(w, from, 400, err.Error()), err.Error()
+						}
+					}
+					to = t
+					break
+				}
 			}
 		}
 	}
@@ -12257,7 +12350,14 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		request.openCodeOut = p.OpenCodeOutput(model)
 	}
 	search := request.WebSearch && !searching(r.Context()) && canSearchFor(p) && (!searchesFor(p, to, model, request) || magpieSearches(r.Context(), p))
-	if search || request.Advisor != "" {
+	var fetchFn fetchRoundFunc
+	if s.deepseekFetches(r.Context(), p, from, to, model, upstream, request, body, search) {
+		who := access.Caller(r.Context())
+		fetchFn = func(ctx context.Context, a fetchArgs) (string, error) {
+			return s.runDeepSeekFetch(ctx, p, who, a)
+		}
+	}
+	if search || fetchFn != nil || request.Advisor != "" {
 		ask := antigravityRound(w, p, s.askTranslated(p, to, model, r.Header, w.Header()))
 		if zen != nil {
 			ask = zenRound(zen.z, ask)
@@ -12266,7 +12366,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 			// a Kimi Code plan's own searches stay on it
 			r = r.WithContext(searchingOn(r.Context(), p))
 		}
-		return s.searchReply(w, r, from, p, request, u, ask, search)
+		return s.searchReplyWith(w, r, from, p, request, u, ask, search, fetchFn)
 	}
 	if msg := unportableVideo(to, request); msg != "" {
 		// told, not left out for the model to answer the words alone (#6135)
@@ -12606,6 +12706,8 @@ func shownTo(from provider.Protocol, ev Event) bool {
 		return from != provider.Chat && from != provider.Responses && from != provider.Gemini
 	case KImage:
 		return from == provider.Gemini
+	case KServerBlock:
+		return false
 	}
 	return true
 }
@@ -12743,6 +12845,11 @@ func buildFor(p provider.Provider, proto provider.Protocol, r *Request, model st
 	if proto == provider.Anthropic && p.IsPlugin() && anyPart(r, isAudio) && takesAudio(p.ID, model) {
 		c := *r
 		c.audioOn = true
+		r = &c
+	}
+	if proto == provider.Anthropic && !r.serverBlocks && isDeepSeekOwnAnthropic(p, proto) && anyPart(r, isServerBlock) {
+		c := *r
+		c.serverBlocks = true
 		r = &c
 	}
 	if proto == provider.Chat && r.signer != p.ID {
@@ -13414,14 +13521,6 @@ func nativeSessionOf(in http.Header) string {
 	return ""
 }
 
-// conversationID is a stable id for the conversation a request belongs to.
-// It is the agent's own session id when it sends one; otherwise it is derived
-// from how the conversation opens, which every later turn repeats: its first
-// user message, or, when the agent wrote that one alone, the user messages
-// from it through the first that holds anything of the user's own
-// (conversationOpening). One message is hashed as the request has it, as
-// it always was; several are hashed as writeOpening reads them, so the
-// cache mark an agent moves on from turn to turn doesn't move the id.
 // affinityID is the conversation a turn's account is kept for: an agent's
 // own session (conversationID), else the caller's X-Magpie-Session, else
 // the conversation's hash. Two callers that send the same opening with
@@ -13429,6 +13528,12 @@ func nativeSessionOf(in http.Header) string {
 // own key and never goes upstream: conversationID, which a vendor or a
 // plugin is sent (Kilo, ConversationHeader), doesn't read X-Magpie-Session.
 func affinityID(in http.Header, body []byte) string {
+	return affinityIDOf(in, func() string { return conversationID(in, body) })
+}
+
+// affinityIDOf is affinityID with conv the request's conversationID,
+// asked only when no session is named.
+func affinityIDOf(in http.Header, conv func() string) string {
 	for _, h := range sessionHeaders {
 		if v := sessionIn(in, h); v != "" {
 			return v
@@ -13437,9 +13542,21 @@ func affinityID(in http.Header, body []byte) string {
 	if v := strings.TrimSpace(in.Get(SessionHeader)); v != "" {
 		return v
 	}
-	return conversationID(in, body)
+	return conv()
 }
 
+// conversationHashed, when set (tests), is told of each body
+// conversationID derives an id from.
+var conversationHashed atomic.Pointer[func(body []byte)]
+
+// conversationID is a stable id for the conversation a request belongs to.
+// It is the agent's own session id when it sends one; otherwise it is derived
+// from how the conversation opens, which every later turn repeats: its first
+// user message, or, when the agent wrote that one alone, the user messages
+// from it through the first that holds anything of the user's own
+// (conversationOpening). One message is hashed as the request has it, as
+// it always was; several are hashed as writeOpening reads them, so the
+// cache mark an agent moves on from turn to turn doesn't move the id.
 func conversationID(in http.Header, body []byte) string {
 	for _, h := range sessionHeaders {
 		if v := sessionIn(in, h); v != "" {
@@ -13465,6 +13582,9 @@ func conversationID(in http.Header, body []byte) string {
 		list, geminiContents = m.Contents, true
 	case hasElements(m.Input):
 		list = m.Input
+	}
+	if f := conversationHashed.Load(); f != nil {
+		(*f)(body)
 	}
 	opening, first := conversationOpening(list, geminiContents)
 	if opening == nil {

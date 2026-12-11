@@ -492,9 +492,10 @@ func turnOf(from provider.Protocol, body []byte) (turn int, within bool) {
 // answer it carries the turn on, and right after the user's own message
 // it leaves that as it was.
 //
-// An image beside the turn's tool results is the result's, as the bridge
-// tells it (match): a client whose tool messages hold text only sends it
-// in a user message after (pi's "Attached image(s) from tool result:").
+// An image beside the turn's tool results, with no words of the user's,
+// is the result's, as the bridge tells it (match, toolsImages): a client
+// whose tool messages hold text only sends it in a user message after
+// (pi's "Attached image(s) from tool result:").
 // It carries the turn on, a turn of the user's own begun none (#5767):
 // counted one, the router re-decided the conversation's account at every
 // image result, and the bridge let the waiting run go under the other
@@ -528,9 +529,9 @@ func turnBegun(req *Request) (turn int, within bool, at turnAt) {
 		case result:
 			within = true
 			results = true
-		case results && withImages(m):
-			// the words beside the images are their caption, as match
-			// reads them; the user's words in a message of no images
+		case results && toolsImages(m):
+			// a tool's images, with no words but pi's heading, as match
+			// reads them; the user's words, with images or without,
 			// begin a turn (saidWithResults)
 			within = true
 		case said:
@@ -835,7 +836,12 @@ func notAmong(cs, kept []candidate) []candidate {
 // the session's as before, so what is kept of it, and Codex's leadFirst,
 // which reads a lead's stick by its thread id, are as they were.
 func stickKey(scope string, in http.Header, body []byte) string {
-	key := scope + "|" + affinityID(in, body)
+	return stickKeyOf(scope, in, affinityID(in, body))
+}
+
+// stickKeyOf is stickKey of a conversation whose affinityID is id.
+func stickKeyOf(scope string, in http.Header, id string) string {
+	key := scope + "|" + id
 	if sub := subOf(in); sub != "" {
 		key += "|agent:" + sub
 	}
@@ -851,7 +857,11 @@ func stickKey(scope string, in http.Header, body []byte) string {
 // a routing group, or a provider's keys or accounts, set to In order,
 // whose order the user chose (backToFirst).
 func affine(scope, mode string, rotate, spread, inOrder, hoursOver bool, in http.Header, from provider.Protocol, body, written []byte, cs []candidate, pl planned) ([]candidate, planned, *Affinity, string) {
-	key := stickKey(scope, in, body)
+	return affineAt(stickKey(scope, in, body), scope, mode, rotate, spread, inOrder, hoursOver, in, from, written, cs, pl)
+}
+
+// affineAt is affine of the conversation stickKey names key.
+func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, in http.Header, from provider.Protocol, written []byte, cs []candidate, pl planned) ([]candidate, planned, *Affinity, string) {
 	a := &Affinity{Mode: mode}
 	a.Turn, a.Within = turnOf(from, written)
 	var st stick

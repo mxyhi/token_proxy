@@ -180,6 +180,9 @@ var cliSpecs = map[string]cliSpec{
 	// to its package, and line keeps opencode upgrade to its version's.
 	"opencode": {npm: []string{"@opencode/cli", "opencode-ai"}, brew: []string{"opencode", "opencode-v2"}, target: true, scripts: true,
 		line: func(v string) string {
+			if OpenCodeChannelBuild(v) {
+				return "@opencode/cli"
+			}
 			major, _, _ := strings.Cut(strings.TrimPrefix(v, "v"), ".")
 			switch n, err := strconv.Atoi(major); {
 			case err != nil:
@@ -545,12 +548,15 @@ func isDir(p string) bool  { dir, ok := statKind(p); return ok && dir }
 
 // ---- versions --------------------------------------------------------------
 
-var versionRe = lazyre.New(`(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)`)
+// versionRe's pre-release takes hyphens, as semver's does: OpenCode 2's
+// dev build is 0.0.0-dev-1431 (OpenCodeChannelBuild), which was read as
+// 0.0.0-dev.
+var versionRe = lazyre.New(`(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)`)
 
 // parseVersion is the first version in what a CLI printed.
 func parseVersion(out string) string {
 	if m := versionRe.FindStringSubmatch(ansiRe.ReplaceAllString(out, " ")); m != nil {
-		return strings.TrimRight(m[1], ".")
+		return strings.TrimRight(m[1], ".-")
 	}
 	return ""
 }
@@ -709,10 +715,22 @@ func installedVersion(bin string) string {
 // tests can fake it.
 var runVersion = proc.Version
 
+// latestFresh is how long the newest version from a registry or a release
+// channel is kept: the Agents page asks again each time the window is
+// shown, and a release seen elsewhere had no Update button for up to six
+// hours (CyberCaius on Discord). One small request per package a quarter
+// of an hour at most, and only while the window is read. brewFresh is
+// Homebrew's: brew info reads only what Homebrew last fetched itself, a
+// process each time, so it is kept longer.
+const (
+	latestFresh = 15 * time.Minute
+	brewFresh   = time.Hour
+)
+
 // latestVersion is the newest version where u would update from.
 func latestVersion(u *updater) string {
 	if u.via == "brew" {
-		return latests.get("brew:"+u.pkg, "", 6*time.Hour, 15*time.Minute, func() (string, error) { return brewLatest(u) })
+		return latests.get("brew:"+u.pkg, "", brewFresh, 15*time.Minute, func() (string, error) { return brewLatest(u) })
 	}
 	if u.latest != nil {
 		return u.latest()
@@ -720,7 +738,7 @@ func latestVersion(u *updater) string {
 	if u.pkg == "" {
 		return ""
 	}
-	return latests.get("npm:"+u.pkg, "", 6*time.Hour, 15*time.Minute, func() (string, error) { return npmLatest(u.pkg) })
+	return latests.get("npm:"+u.pkg, "", latestFresh, 15*time.Minute, func() (string, error) { return npmLatest(u.pkg) })
 }
 
 // npmLatest is pkg's latest version as the npm registry in use says it:
@@ -753,7 +771,7 @@ func grokLatest() string {
 	if cli, _ := edit.GetTOMLTable(filepath.Join(dir, "config.toml"), "cli"); cli["channel"] == "alpha" || cli["channel"] == "enterprise" {
 		channel = cli["channel"]
 	}
-	return latests.get("grok:"+channel, "", 6*time.Hour, 15*time.Minute, func() (v string, err error) {
+	return latests.get("grok:"+channel, "", latestFresh, 15*time.Minute, func() (v string, err error) {
 		for _, base := range grokReleases {
 			if v, err = channelVersion(base + channel); err == nil {
 				return v, nil
@@ -993,11 +1011,18 @@ func (a *Agent) InstalledVersion() string {
 	return installedVersion(real)
 }
 
+// lastCLI is each agent's CLI as it was last read in full (id → CLI).
+var lastCLI sync.Map
+
 // CLIs is every detected agent's CLI, as far as it is known within wait;
 // pending says some are still being asked, and will be ready next time.
+// One still being asked is the one read before, when there is one: its
+// newest version asked again (latestFresh) took its version and button
+// off the row for as long as the registry took to answer.
 func CLIs(wait time.Duration) (out map[string]CLI, pending bool) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var asked []string
 	out = map[string]CLI{}
 	for _, a := range Detected() {
 		kind := a.ID
@@ -1008,14 +1033,19 @@ func CLIs(wait time.Duration) (out map[string]CLI, pending bool) {
 		if _, ok := cliSpecs[kind]; !ok {
 			continue
 		}
+		asked = append(asked, a.ID)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if c, ok := a.CLI(); ok {
-				mu.Lock()
-				out[a.ID] = c
-				mu.Unlock()
+			c, ok := a.CLI()
+			if !ok {
+				lastCLI.Delete(a.ID)
+				return
 			}
+			lastCLI.Store(a.ID, c)
+			mu.Lock()
+			out[a.ID] = c
+			mu.Unlock()
 		}()
 	}
 	done := make(chan struct{})
@@ -1030,6 +1060,16 @@ func CLIs(wait time.Duration) (out map[string]CLI, pending bool) {
 	snap := make(map[string]CLI, len(out))
 	for k, v := range out {
 		snap[k] = v
+	}
+	if pending {
+		for _, id := range asked {
+			if _, ok := snap[id]; ok {
+				continue
+			}
+			if c, ok := lastCLI.Load(id); ok {
+				snap[id] = c.(CLI)
+			}
+		}
 	}
 	return snap, pending
 }
@@ -1152,6 +1192,8 @@ var updateTimeout = 10 * time.Minute
 // UpdateCLI brings the agent's CLI up to date the way it was installed, and
 // says what it is afterwards.
 func (a *Agent) UpdateCLI() (CLI, error) {
+	// the row read before is no stand-in for it afterwards (CLIs)
+	defer lastCLI.Delete(a.ID)
 	if a.WSL != "" {
 		return a.updateWSL()
 	}

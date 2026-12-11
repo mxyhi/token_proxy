@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
@@ -35,6 +37,10 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			Memory  *bool // nil is yes
 			Usage   *bool // nil is yes: the usage history
 			SignIns bool  // the subscriptions' and plugins' sign-ins too
+			// MoveSignIns: with SignIns, the sign-ins that work on one
+			// computer at a time go into the file too, and this computer
+			// stops using them once it is written (provider.MoveSignIns)
+			MoveSignIns bool
 			// AgentFiles: the agents' own settings too (Claude Code's
 			// settings.json, Codex's config.toml, Pi's settings.json)
 			AgentFiles bool
@@ -70,8 +76,16 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 		if in.AgentFiles {
 			backup.WithAgentFiles(&b)
 		}
+		var mv *provider.SignInsMove
+		if in.SignIns && in.MoveSignIns {
+			if mv, err = provider.MoveSignIns(b.SignIns); err != nil {
+				fail(rw, fmt.Errorf("no backup was made: %w", err))
+				return
+			}
+		}
 		data, err := backup.Seal(b, in.Pass)
 		if err != nil {
+			mv.Done(false)
 			fail(rw, err)
 			return
 		}
@@ -84,12 +98,20 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 			name = filepath.Join(dir, fmt.Sprintf("magpie-%s-%d%s", time.Now().Format("2006-01-02"), i, backup.Ext))
 		}
 		if err := edit.WriteAtomic(name, data); err != nil {
+			mv.Done(false)
 			fail(rw, err)
 			return
 		}
 		os.Chmod(name, 0o600)
+		moved, err := mv.Done(true)
+		if err != nil {
+			// this computer still has them, so the file mustn't
+			os.Remove(name)
+			fail(rw, fmt.Errorf("no backup was made: %w", err))
+			return
+		}
 		_ = w.OpenFolder(dir) // saved either way; the path is in the answer
-		writeJSON(rw, map[string]any{"path": tilde(name), "providers": len(b.Providers), "profiles": len(b.Profiles), "agents": len(b.Agents), "library": b.Library != nil, "signIns": signInCount(b.SignIns), "usage": usageCount(b.Usage), "agentFiles": agentFileCount(b.AgentFiles)})
+		writeJSON(rw, map[string]any{"path": tilde(name), "providers": len(b.Providers), "profiles": len(b.Profiles), "agents": len(b.Agents), "library": b.Library != nil, "signIns": signInCount(b.SignIns), "signInsStay": signInsStay(b.SignIns), "signInsLocal": signInsLocal(b.SignIns), "signInsMoved": moved, "usage": usageCount(b.Usage), "agentFiles": agentFileCount(b.AgentFiles)})
 	})
 	mux.HandleFunc("POST /api/backup/import", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -124,6 +146,8 @@ func backupRoutes(mux *http.ServeMux, w Windows) {
 		}
 		b.Library = b.Library.Leaving(backup.LibraryOff(in.Skills, in.MCP)...)
 		parts := backup.All
+		// a key made here may be what another computer sends this one
+		parts.KeepKeysHere = true
 		parts.Agents = in.Agents
 		parts.Library = in.Library == nil || *in.Library
 		parts.Memory = in.Memory == nil || *in.Memory
@@ -424,6 +448,26 @@ func signInCount(s *provider.SignIns) int {
 		return 0
 	}
 	return len(s.Logins) + len(s.Plugins)
+}
+
+// signInsStay are the names of the subscriptions whose sign-ins a backup
+// leaves on this computer (provider.SignIns.Stay): each is signed in to
+// again where it is opened.
+func signInsStay(s *provider.SignIns) []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Compact(slices.Sorted(maps.Values(s.Stay)))
+}
+
+// signInsLocal are the names of the subscriptions with sign-ins taken
+// from the vendor's app here (provider.SignIns.Local): renewed only from
+// that app, they stay, and the other computer signs in by itself.
+func signInsLocal(s *provider.SignIns) []string {
+	if s == nil {
+		return nil
+	}
+	return slices.Compact(slices.Sorted(maps.Values(s.Local)))
 }
 
 // usageCount is how many calls a backup's usage history holds.

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -340,6 +341,10 @@ func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
 }
 
 func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error) {
+	return readAnthropicOpts(body, clientMarks, facts, advised, false)
+}
+
+func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer bool) (*Request, error) {
 	decode := decodeJSON
 	if facts {
 		decode = decodeJSONFacts
@@ -484,6 +489,22 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 					// the advisor's call, as magpie gave it (advisor_serve.go)
 					if advised && b.Name == advisorTool {
 						msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: adviceInID(b.ID), Name: advisorTool, Args: json.RawMessage(`{}`), block: true})
+					} else if keepServer && !facts && !ownCardID(b.ID) {
+						if raws == nil {
+							_ = decodeJSON(m.Content, &raws)
+						}
+						if i < len(raws) {
+							msg.Parts = append(msg.Parts, Part{Kind: ServerBlock, Sealed: raws[i], SealedBy: sealAnthropic, block: true})
+						}
+					}
+				case "web_search_tool_result", "web_fetch_tool_result":
+					if keepServer && !facts && !ownCardID(b.ToolUseID) {
+						if raws == nil {
+							_ = decodeJSON(m.Content, &raws)
+						}
+						if i < len(raws) {
+							msg.Parts = append(msg.Parts, Part{Kind: ServerBlock, Sealed: raws[i], SealedBy: sealAnthropic, block: true})
+						}
 					}
 				case "advisor_tool_result", "advisor_tool_result_error":
 					if advised {
@@ -710,12 +731,16 @@ func withThinkingOnToolTurns(body []byte) []byte {
 	if !bodyHas(body, `"tool_use"`) && !bodyHas(body, `"redacted_thinking"`) {
 		return body
 	}
+	// every decode shares body's bytes, and every write is marshalRaw's,
+	// json.Marshal's bytes without its reflection: a Claude Code turn of
+	// a few hundred KB was copied whole four times over and written
+	// twice by encoding/json, on each try of the request
 	var q map[string]json.RawMessage
 	var msgs []json.RawMessage
-	if decodeJSON(body, &q) != nil || decodeJSON(q["messages"], &msgs) != nil {
+	if decodeJSONView(body, &q) != nil || decodeJSONView(q["messages"], &msgs) != nil {
 		return body
 	}
-	space, _ := json.Marshal(aBlock{Type: "thinking", Thinking: noReasoning})
+	space := noReasoningBlock()
 	changed := false
 	// afterTool: the message before is the user's tool results alone
 	afterTool := false
@@ -723,23 +748,23 @@ func withThinkingOnToolTurns(body []byte) []byte {
 		var m map[string]json.RawMessage
 		var role string
 		var blocks []json.RawMessage
-		if decodeJSON(raw, &m) != nil || decodeJSON(m["role"], &role) != nil {
+		if decodeJSONView(raw, &m) != nil || decodeJSONView(m["role"], &role) != nil {
 			afterTool = false
 			continue
 		}
 		if role != "assistant" {
-			afterTool = decodeJSON(m["content"], &blocks) == nil && len(blocks) > 0 &&
+			afterTool = decodeJSONView(m["content"], &blocks) == nil && len(blocks) > 0 &&
 				!slices.ContainsFunc(blocks, func(b json.RawMessage) bool {
 					var t struct {
 						Type string `json:"type"`
 					}
-					return decodeJSON(b, &t) != nil || t.Type != "tool_result"
+					return decodeJSONView(b, &t) != nil || t.Type != "tool_result"
 				})
 			continue
 		}
 		after := afterTool
 		afterTool = false
-		if decodeJSON(m["content"], &blocks) != nil {
+		if decodeJSONView(m["content"], &blocks) != nil {
 			continue
 		}
 		var out []json.RawMessage
@@ -748,7 +773,7 @@ func withThinkingOnToolTurns(body []byte) []byte {
 			var t struct {
 				Type string `json:"type"`
 			}
-			decodeJSON(b, &t)
+			decodeJSONView(b, &t)
 			switch t.Type {
 			case "thinking":
 				thought = true
@@ -770,21 +795,98 @@ func withThinkingOnToolTurns(body []byte) []byte {
 		if !edited {
 			continue
 		}
-		m["content"], _ = json.Marshal(out)
-		if nb, err := json.Marshal(m); err == nil {
-			msgs[i], changed = nb, true
-		}
+		// written as it is: the request's one write below compacts it
+		m["content"] = rawList(out)
+		msgs[i], changed = sortedRawObject(m), true
 	}
 	if !changed {
 		return body
 	}
-	q["messages"], _ = json.Marshal(msgs)
+	if nb, ok := writeWithMessages(q, msgs); ok {
+		return nb
+	}
+	q["messages"], _ = marshalJSON(msgs)
 	nb, err := marshalJSON(q)
 	if err != nil {
 		return body
 	}
 	return nb
 }
+
+// sortedRawObject is m's members in key order, its keys quoted as
+// encoding/json quotes them, each value as it is.
+func sortedRawObject(m map[string]json.RawMessage) json.RawMessage {
+	keys := make([]string, 0, len(m))
+	n := 2
+	for k, v := range m {
+		keys = append(keys, k)
+		n += len(k) + len(v) + 4
+	}
+	slices.Sort(keys)
+	out := make([]byte, 0, n)
+	out = append(out, '{')
+	for i, k := range keys {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out, _ = appendJSONKey(out, k, true) // a string always quotes
+		out = append(out, ':')
+		out = append(out, m[k]...)
+	}
+	return append(out, '}')
+}
+
+// writeWithMessages is marshalJSON(q) with msgs, json.Marshal's bytes,
+// as its messages, in one write: each message compacted where it goes.
+func writeWithMessages(q map[string]json.RawMessage, msgs []json.RawMessage) (_ []byte, ok bool) {
+	keys := make([]string, 0, len(q))
+	n := 2
+	for k, v := range q {
+		keys = append(keys, k)
+		if n += len(k) + 4; k != "messages" {
+			n += len(v)
+		}
+	}
+	for _, m := range msgs {
+		n += len(m) + 1
+	}
+	slices.Sort(keys)
+	dst := make([]byte, 0, n)
+	dst = append(dst, '{')
+	for i, k := range keys {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		if dst, ok = appendJSONKey(dst, k, true); !ok {
+			return nil, false
+		}
+		dst = append(dst, ':')
+		if k != "messages" {
+			if dst, ok = appendRawJSON(dst, q[k], true); !ok {
+				return nil, false
+			}
+			continue
+		}
+		dst = append(dst, '[')
+		for j, m := range msgs {
+			if j > 0 {
+				dst = append(dst, ',')
+			}
+			if dst, ok = appendRawJSON(dst, m, true); !ok {
+				return nil, false
+			}
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}'), true
+}
+
+// noReasoningBlock is the thinking block withThinkingOnToolTurns gives a
+// tool turn that has none.
+var noReasoningBlock = sync.OnceValue(func() json.RawMessage {
+	b, _ := json.Marshal(aBlock{Type: "thinking", Thinking: noReasoning})
+	return b
+})
 
 // anthropicModel is one of Anthropic's own models, which think only when asked,
 // so a request for one is left as the agent sent it.
@@ -1307,6 +1409,15 @@ type aMessage struct {
 // pairToolItems make for the Chat and Responses paths.
 const interruptedTool = "[The result of this tool call is unavailable: the turn was interrupted.]"
 
+// anthropicBodyThinks reports whether anthropicBody enables thinking
+// (adaptive or enabled with a budget) for r on model.
+func anthropicBodyThinks(r *Request, model string) bool {
+	if r.ThinkOff || (!r.Thinking && r.Effort == "") {
+		return false
+	}
+	return adaptiveOnly(model) || r.MaxTokens <= 0 || r.MaxTokens > 2048
+}
+
 // buildAnthropic renders a request for an Anthropic-style upstream.
 func buildAnthropic(r *Request, model string) []byte {
 	return anthropicBody(r, model, "", false)
@@ -1402,6 +1513,11 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 				} else if replay && p.Text != "" {
 					rest = append(rest, aBlock{Type: "thinking", Thinking: p.Text})
 				}
+			case ServerBlock:
+				// DeepSeek's own API alone gets them back (serverBlocks)
+				if r.serverBlocks && p.SealedBy == sealAnthropic && len(p.Sealed) > 0 {
+					rest = append(rest, aBlock{Type: gjson.GetBytes(p.Sealed, "type").String(), sealed: p.Sealed})
+				}
 			}
 		}
 		role := m.Role
@@ -1444,7 +1560,7 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	if n := len(msgs); n > 0 && tail != nil {
 		c := msgs[n-1].Content
 		for i := len(c) - 1; i >= 0; i-- {
-			if c[i].Type != "thinking" && c[i].Type != "redacted_thinking" {
+			if c[i].Type != "thinking" && c[i].Type != "redacted_thinking" && len(c[i].sealed) == 0 {
 				c[i].CacheControl = tail
 				break
 			}
@@ -1466,7 +1582,7 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	// low budget: it was thinking at 4096 tokens while the log said none
 	// (#1636). A model that won't stop thinking is asked again as before
 	// (forwardTranslated); thinkingOffAsTaken fits off to each Claude
-	think := (r.Thinking || r.Effort != "") && !r.ThinkOff
+	think := anthropicBodyThinks(r, model)
 	if r.ThinkOff {
 		out["thinking"] = map[string]any{"type": "disabled"}
 	}
@@ -1482,7 +1598,8 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 			}
 			out["output_config"] = map[string]any{"effort": e}
 		}
-	} else if budget := budgetOf(r.Effort); think && (r.MaxTokens <= 0 || r.MaxTokens > 2048) {
+	} else if think {
+		budget := budgetOf(r.Effort)
 		if r.MaxTokens > 0 {
 			// the client's cap is what the model can write (Pi sends the
 			// model's own output limit): the budget fits under it, leaving
@@ -1714,6 +1831,9 @@ type anthropicDecoder struct {
 	// the server tool's id, which may arrive after another search's call
 	searchInputs map[int]*strings.Builder
 	searches     map[string]*strings.Builder
+	// Raw upstream server_tool_use blocks kept for multi-round replay
+	serverRaw   map[int]string
+	serverInput map[int]*strings.Builder
 }
 
 func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
@@ -1732,6 +1852,20 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			d.server[ev.Index] = ev.ContentBlock.Type == "server_tool_use"
 			d.whole[ev.Index] = false
 			delete(d.searchInputs, ev.Index)
+			delete(d.serverRaw, ev.Index)
+			delete(d.serverInput, ev.Index)
+			if b := ev.ContentBlock; b.Type == "server_tool_use" {
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					if d.serverRaw == nil {
+						d.serverRaw = map[int]string{}
+						d.serverInput = map[int]*strings.Builder{}
+					}
+					d.serverRaw[ev.Index] = raw
+					if !fullInput(b.Input) {
+						d.serverInput[ev.Index] = &strings.Builder{}
+					}
+				}
+			}
 			if b := ev.ContentBlock; b.Type == "server_tool_use" && (b.Name == "web_search" || b.Name == "deepseek_web_search") && b.ID != "" {
 				track := true
 				if b.Name == "deepseek_web_search" && fullInput(b.Input) {
@@ -1754,9 +1888,15 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			}
 			if b := ev.ContentBlock; b.Type == "web_fetch_tool_result" {
 				delete(d.searches, b.ToolUseID)
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+				}
 				return nil
 			}
 			if b := ev.ContentBlock; b.Type == "web_search_tool_result" {
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+				}
 				input := d.searches[b.ToolUseID]
 				delete(d.searches, b.ToolUseID)
 				if input == nil {
@@ -1800,11 +1940,30 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			}
 		case "content_block_delta", "content_block_stop":
 			if d.server[ev.Index] {
-				if input := d.searchInputs[ev.Index]; input != nil && !d.whole[ev.Index] && ev.Delta.Type == "input_json_delta" {
-					input.WriteString(ev.Delta.PartialJSON)
+				if ev.Delta.Type == "input_json_delta" {
+					if input := d.searchInputs[ev.Index]; input != nil && !d.whole[ev.Index] {
+						input.WriteString(ev.Delta.PartialJSON)
+					}
+					if sb := d.serverInput[ev.Index]; sb != nil {
+						sb.WriteString(ev.Delta.PartialJSON)
+					}
 				}
 				if ev.Type == "content_block_stop" {
 					delete(d.searchInputs, ev.Index)
+					if raw := d.serverRaw[ev.Index]; raw != "" {
+						delete(d.serverRaw, ev.Index)
+						if sb := d.serverInput[ev.Index]; sb != nil {
+							delete(d.serverInput, ev.Index)
+							if in := strings.TrimSpace(sb.String()); in != "" && json.Valid([]byte(in)) {
+								if _, found, ok := topMember([]byte(raw), "input"); ok && found {
+									raw = string(withTopValue([]byte(raw), "input", []byte(in)))
+								} else {
+									raw = string(withFields([]byte(raw), map[string]any{"input": json.RawMessage(in)}))
+								}
+							}
+						}
+						emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+					}
 				}
 				return nil
 			}

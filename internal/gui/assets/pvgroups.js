@@ -221,12 +221,18 @@
     const view = $("#view-providers"), x0 = e.clientX, y0 = e.clientY, t0 = performance.now(), pointer = e.pointerId;
     const slot = el("div", (it.matches(".pv-ghead") ? "row-head off-head" : "row") + " pv-slot"), undo = [];
     let on = false, ended = false, y = y0, frame = 0, last = 0, grab = 0, sc, at = null;
+    // Mark the lists left empty by the lift without :has(), which the
+    // system WebKit on macOS 12 cannot parse.
+    const markEmpty = () => {
+      for (const list of view.querySelectorAll(".list")) list.classList.toggle("pv-empty", !list.querySelector(":scope > :not(.dragging, [hidden])"));
+    };
     const show = (x) => { if (x?.hidden) { x.hidden = false; undo.push(() => (x.hidden = true)); } };
     const same = (to) => to.head === at?.head && to.list === at?.list && to.before === at?.before;
     const place = (to) => {
       $(".pv-drop")?.classList.remove("pv-drop");
       if (to.head) { slot.remove(); to.head.classList.add("pv-drop"); } else { show(to.list); to.list.insertBefore(slot, to.before); }
       at = to;
+      markEmpty();
     };
     const paint = (time) => {
       frame = 0;
@@ -267,6 +273,7 @@
         it.classList.add("dragging");
         view.classList.add("pv-lifting");
         if (bare?.some((x) => x.hidden)) slide(() => bare.forEach(show), it);
+        markEmpty();
         it.addEventListener("wheel", wheel, { passive: false });
         sc = dragScroll(slot.parentElement);
         handle.setPointerCapture(pointer);
@@ -296,6 +303,7 @@
         for (const k of ["position", "zIndex", "left", "top", "width", "margin"]) it.style[k] = "";
         it.classList.remove("dragging");
         view.classList.remove("pv-lifting");
+        view.querySelectorAll(".pv-empty").forEach((list) => list.classList.remove("pv-empty"));
         undo.reverse().forEach((f) => f());
       }
       providerArranging = false;

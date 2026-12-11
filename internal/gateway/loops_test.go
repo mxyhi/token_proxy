@@ -66,3 +66,26 @@ func TestGatewayEndBoundsItsWaitForLoops(t *testing.T) {
 		t.Fatal("a loop started after the end")
 	}
 }
+
+// A quit may stop waiting, but ownership is released only once the
+// worker actually finishes. Otherwise a replacement gateway overlaps it.
+func TestLoopEndKeepsCompletionAfterItsWaitExpires(t *testing.T) {
+	was := loopsEndFor
+	loopsEndFor = 10 * time.Millisecond
+	t.Cleanup(func() { loopsEndFor = was })
+	var bg loops
+	release, completed := make(chan struct{}), make(chan struct{})
+	bg.Go("finishing-write", func() { <-release })
+	bg.endThen(func() { close(completed) })
+	select {
+	case <-completed:
+		t.Fatal("ownership released while the old worker is still running")
+	default:
+	}
+	close(release)
+	select {
+	case <-completed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ownership was not released after the worker finished")
+	}
+}

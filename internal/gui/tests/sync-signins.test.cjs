@@ -6,7 +6,9 @@
 // - Sync's form: the Sign-ins tick, off; ticked, the line under it shows,
 //   and Save posts signIns true. Opened again, it is ticked.
 // - Export: the tick, off; ticked, the passphrase's line says the file
-//   holds them, and Export posts signIns true.
+//   holds them, and Export posts signIns true. Under Advanced, shown only
+//   while it is ticked, moving the ones a copy can't carry: off, and
+//   picked, Export posts moveSignIns true and says which moved.
 // - Import: the tick, on (a file has them only when made with them); the
 //   result says how many were added, updated and kept as they are here.
 // - Back up by itself: Sign-ins in backups, Off; On with no passphrase set
@@ -34,7 +36,12 @@ const tr = (lang, k, vars = {}) => {
 const hourAgo = new Date(Date.now() - 3600e3).toISOString();
 const base = { on: true, kind: "webdav", url: "https://dav.example.invalid/dav/", user: "me", passwordSet: true, passphraseSet: true, keys: true, agents: true, library: true, last: new Date(Date.now() - 60000).toISOString() };
 const backups = [{ name: "magpie-20261102-010000-auto.json", made: hourAgo, reason: "auto", providers: 3, size: 900, signIns: true }];
-const signInsResult = { added: 2, updated: 1, kept: 1, codex: true };
+// stay: sign-ins their vendor lets one computer use, left where the file
+// was made (EKvan on Discord: WorkBuddy, Huawei Cloud, MiniMax and Qoder
+// looked lost after an import)
+// local: sign-ins taken from the vendor's app there, renewed only from it
+// (EKvan on Discord: his CodeArts accounts lapsed after a move)
+const signInsResult = { added: 2, updated: 1, kept: 1, codex: true, stay: ["Qoder", "WorkBuddy"], local: ["Huawei Cloud CodeArts"] };
 
 function serve(lang, posts) {
   const settings = {
@@ -62,7 +69,13 @@ function serve(lang, posts) {
       sync = { ...sync, signIns: !!b.signIns };
       return json(sync);
     }
-    if (pathname === "/api/backup/export") { post(); return json({ path: "/home/me/magpie.magpie-backup", signIns: 3 }); }
+    if (pathname === "/api/backup/export") {
+      const b = post();
+      // moved: the sign-ins a copy can't carry go in the file, and this
+      // computer lets them go (EKvan on Discord)
+      if (b.moveSignIns) return json({ path: "/home/me/magpie-2.magpie-backup", signIns: 3, signInsMoved: ["MiniMax Code", "Qoder"], signInsLocal: ["Huawei Cloud CodeArts"] });
+      return json({ path: "/home/me/magpie.magpie-backup", signIns: 3, signInsStay: ["MiniMax Code", "Qoder"] });
+    }
     if (pathname === "/api/backup/import") { post(); return json({ Added: 1, Replaced: 0, Profiles: 0, Agents: 0, SignIns: signInsResult, Usage: 12 }); }
     if (pathname === "/api/autobackup") return json(auto);
     if (pathname.startsWith("/api/autobackup/")) {
@@ -169,8 +182,53 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await p2.fill("correct horse");
         await noneWider(page);
         await click(form.locator("button.primary"));
-        assert.deepEqual(await waitPost("/api/backup/export"), { pass: "correct horse", keys: true, library: true, skills: true, mcp: true, signIns: true, memory: true, usage: true, agentFiles: false });
-        await form.locator(".done").waitFor();
+        assert.deepEqual(await waitPost("/api/backup/export"), { pass: "correct horse", keys: true, library: true, skills: true, mcp: true, signIns: true, moveSignIns: false, memory: true, usage: true, agentFiles: false });
+        await form.locator(".done").first().waitFor();
+        const saved = await form.locator(".done").allTextContents();
+        const stayEx = w("Not in the file: the sign-ins of {names}. Each works on one computer at a time, so they stay signed in here. To take them along, export with Advanced › Move the sign-ins ticked.", { names: ["MiniMax Code", "Qoder"].join(w(", ")) });
+        assert.ok(saved.includes(stayEx), `${stayEx} in ${saved.join(" | ")}`);
+        // the line points at the move, in the fold's own name: asked to sign
+        // in again, EKvan (Discord) read an import as having signed him out
+        assert.ok(stayEx.includes(w("Advanced")), `${stayEx} names ${w("Advanced")}`);
+        await noneWider(page);
+        await click(exportRow.locator("button"));
+
+        // Export, moving the sign-ins a copy can't carry: one tick under
+        // Advanced, off, there only while the sign-ins are ticked
+        await click(exportRow.locator("button"));
+        form = list.locator(".sync-form");
+        const adv = form.locator("details.sync-library-parts");
+        assert.equal(await adv.evaluate((d) => d.open), false, "Export's Advanced open");
+        await click(adv.locator("summary"));
+        const mvLabel = form.locator("label.tick.sync-move-signins");
+        assert.equal(await mvLabel.textContent(), w("Move the sign-ins that work on one computer at a time into the file: this computer stops using them"));
+        assert.equal(await mvLabel.isVisible(), false, "the move shows with the sign-ins unticked");
+        const libTick = form.locator("label.tick", { hasText: w("With the library: instructions, MCP servers, skills, hooks, subagents and Claude plugins") }).locator("input");
+        await click(form.locator("label.tick", { hasText: w("With the sign-ins: subscription accounts and plugin sign-ins") }).locator("input"));
+        await mvLabel.waitFor({ state: "visible" });
+        assert.equal(await mvLabel.locator("input").isChecked(), false, "the move on before picked");
+        // the fold stays for it with the library unticked
+        await click(libTick);
+        assert.equal(await adv.isVisible(), true, "Advanced gone with the sign-ins ticked");
+        assert.equal(await mvLabel.isVisible(), true);
+        await click(libTick);
+        await click(mvLabel.locator("input"));
+        await form.locator("input[type=password]").nth(0).fill("correct horse");
+        await form.locator("input[type=password]").nth(1).fill("correct horse");
+        await noneWider(page);
+        posts.length = 0;
+        await click(form.locator("button.primary"));
+        const movedPost = await waitPost("/api/backup/export");
+        assert.equal(movedPost?.signIns, true);
+        assert.equal(movedPost?.moveSignIns, true);
+        await form.locator(".done").first().waitFor();
+        const movedSaid = await form.locator(".done").allTextContents();
+        const movedLine = w("Moved into the file: the sign-ins of {names}. This computer no longer uses them. Import the file on one computer only.", { names: ["MiniMax Code", "Qoder"].join(w(", ")) });
+        assert.ok(movedSaid.includes(movedLine), `${movedLine} in ${movedSaid.join(" | ")}`);
+        const localLine = w("{names}: the sign-ins taken from the vendor's app on this computer renew only from that app, so they stay here. On the other computer, sign in to them in Providers › Add a provider, with the browser or with the app there.", { names: "Huawei Cloud CodeArts" });
+        assert.ok(movedSaid.includes(localLine), `${localLine} in ${movedSaid.join(" | ")}`);
+        assert.equal(movedSaid.length, 3, `only where it was saved, what moved and what can't: ${movedSaid.join(" | ")}`);
+        await noneWider(page);
         await click(exportRow.locator("button"));
 
         // Import
@@ -192,7 +250,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         for (const l of [w("Sign-ins: {added} added, {updated} updated, {kept} kept as they are here", { added: 2, updated: 1, kept: 1 }),
           w("One kept as it is here was renewed later here, or is the account the agent itself is signed in with."),
           w("Codex is signed in with the backup's account."),
+          w("Not in the file: the sign-ins of {names}. Each works on one computer at a time, so they are still signed in on the computer the file was made on. To use them here, export there with Advanced › Move the sign-ins ticked, or sign in to them in Providers › Add a provider.", { names: ["Qoder", "WorkBuddy"].join(w(", ")) }),
+          w("{names}: the sign-ins taken from the vendor's app on the computer the file was made on renew only from that app, so they don't last here. Sign in to them here in Providers › Add a provider, with the browser or with the app on this computer.", { names: "Huawei Cloud CodeArts" }),
           w("Usage history: {n} calls added", { n: 12 })]) assert.ok(lines.includes(l), `${l} in ${lines.join(" | ")}`);
+        const stayIm = lines.find((l) => l.includes("Qoder") && l.includes("WorkBuddy"));
+        assert.ok(stayIm?.includes(w("Advanced")), `${stayIm} names ${w("Advanced")}`);
         await noneWider(page);
         await click(rowNamed(w("Import")).locator("button"));
 

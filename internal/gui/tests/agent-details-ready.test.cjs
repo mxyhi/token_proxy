@@ -162,6 +162,30 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(f.errors, []);
   });
 
+  test(`${engine}: Details waits for the settings controls to finish drawing`, async (t) => {
+    const f = await openPage(t, engine, "ja", 560), { page } = f;
+    await page.evaluate(() => {
+      const draw = modDraw;
+      const gate = new Promise((resolve) => { window.finishAsyncControls = resolve; });
+      modDraw = (name, load, fill, error) => draw(name, load, name === "drawCodexAsync" ? async () => {
+        window.asyncControlsAsked = true;
+        await gate;
+        fill();
+      } : fill, error);
+    });
+    t.after(() => page.evaluate(() => finishAsyncControls()).catch(() => {}));
+    await link(page, "codex").click();
+    await f.settingsAsked.promise;
+    f.settings.release();
+    f.compact.release();
+    await page.waitForFunction(() => window.asyncControlsAsked);
+    assert.equal(await page.locator(row("codex") + " .ag-exp").count(), 0, "a loaded module is not yet a drawn control");
+    await page.evaluate(() => finishAsyncControls());
+    await page.locator(row("codex") + " #codexAsyncSegs .segs").waitFor();
+    await slideEndsWhole(page, "codex");
+    assert.deepEqual(f.errors, []);
+  });
+
   test(`${engine}: a failed settings read leaves Details closed and retryable`, async (t) => {
     const f = await openPage(t, engine), { page } = f;
     f.fail(true); f.compact.release();

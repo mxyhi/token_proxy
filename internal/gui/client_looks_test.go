@@ -2,12 +2,14 @@ package gui
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/clientapp"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -16,9 +18,10 @@ import (
 // request's details (TJHHHH on Discord: an Edge extension's and an app's
 // calls were all "other", with no way to tell them apart): Usage's Agents
 // list, Requests' rows and Sessions draw it by them, while the record
-// keeps the client's own name. A known agent, magpie and "other" take no
-// name, so a name the user gave never stands over a real agent's, nor
-// over every unnamed caller at once.
+// keeps the client's own name. A known agent and magpie take no name, so
+// a name the user gave never stands over a real agent's. "other", every
+// caller magpie couldn't tell apart, takes one (TJHHHH again: a local
+// app's calls were still "other"), while its records stay "other".
 func TestClientLooksNameUnknownClients(t *testing.T) {
 	sandboxHome(t)
 	mux := http.NewServeMux()
@@ -41,6 +44,7 @@ func TestClientLooksNameUnknownClients(t *testing.T) {
 		{Agent: ext, Input: 20},
 		{Agent: "codex", Input: 5},
 		{Agent: "MyNotes", Input: 7},
+		{Agent: "other", Input: 3},
 	} {
 		rec.Time, rec.Provider, rec.Model, rec.Status = time.Now(), "relay", "m1", 200
 		usage.Append(rec)
@@ -63,7 +67,7 @@ func TestClientLooksNameUnknownClients(t *testing.T) {
 			out["row:"+r.Agent] = [2]string{r.AgentName, r.Icon}
 		}
 		for _, a := range looksAll() {
-			if a.ID == ext || a.ID == "MyNotes" || a.ID == "codex" {
+			if a.ID == ext || a.ID == "MyNotes" || a.ID == "codex" || a.ID == "other" {
 				out["session:"+a.ID] = [2]string{a.Shared, a.Icon}
 			}
 		}
@@ -101,15 +105,13 @@ func TestClientLooksNameUnknownClients(t *testing.T) {
 		t.Fatalf("icon drawn as %v", got)
 	}
 
-	// refused: a known agent, magpie, every unnamed caller at once, an
-	// icon that isn't a picture magpie keeps, no client
+	// refused: a known agent, magpie, an icon that isn't a picture magpie
+	// keeps, no client
 	for _, bad := range []string{
 		`{"look":{"client":"codex","name":"Mine"}}`,
 		`{"look":{"client":"Codex","name":"Mine"}}`,
 		`{"look":{"client":"magpie","name":"Mine"}}`,
 		`{"look":{"client":"magpie-dev","name":"Mine"}}`,
-		`{"look":{"client":"other","name":"Mine"}}`,
-		`{"look":{"client":"Other","name":"Mine"}}`,
 		`{"look":{"client":" ","name":"Mine"}}`,
 		`{"look":{"client":"MyNotes","name":"Mine","icon":"file:../../settings.json"}}`,
 		`{"look":{"client":"MyNotes","name":"Mine","icon":"file:0123456789abcdef.png"}}`,
@@ -121,6 +123,20 @@ func TestClientLooksNameUnknownClients(t *testing.T) {
 	}
 	if m := settings.Load().ClientLooks; len(m) != 1 {
 		t.Fatalf("a refused look was kept: %v", m)
+	}
+
+	// "other" is named and drawn by it, its records still "other"
+	if c := call(h, "POST", "/api/usage/arrange", `{"look":{"client":"other","name":"My apps"}}`, nil); c != 200 {
+		t.Fatal("name other", c)
+	}
+	got = names()
+	for _, k := range []string{"usage:", "row:", "session:"} {
+		if got[k+"other"] != [2]string{"My apps", "generic"} {
+			t.Errorf("%sother drawn as %v", k, got[k+"other"])
+		}
+	}
+	if _, ok := got["row:other"]; !ok {
+		t.Errorf("no row of other's record: %v", got)
 	}
 
 	// one written for a known agent by hand never stands over its name
@@ -162,5 +178,39 @@ func TestClientLooksNameUnknownClients(t *testing.T) {
 	}
 	if got := names(); got["row:"+ext][0] != ext || got["usage:"+ext][0] != ext {
 		t.Fatalf("after taking the name away: %v", got)
+	}
+}
+
+// TJHHHH on Discord: an app found holding a caller's connection gives
+// its client the name and icon the system shows it by, until the user
+// gives one; the user's name and icon each win over the found one.
+func TestFoundAppIsTheClientsLook(t *testing.T) {
+	sandboxHome(t)
+	clientapp.Remember("Local-Notes", clientapp.App{Name: "Local Notes", Icon: []byte("png")}, func([]byte) (string, error) { return "file:found.png", nil })
+	clientapp.Remember("Chatbox", clientapp.App{Name: "Chatbox"}, nil)
+	clientapp.Remember("codex", clientapp.App{Name: "Not Codex"}, nil)             // written by hand: a known agent keeps its name
+	clientapp.Remember("Cherry-Studio", clientapp.App{Name: "Cherry Studio"}, nil) // so does an app magpie knows as an agent
+	looks := func() map[string][2]string {
+		out := map[string][2]string{}
+		for _, l := range namedClients() {
+			out[l.ID] = [2]string{l.Name, l.Icon}
+		}
+		return out
+	}
+	want := map[string][2]string{"Local-Notes": {"Local Notes", "file:found.png"}, "Chatbox": {"Chatbox", "generic"}}
+	if got := looks(); !maps.Equal(got, want) {
+		t.Fatalf("found looks = %v, want %v", got, want)
+	}
+	s := settings.Load()
+	s.ClientLooks = map[string]settings.ClientLook{
+		"Local-Notes": {Name: "Notes"},
+		"Chatbox":     {Name: "Chatbox", Icon: "file:mine.png"},
+	}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	want = map[string][2]string{"Local-Notes": {"Notes", "file:found.png"}, "Chatbox": {"Chatbox", "file:mine.png"}}
+	if got := looks(); !maps.Equal(got, want) {
+		t.Errorf("with the user's looks = %v, want %v", got, want)
 	}
 }

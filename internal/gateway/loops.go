@@ -56,11 +56,24 @@ func (l *loops) Go(name string, f func()) {
 // end starts no loop after it, and waits for those running, for at most
 // loopsEndFor. Their ctx has ended: each one ends on its own.
 func (l *loops) end() {
+	l.endThen(nil)
+}
+
+// endThen keeps after behind the actual end of every loop, even when the
+// bounded wait expires. Serving ownership must not pass to another
+// gateway while an old loop is still finishing a write.
+func (l *loops) endThen(after func()) {
 	l.mu.Lock()
 	l.ended = true
 	l.mu.Unlock()
 	done := make(chan struct{})
-	go func() { l.wg.Wait(); close(done) }()
+	go func() {
+		l.wg.Wait()
+		if after != nil {
+			after()
+		}
+		close(done)
+	}()
 	t := time.NewTimer(loopsEndFor)
 	defer t.Stop()
 	select {

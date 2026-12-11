@@ -416,11 +416,16 @@ func withoutKeys(p provider.Provider) provider.Provider {
 	return p
 }
 
-// sealVersion is the envelope's version for b: 2 for a Library that
-// leaves its skills or servers out (library.Bundle.Without), which a
-// magpie before it would read as every one of them removed, so it is
-// told to update instead; 1, as before, for every other.
+// sealVersion is the envelope's version for b: 3 for sign-ins moved into
+// it (provider.SignIns.Moved), which a magpie before it would leave out
+// unread while the computer that made the file has let them go; 2 for a
+// Library that leaves its skills or servers out (library.Bundle.Without),
+// which a magpie before it would read as every one of them removed. Each
+// is told to update instead. 1, as before, for every other.
 func sealVersion(b Bundle) int {
+	if b.SignIns != nil && len(b.SignIns.Moved) > 0 {
+		return maxSealVersion
+	}
 	if b.Library != nil && len(b.Library.Without) > 0 {
 		return 2
 	}
@@ -439,6 +444,9 @@ func LibraryOff(skills, mcp *bool) []string {
 	}
 	return off
 }
+
+// maxSealVersion is the newest envelope this magpie writes and reads.
+const maxSealVersion = 3
 
 // Seal encrypts the bundle under the passphrase.
 func Seal(b Bundle, pass string) ([]byte, error) {
@@ -482,7 +490,7 @@ func Open(data []byte, pass string) (Bundle, error) {
 	if e.Format != format {
 		return Bundle{}, ErrNotBackup
 	}
-	if e.Version < 1 || e.Version > 2 || e.KDF != "pbkdf2-sha256" {
+	if e.Version < 1 || e.Version > maxSealVersion || e.KDF != "pbkdf2-sha256" {
 		return Bundle{}, errors.New("this backup was made by a newer magpie; update magpie to open it")
 	}
 	if e.Iterations < 100_000 || e.Iterations > 10_000_000 || len(e.Nonce) != 12 || len(e.Salt) < 16 {
@@ -551,6 +559,15 @@ type Parts struct {
 	// them (library.PutAgentFiles: a key here is never taken out, and each
 	// file is copied aside before it is written).
 	AgentFiles bool
+	// KeepKeysHere: the gateway keys and account groups this computer
+	// holds that the backup doesn't are kept beside the backup's, never
+	// replaced by them (keysHere). A file import sets it: a key made here
+	// may be the one another computer's remote-magpie provider sends, and
+	// a file from another computer has never seen it (EKvan on Discord:
+	// a backup imported on the computer sharing magpie, and every model
+	// through it answered 401 for the key ending in 521d). Undo and sync
+	// leave it off: there, a key the store lacks was taken away.
+	KeepKeysHere bool
 }
 
 // All is every part.
@@ -586,6 +603,42 @@ type Result struct {
 	// AgentFiles is what putting the agents' own settings in did; nil
 	// when the backup had none, or they weren't asked for.
 	AgentFiles *library.AgentFilesResult `json:",omitempty"`
+}
+
+// keysHere is the backup's gateway keys with every key here it has never
+// seen, by id or by value, after them: the backup's copy of a key it holds
+// wins. This computer's default key stays its default when the backup
+// brings none (keepDefault: the settings keep this computer's link to it),
+// and is kept as an ordinary key when the backup brings its own, so a
+// client sending it is still let in (demoted is its id).
+func keysHere(file, here []access.Key, fileSettings *settings.Settings, cur settings.Settings) (merged []access.Key, keepDefault bool, demoted string) {
+	merged = slices.Clone(file)
+	seen := map[string]bool{}
+	fileDefault := false
+	for _, k := range file {
+		seen[k.ID] = true
+		if k.Secret != "" {
+			seen[k.Secret] = true
+		}
+		if k.LAN || (fileSettings != nil && fileSettings.LANKeyID != "" && k.ID == fileSettings.LANKeyID) {
+			fileDefault = true
+		}
+	}
+	for _, k := range here {
+		if k.Secret == "" || seen[k.ID] || seen[k.Secret] {
+			continue
+		}
+		if k.LAN || (cur.LANKeyID != "" && k.ID == cur.LANKeyID) {
+			if fileDefault {
+				k.LAN, demoted = false, k.ID
+			} else {
+				keepDefault = true
+			}
+		}
+		merged = append(merged, k)
+		seen[k.ID], seen[k.Secret] = true, true
+	}
+	return merged, keepDefault, demoted
 }
 
 // Restore puts the chosen parts of the bundle in. Providers come first, so
@@ -689,6 +742,45 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 			if slices.ContainsFunc(keys, func(k access.Key) bool { return k.LAN }) {
 				// Its missing store must not detach this machine's default key.
 				s.LANKey, s.LANKeyID = cur.LANKey, cur.LANKeyID
+			}
+		}
+		if keys && parts.KeepKeysHere && b.GatewayKeys != nil {
+			// read before anything is written: a store that can't be read
+			// is not an empty one, and the import stops here
+			here, err := access.Export()
+			if err != nil {
+				return r, fmt.Errorf("reading this computer's gateway keys: %w", err)
+			}
+			groups, err := access.ExportGroups()
+			if err != nil {
+				return r, fmt.Errorf("reading this computer's account groups: %w", err)
+			}
+			merged, keepDefault, demoted := keysHere(*b.GatewayKeys, here, b.Settings, cur)
+			b.GatewayKeys = &merged
+			if keepDefault {
+				s.LANKey, s.LANKeyID = cur.LANKey, cur.LANKeyID
+			}
+			if demoted != "" && s.LANKeyID == demoted {
+				// a backup with keys and no settings file: the settings
+				// here still name the key that is no longer the default
+				for _, k := range merged {
+					if k.LAN {
+						s.LANKeyID = k.ID
+						if !k.Off {
+							s.LANKey = k.Secret
+						}
+						break
+					}
+				}
+			}
+			if b.AccountGroups != nil {
+				all := slices.Clone(*b.AccountGroups)
+				for _, g := range groups {
+					if !slices.ContainsFunc(all, func(o access.AccountGroup) bool { return o.ID == g.ID }) {
+						all = append(all, g)
+					}
+				}
+				b.AccountGroups = &all
 			}
 		}
 		if err := settings.Save(s); err != nil {

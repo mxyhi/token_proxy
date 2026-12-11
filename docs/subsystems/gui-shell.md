@@ -138,6 +138,18 @@ Once prepared, the row slides to its full height; reduced motion opens it
 at once. Later openings reuse the settings and controls already loaded.
 `agent-details-ready.test.cjs` holds settings and both control modules and checks the final
 animation frame against the natural height in both engines and five languages.
+Loading a module alone is not enough: the queued settings draws
+(`modDrawing`, including Codex's background compaction controls) finish before
+the row is measured. The same test holds that draw after its module has loaded
+and verifies that Details stays closed until the controls are ready.
+
+Safari 15.0 compatibility also applies to menus and provider dragging:
+`openProtoMenu` marks a menu with a pinned action as `pm-has-go`, and
+`pvgroups.js` marks temporarily empty lists as `pv-empty` during a lift.
+Their styles use those classes rather than `:has()`. Proxy grips keep
+`:focus-visible` in a separate rule so hover still works on older WebKit.
+`old-webkit.test.cjs`, `library-bring-in-pinned.test.cjs` and the provider
+sorting tests cover these paths.
 
 ### Allowance card refreshes
 

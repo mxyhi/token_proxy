@@ -51,7 +51,9 @@ function serve(lang, st, ctl) {
 // control is named by the nearest id above it: two off|on controls whose
 // parent has none (Full window's and Codex async's, in .compact-at) were
 // one name, and one's thumb was read as the other's (#2683)
-const THUMBS = `[...document.querySelectorAll("#setPage-general .segs")].filter((s) => s.offsetParent).map((s) => {
+// A closed Advanced fold can keep layout boxes for its children. They
+// are not drawn and their thumbs need no position until the fold opens.
+const THUMBS = `[...document.querySelectorAll("#setPage-general .segs")].filter((s) => s.checkVisibility()).map((s) => {
   const th = s.querySelector(":scope > .thumb"), on = s.querySelector(":scope > .on"), b = s.getBoundingClientRect();
   const r = th?.getBoundingClientRect(), o = on?.getBoundingClientRect();
   return { id: s.parentElement.id || s.parentElement.closest("[id]")?.id + " " + s.dataset.kind, x: r ? r.left - b.left : -1, w: r ? r.width : -1, ox: o ? o.left - b.left : -1, ow: o ? o.width : -1 };

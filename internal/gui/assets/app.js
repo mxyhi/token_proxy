@@ -1600,7 +1600,12 @@ function expandLink(a) {
       const label = [...b.childNodes];
       b.disabled = true;
       saving(b, t("Loading…"));
-      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js")]); }
+      try {
+        await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js")]);
+        // A loaded module can still have a queued settings draw (Codex's
+        // background compaction). Measure after those controls are there.
+        if (own) await modDrawing;
+      }
       catch (e) { if (request === agentExpandRequest && b.isConnected) statusErr(e); return; }
       finally { b.disabled = false; doneSaving(b); b.replaceChildren(...label); }
       if (request !== agentExpandRequest || !b.isConnected || view !== "agents") return;
@@ -15698,6 +15703,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   // a group heading (o.group, its values) is ticked when all of them are
   const isOn = (v, o) => o?.group ? o.group.every((g) => picked.includes(g)) : typeof o?.ticked === "boolean" ? o.ticked : !multi ? v === value : v === "" ? !picked.length : picked.includes(v);
   const box = el("div", "pop proto-menu" + (cls ? " " + cls : ""));
+  box.classList.toggle("pm-has-go", opts.some((o) => o.go));
   box.setAttribute("role", "menu");
   box.append(el("div", "pm-head", t(head)));
   let filter = null;

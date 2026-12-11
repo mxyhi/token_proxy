@@ -7,6 +7,36 @@ const { chromium, webkit } = require("playwright");
 const { wheelTo, reach } = require("./reader.cjs");
 
 for (const engine of ["chromium", "webkit"]) {
+  test(`${engine}: a wheel reaches the current end when the page becomes shorter`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 420, height: 480 } });
+    await page.setContent(`
+      <style>
+        body { margin: 0 }
+        .view { height: 400px; overflow: auto }
+        #space { height: 100px }
+        #target { height: 40px }
+        #tail { height: 900px }
+      </style>
+      <main class="view" id="view-test">
+        <div id="space"></div><button id="target">setting</button><div id="tail"></div>
+      </main>
+    `);
+    await page.evaluate(() => {
+      const view = document.querySelector(".view");
+      view.scrollTop = view.scrollHeight;
+      // A row being replaced can shorten the view after the reader has
+      // measured it, as opening another agent's settings does.
+      view.addEventListener("wheel", () => {
+        document.querySelector("#tail").style.height = "600px";
+      }, { once: true, passive: false });
+    });
+    const target = page.locator("#target");
+    await reach(page, target);
+    assert(await target.evaluate((e) => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= 400; }), "the control is wholly in view");
+  });
+
   for (const where of ["middle", "bottom", "above"]) {
     test(`${engine}: the reader finishes each wheel toward ${where}`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));

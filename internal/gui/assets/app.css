@@ -3245,6 +3245,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .copy, .key-edit { width: 22px; height: 22px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; transition: background .12s, color .12s; }
 .copy:hover, .key-edit:hover { background: var(--pill-hover); color: var(--fg); }
 .copy.done { color: var(--green); background: var(--green-soft); animation: copy-pop .26s var(--ease-out); }
+.copy.done.held { animation: none; }
 @keyframes copy-pop { 0% { transform: scale(.55); } 55% { transform: scale(1.16); } 100% { transform: scale(1); } }
 /* the snippet's language, and beside it the shell it is for (#1514);
    a narrow window puts the shell on a row of its own */
@@ -6411,6 +6412,11 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 :is(.ag-prefs, .agent-prefs) .row.pref { flex-wrap: wrap; row-gap: 8px; }
 :is(.ag-prefs, .agent-prefs) .row.pref .who { flex: 1 1 240px; min-width: 0; }
 :is(.ag-prefs, .agent-prefs) .compact-at { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; row-gap: 6px; }
+/* Long conversations' size goes under its options, so they are as wide
+   with it as without and don't move when it comes and goes; narrow, the
+   three options wrap */
+:is(.ag-prefs, .agent-prefs) .compact-at.window-at { display: grid; justify-items: start; }
+:is(.ag-prefs, .agent-prefs) .compact-at.window-at .segs { max-width: 100%; flex-wrap: wrap; }
 /* a subscription's warm-ups, check-in and resets (PROV_PREFS): fields of
    its provider's editor under Advanced, drawn as the editor's own rows
    (a name, its line as a hint, the control at the end), not Settings'

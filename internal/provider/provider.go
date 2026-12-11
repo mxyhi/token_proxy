@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/catalog"
@@ -401,6 +403,13 @@ type Provider struct {
 	// once through DeepSeek's Files API, for a day, and the turns name it
 	// by its file id (gateway's deepseek_files.go, #5407).
 	ImageFilesOff bool `json:"imageFilesOff,omitempty"`
+
+	// NativeFetch, `native-fetch=on`, lets DeepSeek's own Anthropic API
+	// read pages in search turns: client-tool-free thinking turns swap
+	// web_search* for DeepSeek's native web tools, and turns with client
+	// tools or thinking off offer web_fetch backed solely by DeepSeek's
+	// Fetch API. Off by default.
+	NativeFetch bool `json:"nativeFetch,omitempty"`
 
 	// Flex, `flex=on`, asks Volcengine Ark's pay as you go at its Flex
 	// tier (在线推理（低优）, ArkFlexTier): service_tier "flex" goes in
@@ -967,6 +976,11 @@ type file struct {
 	// when asked that magpie had put on the list itself were taken off,
 	// once (dropQuietSearches); one the user adds after stays.
 	QuietSearchesDropped bool `json:"quietSearchesDropped,omitempty"`
+	// NativeFetchCarried: Settings' search fetch (settings.SearchFetch)
+	// was carried onto DeepSeek's NativeFetch, or had nothing to carry
+	// (CarryNativeFetch). Every write sets it, so a NativeFetch the user
+	// sets, or a provider added, after this magpie is never carried over.
+	NativeFetchCarried bool `json:"nativeFetchCarried,omitempty"`
 	// NoAutoGroups: the user turned off the groups magpie finds on its
 	// own (SetAutoGroups); the groups they made or changed stay.
 	NoAutoGroups bool `json:"noAutoGroups,omitempty"`
@@ -1139,6 +1153,8 @@ func store(f file) error {
 		f.Groups[i] = f.Groups[i].stored()
 	}
 	f.SearchesSet = f.SearchesSet || len(f.Searches) > 0
+	// whatever this magpie writes is from after the carry (CarryNativeFetch)
+	f.NativeFetchCarried = true
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
@@ -1532,17 +1548,37 @@ func lookIn(all []Provider, id string) *Provider {
 	if i := slices.IndexFunc(all, func(p Provider) bool { return p.ID == q }); i >= 0 {
 		return &all[i]
 	}
-	for _, p := range all {
-		if strings.ToLower(p.Name) == q {
+	// by index, and copied only when found: ranged by value and returned
+	// by address, every provider looked at was copied to the heap, some
+	// 8 MB of what 16 GUI polls allocated in a sandbox
+	for i := range all {
+		if lowerIs(all[i].Name, q) {
+			p := all[i]
 			return &p
 		}
 	}
-	for _, p := range all {
-		if slices.Contains(p.Was, q) {
+	for i := range all {
+		if slices.Contains(all[i].Was, q) {
+			p := all[i]
 			return &p
 		}
 	}
 	return nil
+}
+
+// lowerIs is strings.ToLower(s) == lower without making the lowered
+// string, which lookIn made for every provider it looked at by name. Each
+// of s's runes lowered as ToLower lowers it (an invalid byte read as
+// U+FFFD, as ToLower writes it) is the next rune of lower.
+func lowerIs(s, lower string) bool {
+	for _, r := range s {
+		got, n := utf8.DecodeRuneInString(lower)
+		if n == 0 || got == utf8.RuneError && n == 1 || got != unicode.ToLower(r) {
+			return false
+		}
+		lower = lower[n:]
+	}
+	return lower == ""
 }
 
 // readElsewhere says, for a provider not found, that this magpie reads its
@@ -2072,6 +2108,7 @@ func AddCopy(p Provider, from string) (string, error) {
 		p.HiddenAPIModels = slices.Clone(src.HiddenAPIModels)
 	}
 	p.Searches = p.Searches || src.Searches
+	p.NativeFetch = p.NativeFetch || src.NativeFetch
 	p.Unredacted = p.Unredacted || src.Unredacted
 	p.NoStandIn = p.NoStandIn || src.NoStandIn
 	p.CountFree = p.CountFree || src.CountFree

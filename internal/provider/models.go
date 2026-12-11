@@ -33,22 +33,33 @@ const manyModels = 24
 // from the vendor itself when there is one, over the models.dev catalog (or,
 // for an account, whatever the agent's own sign-in can see).
 func (p Provider) Available() []catalog.Model {
+	availableBuilt.Add(1)
 	if p.DecideOnly() {
 		return p.decideModels()
 	}
 	// by the ids the user lists them by (SetModelID)
 	ms := p.ids().list(p.available())
 	if p.Decides() {
-		// a gateway's Jev among its chat models, with its window and input
-		ms = slices.Clone(ms)
+		// a gateway's Jev among its chat models, with its window and input,
+		// in a copy made only when there is one: the whole list was
+		// copied for each provider that decides, a Jev among it or not
+		cloned := false
+		isDecision := p.decisionTest()
 		for i, m := range ms {
-			if p.isDecision(m) && !p.ChatsToo(m.ID) {
+			if isDecision(m) && !p.ChatsToo(m.ID) {
+				if !cloned {
+					ms, cloned = slices.Clone(ms), true
+				}
 				ms[i] = withDecideFacts([]catalog.Model{m})[0]
 			}
 		}
 	}
 	return ms
 }
+
+// availableBuilt counts the lists Available built, for the test that a
+// minute's looks at the catalog build each provider's once.
+var availableBuilt atomic.Int64
 
 func (p Provider) available() []catalog.Model {
 	// an OpenCode Go key's list with Zen's free models, which OpenCode
@@ -2506,6 +2517,39 @@ func (p Provider) FreeModels() func(model string) bool {
 	}
 }
 
+// keptAvailable is Available, kept across requests with the catalog
+// (keptOf) for p as All gives it. The catalog's entries, the providers
+// each model is listed by (listedBy), each model's free word (keptFree)
+// and AutoVision's pick (KeptExposed) are each kept for the minute, but
+// each built every provider's whole list again for itself: four builds
+// of every list a minute, ~60 MB of a live magpie's 452 MB in 5 minutes.
+// What it gives is shared, so read only; a provider All doesn't give (an
+// editor's draft) asks Available.
+func (p Provider) keptAvailable() []catalog.Model {
+	return keptOf(p.keptKey("available"), func() []catalog.Model {
+		return slices.Clip(p.Available())
+	})
+}
+
+// KeptExposed is Exposed of keptAvailable, for a provider All gave: what
+// it gives is shared, so read only.
+func (p Provider) KeptExposed() []catalog.Model {
+	if p.ServesNone() || p.waitsForPicks() {
+		return nil
+	}
+	return slices.Clip(p.ExposedOf(p.keptAvailable()))
+}
+
+// keptKey is the key of what kind is kept of p (keptOf): its id, key and
+// address, and an account's by who is signed in where.
+func (p Provider) keptKey(kind string) string {
+	key := kind + "\x00" + p.ID + "\x00" + p.Key + "\x00" + p.Chat + "\x00" + p.Responses + "\x00" + p.Anthropic + "\x00" + p.Gemini
+	if a := p.Account; a != nil {
+		key += "\x00" + a.Agent + "\x00" + a.User + "\x00" + a.Plan + "\x00" + a.Home + "\x00" + a.pluginKey
+	}
+	return key
+}
+
 // keptFree is each of p's models' free word by its lowercased id, the
 // first of an id as FreeModel's loop finds it, kept across requests with
 // the catalog (keptOf) for p as the catalog gives it: a load of the
@@ -2513,13 +2557,9 @@ func (p Provider) FreeModels() func(model string) bool {
 // for their savings (/api/groups/savings), and again on the next load.
 // What it gives is shared, so read only.
 func (p Provider) keptFree() map[string]bool {
-	key := "free\x00" + p.ID + "\x00" + p.Key
-	if a := p.Account; a != nil {
-		key += "\x00" + a.Agent + "\x00" + a.User
-	}
-	return keptOf(key, func() map[string]bool {
+	return keptOf(p.keptKey("free"), func() map[string]bool {
 		freeBuilt.Add(1)
-		ms := p.Available()
+		ms := p.keptAvailable()
 		free := make(map[string]bool, len(ms))
 		for _, m := range ms {
 			id := strings.ToLower(m.ID)
@@ -4490,11 +4530,12 @@ func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry
 		if !of(p) || p.DecideOnly() { // a dedicated decision API only routes
 			continue
 		}
-		for _, m := range p.Exposed() {
+		isDecision := p.decisionTest()
+		for _, m := range p.KeptExposed() {
 			if off(p.ID, m.ID) { // the user turned it off (#1867)
 				continue
 			}
-			if (!p.isDecision(m) || p.ChatsToo(m.ID)) && !gone[p.ID+"/"+m.ID] {
+			if (!isDecision(m) || p.ChatsToo(m.ID)) && !gone[p.ID+"/"+m.ID] {
 				out = append(out, sharedEntry(&p, m, s))
 			}
 		}
@@ -4825,7 +4866,7 @@ func listedBy() map[string][]*Provider {
 			continue
 		}
 		pp := &p
-		avail := p.Available()
+		avail := p.keptAvailable()
 		for _, m := range avail {
 			if l := out[m.ID]; len(l) == 0 || l[len(l)-1] != pp { // each once
 				out[m.ID] = append(l, pp)

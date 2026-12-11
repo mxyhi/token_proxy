@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/browserext"
@@ -22,6 +23,14 @@ import (
 //   - the name the user gave the gateway key it carries, a label of their
 //     own (not the default sharing key, nor the browser extension's): a
 //     key made for one app or script names it, whatever library it uses;
+//   - for "other" only, the app's own name in the headers OpenRouter asks
+//     apps to send (appHeaderOf): X-Title (or X-OpenRouter-Title), else
+//     the site in HTTP-Referer. An app calling from its web view, or with
+//     no User-Agent, names itself there (TJHHHH on Discord: a local app's
+//     calls were still "other"). Not for a library's User-Agent: a
+//     routing rule the user made may name the library, and would stop
+//     matching. The SDKs' X-Stainless-* headers name no app (language,
+//     runtime, OS and the SDK's version only), so they are not read;
 //   - for "other" only, the desktop app a browser's User-Agent names:
 //     Electron puts the app's name and version before Chrome's
 //     ("Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko)
@@ -32,7 +41,17 @@ import (
 //     (extensionOf): an extension sends its browser's own User-Agent, so
 //     nothing else tells two extensions apart (TJHHHH on Discord: an
 //     Edge extension's calls were "other"). The user names it on the
-//     Requests page (settings.ClientLooks).
+//     Requests page (settings.ClientLooks);
+//   - last, for a call from this computer, the app whose process holds
+//     the connection (processApp), by the name the system registered it
+//     under when it was installed: a Mac app's bundle, a Linux desktop
+//     entry, a Windows Start menu shortcut or the program's version
+//     information (TJHHHH on Discord). A runtime's or a script's call is
+//     the app that started it; one from a terminal or a browser is none.
+//     For a library's User-Agent ("node", "python-httpx", the OpenAI
+//     SDK's) too, which says nothing of the app, unless the user named
+//     the library in a setting or a routing rule (userNames), which would
+//     stop matching.
 //
 // "" when none says anything: the request keeps as. A name that
 // usage.AgentOf would read as someone else's (an agent magpie knows, an
@@ -45,7 +64,13 @@ func unnamedClient(r *http.Request, as string) string {
 		}
 	}
 	if as != "other" {
+		if usage.IsLibrary(as) {
+			return processAppOver(r, as)
+		}
 		return ""
+	}
+	if n := appHeaderOf(r); n != "" {
+		return n
 	}
 	if n := webAppOf(r.Header.Get("User-Agent")); n != "" {
 		return n
@@ -53,7 +78,39 @@ func unnamedClient(r *http.Request, as string) string {
 	if n := pageSiteOf(r, r.Header.Get("Origin")); n != "" {
 		return n
 	}
-	return extensionOf(r.Header.Get("Origin"))
+	if n := extensionOf(r.Header.Get("Origin")); n != "" {
+		return n
+	}
+	return processApp(r)
+}
+
+// appHeaderOf is the app r names itself as for OpenRouter's app
+// attribution (openrouter.ai/docs/app-attribution): its title, X-Title
+// or the newer X-OpenRouter-Title ("Cherry Studio", percent-encoded when
+// a web view's fetch can't send it as it is), else its site, the host of
+// HTTP-Referer ("https://cherry-ai.com"), as a page's Origin names one
+// (pageSiteOf). "" when it sends neither, or one that would read as
+// another's (clientWord).
+func appHeaderOf(r *http.Request) string {
+	for _, h := range []string{"X-Title", "X-OpenRouter-Title"} {
+		v := strings.TrimSpace(r.Header.Get(h))
+		if strings.Contains(v, "%") {
+			if d, err := url.PathUnescape(v); err == nil {
+				v = d
+			}
+		}
+		if !utf8.ValidString(v) {
+			continue
+		}
+		if n := clientWord(v); n != "" {
+			return n
+		}
+	}
+	ref := strings.TrimSpace(r.Header.Get("HTTP-Referer"))
+	if ref != "" && !strings.Contains(ref, "://") {
+		ref = "https://" + ref // a bare site, as some apps send it
+	}
+	return pageSiteOf(r, ref)
 }
 
 // extensionOf names the browser extension origin is, by the start of its

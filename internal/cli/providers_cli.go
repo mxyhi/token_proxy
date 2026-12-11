@@ -79,6 +79,9 @@ const providerUsage = `usage:
                                           image-files=off sends DeepSeek's API an agent's images inline on every
                                           turn; image-files=on, the default, uploads each once (for a day)
                                           and names it by its file id
+                                          native-fetch=on lets DeepSeek's own Anthropic API read pages in search
+                                          turns with DeepSeek's own web tools and Fetch API; native-fetch=off,
+                                          the default, runs plain web search only
                                           flex=on asks Volcengine Ark's pay as you go at its Flex tier
                                           (service_tier flex, 在线推理（低优）) where a request names no tier;
                                           flex=off, the default, at Ark's default
@@ -945,7 +948,8 @@ func providerCmd(args []string) error {
 		before, had := p.ListedIDs()
 		ms, dropped, taken, err := p.RefetchTaking(ctx)
 		if err != nil {
-			return err
+			// a Remote magpie not connected to: what to check there
+			return provider.WithRemoteReachHint(*p, err)
 		}
 		// and how the list differs from the one before (chen on Discord)
 		said := []any{green.Render("✓"), len(ms), "models from", fetchedFrom(*p)}
@@ -1090,8 +1094,10 @@ func announce(id string) error {
 	} else if ms, err := saved.Fetch(ctx); err == nil {
 		fmt.Println(green.Render("✓"), len(ms), "models from", fetchedFrom(*saved))
 	} else if !saved.DecideOnly() {
-		// the URLs asked and what they said; the base stays as given
-		fmt.Println(amber.Render("!"), muted.Render(err.Error()))
+		// the URLs asked and what they said; the base stays as given,
+		// and a Remote magpie not connected to says what to check on
+		// its computer (provider's remote_reach.go)
+		fmt.Println(amber.Render("!"), muted.Render(provider.WithRemoteReachHint(*saved, err).Error()))
 	}
 	if saved.IsRemoteMagpie() {
 		addedRemote(saved.ID)
@@ -1157,6 +1163,9 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 	kv("gemini", p.Gemini)
 	if p.Searches {
 		kv("search", "by itself"+muted.Render("  a client's web search goes to it as sent"))
+	}
+	if p.NativeFetch {
+		kv("native-fetch", "on"+muted.Render("  DeepSeek search turns read pages with DeepSeek's own web tools and Fetch API"))
 	}
 	if p.PassesErrors() {
 		kv("errors", "pass"+muted.Render("  sent to the agent as the vendor sent them, asked once"))
@@ -1547,6 +1556,17 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			default:
 				return fmt.Errorf("image-files=on|off, not %q", v)
 			}
+		case "native-fetch":
+			// on: DeepSeek's own Anthropic API reads pages in search turns
+			// with DeepSeek's own web tools and Fetch API
+			switch strings.ToLower(v) {
+			case "on", "yes":
+				p.NativeFetch = true
+			case "off", "no", "default":
+				p.NativeFetch = false
+			default:
+				return fmt.Errorf("native-fetch=on|off, not %q", v)
+			}
 		case "flex":
 			// on: Ark's pay as you go asked at its Flex tier (ark_flex.go)
 			switch strings.ToLower(v) {
@@ -1858,6 +1878,9 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 	}
 	if p.NativeCompaction && !p.CarriesCompaction() {
 		return fmt.Errorf("compaction=native: %s can't carry Codex's own compaction; only a provider with a Responses API (responses=), a ChatGPT account or GitHub Copilot can", p.Name)
+	}
+	if p.NativeFetch && !p.TakesNativeFetch() {
+		return fmt.Errorf("native-fetch=on: %s isn't DeepSeek's own Anthropic API", p.Name)
 	}
 	if workspace != "" {
 		// Bailian's decision model is asked at the workspace's own host

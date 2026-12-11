@@ -39,6 +39,12 @@ const (
 	// Hits the page read (its title, the URL it was read
 	// from, the start of its text in Cited), or Name an error_code
 	Fetch Kind = "web_fetch"
+	// ServerBlock is an upstream server-tool block (Anthropic's
+	// server_tool_use, web_search_tool_result, web_fetch_tool_result) kept
+	// verbatim in Sealed (with SealedBy == sealAnthropic) so multi-round
+	// translated turns and DeepSeek follow-ups replay it to the same
+	// Anthropic API without dropping encrypted_content or signature.
+	ServerBlock Kind = "server_block"
 )
 
 // Part is one block of a message.
@@ -293,6 +299,13 @@ type Request struct {
 	// relay speaking Messages may turn one away, so to any other it is
 	// told of in words.
 	audioOn bool
+	// serverBlocks is set on a request built for DeepSeek's own Anthropic
+	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
+	// tools wrote in an earlier round (ServerBlock) go back to it as they
+	// came. Nothing says another vendor or relay speaking Messages takes
+	// blocks of a tool it didn't run, so to any other they are left out, as
+	// they were before #9689.
+	serverBlocks bool
 	// signer, on a request built for chat completions, is the provider
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
@@ -543,6 +556,9 @@ const (
 	// the offset and max_chars of a piece), Hits the page read,
 	// or Code its error_code
 	KFetch
+	// KServerBlock: raw upstream server-tool block JSON (Text) from API Name
+	// (sealAnthropic) for internal multi-round replay; never drawn to clients.
+	KServerBlock
 )
 
 // Event is one thing a streaming reply said.
@@ -1009,6 +1025,9 @@ func (c *collector) add(ev Event) {
 	case KFetch:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Fetch, Text: ev.Text, Hits: ev.Hits, Name: ev.Code})
+	case KServerBlock:
+		c.closeTool()
+		c.res.Parts = append(c.res.Parts, Part{Kind: ServerBlock, Sealed: json.RawMessage(ev.Text), SealedBy: ev.Name})
 	}
 	switch ev.Kind {
 	case KStart, KUsage, KError, KAlive:

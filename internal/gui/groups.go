@@ -159,7 +159,8 @@ type groupJSON struct {
 	// and by a group's classifier, never by an agent
 	Decides bool `json:"decides,omitempty"`
 	// Ref: the id agents pick it by (provider.Group.Ref): auto/<model> for
-	// a group magpie found, group/<id> for any other
+	// a group magpie found, group/<listed> for one the user listed by a
+	// name of their own (ListedAs), group/<id> for any other
 	Ref string `json:"ref"`
 	// ClassifierFailed: its classifier couldn't say the last time this
 	// group asked it, and why (gateway.GroupClassifierFailure), which its
@@ -561,14 +562,19 @@ func groupsState() groupsJSON {
 	// Drawers less those unticked in its editor, but one a group names
 	// already, so its card still reads it. draws: every one, an unticked
 	// one included, which draws all the same
-	draws := map[string]provider.Provider{}
-	for _, p := range provider.All() {
+	// draws holds each provider by address: held by value, a provider was
+	// copied to the heap for each of its image models, 5 MB of what 16 GUI
+	// polls allocated in a sandbox
+	draws := map[string]*provider.Provider{}
+	ps := provider.All()
+	for i := range ps {
+		p := ps[i]
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		for _, m := range gateway.Drawers(p) {
 			ref := p.ID + "/" + m.ID
-			draws[ref] = p
+			draws[ref] = &ps[i]
 			if chat[ref] || p.DrawerHidden(m.ID) && !named[ref] {
 				continue
 			}
@@ -682,7 +688,8 @@ func groupsState() groupsJSON {
 				}
 				m.Makes = provider.MakesOnly(p, model, outputs)
 				gj.Ready = gj.Ready || !g.IsOff(id)
-			} else if p, ok := draws[of]; ok && effort == "" {
+			} else if drawn, ok := draws[of]; ok && effort == "" {
+				p := *drawn
 				// an image model its provider's picks leave out: the group
 				// draws on it (gateway.drawingMembers)
 				_, who := onOf(p)
@@ -824,8 +831,10 @@ func groupRoutes(mux *http.ServeMux) {
 			moved, err = agent.Reseat(func() error { return provider.SetAutoGroupSkip(body.Skip) })
 		case "save":
 			to := strings.ToLower(strings.TrimSpace(in.ID))
+			// the agents on it follow a change to the id it is listed by
+			// (agent.SaveGroup), as they do a new id
 			if body.From == "" || body.From == to {
-				err = provider.SaveGroup(in)
+				_, err = agent.SaveGroup(in)
 				break
 			}
 			if to == "" || to != provider.GroupSlug(to) {
@@ -833,7 +842,7 @@ func groupRoutes(mux *http.ServeMux) {
 				break
 			}
 			in.ID = body.From
-			if err = provider.SaveGroup(in); err == nil {
+			if _, err = agent.SaveGroup(in); err == nil {
 				// the agents on group/<from> move to group/<to>
 				_, err = agent.RenameGroup(body.From, to)
 			}
@@ -870,8 +879,9 @@ func groupRoutes(mux *http.ServeMux) {
 			// the groups magpie finds route and stay
 			err = settings.SetGroupDefaults(settings.GroupDefaults{Sink: in.Sink, FirstToken: in.FirstToken, Patience: in.Patience, FoundRouting: in.Routing, FoundAffinity: in.Affinity})
 		case "restore":
-			// the group as a version of its history was, saved as a new one
-			err = provider.RestoreGroup(in.ID, body.Version)
+			// the group as a version of its history was, saved as a new one;
+			// one listed by another name moves the agents on it there
+			_, err = agent.RestoreGroup(in.ID, body.Version)
 		case "pick":
 			// a Manual group's member every request goes to, and nothing
 			// else of it (#2489: the tray panel switches it)

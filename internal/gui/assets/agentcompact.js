@@ -30,16 +30,20 @@ const compactFill = function (list, a) {
     // the opened row is built before the settings are read; drawn again then,
     // and only when its values changed, so the page under it holds still
     const s = prefs || {}, own = (s.agentCompacts || {})[kind];
-    const key = JSON.stringify([own, s.compactAt, s.fullContext]);
+    const key = JSON.stringify([own, s.compactAt, s.fullContext, s.defaultWindow]);
     if (key === drawn) return;
     drawn = key;
-    const full = own ? !!own.full : !!s.fullContext || (kind === "grok" && !s.compactAt);
+    // Grok Build by magpie's default runs each model's listed window
+    // (settings.ForAgent), not the most it takes (FullWindowChosen)
+    const mode = own ? (own.full ? (own.default ? "default" : "full") : "at")
+      : s.fullContext ? (s.defaultWindow ? "default" : "full") : kind === "grok" && !s.compactAt ? "default" : "at";
+    const full = mode !== "at";
     const at = own ? own.at || 0 : s.compactAt || 0;
     const set = (body) => writingPrefs(api("settings/agent-compact", { agent: kind, own: true, ...body }))
       .then((ns) => { prefs = ns; renderSettings(); if (row.isConnected) draw(); }).catch(settingsErr);
     const size = contextsText({ "*": at || 272000 });
-    const sg = segs([["at", t("Compact at {n}", { n: size.toUpperCase() })], ["full", t("Full window")]], full ? "full" : "at",
-      (v) => set({ full: v === "full", at }));
+    const sg = segs([["at", t("Compact at {n}", { n: size.toUpperCase() })], ["default", t("Default window")], ["full", t("Full window")]], mode,
+      (v) => set({ full: v !== "at", at, ...(v === "default" ? { default: true } : {}) }));
     const num = input(at ? size : "", "272k");
     num.className = "words compact-num";
     num.hidden = full;
@@ -50,7 +54,7 @@ const compactFill = function (list, a) {
       if (r.error || Object.keys(r.map).some((k) => k !== "*")) return status(t("Compact at: {v} is not a number of tokens like 272k", { v: num.value.trim() }), "err");
       set({ full: false, at: r.map["*"] || 0 });
     };
-    const line = el("div", "compact-at");
+    const line = el("div", "compact-at window-at");
     line.append(sg, num);
     box.replaceChildren(line, held);
   };
@@ -385,7 +389,7 @@ window.compactOwnLines = function (box, s) {
   for (const [kind, name] of [["codex", "Codex"], ["claude", "Claude Code"], ["grok", "Grok Build"]]) {
     const own = (s.agentCompacts || {})[kind];
     if (!own) continue;
-    const what = own.full ? t("Full window") : t("Compact at {n}", { n: contextsText({ "*": own.at || 272000 }).toUpperCase() });
+    const what = own.full ? t(own.default ? "Default window" : "Full window") : t("Compact at {n}", { n: contextsText({ "*": own.at || 272000 }).toUpperCase() });
     const line = box.appendChild(el("div", "compact-own", t("{agent} has its own: {what}", { agent: name, what })));
     line.dataset.agent = kind;
     const go = line.appendChild(el("button", "text", t("Follow this one")));
@@ -400,4 +404,31 @@ window.agentCompactFill = function (list, a, ids) {
   for (const f of a.own || []) if (f.setting && !f.setting.advanced) list.append(settingRow(a, f));
   ownFieldsFold(list, a);
   if (a.fields.length) agentWindowFill(list, a);
+};
+
+// drawCodexAsync: Codex's background compaction (#2490), Settings' row
+// and Codex's sheet's: [features.async_compaction] and its threshold,
+// written where magpie routes Codex (codex_async.go). app.js imports this
+// when it draws the row, out of the core script.
+window.drawCodexAsync = function (s) {
+  const setAsync = (body) => prefWrite(api("settings/codex-async-compact", body));
+  const asyncSegs = segs([["off", t("Off")], ["on", t("On")]], s.codexAsyncCompact ? "on" : "off", (v) => setAsync({ on: v === "on" }));
+  const asyncNum = input(s.codexAsyncCompactPercent ? s.codexAsyncCompactPercent + "%" : "", "65%");
+  asyncNum.className = "words compact-num";
+  asyncNum.hidden = !s.codexAsyncCompact;
+  asyncNum.title = t("Background compaction at");
+  asyncNum.setAttribute("aria-label", t("Background compaction at"));
+  asyncNum.onchange = () => {
+    const v = asyncNum.value.trim().replace(/\s*%$/, "");
+    const n = v === "" ? 0 : Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 100) return status(t("Background compaction at: {v} is not a percent from 1 to 100", { v: asyncNum.value.trim() }), "err");
+    setAsync({ on: true, percent: n });
+  };
+  const asyncRow = el("div", "compact-at");
+  asyncRow.append(asyncSegs, asyncNum);
+  // a Codex here before 0.163, or of no known version (codexAsyncHeld)
+  const held = s.codexAsyncCompact && s.codexAsyncHeld || [], box = el("div");
+  box.append(asyncRow);
+  if (held.length) box.append(el("div", "hint codex-async-held", codexHeld(held)));
+  $("#codexAsyncSegs").replaceChildren(box);
 };

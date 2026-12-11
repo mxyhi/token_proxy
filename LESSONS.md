@@ -1094,7 +1094,15 @@ starts, not after the call that started it returns.**
 - For each field a goroutine reads, ask which goroutine writes it and
   whether the reader can run first. "Green 30 of 30 locally" is no
   answer; inject the delay.
-- Seen 1× (2026-11-17).
+- 12-11: b69d71ccb2's TestInstalledAppNamesItsCalls set the package's
+  appOfPid hook after processServer had started its server. The
+  request came from curl, another process, so nothing in Go ordered
+  the write before the handler's read. -race saw it only when the two
+  goroutines shared no lock in between: green on b69d71ccb2's own run,
+  red on the next one's (61933dfb62), 1 of 30 on mote. 83fbe2d7e5
+  hands the lookup to the helper, which sets it before Start. A server
+  or a process in another binary is a reader that has already started.
+- Seen 2× (2026-11-17, 2026-12-11).
 
 **A helper that gives a test a new HOME also stops what an earlier test
 started under the old one.**
@@ -1375,6 +1383,15 @@ promised for after the push is not a run.**
   -race Drawers took 138768 B against the plain run's 73232, past the
   budget's 126400, 20 of 20 red on mote, and CI's Race step runs every
   gateway test. 6ab44ac858 gates the budget on raceOn.
+- Done right on 12-11: TestRequestBodyChunksCopiedOnce went red again
+  in a loaded full gateway run (4.27 MB for a 2.1 MB body), because two
+  collections between fill and read emptied the pool. 9b5082f62f
+  counts the chunks the pool makes and subtracts them, so the budget
+  bounds the body's copies whatever the collector did. It also checks
+  pool reuse apart, with collections held. The red was reproduced by a
+  goroutine calling runtime.GC() in a loop, and three wrong copies were
+  put back by hand to show the new test goes red. Count what a budget
+  is about; don't raise it, and don't take the least of N.
 - Seen 2× (2026-12-09, 2026-12-10).
 
 **A deferred write keeps the destination it was armed for.**
@@ -2022,6 +2039,13 @@ standards since 10-18, widened to a worktree and its logs. See
   cfa7838ad6 and fe75e9dea1 (~1h) until decf35d977. The guards are the
   files in test.yml's "GUI guards that need no browser" step; they take
   under a second.
+  On 12-11, a fourth day: 618218c831 added panel-routing-hover.test.cjs
+  with a 5s default and no navigation timeout, ran it beside the Routing
+  files and `go test ./internal/gui`, and its record said "Whole GUI
+  suite not run". The cli job went red (run 48692416158) until
+  6b8f7e6c6b. The rule was in the code standards and still missed, so
+  the guard got a twin in the package that change did run:
+  internal/gui's TestGUITestPagesLoadWithAMinute.
 - **A test never swaps time.Local** (11-12, 12-07, 12-08). On 12-07
   5216611303 made TestHistoryDaysInTheZoneSet wait for a leftover
   narrowWhenRead, and said the history code still reads time.Local, so
@@ -2224,6 +2248,13 @@ each one.
     before its reply told it. Turns went past a 90% cap to 92-96% on
     ubuntu CI's race job (#9137). A caller that acts on "read again"
     asks whether the read failed.
+  - 12-10: 8eba3ccf41 moves one-computer sign-ins off in an export and
+    lists their tokens in plugin-auth.moved.json so nothing here spends
+    them. Both readers take a file that doesn't parse as an empty list.
+    host.js then lets the moved tokens through. readMoved has the next
+    move write the list over, so earlier moves are forgotten (#9744).
+    A guard list is read most strictly of all: on a parse failure, keep
+    the last good list, and fail the write.
 - **Nothing that can block runs under a lock its reader needs** (10-06,
   10-08, 10-11, 10-13). 7cba316b9's timer went red under -race
   (a2afc1828); a fake Codex appended from two goroutines (a75de4c21).

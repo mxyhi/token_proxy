@@ -867,7 +867,101 @@ function whileSigningIn(input, init) {
   return [input, { ...init, signal: own ? AbortSignal.any([own, signal]) : signal }]
 }
 
+// Sign-ins moved off this computer (an export that moved them, Go's
+// plugin.Move) are the other computer's: their tokens are listed, as the
+// first characters, the length and a hash of each, in
+// plugin-auth.moved.json, and no request from here carries one again. A
+// request under way when they moved holds its sign-in in the plugin's
+// memory, and a plugin that renews inside it, finding no stored sign-in
+// under the renewal lock (WorkBuddy's), would spend the token the other
+// computer now holds; this is where that is stopped, whatever the plugin.
+//
+// A list that is there but doesn't read (damaged, edited by hand) is
+// never read as empty, which would let those tokens out (#9744): its copy
+// (plugin-auth.moved.copy.json, written after it) is read instead, then the
+// last list read here, and with none of them every request is refused
+// until it reads again. Only the list's absence means nothing moved.
+let movedSeen = null // {mtimeMs, size, ino, list}
+
+const movedUnknown = Symbol("moved list unreadable")
+
+function movedListAt(p) {
+  try {
+    const v = JSON.parse(fs.readFileSync(p, "utf8"))
+    if (!Array.isArray(v?.tokens)) return null
+    const ok = (t) => typeof t?.head === "string" && t.head && Number.isInteger(t.len) && t.len >= t.head.length && typeof t.sha === "string" && /^[0-9a-f]{64}$/.test(t.sha)
+    return v.tokens.every(ok) ? v.tokens : null
+  } catch {
+    return null
+  }
+}
+
+function movedTokens() {
+  if (!authPath) return null
+  const dir = path.dirname(authPath)
+  const p = path.join(dir, "plugin-auth.moved.json")
+  let st
+  try {
+    st = fs.statSync(p)
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      movedSeen = null
+      return null
+    }
+    return movedSeen?.list ?? movedUnknown
+  }
+  const e = movedSeen
+  if (e && e.mtimeMs === st.mtimeMs && e.size === st.size && e.ino === st.ino) return e.list
+  const list = movedListAt(p) ?? movedListAt(path.join(dir, "plugin-auth.moved.copy.json"))
+  if (!list) return movedSeen?.list ?? movedUnknown
+  movedSeen = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, list }
+  return list
+}
+
+function carriesMoved(text, list) {
+  for (const t of list) {
+    for (let i = text.indexOf(t.head); i !== -1 && i + t.len <= text.length; i = text.indexOf(t.head, i + 1)) {
+      if (createHash("sha256").update(text.slice(i, i + t.len)).digest("hex") === t.sha) return true
+    }
+  }
+  return false
+}
+
+// movedIn says a request carries a moved token: in its URL, a header or a
+// body given whole (a string, form, or bytes up to 1 MiB).
+function movedIn(input, init) {
+  const list = movedTokens()
+  if (list === movedUnknown) return list
+  if (!list?.length) return false
+  const parts = [input instanceof Request ? input.url : String(input?.href ?? input)]
+  const add = (h) => {
+    if (!h) return
+    try {
+      for (const [, v] of new Headers(h)) parts.push(v)
+    } catch {}
+  }
+  if (input instanceof Request) add(input.headers)
+  add(init?.headers)
+  const b = init?.body
+  if (typeof b === "string") parts.push(b)
+  else if (b instanceof URLSearchParams) parts.push(b.toString())
+  else if (b instanceof ArrayBuffer && b.byteLength <= 1 << 20) parts.push(Buffer.from(b).toString("utf8"))
+  else if (ArrayBuffer.isView(b) && b.byteLength <= 1 << 20) parts.push(Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString("utf8"))
+  for (const p of parts) {
+    if (carriesMoved(p, list)) return true
+    if (p.includes("%")) {
+      try {
+        if (carriesMoved(decodeURIComponent(p.replace(/\+/g, " ")), list)) return true
+      } catch {}
+    }
+  }
+  return false
+}
+
 globalThis.fetch = Object.assign(function fetch(input, init) {
+  const moved = movedIn(input, init)
+  if (moved === movedUnknown) return Promise.reject(new Error("plugin-auth.moved.json, the list of sign-ins moved to another computer, can't be read, so no request is sent until it can: a moved sign-in used here would be lost on both computers"))
+  if (moved) return Promise.reject(new Error("this sign-in was moved to another computer and isn't used here any more"))
   ;[input, init] = unsaid(input, init)
   ;[input, init] = whileSigningIn(input, init)
   const r = reach.getStore()
@@ -1706,7 +1800,10 @@ async function loadPlugins(list) {
     // its search: agy-cli says its searches only then (tmr11235 on X).
     // chatSearches says this magpie honours searches: true on a plugin
     // whose only API is chat completions, passing a client's web search on
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true },
+    // (#9027). searchCards says this magpie decodes top-level magpie_search
+    // chunks from a Chat plugin into search cards on translated replies and
+    // strips them on Chat relay.
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true, searchCards: true },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi

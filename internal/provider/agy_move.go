@@ -102,19 +102,34 @@ const (
 	agyCLIMin = "0.1.224"
 )
 
-// AgyCLIID and AgyCLIPackage are the plugin Antigravity is signed in to
-// through: `magpie accounts add antigravity` adds it when it isn't here
-// (#7828).
+// AgyCLIID and AgyCLIPackage are agy-cli's plugin: its users keep it,
+// and the withdrawn plugin's accounts move into theirs (its
+// auth.import). magpie installs it for nobody new, a move included: it
+// isn't on npm (plugin.HeldBack).
 const (
 	AgyCLIID      = agyCLIID
 	AgyCLIPackage = agyCLIPackage
 )
 
+// AgyTUIID and AgyTUIPackage are the plugin new Antigravity sign-ins go
+// through, the only one magpie suggests for Antigravity (the owner,
+// 12-11: 只建议用 agy-tui): `magpie accounts add antigravity` adds it
+// when it isn't here (#7828), and the withdrawn plugin's line points to
+// it.
+const (
+	AgyTUIID      = agyTUIID
+	AgyTUIPackage = "@magpie-community/opencode-agy-tui-auth"
+	AgyTUIName    = "Antigravity (agy TUI)"
+)
+
 // agyMoving are the Antigravity accounts agy-cli doesn't have yet, as the
 // withdrawn plugin keeps them: its own sign-ins, then the built-in's that
-// never moved onto it. One agy-cli has (by email) is left out.
+// never moved onto it. One agy-cli has (by email) is left out. None
+// without agy-cli listed here: the move only ever went through installing
+// it, which npm doesn't have (iGuangAI on X), and the withdrawn plugin's
+// line points the user to agy-tui instead.
 func agyMoving() []map[string]any {
-	if settings.AccountDiscoveryOff() {
+	if settings.AccountDiscoveryOff() || !agyCLIListed() {
 		return nil
 	}
 	have := map[string]bool{}
@@ -180,6 +195,12 @@ func agyWho(a map[string]any) string {
 	return strings.ToLower(strings.TrimSpace(who))
 }
 
+// agyCLIListed is whether this magpie has agy-cli in its plugin list, on
+// or off: a user of it, whose own copy a move may bring up to date.
+func agyCLIListed() bool {
+	return slices.ContainsFunc(plugin.Load().Plugins, func(e plugin.Entry) bool { return plugin.PackageName(e.Spec) == agyCLIPackage })
+}
+
 // AgyMoveUsers are the accounts MoveToAgy would bring in, by email ("" for
 // one that doesn't say), for the Providers page's line.
 func AgyMoveUsers() []string {
@@ -214,11 +235,15 @@ func AgyHasEvery() bool {
 	return true
 }
 
-// MoveToAgy brings Antigravity's accounts into agy-cli: the plugin
-// installed (or brought up to the version that takes them) and agy with
+// MoveToAgy brings Antigravity's accounts into the user's agy-cli: the
+// plugin brought up to the version that takes them and agy installed with
 // it, then each account checked with agy and kept as agy-cli's. The old
-// sign-ins are left as they are; one agy refuses is said, not moved.
+// sign-ins are left as they are; one agy refuses is said, not moved. A
+// magpie without agy-cli is told to use agy-tui: nothing is installed.
 func MoveToAgy(ctx context.Context) ([]ImportedAccount, error) {
+	if !agyCLIListed() {
+		return nil, fmt.Errorf("Antigravity's accounts move only into the %s plugin already installed here, and it isn't: use %s for Antigravity (magpie plugin add %s)", agyCLIID, AgyTUIName, AgyTUIPackage)
+	}
 	accts := agyMoving()
 	if len(accts) == 0 {
 		return nil, errors.New("no Antigravity account is left to move")

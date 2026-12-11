@@ -776,20 +776,50 @@ requests name one in a header (`sessionOf`: `X-Magpie-Session`, or the
 agent's own, `sessionHeaders`), under the agent its User-Agent names
 (`usage.AgentOf`, magpie's agents and plugins' agents; another client by
 its product name; one with no User-Agent or a library's or browser's by
-the name of the gateway key the user made for it, the Electron app its
-User-Agent names, its web page's site, or the browser extension its
-Origin names (`extension-` and its id's first 8 characters), `unnamedClient` in
+the name of the gateway key the user made for it, the app's own name in
+OpenRouter's attribution headers (`X-Title` or `X-OpenRouter-Title`, else
+the site in `HTTP-Referer`, `appHeaderOf`; not a library's, which a
+routing rule may name), the Electron
+app its User-Agent names, its web page's site, the browser extension its
+Origin names (`extension-` and its id's first 8 characters), or, for a
+caller on this computer, the installed app whose process holds the
+connection, `unnamedClient` in
 [`client_unnamed.go`](../../internal/gateway/client_unnamed.go), else
-`other`). Such a client is drawn by the name and icon the user gave it
+`other`). The SDKs' `X-Stainless-*` headers name no app and aren't read.
+That last one (`processApp` in
+[`client_process.go`](../../internal/gateway/client_process.go)) also
+names a library's User-Agent (`python-httpx`, `node`) unless the user
+named that library in a setting or a routing rule (`userNames`): the
+server's `ConnContext` (`callerConn`) marks a loopback connection, and
+its first request that needs a name finds the process that dialled it
+(`proc.ConnOwner`: libproc on macOS, `lsof` without cgo, `/proc` on
+Linux, `GetExtendedTcpTable` on Windows) and that process's app
+(`clientapp.Of`, walking past runtimes and launchers to the responsible
+or parent process, never past magpie or a forwarder): the `.app` bundle
+on macOS, the desktop entry that starts it on Linux, the Start menu
+shortcut that points at it on Windows, else its version information. The
+answer is kept for the connection and the process; a failed lookup names
+nothing, so the caller stays what the headers made it (TJHHHH on
+Discord; `TestProcessNamesALocalCaller`, `TestInstalledAppNamesItsCalls`,
+`TestProcessLeavesWhatItCantName`). Only calls made after this are named
+so; the ledger isn't rewritten.
+Such a client, and `other` itself (every caller magpie couldn't tell
+apart), is drawn by the name and icon the user gave it
 from a request's details on the Requests page (*Rename…*,
 `settings.ClientLooks`, set by `POST /api/usage/arrange` `{look}`,
 `lookClient`): Usage and Requests through `usageapi.Clients`, Sessions
 through `looksAll`, Routing through its `agentOf`. Only the drawing
 changes: the ledger, routing rules, keys and caps go on by the client's
-own name, a client magpie knows as an agent is never given one
+own name (a renamed `other` is still `other` there), a client magpie
+knows as an agent is never given one
 (`namedClients` leaves it out), and the setting stays on this computer
 (`KeepOwn`), as its icon files do (`pruneIcons` keeps them; TJHHHH on
 Discord; `TestClientLooksNameUnknownClients`, `usage-client-look.test.cjs`).
+A client named by its app is drawn by the name and icon the system shows
+that app by (`clientapp.Remember` into `client-apps.json` beside the
+settings; an unreadable file is left alone), until the user gives one:
+each field the user set wins (`namedClients`;
+`TestFoundAppIsTheClientsLook`, `TestPruneIconsKeepsClientIcons`).
 The stats' `keys` name these sessions too (`MergeExternalStats`), since
 Usage › Sessions lists only the keys it is given (linkaww on Discord: a
 Docker magpie in gateway mode listed almost none;

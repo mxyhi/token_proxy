@@ -89,7 +89,7 @@ func TestMagpieSetupSkillNamesRealCommands(t *testing.T) {
 			continue
 		}
 		h := helpFor(w[1:])
-		if h == usage {
+		if h == mainUsage() {
 			t.Errorf("%q: magpie has no command %q", line, cmd)
 			continue
 		}

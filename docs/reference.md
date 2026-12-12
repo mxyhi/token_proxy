@@ -177,6 +177,7 @@ line; agents connected to magpie lose it when it quits.
 | Tinycast     | the data `aiConnections` in its defaults domain `com.abueammar.tinycast` (macOS; the account's own, whatever HOME says) | provider (an `openAICompatible` connection with a fixed id, keyless at `<gateway>/agent/tinycast/v1`, magpie's models with their reasoning levels in its AI chat's model picker; the user's connections kept byte for byte; Tinycast reads it at start, so the row offers a Restart) |
 | Wox          | `wox.db` (SQLite, its `wox_settings` row `AIProviders`) in the folder `~/.wox/.userdata.location` names, else `~/.wox/wox-user` (every OS) | provider (an entry of Wox's own `magpie` provider type, no alias, at the gateway's `/v1` with the key that names Wox; the user's other providers kept byte for byte, and one of their own named `magpie` put back on Disconnect; Wox lists magpie's models from the gateway's `/v1/models`; a running Wox holds what it read at start, so the row says to restart it and offers a Restart on macOS) |
 | Juggler      | `accounts.json` and `credentials.json` in Juggler's config folder: `$JUGGLER_CONFIG_DIR`, else `~/.juggler` (macOS, Windows) or `$XDG_CONFIG_HOME/juggler`, `~/.config/juggler` (Linux) | provider (an `openai-compatible` account `custom-magpie` at the gateway's `/v1`, its key `custom_magpie_api_key` the one that names Juggler; the user's other accounts and keys kept byte for byte, and one of their own at `custom-magpie` put back on Disconnect; Juggler lists magpie's models from the gateway's `/v1/models`; a running Juggler lists its accounts as it starts, so the row says to restart it and offers a Restart on macOS) |
+| NextAI Translator | `config.json` in its config folder `xyz.yetone.apps.openai-translator` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux) | model (`apiModel`; with it `provider` `OpenAI`, `apiURL` the gateway, `apiURLPath` `/v1/chat/completions` and `apiKeys` the key that names NextAI Translator; what the user had in those five is put back on Disconnect, every other setting kept byte for byte; NextAI lists magpie's models from the gateway's `/v1/models`; a running NextAI reads its settings as it starts, so the row says to restart it and offers a Restart on macOS) |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models in its `config_json`; the user's name, on/off and other settings of the row kept; a running PI-Desktop lists it once restarted) |
 | GitHub Copilot | `data.db` (SQLite, its `model_providers` and `provider_models` tables) in `$COPILOT_HOME`, else `~/.copilot`, the folder Copilot CLI keeps its settings in (every OS) | provider (a `custom` provider `magpie` on Chat Completions at the gateway's `/v1`, keyless with an `Authorization` header naming GitHub Copilot, and one row per magpie model; the user's name, other settings and headers, their own providers and the models they added are kept; a running GitHub Copilot lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
@@ -2587,8 +2588,11 @@ each of these groups ordered by the share used.
   Those within a tenth of each other count as alike and keep their order.
   One with no answer in the last hour isn't measured: one request in five
   goes to such a one, so a channel that was slow once is tried again, and
-  so it is before any is measured. A conversation kept where it is for its
-  cache isn't counted in the five. One
+  so it is before any is measured. An agent's conversation is counted by
+  its new turns: the turn a probe falls on goes to the one not measured,
+  its tool calls stay there, and the turn after goes back to the fastest.
+  Tool calls within a turn, and a conversation kept where it is by Stays:
+  Session or Strict, aren't counted in the five. One
   resting after a failure goes behind the others, as in any routing.
   Replies that aren't streamed tell no speed, and a restart starts the
   measuring over. The Routing page says why the first went first:
@@ -2690,9 +2694,21 @@ pool whose unknown errors come now and then: a key or account of it that
 fails without saying why (a 5xx, a dropped connection) doesn't rest at all,
 and the next request asks it again. A refused key (401, 403), a model it
 doesn't serve, being out of quota or credit, or a rate limit still rests
-it as above. The provider editor's Advanced has the same setting as
-**Failure rest**: Default, No rest (`off`), or Custom with the minutes of
-the cap. A save that never changed it keeps what the CLI set.
+it as above. `all-off` disables every failure rest, including existing
+ones, while retries and fallbacks keep their own settings. The editor's
+Advanced fold offers Default, No rest (`off`), All rests off (`all-off`)
+and Custom under **Failure rest**. A save that leaves it alone keeps
+what the CLI set.
+
+`magpie provider limit-rest-cap <id> 30m` bounds rests for exhausted
+quota or credit and rate limits, a reset time the vendor names
+included, so a key told it is back in five hours is asked again after
+half an hour (5 minutes up to 8 days; `default`, as long as the vendor
+says). The last key or account left is asked again in place after a 429, a
+busy moment or a dropped connection before its error reaches the agent;
+`magpie provider retry-in-place <id> no` sends the agent that error at once,
+for an agent that retries and fails over by itself. A provider you added
+has both in its editor's Advanced fold (#1421).
 
 **When the safety filter refuses.** A reply the vendor's safety filter
 refuses before any of it is said rests nobody: it is about what was asked,
@@ -2705,6 +2721,15 @@ vendor said it, `stop_reason` `refusal` with its category, which Claude Code
 answers by switching to its own fallback model, as it does on Anthropic's
 API. Codex and Chat clients get a 400 saying the model refused the request,
 which they don't ask again for. Any other 400 is never asked again.
+
+**A held stream.** A streamed request that may still go to another account
+is held while magpie tries. After 3 seconds the agent is sent the stream's
+start and kept alive, so a proxy in front doesn't hang up on it; from then
+a failure reaches the agent inside the stream, not as an error status.
+Settings › Models › Routing › Advanced › *Start a held stream after* sets
+the wait: 10 or 30 seconds, or *Never*, for an agent that reads a
+failure's status to retry or fail over by itself (`keepHeldAfter` in
+settings.json, in seconds, -1 for never; #1421).
 
 **Through the gateway, or on its own.** Everything above is the gateway's,
 for requests sent through magpie. Claude Code or Codex used on its own
@@ -4862,6 +4887,9 @@ the gateway runs. Choose one of these:
   NAS or any other S3-compatible server.
 - **Azure Blob**: a container in an Azure Storage account, reached with the
   container's SAS URL or the account key.
+- **Google Drive**: a folder in your My Drive, signed in with Google in the
+  browser. No key is pasted. Only in a build that has magpie's Google
+  client; others don't offer it.
 - **GitHub**: an existing repository, using a fine-grained token
   with Contents read and write permission. The repository must be private:
   sync refuses a public one, whose history would give anyone every sealed version.
@@ -4887,6 +4915,7 @@ magpie s3 on s3://my-bucket/magpie endpoint=https://<account>.r2.cloudflarestora
 magpie s3 on s3://backups endpoint=http://nas.local:9000 path-style=yes access-key-id=…
 magpie s3                       # where it syncs to and how the last sync went; magpie s3 now, off
 magpie azure on https://<account>.blob.core.windows.net/<container>/magpie
+magpie drive on folder=Backups   # signs in with Google in the browser
 magpie github on github://owner/private-backups/settings branch=main
 magpie github                   # where it syncs to and how the last sync went; magpie github now, off
 ```
@@ -4933,6 +4962,32 @@ For Azure Blob:
 - With sync on Azure Blob, the request archive goes to the container, as
   it does to an S3 bucket.
 
+For Google Drive:
+
+- Settings → Sync → **Google Drive** → **Sign in with Google** opens
+  Google's page in the browser. Once allowed there, the form says the
+  account; the folder in My Drive is under **Advanced** (none is My Drive
+  itself). `magpie drive on [folder=…]` does the same from the CLI, and
+  prints the page's address too.
+- magpie asks Google only for `drive.file`: it sees and changes the files
+  and folders it made itself, never the rest of your Drive. A folder you
+  made by hand isn't one it can see, so a `folder=` of that name gets a
+  folder of magpie's own beside it.
+- The sign-in is kept on this computer like any sync password, used only
+  with the Google account it was made with, and never put in a backup, the
+  synced file or **Copy setup**. Each computer signs in itself. Google ends
+  it when the account's password changes or magpie's access is removed
+  (Google Account → Security → Third-party connections); sync then says to
+  sign in again.
+- Drive has no conditional write magpie can rely on, so each write first
+  checks that the file is still the revision this computer read, as on an
+  S3 server without conditional writes, and a write that lands in the same
+  moment as another computer's is merged again at the next sync. Shared
+  usage is reconciled only after a complete listing.
+- Google sends the browser back to this computer (`127.0.0.1`), so sign in
+  from a browser on the computer magpie runs on, not from another one over
+  the LAN or magpie web.
+
 For GitHub:
 
 - Create the repository before enabling sync. Leaving Branch empty uses its
@@ -4948,7 +5003,7 @@ For GitHub:
   the GitHub token. The token and sync connection settings stay on each computer.
 - The file limit is 64 MiB. Repository history retains encrypted old versions,
   including usage files if sharing is enabled.
-- Switching between WebDAV, S3, Azure Blob and GitHub keeps the other services' settings
+- Switching between WebDAV, S3, Azure Blob, Google Drive and GitHub keeps the other services' settings
   and credentials for switching back; one service syncs at a time.
 
 ## OTLP export
@@ -5068,9 +5123,9 @@ client session ID takes precedence over a Magpie routing override; unknown
 sessions retain gateway traces, including WSL mirrored and Docker Desktop
 clients whose sessions are not visible locally. Requests without a session ID
 fall back to recent observations for that agent.
-Claude Code/Cowork readers also follow `<session>/subagents/*.jsonl` and a
-workflow's (ultracode) `<session>/subagents/workflows/<run>/agent-*.jsonl`
-(not its `journal.jsonl`). Child
+Claude Code/Cowork readers also follow `<session>/subagents/*.jsonl` and
+`agent-*.jsonl` in any folder below it, as a workflow's (ultracode)
+`<session>/subagents/workflows/<run>/` (not its `journal.jsonl`). Child
 interactions share their parent session and use separate trace/span IDs, even
 when a user UUID is copied. Child final responses are combined across content
 blocks and exported when the transcript is unchanged for two seconds; no
@@ -5099,7 +5154,7 @@ Supported clients and formats:
 | Codex | JSONL rollouts (`token_usage_record`, `item_completed`, `response_item`) | Recorded operations and paired native tools; inferred model/native-tool intervals |
 | Pi | Version-3 JSONL; optional `timing-final` | Recorded model times; inferred tool intervals |
 | Oh My Pi | Pi-compatible JSONL, including `model_usage` | Pi timing; auxiliary calls have inferred zero duration |
-| Claude Code / Cowork | `projects/*/*.jsonl`, `<session>/subagents/*.jsonl` and `<session>/subagents/workflows/*/agent-*.jsonl`, repeated assistant blocks and paired tool results | Inferred model/tool starts; recorded transcript boundaries |
+| Claude Code / Cowork | `projects/**/*.jsonl` (a project's sessions and those in folders below it), `<session>/subagents/*.jsonl` and `agent-*.jsonl` at any depth below it, repeated assistant blocks and paired tool results | Inferred model/tool starts; recorded transcript boundaries |
 | OpenCode | SQLite V1/V2 (`message`/`part` or `session_message`); legacy JSON storage | Recorded model and tool timestamps |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.json[l]`, including patches and rewinds | Inferred intervals from message/tool event boundaries |
 

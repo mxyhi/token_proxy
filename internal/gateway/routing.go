@@ -2394,6 +2394,13 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	} else if a == nil && why != failOther && why != failVerify && why != failRestricted && why != failSuspended {
 		staleKeyAllowance(c.p) // a key that reads its windows, too
 	}
+	if most := c.p.LimitRestMost(); most > 0 && d > most && (why == failQuota || why == failCredit || why == failRate || r.By == "window") {
+		// the user set the most a limit rests it (provider.LimitRestCap,
+		// #1421, LoneFireBlossom): a time the vendor named, a window read
+		// full or magpie's own guess, each held to it. A key refused, a
+		// model not served or a failure that keeps on is as before
+		d = most
+	}
 	r.Until = onWall(now.Add(d))
 	if a := c.p.Account; a != nil {
 		r.agent, r.user = a.UsageAgent(), a.User
@@ -3737,7 +3744,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		// candidate says so, for affinity to take it back (speedKept)
 		if counted, probed := routes.Probing(seats, order); counted {
 			for i := range out {
-				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed})
+				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed, lead: probed && i == 0})
 			}
 		}
 	}

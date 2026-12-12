@@ -888,6 +888,11 @@ function routingPage(part) {
 
   // a client the user named on the Requests page (settings.clientLooks)
   // after the agents magpie knows, which it never stands over
+  // In a list of agents (a rule's, its editor's picker) magpie's own
+  // requests go by what they are (app.js's ownAgentName), not as an agent
+  // named "magpie" (eiyuuzaki2333 on X). The stage and the rows keep
+  // "magpie": there it is the caller, and a row's tag says what it asked.
+  const ownNamed = (a) => a && ownAgentName(a.id) ? { ...a, name: ownAgentName(a.id) } : a;
   const agentOf = (id) => (state.clients || state.agents).find((a) => a.id === id)
     || (state.settings?.clientLooks?.[id] && { id, name: state.settings.clientLooks[id].name, icon: state.settings.clientLooks[id].icon || "generic" });
   // uaName is a client as the gateway names one it doesn't know
@@ -1536,6 +1541,10 @@ function routingPage(part) {
         : t("{who} answered this conversation last, but the provider goes in order and {first}, ahead of it, is ready again, so turn {n} goes back to {first}.", { who: last, first: who(r.order[0]), n: a.turn });
       case "main": return t("{who}, a fallback, answered this conversation last, but the provider's own {first} is ready again, so turn {n} goes back to it.", { who: last, first: who(r.order[0]), n: a.turn });
       case "back": return t("{who} took this conversation while {first}, listed ahead of it in the group, couldn't; {first} is ready again, so turn {n} goes back to it.", { who: last, first: who(r.order[0]), n: a.turn });
+      // Speed first's probe moved the conversation at a new turn, and the
+      // turn after the probe's goes back to the fastest
+      case "probe": return t("{who} answered this conversation last, but Speed first gives one request in five to one not measured lately, and this new turn is it: turn {n} goes to {first}, which is sent the conversation afresh.", { who: last, first: who(r.order[0]), n: a.turn });
+      case "measured": return t("{who} answered the last turn as Speed first's try of it, and is measured now, so turn {n} goes back to the fastest, {first}.", { who: last, first: who(r.order[0]), n: a.turn });
       case "hours": return t("{who} answered this conversation last, by rule {rule}, but the rule's hours are over, so turn {n} goes where the group routes it.", { who: last, rule: r.rule?.ended, n: a.turn });
       case "no-cache": return t("{who} answered this conversation last, but the vendor then read only {r} tokens of it from its cache and wrote {w} — not worth staying for.", { who: last, r: tokens(a.cacheRead || 0), w: tokens(a.cacheWrite || 0) });
       case "cold": return t("{who} answered this conversation {d} ago, longer than the 5 minutes a vendor keeps a prompt cached — so routing decides afresh.", { who: last, d: ago });
@@ -3147,8 +3156,8 @@ function routingPage(part) {
     for (const r of rs) {
       const key = wayOf(r), g = r.group, f = r.order.find((x) => !x.fallback) || r.order[0];
       const agents = [...new Set([...(out.get(key)?.agents || []), callerName(r)])];
-      out.set(key, g ? { id: key, route: true, pk: "route/group/" + g.id, name: g.name, ref: g.ref || "group/" + g.id, routing: g.routing || "", agents }
-        : { id: key, route: true, pk: "route/" + r.provider, name: f?.name || r.provider, ref: r.model, routing: f?.routing || "", icon: f ? f.icon || f.preset || "generic" : "",
+      out.set(key, g ? { id: key, route: true, gid: g.id, pk: "route/group/" + g.id, name: g.name, ref: g.ref || "group/" + g.id, routing: g.routing || "", agents }
+        : { id: key, route: true, pk: "route/" + r.provider, prov: f ? ownOf(f) : "", name: f?.name || r.provider, ref: r.model, routing: f?.routing || "", icon: f ? f.icon || f.preset || "generic" : "",
           lone: r.order.filter((x) => !x.fallback).length <= 1, agents });
     }
     return out;
@@ -3247,8 +3256,9 @@ function routingPage(part) {
       li.tabIndex = 0;
       li.setAttribute("role", "button");
       s = { li, name, id, mode, n, st, tg, wire: path(), key, sub: true };
-      li.onclick = () => toggleSub(s);
-      li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSub(s); } };
+      // its name opens the group's editor instead, or its provider's (leads)
+      li.onclick = (e) => { if (!e.target.closest?.(".rt-open")) toggleSub(s); };
+      li.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && !e.target.closest?.(".rt-open")) { e.preventDefault(); toggleSub(s); } };
       subs.set(key, s);
     }
     s.up = d ? key.slice(0, key.lastIndexOf(">")) : null;
@@ -3256,6 +3266,14 @@ function routingPage(part) {
     s.li.style.setProperty("--depth", d);
     setText(s.name, info.name || info.id);
     setText(s.id, info.ref || "group/" + info.id);
+    // a group's name on the stage opens its editor, as the agent's node
+    // and the head do (KaCli on Discord); a route's, its provider's while
+    // it is in the list. A heading nothing found (no info) stays plain.
+    const gid = info.route ? info.gid || "" : info.known ? info.id : "";
+    const pid = !gid && info.route && info.prov && providers?.providers?.some((x) => x.id === info.prov) ? info.prov : "";
+    const nm = info.name || info.id;
+    if (gid) leads(s.name, "group", gid, t("Edit routing group {name}", { name: nm }));
+    else leads(s.name, "provider", pid, pid ? t("Open {name} in Providers", { name: nm }) : "");
     // a provider with one key on routes nothing: no way to name
     setText(s.mode, info.lone ? "" : t(modeOf(info.routing || "")[0]));
     s.rules = info.route ? t("Sent by {agents}", { agents: info.agents.join(", ") })
@@ -3582,7 +3600,8 @@ function routingPage(part) {
         if (!want.has(key)) {
           want.add(key);
           const way = !d && ways?.get(via[0]);
-          const s = subNode(key, way || infos.find((x) => x.id === via[d]) || { id: via[d], name: via[d] }, d);
+          const sub = !way && infos.find((x) => x.id === via[d]);
+          const s = subNode(key, way || (sub ? { ...sub, known: true } : { id: via[d], name: via[d] }), d);
           // a route's heading starts open, whatever its length (a second
           // agent coming shouldn't fold the first's rows away), unless its
           // rows were measured too tall for the window (tallOf)
@@ -3860,24 +3879,32 @@ function routingPage(part) {
     const asked = window.scrollOnPurpose?.(e, 3000);
     if (kind === "group") return window.routingOpenGroup?.(id, null, asked);
     await openProvider(id);
-    // the editor is drawn, and again as the list comes in: lit once the
-    // same one is there a moment later (as finder.js has it). A chip in a
-    // list filtered or cut short (#685) is filtered to.
-    const ed = () => (editing === id ? $("#modal:not(.out) .editor") : null);
-    const at = () => (model && ed()?.querySelector(`.mchip[data-model="${CSS.escape(model)}"]`)) || ed();
+    if (!model || view !== "providers" || editing !== id) return;
+    // The cached editor can outlive two looks at its chip. Wait for the
+    // refresh of this visit, then for the editor's lazy rows.
+    const refresh = window.show.providers;
+    await refresh;
+    const current = () => view === "providers" && editing === id && refresh === window.show.providers;
+    const at = () => {
+      const editor = $("#modal:not(.out) .editor");
+      return editor?.querySelector(`.mchip[data-model="${CSS.escape(model)}"]`) || editor;
+    };
     let n = null, asks = 0;
     for (let i = 0; i < 40; i++) {
+      if (!current()) return;
       const m = at();
-      if (m && m === n && (!model || m.matches(".mchip") || asks > 4)) break;
-      if (model && m && !m.matches(".mchip") && m === n && !asks++) {
+      if (m && m === n && (m.matches(".mchip") || asks > 4)) break;
+      if (m && !m.matches(".mchip") && m === n && !asks++) {
         const q = m.querySelector(".models input");
         if (q) { q.value = model; q.dispatchEvent(new Event("input")); }
       } else if (asks) asks++;
       n = m;
       await new Promise((r) => setTimeout(r, 100));
     }
-    if (!n || n !== at()) return;
-    if (asked && n.matches(".mchip")) {
+    // only the model's chip is lit: the editor itself opens as it does
+    // from Providers, never tinted green (enocxzlw on X)
+    if (!current() || !n || n !== at() || !n.matches(".mchip")) return;
+    if (asked) {
       n.scrollIntoView({ block: "center" });
       window.arrived?.($("#modal .ebody") || $("#modal"));
     }
@@ -4036,7 +4063,14 @@ function routingPage(part) {
           p = hushed ? live
             : (active.id !== cur.id && agents.size <= 1 ? t("answering another request…") : t("answering…")) + (said && " · " + said) + (live ? " · " + live : "");
           named = titleOf(active);
-        } else if (answered.has(id)) { p = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said); named = titleOf(r); }
+        } else if (answered.has(id)) {
+          // and how fast it wrote, as the request's row in the list says
+          // it (a309871271 on X: 路由界面能否显示token的速度): on the row
+          // whose try answered, none when it can't be told
+          const [, how, ok] = outcome(r), sp = ok && tryseat(r, ok) === id ? rowSpeed(r, how) : null;
+          p = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said) + (sp ? " · " + sp.text : "");
+          named = titleOf(r);
+        }
       }
       // mine: the row says its own words, unless this request has it say
       // what it did instead (a failure, the intent, spread past)
@@ -8067,7 +8101,7 @@ function routingPage(part) {
     if (r.tokens) bits.push(t("≥ {n} tokens", { n: r.tokens.toLocaleString(intlLang()) }));
     if (r.images) bits.push(t("has an image"));
     if (r.effort) bits.push(r.effort === "on" ? t("reasoning on") : t("reasoning ≥ {level}", { level: r.effort }));
-    if (r.agents?.length) bits.push(r.agents.map((id) => (state.clients || state.agents || []).find((a) => a.id === id)?.name || id).join(" / "));
+    if (r.agents?.length) bits.push(r.agents.map((id) => ownNamed((state.clients || state.agents || []).find((a) => a.id === id))?.name || id).join(" / "));
     if (r.intent) bits.push(t("asks for “{intent}”", { intent: r.intent }));
     if (r.compact) bits.push(t("compacting"));
     if (r.time) bits.push(timeText(r.time));
@@ -8628,8 +8662,13 @@ function routingPage(part) {
       else {
         // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
         if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; }); return []; }
-        const all = mergeQuotas(subs);
-        [ws, stops, unknown] = [all.windows, mergeQuotas(subs.map(stopping)).windows, all.unknown];
+        // accounts on several plans have no share in common: each plan's
+        // is a row of its own there (plan), which one figure would say for
+        // all of them (HuanCheng Bai on Discord: two Pros' 5 hours used up
+        // read as a Max's too), so only what adds up whatever the plan is
+        // said, as a fold says it (foldQuota)
+        const all = mergeQuotas(subs), alike = (w) => w.plan === undefined;
+        [ws, stops, unknown] = [all.windows.filter(alike), mergeQuotas(subs.map(stopping)).windows.filter(alike), all.unknown];
       }
       ws = familyWindows(ws) || [];
       if (!ws.length) continue;
@@ -13637,7 +13676,7 @@ function routingPage(part) {
         // any typed by the name the gateway gives a client it doesn't know
         // (raikyou on Discord: SillyTavern, one's own app)
         if (kinds.includes("agents")) {
-          const clients = state.clients || state.agents || [];
+          const clients = (state.clients || state.agents || []).map(ownNamed);
           // is one of them: the rule's own agents, as before; is none of
           // them: a condition, which a pause takes too
           let aw = !r.agents.length ? whereOf(r, "agent") || null : null;
@@ -14404,7 +14443,8 @@ function routingPage(part) {
     fields: G_FIELDS.map(([f, more = "", ...also]) => [f, t(f), [f, t(f), more, ...also.flatMap((x) => [x, t(x)])].join(" ").toLowerCase()]),
   };
   // routingOpenGroup: the group's editor, at field (its label, in English)
-  // when given, in sight when the reader's click asked (go) and lit
+  // when given, in sight when the reader's click asked (go) and lit (a
+  // field only)
   window.routingOpenGroup = async (id, field, go) => {
     if (gView().hidden && !(await window.show("groups"))) return;
     if (!groups) await loadGroups();
@@ -14416,9 +14456,12 @@ function routingPage(part) {
     if (l?.closest("details")) l.closest("details").open = true;
     const at = l || ed;
     if (go) { at.scrollIntoView({ block: "center" }); window.arrived?.(gView()); }
-    at.classList.remove("find-lit");
-    void at.offsetWidth;
-    at.classList.add("find-lit");
+    // a field is lit; the editor itself opens as Groups opens it, never
+    // tinted green (enocxzlw on X)
+    if (!l) return;
+    l.classList.remove("find-lit");
+    void l.offsetWidth;
+    l.classList.add("find-lit");
   };
   // newGroupWith: a new group's editor, opened with the model in it — a
   // model of a provider kept for routing groups that no group has, which

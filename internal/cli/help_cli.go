@@ -35,7 +35,7 @@ func helpFor(args []string) string {
 	cmd := args[0]
 	switch cmd {
 	case "-h", "--help", "help":
-		return usage
+		return mainUsage()
 	case "model":
 		if len(args) > 1 && (args[1] == "spec" || args[1] == "specs") {
 			return specUsage
@@ -109,6 +109,8 @@ func helpFor(args []string) string {
 		return githubUsage
 	case "azure":
 		return azureUsage
+	case "drive", "gdrive":
+		return driveUsage
 	case "claude-code":
 		return claudeCodeUsage
 	case "settings":
@@ -128,7 +130,7 @@ func helpFor(args []string) string {
 	if a, err := agent.Find(cmd); err == nil && cmd != "" {
 		return agentHelp(a)
 	}
-	return usage
+	return mainUsage()
 }
 
 // usageLines are the lines of magpie's usage for `magpie <cmd>`, with the

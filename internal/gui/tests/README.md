@@ -3503,6 +3503,61 @@ older assets folder, where the wheel leaves the page at 0.
 node --test internal/gui/tests/view-slow-frames.test.cjs
 ```
 
+## Labels keep their glyphs whole
+
+`label-ink.test.cjs` covers CattenLinger's KDE report on X: the words sat
+high in their lines, and every one-line label cut short with an ellipsis
+lost its top strokes, since `overflow: hidden` clips up and down. Such
+labels now clip only at their sides (`--line-clip` in app.css). The test
+font, `fixtures/line-mid.otf`, is Noto Sans CJK TC's Latin (SIL OFL 1.1)
+with its ascent and descent made equal, which puts the baseline at the
+line's middle as on KDE. Every page and Settings tab, both navigation
+layouts, at 100% and 110%, every language, Chromium and WebKit: no line of
+words loses more than 0.5px of its ink to a box around it
+(`ink-clip.cjs`). Boxes cut to N lines with line-clamp are left out
+(#9891). Its last test reads every style sheet for a one-line rule
+(`text-overflow: ellipsis` or `white-space: nowrap`) with a bare
+`overflow: hidden` and no height of its own. `LANGS` and `BROWSER` narrow
+the run, `MAGPIE_ASSETS` points the style sheet test at older assets, and
+`INK_LOG=1` prints every measurement. The API is faked.
+
+```sh
+node --test internal/gui/tests/label-ink.test.cjs
+```
+
+`control-ink-middle.test.cjs` covers his next words on X, 「有些控件裏仍然
+向上偏」: in Copilot's editor and the top navigation, under the same test
+font, the capitals of every choice (`.opt`), text button, model chip,
+context pick, plan pill and tick sit within 1.2px of their box's middle (a
+tick: its checkbox's). The words are trimmed to their capitals and
+baseline (`text-box` in app.css), and a box sized by its padding gets the
+trimmed part back (`--trim`). So it also checks that no control changes
+size: each is as tall as with the trim taken away, in the test font and the
+system's, in the editor and on every page `app-pages.cjs` visits. Every
+language, the window and a phone's browser, Chromium and WebKit.
+`MAGPIE_GUI_ASSETS` (the editor) and `MAGPIE_ASSETS` (the pages) select
+older assets to see it fail, and `LANGS` and `BROWSER` narrow the run.
+
+```sh
+node --test internal/gui/tests/control-ink-middle.test.cjs
+```
+
+## A field typed in stays put
+
+`modal-field-holds.test.cjs` covers CattenLinger's recording on X (KDE,
+Wayland): typing a proxy address at the foot of Copilot's editor moved the
+fields up by steps with each key. The page here has no scroll anchoring,
+as WebKitGTK has none. Typing in the proxy field, a scroll no one asked for
+is put back within 1px, and three redraws of the editor leave the field
+where it was, focused, with what was typed in it. The reader's wheel still
+scrolls the fields and Tab still moves on. Every language, his window's
+size (655x771) and a phone's browser, Chromium and WebKit.
+`MAGPIE_GUI_ASSETS` selects older assets to see it fail.
+
+```sh
+node --test internal/gui/tests/modal-field-holds.test.cjs
+```
+
 ## Controls laid out whole
 
 `button-text-center.test.cjs` walks Plugins, Library, Usage (its cards

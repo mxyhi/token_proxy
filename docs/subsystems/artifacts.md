@@ -37,9 +37,24 @@ Rules:
   refused (`ErrConflict`), so an agent never writes over a change it
   didn't read.
 - The title is the page's own `<title>` (`PageTitle`), else the one given.
-- Sizes: a page up to `MaxPage`, a file up to `MaxFile`, a version up to
-  `MaxVersion`, at most `MaxFiles` files. A path is cleaned (`CleanPath`):
-  relative, no `..`, no backslash or drive, never `index.html` (the page).
+- Sizes: a page up to `MaxPage` (16 MiB), an HTML file beside it the
+  same (both are read whole to put the runtime in each time they are
+  served), any other file up to `MaxFile` (512 MiB), a version up to
+  `MaxVersion` (1 GiB, the page and every file, kept ones included), at
+  most `MaxFiles` files. These were 16 MiB a file and 64 MiB a version
+  until eric0x42 on X asked for more. What holds memory down is the
+  route, not the limit: a file given by its path (`Publish.From`, an
+  agent's `files` path) is copied into the version (`copyIn`), never held,
+  and a version over `MaxVersion` is refused by the sizes on disk before a
+  byte is copied; a file other than HTML is served from the disk a range
+  at a time (`serveArtifact`). The two routes that read a body whole keep
+  it small: the MCP message (`artifactsMCPBody`, 96 MiB) and a page's own
+  publish (`artifactPublishBody`) carry at most `artifactInlineMost`
+  (64 MiB) inline, so content past that comes by path, or over several
+  publishes that each keep the files before. A kept file is a hard link,
+  so a version costs the disk only the files it changes. A path is
+  cleaned (`CleanPath`): relative, no `..`, no backslash or drive, never
+  `index.html` (the page).
 - A meta.json that can't be read is left out of `List`, named in its error,
   and never written over. A folder with no meta.json (a publish or delete
   cut off) is skipped.
@@ -321,7 +336,8 @@ The page publishing itself (`artifact`):
   `live`, and goes to the winner. Other refusals: `not_declared` (the
   newest version no longer declares it), `not_granted` (`publish:
   false`, which `sync` and `edit` refuse too, or another page's token),
-  `too_large`, `invalid_content` (with `limit` for the file count),
+  `too_large` (a body over 64 MiB inline, a file or a version over the
+  store's sizes), `invalid_content` (with `limit` for the file count),
   `rate_limited` (30 a minute per artifact). `edit()` always refuses: a
   page here changes itself with `publish`. `sync(fn)` runs `fn` and saves
   nothing, and refuses a page using `<artifact-sync>`.
@@ -496,7 +512,7 @@ The viewer shell:
   place). A pin shows while its anchor is in the frame, dropped or moved
   to stay inside it at an edge (`drawPins`). A card replies, resolves, reopens and deletes (asking once);
   the list holds Open and Resolved and a composer for the whole page.
-  ⌘↩ posts, ⌘⇧↩ sends to the agent.
+  ⌘↩ posts, ⌘⇧↩ sends to the agent picked.
 - `<page>/_api/shell?t=<shell token>` is its stream: `{"comments":true}`
   when threads change, in this process or another, and `{"version":n}`
   when one is published, so a shell on the newest loads it.
@@ -541,6 +557,20 @@ Sending to the agent:
   CLI) when its command is installed, else the first installed of
   Claude Code, Codex, OpenCode, Pi, dsh, agy. With none, `canSendToClaude` is `no_session` and a send
   is `claude_unavailable`, with nothing posted.
+- The viewer may send to another (shenggxhz on X: Pi rather than the
+  page's own). `list`'s `agent.agents` are every one installed here,
+  the page's own first; with two or more, a menu beside the Send button
+  (「选择 agent」, "Choose an agent") picks which, and the button names
+  it (「发给 Pi」). Picking sends nothing; the pick is kept in
+  localStorage (`magpie.artifact.<id>.agent`), and a card's reply box
+  starts at the agent its thread went to. create, reply and send carry
+  `agent` (`commentSendAgent`): one not installed here, or not one of
+  the six, is `claude_unavailable`, with nothing posted. Without one, a
+  send goes to the thread's last run's agent (Try again goes where the
+  failed run went) while it is installed, else the page's own. The
+  queue carries the agent to its run (`sendJob`). Another agent than the
+  publisher's has no session of the publisher's to resume, so it starts
+  a new one in the publisher's folder.
 - The publisher's session is found among the agent's sessions, in its
   folder, active when it published, with the artifact's id in its file,
   and resumed without a window: `claude -p --resume` (acceptEdits, the

@@ -1255,14 +1255,18 @@ func eased(agent, user string, room func(model string) bool) {
 	defer restingUntil.Unlock()
 	now := time.Now()
 	for k, r := range restingUntil.note {
-		if r.agent != agent || !strings.EqualFold(r.user, user) || !(r.Why == failQuota || r.Why == failCredit && agent == "codex") || r.By != "resets" && r.By != "retry-after" {
-			continue
-		}
-		if !room(r.Model) {
+		if !easedAsks(r, agent, user) || !room(r.Model) {
 			continue
 		}
 		askOnRenewalLocked(k, r, now)
 	}
+}
+
+// easedAsks is whether r is a rest of user of agent that an eased reading
+// with room for its model asks again: out of quota (or a ChatGPT
+// account's credit), till a time the vendor gave.
+func easedAsks(r Rest, agent, user string) bool {
+	return r.agent == agent && strings.EqualFold(r.user, user) && (r.Why == failQuota || r.Why == failCredit && agent == "codex") && (r.By == "resets" || r.By == "retry-after")
 }
 
 // restarted lifts what a reading's word alone may not: the rests the
@@ -3440,8 +3444,10 @@ func (c candidate) allowanceKey() allowanceKey {
 type left struct {
 	used float64
 	// freePlan: a Remote magpie's member whose card is of an account
-	// signed in to a free plan there (provider.RemoteSeat); this
-	// magpie's own accounts are told by Account.Plan
+	// signed in to a free plan there (provider.RemoteSeat), or any
+	// account holding free quota not used up, on whatever plan
+	// (provider.Allowance.FreeLeft); this magpie's own accounts' plans
+	// are told by Account.Plan
 	freePlan bool
 	// weekLow: used is at lowShare or more for its budget windows alone,
 	// no rate cap of it near full (Allowance.CapUsed, routes.Seat.WeekLow)
@@ -3614,7 +3620,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 				// provider's in the same unit (routes.Seat.LeftIn)
 				l.bal, l.balUnit, l.balIn = b, bu, whose+"\x00"+bu
 			}
-			l.freePlan = free
+			l.freePlan = free || a.FreeLeft(m)
 			wg.lefts[c.allowanceKey()] = l
 		}
 	}

@@ -62,6 +62,26 @@ it came. Verification: `TestQoderRequestsFindTheirSession`,
 `TestQoderSessionThroughGateway`, on qodercli 1.1.82's own requests and files
 (`testdata/qoder-1.1.82`).
 
+Claude Code names its session in the Messages body as well, in
+`metadata.user_id`: 2.x as a JSON string
+(`{"device_id":…,"account_uuid":…,"session_id":"<uuid>"}`, 2.1.316 with
+`parent_session_id` and `CLAUDE_CODE_EXTRA_METADATA`'s members beside them),
+1.x as `user_<hash>_account_<uuid or nothing>_session_<uuid>`, which was its
+only session (1.0.100 sends no session header). A client speaking for Claude
+Code may send the body without the header (gakiclin1 on X). For a Messages
+request (and count_tokens) whose headers name no native session,
+`claudeBodySession` ([`claude_user_session.go`](../../internal/gateway/claude_user_session.go))
+puts the JSON form's `session_id`, else the older form's part after
+`_session_`, in magpie's own `X-Magpie-Claude-Session`, the last of the
+native session headers, and in the caller passed to a remote magpie, before
+`keySessions` counts it and before a clone is told. So it is recorded,
+routed, held by affinity and sent as the conversation id (plugins, Kilo,
+Zen, Mistral) as Claude Code's header is. Every agent's header still wins,
+`X-Magpie-Session` still overrides it, the body goes on unchanged, and as an
+`X-Magpie-` header it never reaches a vendor. A key-limit refusal, written
+before the body is read, has no session. Verification: `TestClaudeUserSession`,
+`TestClaudeBodySessionScope`, `TestClaudeUserSessionThroughGateway`.
+
 DSH names its session in `x-deepseek-harness-session-id`, read the same way
 after the others, and marks a request that compacts its context with
 `x-deepseek-harness-compact` (#2505). `callKind` records such a call as
@@ -458,6 +478,35 @@ these grants resume or transcript capabilities. Verification:
 `TestCodexNamesWithOrca`, `TestOrcaTitleDBPath`; the API's two Codex name
 paths are held by `TestSessionTitlesPreferOrcaForCodex` in
 [`session_names_test.go`](../../internal/gui/session_names_test.go).
+
+Orca's own CLI homes are a source of sessions too
+([`orca_homes.go`](../../internal/sessions/orca_homes.go), Orca read at
+e7394f64; lyj1115 on X asked for Orca's bot chats that never went through
+the gateway). On the system's account Orca's chats and its Slack, Linear
+and GitHub bots (cwd `~/.orca/bots/<folder>`) write in `~/.codex` and
+`~/.claude`, read already. On an account signed in in Orca they write in
+its userData folder: Codex in `codex-accounts/<account>/home` and the
+mirror Orca makes of the selected one, `codex-runtime-home/home`; Claude
+Code in `claude-profiles/<account>/home`. `listCodexFiles` takes those
+homes' rollouts after the user's own and Cindy's, and `claudeFiles`,
+`claudeOwnFiles` (`FindOne`) and `traceLineFiles` take the profiles'
+transcripts after the user's folders. With history shared across accounts
+(Orca's default) an account home's `sessions`, `archived_sessions` and
+`projects` are links to the user's own folders; `orcaOwnFolder` skips a
+folder that `os.SameFile` finds is one of them, so nothing is read twice.
+The mirror holds a hard link of every rollout the user has
+(`linkCodexSessionFile`); `orcaCopies` drops one whose name, size and time
+match a listed rollout of the user's, from the listing alone, with no stat
+or read per file, and leaves a copy that differs to `distinctCodexFiles`.
+Each home's list is kept by `sameAsKept`, so an unchanged home costs its
+walk and no parse. The sessions stay Codex's and Claude Code's (no `App`),
+as the gateway counts Orca's Codex turns as Codex's (`codexForHost`), take
+Orca's names as above, and are read only: no delete, and no resume, which
+would need Orca's home. They follow the same consent as each CLI, and
+their folders are in `Found` and `Dirs`. Nothing is written in Orca's
+folder. Not read: Orca's own journal (`agent-session-journal.db`), which
+holds a chat that never got a CLI transcript. Verification:
+`TestOrcaHomesSessions`, `TestOrcaHomesFollowConsent`.
 
 A ZCode request names its session without the `sess_` prefix ZCode's
 database gives it, so `Titles` looks a `zcode:` key up under both and
@@ -892,6 +941,40 @@ prefilter; the said index reads a changed session whole. No resume command
 or delete. Tests: `TestDevinSessions`, `TestDevinTranscript`,
 `TestDevinSearch`.
 
+MiniMax Code's sessions (zyh6036 on X: with MiniMax Code Desktop
+connected, neither the agent nor its sessions showed;
+[`minimax.go`](../../internal/sessions/minimax.go)) are its desktop app's
+and its CLI's, which run the same runtime on one data folder
+(`MiniMaxDir`): each `v2/sessions/<yyyy>/<mm>/<dd>/<time>-session_<base64
+id>/messages.jsonl`, the folder Usage reads its calls from. A compaction
+saves the history it replaces whole as
+`snapshots/g<generation>--<compaction id>.jsonl` and starts
+`messages.jsonl` again at the summary, so a session is read whole, its
+snapshots oldest first and then `messages.jsonl`, a message counted once
+by its `message_id`; the listed size and time take the snapshots in, so a
+compaction reads it again. An assistant message's `usage` counts with its
+model, calls through magpie's entry included; a user message's prompt is
+its text at `canonicalTextRange` (UTF-16 offsets; the rest is a system
+reminder). The title and folder are the `title` and `workspace_dir` of the
+session's row in `v2/sqlite/runtime-state.sqlite`
+(`local_runtime_sessions`), read only and again when the database or its
+WAL changes; a session with no row is titled by its first prompt. Its
+requests name the same id in `x-mavis-session-id` (one of
+`sessionHeaders`), so the gateway's record of them is the listed session's
+(`GatewayKeys`). Its conversation (`minimaxTranscript`, which memory
+learning reads too) is read the same way, snapshots then `messages.jsonl`:
+each prompt as typed, a compaction's summary as context, replies and tool
+calls as Pi's (`piParts`, the same message format), and the runtime's
+hidden `custom` reminders left out. A subagent's session is a session of
+its own, the compaction summary's call is in no file, and there is no
+resume command or delete. Tests: `TestMiniMaxCodeSessions`,
+`TestMiniMaxCodeCounts`, `TestMiniMaxCodeTranscript`,
+`TestMiniMaxCodeSnapshotsReread`,
+`TestMiniMaxCodeSessionsNeedConsent` (@minimax-ai/code 0.8.8's own files
+from a sandbox, `testdata/minimax-compacted`, and the database's own
+CREATE statement), `TestMiniMaxCodeNamesItsSession` (its recorded request
+headers).
+
 CatPaw's sessions (KenyonCode on X,
 [`catpaw.go`](../../internal/sessions/catpaw.go)) are the conversations
 Meituan's CatPaw IDE keeps in `~/.sankuai/CatPawAI/sqliteDB/globalCache.sqlite`
@@ -1308,9 +1391,14 @@ mode) is left out of every answer at once and out of the index on its next
 update; turning gateway mode on or off closes the index (`Reset` →
 `ForgetSaid`, which stops a refresh running at the next session).
 
-- `GET /api/sessions/said?q=&agent=&limit=` is the Sessions page's: under
-  the agent's own list, the sessions of other agents that said the words
-  (Other agents), asked again every 3 s while the index is still reading.
+- `GET /api/sessions/said?q=&agent=&not=&limit=` is the Sessions page's:
+  under the agent's own list, the sessions of other agents that said the
+  words (Other agents), asked again every 3 s while the index is still
+  reading. The page asks with `not=` the agent shown, whose sessions the
+  search leaves out before `limit` counts. The page used to ask for every
+  agent's and leave the shown agent's out of the answer, so 30 newer Codex
+  hits took the whole limit and the Codex page showed no older Claude Code
+  session (cryingLiu on X).
   The page asks nothing in gateway mode.
 - `GET /api/sessions/transcript?…&find=` reads the conversation from a few
   messages before the first part that says the words (`TranscriptAt`,
@@ -1342,13 +1430,15 @@ Implementation: [`internal/sessions/said_index.go`](../../internal/sessions/said
 `TranscriptAt` in [`transcript.go`](../../internal/sessions/transcript.go),
 the `said` route in [`sessions_manage.go`](../../internal/gui/sessions_manage.go).
 Verification: `TestSearchSaid*` (`TestSearchSaidReadsAGrownFileFromWhereItEnded`,
-`TestSearchSaidLeavesOutAgentsNotRead`), `TestSaidWords`, `TestSaidTerms`,
+`TestSearchSaidLeavesOutAgentsNotRead`, `TestSearchSaidLeavesOutNotBeforeTheLimit`),
+`TestSaidRouteLeavesOutNotBeforeTheLimit`, `TestSaidWords`, `TestSaidTerms`,
 `TestSearchFindsWordsInsideURLEscapes`, `TestSaidIndexTakesTheOldOneAway`,
 `TestTranscriptAtStartsBeforeTheHit`, `TestSessionsMCP*`
 (`TestSessionsMCPFindsWhatCodexSaidAndRan`, a Codex rollout with Windows'
 line ends), `TestReadFind*`, `TestAgentOf`, `TestSaidTextAtTheMost`,
 `TestSessionsServerInDiscover`, `TestGatewayModeListsNoOwnSessions`;
-browser `sessions-said.test.cjs`, `library-sessions-mcp.test.cjs`.
+browser `sessions-said.test.cjs`, `sessions-said-others.test.cjs`,
+`library-sessions-mcp.test.cjs`.
 
 Verification: `TestGatewayConversation*` (`TestGatewayConversationNeedsTheClientsSession`
 and `TestGatewayConversationClientRequestPrefixedSession` for the two rules above), `TestGatewaySessionHistoryAndCalendar`,
@@ -1723,7 +1813,9 @@ no pointer to the original, and is still counted twice (#5072).
 The other agents the Sessions page reads (Cline,
 Qoder, Grok, Droid, Cursor, Hermes, Alma) have no reader yet (#1607). The
 Context page reads the gateway's own traces, so it shows none of these
-calls. Verification: `TestMiniMaxCodeCalls`, `TestKimiCode*` (the
+calls. Verification: `TestMiniMaxCodeCalls`,
+`TestMiniMaxCodeCallsInSnapshots` (a call before a compaction is in
+`snapshots/` only), `TestKimiCode*` (the
 reporter's real wire files), `TestCodeBuddyCalls`, `TestWorkBuddyCalls*`,
 `TestPiCalls*` (Pi 1.1.0's and omp 18.9.1's own files) and
 `TestWSLSessionsListed`.

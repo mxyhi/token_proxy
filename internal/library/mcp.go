@@ -433,6 +433,11 @@ const (
 	// no type or transport, and a url is streamable HTTP alone
 	// (freehand/mcp.py; the file is read with json.loads, session.py)
 	fmtFreehand
+	// fmtJuggler is Juggler's mcp.json in its config folder: transport (or
+	// type, an alias it folds onto transport) says http or sse beside a
+	// url, and an entry with neither is stdio, a url or not
+	// (cmd/juggler/mcp/config.go, juggler-ai/juggler v0.8.5)
+	fmtJuggler
 )
 
 // mcpFile is the file an agent keeps its user-wide MCP servers in.
@@ -670,9 +675,18 @@ func selfTimeout(s *Server, def int) int {
 }
 
 // callWait is how long the MCP hub waits for a call of one of s's tools:
-// its CallTimeout, 0 for the hub's own.
+// its callSecs, 0 for the hub's own.
 func (s *Server) callWait() time.Duration {
-	return time.Duration(s.CallTimeout) * time.Second
+	return time.Duration(s.callSecs()) * time.Second
+}
+
+// callSecs is s's call timeout in seconds: its CallTimeout, else a plugin
+// tools server's pluginCallWait; 0 for none.
+func (s *Server) callSecs() int {
+	if s.CallTimeout == 0 && s.Plugin != "" {
+		return pluginCallWait()
+	}
+	return s.CallTimeout
 }
 
 // idleFor is how long a server magpie runs is kept with no call: its own
@@ -947,14 +961,14 @@ func (f *mcpFile) callKeyName() string {
 }
 
 // callFor is the tool timeout magpie gives s in an entry of the agent's,
-// in the entry's unit: s's CallTimeout, else selfTimeout's where the agent
+// in the entry's unit: s's callSecs, else selfTimeout's where the agent
 // is given those; 0 for none, and for an agent with no such key.
 func (f *mcpFile) callFor(s *Server) int {
 	k, ok := f.callKey()
 	if !ok {
 		return 0
 	}
-	sec := s.CallTimeout
+	sec := s.callSecs()
 	if sec == 0 && k.self {
 		sec = selfTimeout(s, k.def)
 	}
@@ -1216,6 +1230,18 @@ func (f *mcpFile) encode(s *Server) ordered {
 			if f.Format == fmtDevin {
 				add("transport", "stdio")
 			}
+		}
+	case fmtJuggler:
+		// as Juggler's own MCP settings write one: transport only for a
+		// url, a command's left out as stdio is its default
+		if s.Remote() {
+			add("url", s.URL)
+			add("transport", s.Transport)
+			optional("headers", s.Headers)
+		} else {
+			add("command", s.Command)
+			add("args", list(s.Args))
+			optional("env", s.Env)
 		}
 	case fmtOpenClaw:
 		// as `openclaw mcp set` takes one: a url with no transport is
@@ -1552,6 +1578,23 @@ func (f *mcpFile) decode(name string, m map[string]any) (*Server, bool) {
 			remote(t, u, m["headers"])
 		} else {
 			local(str(m, "command"), m["args"], m["env"])
+		}
+	case fmtJuggler:
+		// transport, else type, decides (normalize in its config.go), and
+		// the four spellings of streamable HTTP are one; an entry naming
+		// neither is stdio even with a url, and one naming a kind Juggler
+		// can't start is no server
+		t := strings.ToLower(strings.TrimSpace(str(m, "transport")))
+		if t == "" {
+			t = strings.ToLower(strings.TrimSpace(str(m, "type")))
+		}
+		switch t {
+		case "", "stdio":
+			local(str(m, "command"), m["args"], m["env"])
+		case "http", "streamable", "streamable-http", "streamablehttp":
+			remote("http", str(m, "url"), m["headers"])
+		case "sse":
+			remote("sse", str(m, "url"), m["headers"])
 		}
 	case fmtCline:
 		// the flat shape Cline's extension wrote is read too, a url with
@@ -1957,6 +2000,9 @@ var owned = map[mcpFormat][]string{
 	fmtOmp:    {"type", "url", "headers", "command", "args", "env"},
 	fmtKimi:   {"transport", "type", "url", "headers", "command", "args", "env"},
 	fmtDevin:  {"transport", "type", "url", "headers", "command", "args", "env"},
+	// enabled, tools, defaultArguments, autoApprove and lazyTools are the
+	// user's, set in Juggler's MCP settings
+	fmtJuggler: {"transport", "type", "url", "headers", "command", "args", "env"},
 	// enabled, startup_timeout_sec and a tool_timeout_sec magpie didn't
 	// write (callKeys) are the user's
 	fmtGrok: {"type", "url", "headers", "command", "args", "env"},
@@ -2153,7 +2199,28 @@ func (f *mcpFile) putEntry(s *Server, o ordered) error {
 		return sciencePut(f.Path, s.Name, o)
 	case fmtPIDesktop:
 		return piDesktopPut(f.Path, s.Name, o)
+	case fmtJuggler:
+		// Juggler keeps its mcp.json, with its headers' tokens and env's
+		// secrets, owner-only (writePrivateFile in cmd/juggler/mcp): one
+		// magpie makes is so too from its first byte (the write keeps an
+		// existing file's mode), and one there keeps its own
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+			return err
+		}
+		if nf, err := os.OpenFile(f.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			_, werr := nf.WriteString("{}\n")
+			if err := errors.Join(werr, nf.Close()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
 	}
+	return f.putJSON(s, o)
+}
+
+// putJSON writes the entry o for the server into a JSON file.
+func (f *mcpFile) putJSON(s *Server, o ordered) error {
 	// Claude Code saves the file under its own lock: read and written
 	// back under it, or a save of its own between the two is lost (#4747)
 	release, err := f.claudeLock()

@@ -151,6 +151,13 @@ type Field struct {
 	// its model no longer given to the agent, to be put back when it is
 	// (Pi's subagents, piSubagentSynced): the row shows it, "" for none
 	Gone func() string
+	// Unpick, when set, is how Reseat takes the field off a model magpie
+	// no longer serves when no other provider serves it, in place of
+	// setting the agent's own default: dsh lists magpie's models beside its
+	// own, and its own default is magpie's route out, so one provider
+	// removed took every model of magpie's from its list (Howard on
+	// Discord). dsh's start goes back to its own and the route stays.
+	Unpick func() error
 }
 
 // owns says v is the user's own in f: f is Own, or v is a value OwnValue
@@ -310,6 +317,12 @@ type Agent struct {
 	// as the app's own config says; false where that can't be read. The
 	// Agents page says where the models went (BoYanZh, #9088).
 	MenuIn func() (name string, off bool)
+	// ChosenIn, for an app that reads the file magpie writes (Path) only
+	// once the user chooses it in the app and approves it there, typing
+	// the key in the app (Infinitary's connection file), is where in the
+	// app the file is chosen and the key to type. The Agents page says so,
+	// with the path and the key to copy.
+	ChosenIn func() (where, key string)
 	// MenuOf is the id of the agent MenuIn names (Paseo's: claude). The
 	// app passes each model to that agent here, which serves it only
 	// while it is on magpie itself (MenuNotOn; BoYanZh on Discord).

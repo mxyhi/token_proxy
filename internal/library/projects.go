@@ -82,6 +82,11 @@ type Project struct {
 	Instr       string      `json:"instr,omitempty"`
 	InstrAgents []string    `json:"instrAgents,omitempty"`
 	InstrFiles  []InstrFile `json:"instrFiles,omitempty"`
+	// InstrWith names the projects that share one text (yue_chen_0218 on
+	// X): each project with the same InstrWith keeps the same Instr, and
+	// a change to one's reaches them all; each keeps its own InstrAgents
+	// and files. "" shares with none (project_instructions.go)
+	InstrWith string `json:"instrWith,omitempty"`
 	// Plugins are the library's plugins the project has, and for which
 	// agents: each part goes to those of them that take it in a project,
 	// beside the project's own (project_plugins.go). HookRecs are, by
@@ -125,7 +130,9 @@ type Project struct {
 // (getProjectSkillsDir, @tencent-ai/codebuddy-code 2.164.0) and Command
 // Code .commandcode/skills (commandcode.ai/docs/skills), TRAE CN
 // .trae/skills (its workbench's joinPath(workspace, ".trae", "skills"),
-// 2.3.105403; docs.trae.cn/ide_skills), Qwen Code .qwen/skills
+// 2.3.105403; docs.trae.cn/ide_skills), Juggler .juggler/skills, before
+// .agents/skills (SkillRoots in cmd/juggler/core/skills.go, v0.8.5; it
+// skips a link in either, so its own takes copies), Qwen Code .qwen/skills
 // (getSkillsBaseDirs in packages/core/src/skills/skill-manager.ts, QwenLM/
 // qwen-code 0011d3aa, with .agents/skills; createProjectResourcePaths in
 // v1.0.0-preview.2, whose .agents/skills a setting turns on). DeepSeek
@@ -167,6 +174,7 @@ var projectSkillsDirs = map[string]string{
 	"codebuddy":   ".codebuddy/skills",
 	"commandcode": ".commandcode/skills",
 	"trae-cn":     ".trae/skills",
+	"juggler":     ".juggler/skills",
 	"qwen":        ".qwen/skills",
 }
 
@@ -596,6 +604,8 @@ func RemoveProject(dir string, keep bool) (*Result, error) {
 		if p == nil {
 			return fmt.Errorf("no project %s", dir)
 		}
+		// the projects it shared its instructions with keep them
+		l.leaveInstrWith(p)
 		if keep {
 			l.Projects = slices.DeleteFunc(l.Projects, func(x *Project) bool { return x == p })
 			return nil
@@ -723,6 +733,8 @@ type ProjectView struct {
 	Instr       string   `json:"instr"`
 	InstrAgents []string `json:"instrAgents"`
 	InstrFiles  []string `json:"instrFiles"`
+	// InstrWith are the other projects that share its instructions
+	InstrWith []string `json:"instrWith"`
 	// Plugins are the library's plugins the project has, for the agents
 	// named
 	Plugins map[string][]string `json:"plugins"`
@@ -785,6 +797,10 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 		v.Instr, v.InstrAgents, v.InstrFiles = p.Instr, append([]string{}, p.InstrAgents...), []string{}
 		for _, f := range p.InstrFiles {
 			v.InstrFiles = append(v.InstrFiles, f.Path)
+		}
+		v.InstrWith = []string{}
+		for _, q := range l.instrSharing(p) {
+			v.InstrWith = append(v.InstrWith, q.Dir)
 		}
 		v.Subagents = map[string][]string{}
 		for k, a := range p.Subagents {

@@ -5,6 +5,10 @@
 const I18N = {
   zh: {
     "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy 更新从 GitHub 下载，安装前验证构建证明和 SHA-256 校验和。",
+    // Settings › About › Memory in use (ramuse.js)
+    "Memory in use": "内存占用",
+    "App window": "应用窗口",
+    "Inside magpie: {list}": "magpie 内部：{list}",
     "images": "图片",
     "subagent": "子 agent",
     "no rule": "没有规则命中",
@@ -119,6 +123,8 @@ const I18N = {
     "from {agent}": "来自 {agent}",
     "Pinned": "已置顶",
     "Pin": "置顶",
+    "Unpin": "取消置顶",
+    "Found by magpie": "magpie 自动发现",
     "Keep": "保留",
     "Kept": "已保留",
     "Archive": "归档",
@@ -418,6 +424,7 @@ const I18N = {
     "Show request content": "显示请求内容",
     "What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it": "最近请求的内容，显示在路由和网关页面，仅保存在内存中。关闭后，magpie 一点也不保留",
     "Show request content is off in Settings › Privacy: magpie keeps none of what requests said": "设置 › 隐私 中的“显示请求内容”已关闭：magpie 不保留请求的任何内容",
+    "magpie keeps none of what requests said": "magpie 不保留请求的任何内容",
     "The request as the agent sent it, masked where masking is on; changes magpie or a plugin makes for the provider aren't shown. Kept in memory for the last {n} requests only.": "即 agent 发给 magpie 的请求，开启脱敏时为脱敏后的内容；不含 magpie 或插件为供应商所做的改动。仅在内存中保留最近 {n} 个请求。",
     "Not in the request archive: it is saved just after the call, the oldest are removed past the archive's size, or the save failed (magpie's log says why)": "不在请求存档中：存档在调用结束后才保存，超出存档大小时最早的会被删除，也可能保存失败了（原因见 magpie 的日志）",
     "The request archive kept only the start of this request, so it can't be read": "请求存档只保留了这个请求的开头，无法读取",
@@ -1687,6 +1694,7 @@ const I18N = {
     "Read magpie's own HTTP API from an agent: what is left of every subscription, coding plan and key balance, the models available now, and which model a routing group picked for a session and what it fell back from. For an agent orchestrating work across models.": "让 Agent 读取 magpie 自己的 HTTP API：每个订阅、编程套餐和密钥余额还剩多少，现在可用的模型，以及路由组为某个会话选了哪个模型、从哪个模型回退而来。适合跨模型编排工作的 Agent。",
     "Search and read what was said in every agent's sessions on this computer: an earlier conversation, decision or fix, from Claude Code, Codex or any agent Magpie reads.": "搜索并阅读这台电脑上每个 Agent 的会话内容：之前的对话、决定或修复，来自 Claude Code、Codex 或 Magpie 能读取的任何 Agent。",
     "Read how Magpie is set up (agents and their models, providers, routing groups, settings) and change an agent's model or a model setting when you ask. No key or sign-in is read, and nothing is removed.": "读取 Magpie 的配置（Agent 及其模型、供应商、路由组、设置），并在你要求时更改某个 Agent 的模型或某项模型设置。不读取任何密钥或登录信息，也不删除任何东西。",
+    "Channels where your agents, in Claude Code, Codex, OpenCode or any other, write to each other to share out and coordinate work: post, read on from where they left off, and wait for an answer.": "让你的 Agent（Claude Code、Codex、OpenCode 或任何其他 Agent）互相写信的频道，用来分工和协调工作：发消息、从上次读到的地方接着读、等待回复。",
     "Observability": "可观测性",
     "OTLP export": "OTLP 导出",
     "Collector connection": "采集服务连接",
@@ -2372,6 +2380,7 @@ const I18N = {
     "free: so its name says": "免费：模型名称如此标明",
     "free: listed at $0 on this provider": "免费：此服务商标价为 $0",
     "holds {n} tokens": "上下文 {n} tokens",
+    "holds {n} tokens, a prompt up to {m}": "上下文 {n} tokens，输入最多 {m}",
     "{n} model": "{n} 个模型",
     "{n} models": "{n} 个模型",
     "{n} image model": "{n} 个图像模型",
@@ -2418,6 +2427,12 @@ const I18N = {
     "can't update itself": "无法自行更新",
     "updating to {v}": "正在更新到 {v}",
     "This magpie updated, so that one was asked to update to {v} too. It restarts into it once nothing is in flight.": "本机 magpie 已更新，因此也请它更新到 {v}。它会在没有进行中的请求时重启到新版本。",
+    "An update to {v} was pushed from here. It restarts into it once nothing is in flight.": "已从本机推送 {v} 的更新。它会在没有进行中的请求时重启到新版本。",
+    "It runs {have} · {latest} is out": "它运行 {have} · {latest} 已发布",
+    "Push update": "推送更新",
+    "Pushing…": "正在推送…",
+    "Pushed. It restarts into {v} once nothing is in flight.": "已推送。它会在没有进行中的请求时重启到 {v}。",
+    "It runs the latest": "它已是最新版本",
     "automatic updates off": "已关闭自动更新",
     "Automatic updates are turned off on that computer, so it stays on its version.": "那台电脑上关闭了自动更新，所以它保持当前版本。",
     "update it there": "请在那台电脑上更新",
@@ -3795,6 +3810,8 @@ const I18N = {
     "1 fewer model": "少了 1 个模型",
     "{n} fewer models": "少了 {n} 个模型",
     "same as last time": "与上次相同",
+    "New: {models}": "新模型：{models}",
+    "New in the vendor's list since your last Save": "上次保存后供应商列表新增的模型",
     "vendor list · {when}": "供应商列表 · {when}",
     "from models.dev · Fetch models asks the vendor": "来自 models.dev · 「获取模型」可向供应商获取",
     "magpie's list · Fetch models asks the vendor": "magpie 内置列表 · 「获取模型」可向供应商获取",
@@ -4838,7 +4855,7 @@ const I18N = {
     "A key tells only what is left on itself. For the whole account's balance on the Usage page, paste {p}'s management key here (Developer → Management Key); it is used for nothing else.": "API key 只能查到自身剩余额度。要在用量页显示整个账户余额，请把 {p} 的管理密钥（Developer → Management Key）粘贴到这里，不作他用。",
     "Antigravity hasn't set this account up — hover for why": "Antigravity 还没为这个账号开通，悬停查看原因",
     "Resets {when}": "重置于 {when}",
-    "{n} expire {when}": "{n} 将于 {when} 过期",
+    "{n} expire {when}": "{n} 过期于 {when}",
     // a model family's figure (Antigravity's Gemini, Claude)
     "Every model ({n})": "全部模型（{n}）",
     "By family": "按系列",
@@ -5992,7 +6009,7 @@ const I18N = {
     "Add-on credits": "加购积分",
     "Dedicated credits": "专属积分",
     "Shared credits": "共享积分",
-    "Total credits": "积分合计",
+    "Total credits": "总积分",
     "Monthly credits": "每月积分",
     "Purchased credits": "已购积分",
     "Promotional Credits": "促销积分",
@@ -6358,6 +6375,7 @@ const I18N = {
     "Bills at {rate} now: the price rate times this hour's window": "现在按 {rate} 计费：价格倍率乘以当前时段的倍率",
     // Insights › Routing (plugins/routing): the live progress a request still being answered shows
     "≈ {n} tokens": "≈ {n} token",
+    "≈ {n} tok/s": "≈ {n} token/秒",
     "{d} ago": "{d}前",
     "How much of this reply has reached the client, framing included": "这条回复已经送到客户端的字节数，含流式封装",
     "What the words written so far are worth in output tokens, learned per provider and model": "已经写出的这些字值多少输出 tokens，按上游与模型学来的比例估算",
@@ -6407,9 +6425,16 @@ const I18N = {
     "Weights": "权重",
     "Family": "系列",
     "Template": "模板",
+    "1 image went as written: its text couldn't be read on this computer": "1 张图片按原样发送：本机无法识别其中的文字",
+    "{n} images went as written: their text couldn't be read on this computer": "{n} 张图片按原样发送：本机无法识别其中的文字",
+    "Unavailable": "不可用",
   },
   "zh-TW": {
     "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy 更新從 GitHub 下載，安裝前驗證建置證明與 SHA-256 校驗和。",
+    // Settings › About › Memory in use (ramuse.js)
+    "Memory in use": "記憶體用量",
+    "App window": "應用程式視窗",
+    "Inside magpie: {list}": "magpie 內部：{list}",
     "images": "圖片",
     "subagent": "子 agent",
     "no rule": "沒有規則命中",
@@ -6524,6 +6549,8 @@ const I18N = {
     "from {agent}": "來自 {agent}",
     "Pinned": "已置頂",
     "Pin": "置頂",
+    "Unpin": "取消置頂",
+    "Found by magpie": "magpie 自動發現",
     "Keep": "保留",
     "Kept": "已保留",
     "Archive": "封存",
@@ -6830,6 +6857,7 @@ const I18N = {
     "Show request content": "顯示請求內容",
     "What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it": "最近請求的內容，顯示在路由和閘道頁面，僅保存在記憶體中。關閉後，magpie 一點也不保留",
     "Show request content is off in Settings › Privacy: magpie keeps none of what requests said": "設定 › 隱私 中的「顯示請求內容」已關閉：magpie 不保留請求的任何內容",
+    "magpie keeps none of what requests said": "magpie 不保留請求的任何內容",
     "The request as the agent sent it, masked where masking is on; changes magpie or a plugin makes for the provider aren't shown. Kept in memory for the last {n} requests only.": "即 agent 傳給 magpie 的請求，開啟遮罩時為遮罩後的內容；不含 magpie 或外掛為供應商所做的變更。僅在記憶體中保留最近 {n} 個請求。",
     "Not in the request archive: it is saved just after the call, the oldest are removed past the archive's size, or the save failed (magpie's log says why)": "不在請求存檔中：存檔在呼叫結束後才儲存，超出存檔大小時最早的會被刪除，也可能儲存失敗了（原因見 magpie 的日誌）",
     "The request archive kept only the start of this request, so it can't be read": "請求存檔只保留了這個請求的開頭，無法讀取",
@@ -8095,6 +8123,7 @@ const I18N = {
     "Read magpie's own HTTP API from an agent: what is left of every subscription, coding plan and key balance, the models available now, and which model a routing group picked for a session and what it fell back from. For an agent orchestrating work across models.": "讓 Agent 讀取 magpie 自己的 HTTP API：每個訂閱、程式設計方案和金鑰餘額還剩多少，現在可用的模型，以及路由組為某個會話選了哪個模型、從哪個模型回退而來。適合跨模型編排工作的 Agent。",
     "Search and read what was said in every agent's sessions on this computer: an earlier conversation, decision or fix, from Claude Code, Codex or any agent Magpie reads.": "搜尋並閱讀這台電腦上每個 Agent 的對話內容：之前的交談、決定或修正，來自 Claude Code、Codex 或 Magpie 能讀取的任何 Agent。",
     "Read how Magpie is set up (agents and their models, providers, routing groups, settings) and change an agent's model or a model setting when you ask. No key or sign-in is read, and nothing is removed.": "讀取 Magpie 的設定（Agent 及其模型、供應商、路由群組、設定），並在你要求時更改某個 Agent 的模型或某項模型設定。不讀取任何金鑰或登入資訊，也不刪除任何東西。",
+    "Channels where your agents, in Claude Code, Codex, OpenCode or any other, write to each other to share out and coordinate work: post, read on from where they left off, and wait for an answer.": "讓你的 Agent（Claude Code、Codex、OpenCode 或任何其他 Agent）互相寫信的頻道，用來分工和協調工作：發訊息、從上次讀到的地方接著讀、等待回覆。",
     "Observability": "可觀測性",
     "OTLP export": "OTLP 匯出",
     "Collector connection": "採集服務連線",
@@ -8769,6 +8798,7 @@ const I18N = {
     "free: so its name says": "免費：模型名稱如此標明",
     "free: listed at $0 on this provider": "免費：此服務商標價為 $0",
     "holds {n} tokens": "上下文 {n} tokens",
+    "holds {n} tokens, a prompt up to {m}": "上下文 {n} tokens，輸入最多 {m}",
     "{n} model": "{n} 個模型",
     "{n} models": "{n} 個模型",
     "{n} image model": "{n} 個影像模型",
@@ -8815,6 +8845,12 @@ const I18N = {
     "can't update itself": "無法自行更新",
     "updating to {v}": "正在更新到 {v}",
     "This magpie updated, so that one was asked to update to {v} too. It restarts into it once nothing is in flight.": "本機 magpie 已更新，因此也請它更新到 {v}。它會在沒有進行中的請求時重新啟動到新版本。",
+    "An update to {v} was pushed from here. It restarts into it once nothing is in flight.": "已從本機推送 {v} 的更新。它會在沒有進行中的請求時重新啟動到新版本。",
+    "It runs {have} · {latest} is out": "它執行 {have} · {latest} 已發布",
+    "Push update": "推送更新",
+    "Pushing…": "正在推送…",
+    "Pushed. It restarts into {v} once nothing is in flight.": "已推送。它會在沒有進行中的請求時重新啟動到 {v}。",
+    "It runs the latest": "它已是最新版本",
     "automatic updates off": "已關閉自動更新",
     "Automatic updates are turned off on that computer, so it stays on its version.": "那台電腦上關閉了自動更新，所以它保持目前版本。",
     "update it there": "請在那台電腦上更新",
@@ -10166,6 +10202,8 @@ const I18N = {
     "1 fewer model": "少了 1 個模型",
     "{n} fewer models": "少了 {n} 個模型",
     "same as last time": "與上次相同",
+    "New: {models}": "新模型：{models}",
+    "New in the vendor's list since your last Save": "上次儲存後供應商列表新增的模型",
     "vendor list · {when}": "供應商列表 · {when}",
     "from models.dev · Fetch models asks the vendor": "來自 models.dev · 「取得模型」可向供應商取得",
     "magpie's list · Fetch models asks the vendor": "magpie 內建列表 · 「取得模型」可向供應商取得",
@@ -11222,7 +11260,7 @@ const I18N = {
     "A key tells only what is left on itself. For the whole account's balance on the Usage page, paste {p}'s management key here (Developer → Management Key); it is used for nothing else.": "API key 只能查到自身剩餘額度。要在用量頁顯示整個帳戶餘額，請把 {p} 的管理金鑰（Developer → Management Key）貼上到這裡，不作他用。",
     "Antigravity hasn't set this account up — hover for why": "Antigravity 還沒為這個帳號開通，懸停檢視原因",
     "Resets {when}": "重置於 {when}",
-    "{n} expire {when}": "{n} 將於 {when} 過期",
+    "{n} expire {when}": "{n} 過期於 {when}",
     "Every model ({n})": "全部模型（{n}）",
     "By family": "按系列",
     "One figure a model family, its most used model's": "每個模型系列一個數字，取其中用得最多的模型",
@@ -12359,7 +12397,7 @@ const I18N = {
     "Add-on credits": "加購積分",
     "Dedicated credits": "專屬積分",
     "Shared credits": "共享積分",
-    "Total credits": "積分合計",
+    "Total credits": "總積分",
     "Monthly credits": "每月積分",
     "Purchased credits": "已購積分",
     "Promotional Credits": "促銷積分",
@@ -12747,6 +12785,7 @@ const I18N = {
     "Bills at {rate} now: the price rate times this hour's window": "現在以 {rate} 計費：價格倍率乘上目前時段的倍率",
     // Insights › Routing (plugins/routing): the live progress a request still being answered shows
     "≈ {n} tokens": "≈ {n} token",
+    "≈ {n} tok/s": "≈ {n} token/秒",
     "{d} ago": "{d}前",
     "How much of this reply has reached the client, framing included": "這條回覆已經送到客戶端的位元組數，含串流封裝",
     "What the words written so far are worth in output tokens, learned per provider and model": "已經寫出的這些字值多少輸出 tokens，按上游與模型學來的比例估算",
@@ -12796,9 +12835,16 @@ const I18N = {
     "Weights": "權重",
     "Family": "系列",
     "Template": "範本",
+    "1 image went as written: its text couldn't be read on this computer": "1 張圖片照原樣送出：本機無法辨識其中的文字",
+    "{n} images went as written: their text couldn't be read on this computer": "{n} 張圖片照原樣送出：本機無法辨識其中的文字",
+    "Unavailable": "無法使用",
   },
   ja: {
     "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy は GitHub から更新を取得し、インストール前にビルド証明と SHA-256 を検証します。",
+    // Settings › About › Memory in use (ramuse.js)
+    "Memory in use": "メモリ使用量",
+    "App window": "アプリのウィンドウ",
+    "Inside magpie: {list}": "magpie の内訳：{list}",
     "images": "画像",
     "subagent": "サブエージェント",
     "no rule": "ルールなし",
@@ -12913,6 +12959,8 @@ const I18N = {
     "from {agent}": "{agent} から",
     "Pinned": "ピン留め",
     "Pin": "ピン留め",
+    "Unpin": "ピン留めを外す",
+    "Found by magpie": "magpie が自動作成",
     "Keep": "残す",
     "Kept": "残しました",
     "Archive": "アーカイブ",
@@ -13212,6 +13260,7 @@ const I18N = {
     "Show request content": "リクエスト内容を表示",
     "What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it": "直近のリクエストの内容です。ルーティングとゲートウェイのページに表示し、メモリ内にのみ保持します。オフにすると、magpie は一切保持しません",
     "Show request content is off in Settings › Privacy: magpie keeps none of what requests said": "設定 › プライバシー の「リクエスト内容を表示」がオフです：magpie はリクエストの内容を一切保持しません",
+    "magpie keeps none of what requests said": "magpie はリクエストの内容を一切保持しません",
     "The request as the agent sent it, masked where masking is on; changes magpie or a plugin makes for the provider aren't shown. Kept in memory for the last {n} requests only.": "エージェントが magpie に送ったとおりのリクエストです（マスキングが有効ならマスク済み）。magpie やプラグインがプロバイダ向けに加えた変更は含みません。直近 {n} 件のリクエストだけをメモリ内に保持します。",
     "Not in the request archive: it is saved just after the call, the oldest are removed past the archive's size, or the save failed (magpie's log says why)": "リクエストアーカイブにありません。アーカイブは呼び出しの直後に保存され、サイズを超えると古いものから削除されます。保存に失敗した可能性もあります（理由は magpie のログにあります）",
     "The request archive kept only the start of this request, so it can't be read": "リクエストアーカイブにはこのリクエストの先頭しか残っていないため、読み取れません",
@@ -14469,6 +14518,7 @@ const I18N = {
     "Read magpie's own HTTP API from an agent: what is left of every subscription, coding plan and key balance, the models available now, and which model a routing group picked for a session and what it fell back from. For an agent orchestrating work across models.": "エージェントから magpie 自身の HTTP API を読みます：各サブスクリプション、コーディングプラン、キー残高の残り、今使えるモデル、ルーティンググループがセッションに選んだモデルとそのフォールバック元。複数のモデルにまたがって作業を指揮するエージェント向けです。",
     "Search and read what was said in every agent's sessions on this computer: an earlier conversation, decision or fix, from Claude Code, Codex or any agent Magpie reads.": "このコンピューター上の各エージェントのセッションで話された内容を検索して読めます：以前の会話、決定、修正など、Claude Code、Codex、Magpie が読めるあらゆるエージェントから。",
     "Read how Magpie is set up (agents and their models, providers, routing groups, settings) and change an agent's model or a model setting when you ask. No key or sign-in is read, and nothing is removed.": "Magpie の設定（エージェントとそのモデル、プロバイダー、ルーティンググループ、設定）を読み、頼んだときにエージェントのモデルやモデル設定を変更します。キーやサインイン情報は読まず、何も削除しません。",
+    "Channels where your agents, in Claude Code, Codex, OpenCode or any other, write to each other to share out and coordinate work: post, read on from where they left off, and wait for an answer.": "Claude Code、Codex、OpenCode などどのエージェントでも、エージェント同士がやり取りして作業を分担・調整するためのチャンネルです：投稿し、前回読んだところから続きを読み、返事を待てます。",
     "Observability": "オブザーバビリティ",
     "OTLP export": "OTLP エクスポート",
     "Collector connection": "コレクターへの接続",
@@ -15132,6 +15182,7 @@ const I18N = {
     "free: so its name says": "無料：名前にそう記載されています",
     "free: listed at $0 on this provider": "無料：このプロバイダーでの価格は $0 です",
     "holds {n} tokens": "{n} トークンまで",
+    "holds {n} tokens, a prompt up to {m}": "{n} トークンまで（入力は {m} まで）",
     "{n} model": "{n} 件のモデル",
     "{n} models": "{n} 件のモデル",
     "{n} image model": "{n} 件の画像モデル",
@@ -15178,6 +15229,12 @@ const I18N = {
     "can't update itself": "自動で更新できません",
     "updating to {v}": "{v} に更新中",
     "This magpie updated, so that one was asked to update to {v} too. It restarts into it once nothing is in flight.": "この magpie が更新されたため、あちらにも {v} への更新を依頼しました。処理中のリクエストがなくなったら再起動します。",
+    "An update to {v} was pushed from here. It restarts into it once nothing is in flight.": "ここから {v} への更新を送りました。処理中のリクエストがなくなったら再起動します。",
+    "It runs {have} · {latest} is out": "{have} で動作中 · {latest} が公開済み",
+    "Push update": "更新を送る",
+    "Pushing…": "送信中…",
+    "Pushed. It restarts into {v} once nothing is in flight.": "送りました。処理中のリクエストがなくなったら {v} で再起動します。",
+    "It runs the latest": "最新版で動作中",
     "automatic updates off": "自動更新はオフ",
     "Automatic updates are turned off on that computer, so it stays on its version.": "あちらのコンピューターでは自動更新がオフのため、現在のバージョンのままです。",
     "update it there": "あちらで更新してください",
@@ -16551,6 +16608,8 @@ const I18N = {
     "1 fewer model": "モデルが 1 個減少",
     "{n} fewer models": "モデルが {n} 個減少",
     "same as last time": "前回と同じ",
+    "New: {models}": "新しいモデル：{models}",
+    "New in the vendor's list since your last Save": "前回の保存後にベンダーのリストに追加されたモデル",
     "vendor list · {when}": "ベンダーの一覧 · {when}",
     "from models.dev · Fetch models asks the vendor": "models.dev より · 「モデルを取得」でベンダーに問い合わせ",
     "magpie's list · Fetch models asks the vendor": "magpie の一覧 · 「モデルを取得」でベンダーに問い合わせ",
@@ -19138,6 +19197,7 @@ const I18N = {
     "Bills at {rate} now: the price rate times this hour's window": "現在は {rate} で計上：価格倍率×現在の時間帯の倍率",
     // Insights › Routing (plugins/routing): the live progress a request still being answered shows
     "≈ {n} tokens": "≈ {n} tokens",
+    "≈ {n} tok/s": "≈ {n} トークン/秒",
     "{d} ago": "{d}前",
     "How much of this reply has reached the client, framing included": "この返信がクライアントに届いたバイト数（ストリームの枠を含む）",
     "What the words written so far are worth in output tokens, learned per provider and model": "ここまでに書かれた語が出力 tokens で何個ぶんか。上流とモデルごとに学んだ比率で推定",
@@ -19187,9 +19247,16 @@ const I18N = {
     "Weights": "重み",
     "Family": "ファミリー",
     "Template": "テンプレート",
+    "1 image went as written: its text couldn't be read on this computer": "1 枚の画像をそのまま送信しました：このコンピュータでは文字を読み取れませんでした",
+    "{n} images went as written: their text couldn't be read on this computer": "{n} 枚の画像をそのまま送信しました：このコンピュータでは文字を読み取れませんでした",
+    "Unavailable": "利用不可",
   },
   de: {
     "Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.": "Token Proxy lädt Updates von GitHub und prüft vor der Installation den Build-Nachweis und die SHA-256-Prüfsumme.",
+    // Settings › About › Memory in use (ramuse.js)
+    "Memory in use": "Speicherbelegung",
+    "App window": "App-Fenster",
+    "Inside magpie: {list}": "In magpie: {list}",
     "images": "Bilder",
     "subagent": "Subagent",
     "no rule": "keine Regel",
@@ -19304,6 +19371,8 @@ const I18N = {
     "from {agent}": "von {agent}",
     "Pinned": "Angeheftet",
     "Pin": "Anheften",
+    "Unpin": "Lösen",
+    "Found by magpie": "Von magpie gefunden",
     "Keep": "Behalten",
     "Kept": "Behalten",
     "Archive": "Archivieren",
@@ -19603,6 +19672,7 @@ const I18N = {
     "Show request content": "Anfrageinhalte anzeigen",
     "What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it": "Was die letzten Anfragen enthielten, auf den Seiten Weiterleitung und Zugangspunkt, nur im Arbeitsspeicher. Aus behält magpie nichts davon",
     "Show request content is off in Settings › Privacy: magpie keeps none of what requests said": "„Anfrageinhalte anzeigen“ ist in Einstellungen › Datenschutz aus: magpie behält nichts davon, was Anfragen enthielten",
+    "magpie keeps none of what requests said": "magpie behält nichts davon, was Anfragen enthielten",
     "The request as the agent sent it, masked where masking is on; changes magpie or a plugin makes for the provider aren't shown. Kept in memory for the last {n} requests only.": "Die Anfrage, wie der Agent sie an magpie sendete, maskiert, wo Maskierung an ist; Änderungen, die magpie oder eine Erweiterung für den Anbieter vornimmt, sind nicht zu sehen. Nur für die letzten {n} Anfragen im Arbeitsspeicher aufbewahrt.",
     "Not in the request archive: it is saved just after the call, the oldest are removed past the archive's size, or the save failed (magpie's log says why)": "Nicht im Anfragearchiv: Es wird direkt nach dem Aufruf gespeichert, die ältesten werden über der Archivgröße entfernt, oder das Speichern ist fehlgeschlagen (magpies Protokoll sagt, warum)",
     "The request archive kept only the start of this request, so it can't be read": "Das Anfragearchiv hat nur den Anfang dieser Anfrage behalten, daher lässt sie sich nicht lesen",
@@ -20860,6 +20930,7 @@ const I18N = {
     "Read magpie's own HTTP API from an agent: what is left of every subscription, coding plan and key balance, the models available now, and which model a routing group picked for a session and what it fell back from. For an agent orchestrating work across models.": "Liest magpies eigene HTTP-API aus einem Agenten: was von jedem Abo, Coding-Plan und Schlüssel-Guthaben übrig ist, welche Modelle gerade verfügbar sind und welches Modell eine Weiterleitungsgruppe für eine Sitzung gewählt hat und von welchem sie ausgewichen ist. Für einen Agenten, der Arbeit über mehrere Modelle hinweg steuert.",
     "Search and read what was said in every agent's sessions on this computer: an earlier conversation, decision or fix, from Claude Code, Codex or any agent Magpie reads.": "Durchsuche und lies, was in den Sitzungen jedes Agenten auf diesem Computer gesagt wurde: ein früheres Gespräch, eine Entscheidung oder eine Korrektur, aus Claude Code, Codex oder jedem Agenten, den Magpie liest.",
     "Read how Magpie is set up (agents and their models, providers, routing groups, settings) and change an agent's model or a model setting when you ask. No key or sign-in is read, and nothing is removed.": "Liest, wie Magpie eingerichtet ist (Agenten und ihre Modelle, Anbieter, Routing-Gruppen, Einstellungen), und ändert auf deine Bitte das Modell eines Agenten oder eine Modelleinstellung. Kein Schlüssel und keine Anmeldung wird gelesen, und nichts wird entfernt.",
+    "Channels where your agents, in Claude Code, Codex, OpenCode or any other, write to each other to share out and coordinate work: post, read on from where they left off, and wait for an answer.": "Kanäle, in denen deine Agenten – in Claude Code, Codex, OpenCode oder jedem anderen – einander schreiben, um Arbeit aufzuteilen und abzustimmen: posten, dort weiterlesen, wo sie aufgehört haben, und auf eine Antwort warten.",
     "Observability": "Observability",
     "OTLP export": "OTLP-Export",
     "Collector connection": "Collector-Verbindung",
@@ -21540,6 +21611,7 @@ const I18N = {
     "free: so its name says": "kostenlos: laut Modellname",
     "free: listed at $0 on this provider": "kostenlos: bei diesem Anbieter mit $0 gelistet",
     "holds {n} tokens": "fasst {n} Token",
+    "holds {n} tokens, a prompt up to {m}": "fasst {n} Token, davon bis {m} Eingabe",
     "{n} model": "{n} Modell",
     "{n} models": "{n} Modelle",
     "{n} image model": "{n} Bildmodell",
@@ -21586,6 +21658,12 @@ const I18N = {
     "can't update itself": "kann sich nicht selbst aktualisieren",
     "updating to {v}": "wird auf {v} aktualisiert",
     "This magpie updated, so that one was asked to update to {v} too. It restarts into it once nothing is in flight.": "Dieses magpie wurde aktualisiert, daher wurde jenes gebeten, ebenfalls auf {v} zu aktualisieren. Es startet neu, sobald nichts mehr läuft.",
+    "An update to {v} was pushed from here. It restarts into it once nothing is in flight.": "Ein Update auf {v} wurde von hier gesendet. Es startet neu, sobald nichts mehr läuft.",
+    "It runs {have} · {latest} is out": "Läuft mit {have} · {latest} ist erschienen",
+    "Push update": "Update senden",
+    "Pushing…": "Wird gesendet…",
+    "Pushed. It restarts into {v} once nothing is in flight.": "Gesendet. Es startet mit {v} neu, sobald nichts mehr läuft.",
+    "It runs the latest": "Läuft mit der neuesten Version",
     "automatic updates off": "automatische Updates aus",
     "Automatic updates are turned off on that computer, so it stays on its version.": "Auf jenem Computer sind automatische Updates ausgeschaltet, daher bleibt es bei seiner Version.",
     "update it there": "dort aktualisieren",
@@ -22959,6 +23037,8 @@ const I18N = {
     "1 fewer model": "1 Modell weniger",
     "{n} fewer models": "{n} Modelle weniger",
     "same as last time": "wie beim letzten Mal",
+    "New: {models}": "Neu: {models}",
+    "New in the vendor's list since your last Save": "Seit dem letzten Speichern neu in der Liste des Anbieters",
     "vendor list · {when}": "Anbieterliste · {when}",
     "from models.dev · Fetch models asks the vendor": "von models.dev · „Modelle abrufen“ fragt den Anbieter ab",
     "magpie's list · Fetch models asks the vendor": "Liste von magpie · „Modelle abrufen“ fragt den Anbieter ab",
@@ -25529,6 +25609,7 @@ const I18N = {
     "Bills at {rate} now: the price rate times this hour's window": "Rechnet gerade mit {rate} ab: der Preisfaktor mal das Zeitfenster dieser Stunde",
     // Insights › Routing (plugins/routing): the live progress a request still being answered shows
     "≈ {n} tokens": "≈ {n} tokens",
+    "≈ {n} tok/s": "≈ {n} Token/s",
     "{d} ago": "vor {d}",
     "How much of this reply has reached the client, framing included": "Wie viele Bytes dieser Antwort schon beim Client angekommen sind, samt Stream-Rahmen",
     "What the words written so far are worth in output tokens, learned per provider and model": "Was die bisher geschriebenen Wörter in Ausgabe-tokens wert sind, geschätzt aus dem je Anbieter und Modell gelernten Verhältnis",
@@ -25578,6 +25659,9 @@ const I18N = {
     "Weights": "Gewichte",
     "Family": "Familie",
     "Template": "Vorlage",
+    "1 image went as written: its text couldn't be read on this computer": "1 Bild unverändert gesendet: Sein Text ließ sich auf diesem Computer nicht lesen",
+    "{n} images went as written: their text couldn't be read on this computer": "{n} Bilder unverändert gesendet: Ihr Text ließ sich auf diesem Computer nicht lesen",
+    "Unavailable": "Nicht verfügbar",
   },
 };
 
@@ -25828,6 +25912,15 @@ function t(s, vars) {
 // Discord).
 function winWord(s) { return I18N[locale]?.["window: " + s] ?? t(s); }
 
+// windowWords is a model's window as its tooltips say it: n tokens in all,
+// and, when smaller, prompt, the most a prompt may hold of them, which is
+// what agents are told (GPT-5.4 on: 1,050,000, a prompt up to 922,000;
+// plugins#2380). Here, not in app.js, so modelorder.js says it the same
+function windowWords(n, prompt) {
+  const at = (v) => v.toLocaleString(intlLang());
+  return prompt > 0 && prompt < n ? t("holds {n} tokens, a prompt up to {m}", { n: at(n), m: at(prompt) }) : t("holds {n} tokens", { n: at(n) });
+}
+
 // tNotice is an agent's advice after a change (state.notice) in the
 // reader's language (#1508). magpie writes it from the templates in
 // NOTICES, with names, paths and commands in their {slots}, and may join
@@ -25929,19 +26022,25 @@ function withNotice(msg, notice) {
 function translateStatic() {
   for (const e of document.querySelectorAll("[data-t]")) {
     if (e.dataset.en === undefined) e.dataset.en = e.textContent;
-    e.textContent = t(e.dataset.en);
+    // written only where it differs: every load sets the language again,
+    // and rewriting each label's text laid the whole page out anew each
+    // time a window was shown (Fishking Li on Discord)
+    const text = t(e.dataset.en);
+    if (e.textContent !== text) e.textContent = text;
   }
   for (const e of document.querySelectorAll("[data-tt]")) {
     if (e.dataset.enTitle === undefined) e.dataset.enTitle = e.dataset.tt || e.title;
-    e.title = t(e.dataset.enTitle);
+    let title = t(e.dataset.enTitle);
     // data-keys: its shortcut, the Mac's before the | and the others' after
     // (Settings' ⌘, #670); a browser tab keeps its own
     const keys = e.dataset.keys?.split("|")[/^Mac/.test(navigator.platform) ? 0 : 1];
-    if (keys && !window.bootPrefs?.web) e.title += " (" + keys + ")";
+    if (keys && !window.bootPrefs?.web) title += " (" + keys + ")";
+    if (e.title !== title) e.title = title;
   }
   for (const e of document.querySelectorAll("[data-tp]")) {
     if (e.dataset.enPlaceholder === undefined) e.dataset.enPlaceholder = e.placeholder;
-    e.placeholder = t(e.dataset.enPlaceholder);
+    const placeholder = t(e.dataset.enPlaceholder);
+    if (e.placeholder !== placeholder) e.placeholder = placeholder;
   }
   // another language makes the tabs wider in the header as it was fitted, and
   // they ran under the magpie and the window's buttons (kiwiflysky on X)

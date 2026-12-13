@@ -80,6 +80,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const errors = [], posts = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", serve(lang, posts));
+      // the found groups shown, not folded below the user's (group-pin-found.test.cjs)
+      await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
       await page.goto("http://magpie.test/?view=groups");
       const card = (name) => page.locator(".rt-group", { hasText: name });
       await card("Model M").waitFor();
@@ -93,7 +95,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // (for every group) after it
       const order = await page.evaluate(() => {
         const s = document.querySelector(".rt-gsec");
-        return [...s.children].filter((c) => c.checkVisibility()).map((c) => c.className).filter((c) => c !== "rt-goff");
+        // the week's savings (saved.js's sv-hero) sit over the list when
+        // they're drawn, as the page means them to (#9014)
+        return [...s.children].filter((c) => c.checkVisibility()).map((c) => c.className).filter((c) => c !== "rt-goff" && c !== "sv-hero");
       });
       assert.deepEqual(order.slice(0, 4), ["row-head", "list rt-groups", "row-head rt-gset-head", "list rt-gset"]);
       assert.deepEqual(await page.evaluate(() => [...document.querySelector(".rt-gset").children].map((c) => c.className)), ["rt-gfound hint-row", "rt-gnames hint-row", "rt-gdef rt-gdef-sink hint-row", "rt-gdef rt-gdef-first hint-row", "rt-gdef rt-gdef-patience hint-row", "rt-gdef rt-gdef-route hint-row", "rt-gdef rt-gdef-stays hint-row"]);

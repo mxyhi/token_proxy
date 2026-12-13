@@ -47,21 +47,108 @@ func objectRootsBody(proto provider.Protocol, body []byte) ([]byte, bool) {
 	if (proto != provider.Chat && proto != provider.Responses && proto != provider.Anthropic) || !bodyHas(body, `Of"`) {
 		return body, false
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var m map[string]any
-	if dec.Decode(&m) != nil || m == nil {
-		return body, false
+	changed := false
+	// only the tools are read and written again: the conversation beside
+	// them, most of a long request, goes as it came
+	out := rewriteTopMember(body, "tools", func(raw []byte) ([]byte, bool) {
+		if !bytes.Contains(raw, []byte(`Of"`)) || !toolsFold(proto, raw) {
+			return nil, false
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var tools []any
+		if dec.Decode(&tools) != nil || !foldTools(proto, tools) {
+			return nil, false
+		}
+		b, err := marshalPlain(tools)
+		changed = err == nil
+		return b, changed
+	})
+	return out, changed
+}
+
+// toolsFold reports whether foldTools would change tools, valid JSON,
+// read in place: a schema whose root is an object with no union is left
+// as it is, and most requests' tools are all such, with a union deeper
+// in. A key named twice counts as its last, as the decoder foldTools
+// reads reads it. Nothing is copied: a tool's description, escapes and
+// all, is skipped over, not decoded.
+func toolsFold(proto provider.Protocol, tools []byte) bool {
+	tools = trimJSON(tools)
+	if len(tools) == 0 || tools[0] != '[' {
+		return false
 	}
-	tools, _ := m["tools"].([]any)
-	if !foldTools(proto, tools) {
-		return body, false
+	key := "parameters"
+	switch proto {
+	case provider.Anthropic:
+		key = "input_schema"
+	case provider.Chat:
+		key = "function"
 	}
-	out, err := marshalPlain(m)
-	if err != nil {
-		return body, false
-	}
-	return out, true
+	fold := false
+	eachElement(tools, func(t []byte) bool {
+		if t[0] != '{' {
+			return true
+		}
+		// one pass over the tool for what foldTools reads of it
+		var tp, nested, ps []byte
+		eachMember(t, func(k, v []byte) bool {
+			switch {
+			case keyIs(k, "type"):
+				tp = v
+			case keyIs(k, "tools"):
+				nested = v
+			case keyIs(k, key):
+				ps = v
+			}
+			return true
+		})
+		if proto == provider.Responses && stringIs(tp, "namespace") {
+			fold = nested != nil && toolsFold(proto, nested)
+			return !fold
+		}
+		if proto == provider.Chat && len(ps) > 0 && ps[0] == '{' {
+			ps = lastMember(ps, "parameters")
+		}
+		fold = len(ps) > 0 && ps[0] == '{' && rootFolds(ps)
+		return !fold
+	})
+	return fold
+}
+
+// rootFolds is provider.ObjectRoot's answer for the schema ps, a valid
+// JSON object, without changing it: false only for an object root with
+// no union.
+func rootFolds(ps []byte) bool {
+	object, union := false, false
+	eachMember(ps, func(k, v []byte) bool {
+		switch {
+		case keyIs(k, "type"):
+			object = stringIs(v, "object")
+		case keyIs(k, "anyOf"), keyIs(k, "oneOf"), keyIs(k, "allOf"):
+			union = true
+		}
+		return true
+	})
+	return !object || union
+}
+
+// lastMember is obj's member key, obj a valid JSON object, the last when
+// obj names it twice; nil when it has none.
+func lastMember(obj []byte, key string) []byte {
+	var last []byte
+	eachMember(obj, func(k, v []byte) bool {
+		if keyIs(k, key) {
+			last = v
+		}
+		return true
+	})
+	return last
+}
+
+// stringIs reports whether v, a valid JSON value, is the string s.
+func stringIs(v []byte, s string) bool {
+	return len(v) > 0 && v[0] == '"' && keyIs(v, s)
 }
 
 // foldTools folds the parameters of the function tools among tools, a

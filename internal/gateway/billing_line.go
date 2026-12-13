@@ -62,58 +62,78 @@ func withoutBillingLine(body []byte) []byte {
 		return body
 	}
 	sys := topGet(body, "system")
-	if sys.Index <= 0 {
+	if sys.Index <= 0 || sys.IsArray() && !gjson.Valid(sys.Raw) {
 		return body
 	}
-	var out []byte
+	out, changed := systemWithoutBilling(sys)
+	if !changed {
+		return body
+	}
+	if out == nil {
+		// a system that was the line alone: none
+		return withoutFields(body, "system")
+	}
+	res := make([]byte, 0, len(body)-len(sys.Raw)+len(out))
+	res = append(res, body[:sys.Index]...)
+	res = append(res, out...)
+	return append(res, body[sys.Index+len(sys.Raw):]...)
+}
+
+// systemWithoutBilling is a valid system value without the billing line,
+// as withoutBillingLine says, and changed true; out is nil when nothing is
+// left of it. It keeps nothing of sys, which may be a view of a body.
+func systemWithoutBilling(sys gjson.Result) (out []byte, changed bool) {
 	switch {
 	case sys.Type == gjson.String:
 		cut := withoutBillingHeader(sys.Str)
 		if cut == sys.Str {
-			return body
+			return nil, false
 		}
-		out = billingJSON(cut)
+		return billingJSON(cut), true
 	case sys.IsArray():
-		var blocks []json.RawMessage
-		if json.Unmarshal([]byte(sys.Raw), &blocks) != nil {
-			return body
-		}
-		kept := make([][]byte, 0, len(blocks))
-		changed := false
-		for i, b := range blocks {
-			text := topGet(b, "text")
-			if topGet(b, "type").Str != "text" || text.Type != gjson.String {
-				kept = append(kept, b)
-				continue
-			}
-			if billingLine.MatchString(text.Str) {
-				changed = true
-				continue
-			}
-			if i == 0 {
-				if cut := withoutBillingHeader(text.Str); cut != text.Str && text.Index > 0 {
-					b = append(append(append([]byte(nil), b[:text.Index]...), billingJSON(cut)...), b[text.Index+len(text.Raw):]...)
+		out = make([]byte, 1, len(sys.Raw))
+		out[0] = '['
+		i, kept := 0, 0
+		sys.ForEach(func(_, b gjson.Result) bool {
+			block := b.Raw
+			text := gjson.Get(block, "text")
+			first := i == 0
+			i++
+			if gjson.Get(block, "type").Str == "text" && text.Type == gjson.String {
+				if billingLine.MatchString(text.Str) {
 					changed = true
+					return true
+				}
+				if first {
+					if cut := withoutBillingHeader(text.Str); cut != text.Str && text.Index > 0 {
+						if kept > 0 {
+							out = append(out, ',')
+						}
+						out = append(out, block[:text.Index]...)
+						out = append(out, billingJSON(cut)...)
+						out = append(out, block[text.Index+len(text.Raw):]...)
+						kept++
+						changed = true
+						return true
+					}
 				}
 			}
-			kept = append(kept, b)
-		}
+			if kept > 0 {
+				out = append(out, ',')
+			}
+			out = append(out, block...)
+			kept++
+			return true
+		})
 		if !changed {
-			return body
+			return nil, false
 		}
-		if len(kept) == 0 {
-			// a system that was the line alone: none
-			return withoutFields(body, "system")
+		if kept == 0 {
+			return nil, true
 		}
-		out = append([]byte("["), bytes.Join(kept, []byte(","))...)
-		out = append(out, ']')
-	default:
-		return body
+		return append(out, ']'), true
 	}
-	res := make([]byte, 0, len(body))
-	res = append(res, body[:sys.Index]...)
-	res = append(res, out...)
-	return append(res, body[sys.Index+len(sys.Raw):]...)
+	return nil, false
 }
 
 // billingJSON is s as a JSON string, with <, > and & as they are.
@@ -123,4 +143,109 @@ func billingJSON(s string) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
+// modelCuts are what a long body's model rewrite also takes out in its
+// one copy, each found again after with nothing left to do: Claude Code's
+// billing line (withoutBillingLine), and the thinking display forwardOnce
+// takes out for a model that isn't a Claude (withoutForeignDisplay).
+type modelCuts struct{ billing, display bool }
+
+// modelWithCuts is a long valid body, of members (lead its leading space),
+// with the value of its model member made name and the cuts asked made in
+// the same copy, the bytes around them as they were; ok is false when no
+// cut applies, and the model alone is rewritten as before. keepLong, the
+// result's members are given with it.
+func modelWithCuts(body []byte, lead int, members []memberSpan, model memberSpan, name []byte, keepLong bool, cuts modelCuts) (_ []byte, _ *heldLong, ok bool) {
+	raw := body[lead:]
+	type edit struct {
+		at, n int
+		to    []byte
+	}
+	var buf [3]edit
+	edits := append(buf[:0], edit{model.v0, model.v1 - model.v0, name})
+	if cuts.billing {
+		if m, to, ok := billingCut(raw, members); ok {
+			edits = append(edits, edit{m.v0, m.v1 - m.v0, to})
+		}
+	}
+	if cuts.display {
+		if m, to, ok := displayCut(raw, members); ok {
+			edits = append(edits, edit{m.v0, m.v1 - m.v0, to})
+		}
+	}
+	if len(edits) == 1 {
+		return nil, nil, false
+	}
+	// in the order they come
+	for i := 1; i < len(edits); i++ {
+		for k := i; k > 0 && edits[k].at < edits[k-1].at; k-- {
+			edits[k], edits[k-1] = edits[k-1], edits[k]
+		}
+	}
+	size := len(body)
+	for _, e := range edits {
+		size += len(e.to) - e.n
+	}
+	out := make([]byte, 0, size)
+	out = append(out, body[:lead]...)
+	at := 0
+	for _, e := range edits {
+		out = append(append(out, raw[at:e.at]...), e.to...)
+		at = e.at + e.n
+	}
+	out = append(out, raw[at:]...)
+	if !keepLong {
+		return out, nil, true
+	}
+	// the later edits first, so an earlier one's offsets are still those
+	// of body
+	shifted := members
+	for i := len(edits) - 1; i >= 0; i-- {
+		shifted = shiftMembers(shifted, edits[i].at, edits[i].n, len(edits[i].to))
+	}
+	return out, &heldLong{n: len(out), valid: true, members: shifted}, true
+}
+
+// billingCut is the first system member of raw, a long body's object, and
+// its value as withoutBillingLine leaves it; false when it has no line,
+// or nothing would be left of it.
+func billingCut(raw []byte, members []memberSpan) (sys memberSpan, to []byte, ok bool) {
+	for _, m := range members {
+		if keyIs(raw[m.k0:m.k1], "system") {
+			sys, ok = m, true
+			break
+		}
+	}
+	sysRaw := raw[sys.v0:sys.v1]
+	if !ok || !bytes.Contains(sysRaw, []byte("x-anthropic-billing-header:")) {
+		return sys, nil, false
+	}
+	cut, changed := systemWithoutBilling(gjson.Parse(bytesStr(sysRaw)))
+	return sys, cut, changed && cut != nil
+}
+
+// displayCut is the thinking member of raw, a long body's object, and its
+// value as withoutForeignDisplay leaves it; false when it has no display
+// to take out, or when thinking or model is named twice, as what reads
+// the body after may read another one than this.
+func displayCut(raw []byte, members []memberSpan) (th memberSpan, to []byte, ok bool) {
+	thinking, models := 0, 0
+	for _, m := range members {
+		switch k := raw[m.k0:m.k1]; {
+		case keyIs(k, "thinking"):
+			th, thinking = m, thinking+1
+		case keyIs(k, "model"):
+			models++
+		}
+	}
+	if thinking != 1 || models != 1 {
+		return th, nil, false
+	}
+	v := raw[th.v0:th.v1]
+	if !bytes.Contains(v, []byte(`"display"`)) || !gjson.Parse(bytesStr(v)).Get("display").Exists() {
+		return th, nil, false
+	}
+	to, ok = thinkingDisplayCut(v, true)
+	return th, to, ok
 }

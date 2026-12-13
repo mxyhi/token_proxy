@@ -21,6 +21,7 @@ type Masked struct {
 	N        int            `json:"n"`
 	Distinct int            `json:"distinct"`
 	Warned   int            `json:"warned,omitempty"` // places a value went as written, the user told
+	Unread   int            `json:"unread,omitempty"` // images sent as written, their text not read
 	Kinds    map[string]int `json:"kinds,omitempty"`  // different values by kind
 	By       map[string]int `json:"by,omitempty"`     // different values by finder
 	// Key is a string in JSON: nanoseconds are past what a JS number
@@ -94,9 +95,14 @@ func noteMaskedUntil(r *http.Request, what string, h maskHits, sent string, rout
 		rec.Agent, rec.Session = callerOf(r).agent, sessionOf(r.Header)
 	}
 	rec.Values = valuesOf(h.hits)
-	rec.Snips = snipsOf(sent, h.hits)
 	rec.Took = h.took.Microseconds()
-	rec.Sent = sent
+	// Show request content off (request_text.go): the record keeps
+	// neither the text around a value nor the request as sent, which the
+	// Masking page would show of what requests said
+	if !HidesRequestText() {
+		rec.Snips = snipsOf(sent, h.hits)
+		rec.Sent = sent
+	}
 	rec, done := maskrec.Hold(rec)
 	if h.key != nil {
 		*h.key = rec.Key
@@ -110,6 +116,10 @@ func noteMaskedUntil(r *http.Request, what string, h maskHits, sent string, rout
 	for _, v := range rec.Values {
 		if v.Action == "warn" {
 			m.Warned += v.N
+			continue
+		}
+		if v.Action == gwmw.Unread {
+			m.Unread += v.N
 			continue
 		}
 		m.Distinct++
@@ -173,7 +183,7 @@ func noteBlocked(h maskHits) {
 func valuesOf(hits []gwmw.Hit) []maskrec.Value {
 	var out []maskrec.Value
 	for _, x := range hits {
-		out = append(out, maskrec.Value{Placeholder: x.Placeholder, Kind: x.Kind, By: x.By, Head: x.Head, Len: x.Len, Action: x.Action})
+		out = append(out, maskrec.Value{Placeholder: x.Placeholder, Kind: x.Kind, By: x.By, Head: x.Head, Len: x.Len, Action: x.Action, Image: x.Image})
 	}
 	return out
 }
@@ -194,7 +204,7 @@ func snipsOf(sent string, hits []gwmw.Hit) map[string]string {
 	inJSON := t != "" && (t[0] == '{' || t[0] == '[')
 	out := map[string]string{}
 	for _, x := range hits {
-		if _, ok := out[x.Placeholder]; ok || len(out) >= 200 {
+		if _, ok := out[x.Placeholder]; ok || len(out) >= 200 || x.Placeholder == "" { // "": an unread image
 			continue
 		}
 		i := strings.Index(sent, x.Placeholder)

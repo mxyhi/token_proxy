@@ -545,9 +545,17 @@ func targetOf(a *agent.Agent) *Target {
 	case "minimax-code":
 		// MiniMax Code loads the skills in its data folder (a.Dir,
 		// appdir.MiniMaxDirIn: $MINIMAX_DATA_DIR, the folder its desktop app
-		// moved it to, else ~/.minimax); it has no user-wide MCP file, only
-		// plugins' own
+		// moved it to, else ~/.minimax)
 		t.Skills = filepath.Join(a.Dir, "skills")
+		// and the servers you define yourself from mcp.json there, the CLI
+		// and the desktop app alike (@minimax-ai/code 0.8.8's chunks:
+		// McpStore's filePath is <dataDir>/mcp.json). The desktop app
+		// writes each under mcpServers as Claude Code's shape (type, url,
+		// headers, command, args, env) plus enabled, configured and builtin,
+		// which stay the user's; timeout is a tool call's, in ms. It
+		// expands no ${NAME} anywhere in an entry (a command's env is its
+		// own, filtered of keys and tokens, with the entry's on top)
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtClaude, Literal: true}
 		// and AGENTS.md there before every conversation: global
 		// instructions are <dataDir>/AGENTS.md (readGlobalInstructions,
 		// @minimax-ai/code 0.7.6's chunks)
@@ -657,15 +665,21 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = firstThere(a.Dir, "CODEBUDDY.md", "CODEBUDDY.mdc")
 	case "hanako", "fx":
 		// a skills folder in the agent's own: Hanako's $HANA_HOME, fx's
-		// ~/.fx — each said by its docs or source. No MCP servers:
-		// OpenHanako runs one only once switched on for each agent and
-		// tool, and fx's mcp.json, which one entry it refuses makes it read
-		// none of, isn't one magpie could try.
+		// ~/.fx — each said by its docs or source. No MCP servers for
+		// OpenHanako: it runs one only once switched on for each agent and
+		// tool.
 		t.Skills = filepath.Join(a.Dir, "skills")
 		if a.ID == "fx" {
 			// fx reads ~/.fx/AGENTS.md before a project's own
 			// (src/builtins/context.zig, vercel-labs/fx c3b4b926)
 			t.Instructions = filepath.Join(a.Dir, "AGENTS.md")
+			// and its MCP servers from ~/.fx/mcp.json (fx.go), from the
+			// fx that leaves out an entry it can't read instead of all of
+			// them (frankittee on Discord)
+			if since(fxVersionOf(a), fxMCPSince) {
+				p := filepath.Join(a.Dir, "mcp.json")
+				t.MCP = &mcpFile{Path: p, Format: fmtFx, Key: fxMCPKey(p)}
+			}
 		}
 	case "prime-agent":
 		// Prime Agent reads the first there is of AGENTS.md, AGENTS.MD,

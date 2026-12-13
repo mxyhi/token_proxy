@@ -620,6 +620,17 @@ function routingPage(part) {
   // pulsing after liveQuietMs with no content
   const liveQuietMs = 15e3;
   const liveSince = (r, now = Date.now()) => r.contentAt ? t("{d} ago", { d: dur(Math.max(0, now - r.contentAt)) }) : "";
+  // liveSpeed: how fast a reply in flight writes so far (a309871271 on X:
+  // 最好可以看到实时的token速度), its estimated tokens over the ms from its
+  // first content to its last (the gateway's liveMs), as the account
+  // answering it says it; an estimate, so with ≈. None before its content
+  // has come over liveSpeedMs, a second or two of chunks reading as any
+  // pace, nor at one no stream writes at (decodeOf's 10,000 tok/s). An
+  // average from the first content, as the speed the request settles on
+  // is, so it steadies as it goes and doesn't jump with each chunk
+  const liveSpeedMs = 2000;
+  const liveSpeed = (r) => r.done || !(r.estTok > 0) || !(r.liveMs >= liveSpeedMs) || r.estTok * 1000 > 10000 * r.liveMs ? ""
+    : t("≈ {n} tok/s", { n: Math.round(r.estTok * 1000 / r.liveMs) });
   // (the formats made once: made for each call, they were much of what the
   // accounts' countdowns cost), made again when the GUI's language changes
   let fmtLang = null, HM, WD;
@@ -2301,16 +2312,32 @@ function routingPage(part) {
   let barShort = false;
   try { barShort = localStorage.getItem("magpie.routingBarWindow") === "short"; } catch {}
   const BAR_SHORT = "\u0001short";
+  // From how many accounts a provider's accounts for one model start
+  // folded under Automatic (enocxzlw on X: with many providers, even two
+  // accounts read cleaner folded): LONG unless the reader picked 2 to 5 or
+  // never in Expand's Fold accounts from, kept in localStorage
+  // magpie.routingFoldAt; Accounts and keys folds by it too. Picking one
+  // sets Automatic, which it is a part of. Unpicked it is LONG, as before;
+  // nothing writes it but the pick, which is kept as picked, LONG too.
+  const FOLD_ATS = ["2", "3", "4", "5", String(LONG), "never"], FOLD_AT_PICK = "\u0001foldAt";
+  let acctsAt = "";
+  try { acctsAt = localStorage.getItem("magpie.routingFoldAt") || ""; } catch {}
+  if (!FOLD_ATS.includes(acctsAt)) acctsAt = "";
+  const acctsLong = () => acctsAt === "never" ? Infinity : +acctsAt || LONG;
+  const acctsAtName = (v) => v === "never" ? t("Never") : t("{n} accounts", { n: +v || LONG });
   // a stage fold of n accounts (acct) or keys starts open?
-  const foldStartsOpen = (acct, n) => openTo === "accounts" || !openTo && acct && n < LONG;
-  // how many side by side fold: two already when only models are shown
-  const foldAt = () => openTo === "models" ? 2 : FOLD_AT;
+  const foldStartsOpen = (acct, n) => openTo === "accounts" || !openTo && acct && n < acctsLong();
+  // how many side by side fold: two already when only models are shown,
+  // or when the reader folds accounts from two
+  const foldAt = (acct) => openTo === "models" ? 2 : acct && !openTo ? Math.min(FOLD_AT, acctsLong()) : FOLD_AT;
   {
     depthPick.onclick = (e) => {
       e.stopPropagation();
       if (depthPick.classList.contains("open")) return closeProtoMenu();
       openProtoMenu(depthPick, [...DEPTHS.map(([v, name, title]) => ({ v, name, note: "", title: t(title) })),
-        { v: BAR_SHORT, name: "Bars show the shortest window", note: "", ticked: barShort, title: t("An account's bar is its 5 hours, not its week, month or credits") }], openTo, (v) => {
+        { v: BAR_SHORT, name: "Bars show the shortest window", note: "", ticked: barShort, title: t("An account's bar is its 5 hours, not its week, month or credits") },
+        { v: FOLD_AT_PICK, name: "Fold accounts from", note: acctsAtName(acctsAt) }], openTo, (v) => {
+        if (v === FOLD_AT_PICK) return pickFoldAt();
         if (v === BAR_SHORT) {
           barShort = !barShort;
           try { if (barShort) localStorage.setItem("magpie.routingBarWindow", "short"); else localStorage.removeItem("magpie.routingBarWindow"); } catch {}
@@ -2318,18 +2345,46 @@ function routingPage(part) {
           render();
           return;
         }
-        openTo = v;
-        try { if (v) localStorage.setItem("magpie.routingDepth", v); else localStorage.removeItem("magpie.routingDepth"); } catch {}
+        setDepth(v);
         // the stage's own: Accounts and keys' sums (provider/@, provider/*) stay
-        const own = (k) => !/\/[@*]$/.test(k);
-        keysOpen = new Set([...keysOpen].filter((k) => !own(k)));
-        keysShut = new Set([...keysShut].filter((k) => !own(k)));
-        keepFolds();
-        const rs = staged();
-        if (rs.length) steady(() => rebuild(rs, false));
-        render();
+        refold((k) => !/\/[@*]$/.test(k));
       }, "Expand routes to", "rt-depth-menu", "right");
+      depthMenuOpener();
     };
+  }
+  function setDepth(v) {
+    openTo = v;
+    try { if (v) localStorage.setItem("magpie.routingDepth", v); else localStorage.removeItem("magpie.routingDepth"); } catch {}
+  }
+  // refold forgets what the reader opened or folded on the stage of the
+  // folds own(k) says, so they follow the pick at once, and lays it out
+  function refold(own) {
+    keysOpen = new Set([...keysOpen].filter((k) => !own(k)));
+    keysShut = new Set([...keysShut].filter((k) => !own(k)));
+    keepFolds();
+    const rs = staged();
+    if (rs.length) steady(() => rebuild(rs, false));
+    render();
+    steady(() => renderActs(listed()));
+  }
+  // Fold accounts from opens its own menu, as a submenu does
+  function depthMenuOpener() {
+    const b = [...document.querySelectorAll(".rt-depth-menu .pm-item")].at(-1);
+    if (!b) return;
+    b.setAttribute("role", "menuitem");
+    b.removeAttribute("aria-checked");
+    b.setAttribute("aria-haspopup", "menu");
+    b.classList.add("rt-foldat");
+  }
+  function pickFoldAt() {
+    openProtoMenu(depthPick, FOLD_ATS.map((v) => ({ v, name: acctsAtName(v), literalName: true, note: "" })), acctsAt || String(LONG), (v) => {
+      acctsAt = v;
+      try { localStorage.setItem("magpie.routingFoldAt", v); } catch {}
+      setDepth("");
+      // every fold of accounts, on the stage (provider/model@) and in
+      // Accounts and keys (provider/@)
+      refold((k) => /@$/.test(k));
+    }, "Fold accounts from", "rt-depth-menu rt-foldat-menu", "right");
   }
   const agents = new Map(); // agent → { node, ic, name, sub, wire }
   let sets = [];            // the account sets on the stage, in the order they came
@@ -3118,7 +3173,7 @@ function routingPage(part) {
   // moved (the gateway's liveBytes): what a reply under way has had, when
   // it last wrote and what that is worth. A stream's every write sends it
   // again, so with requests under way each trace answer is mostly these
-  const LIVE_KEYS = new Set(["seq", "bytes", "contentAt", "estTok"]);
+  const LIVE_KEYS = new Set(["seq", "bytes", "contentAt", "estTok", "liveMs"]);
   function liveOnly(a, b) {
     if (!a || !b || a.done || b.done) return false;
     let n = 0;
@@ -3544,7 +3599,7 @@ function routingPage(part) {
     const foldOf = new Map();
     let run = [];
     const flush = () => {
-      if (run.length >= foldAt()) {
+      if (run.length && run.length >= foldAt(rows.get(run[0]).w.kind === "account")) {
         const w = rows.get(run[0]).w, f = foldNode(foldKey(w, rows.get(run[0]).path), w), acct = w.kind === "account";
         f.ids = run;
         shut(f, isOpen(f.pk, foldStartsOpen(acct, run.length)),
@@ -4054,9 +4109,10 @@ function routingPage(part) {
         // a row another request weighed, answering that one: the header
         // tells of this request, so it says the answer is not this one's
         if (active) {
-          // this request's progress beside the account answering it; not
-          // when the account answers another request, whose numbers they are
-          const live = active.id === cur.id ? liveParts(active).map(([value]) => value).join(" · ") : "";
+          // this request's progress beside the account answering it, its
+          // speed so far first, where the speed it ends at goes; not when
+          // the account answers another request, whose numbers they are
+          const live = active.id === cur.id ? [liveSpeed(active), ...liveParts(active).map(([value]) => value)].filter(Boolean).join(" · ") : "";
           // gone quiet, it says the numbers only: "answering…" would read as
           // the vendor still writing
           const hushed = live && active.contentAt && Date.now() - active.contentAt >= liveQuietMs;
@@ -4066,9 +4122,12 @@ function routingPage(part) {
         } else if (answered.has(id)) {
           // and how fast it wrote, as the request's row in the list says
           // it (a309871271 on X: 路由界面能否显示token的速度): on the row
-          // whose try answered, none when it can't be told
-          const [, how, ok] = outcome(r), sp = ok && tryseat(r, ok) === id ? rowSpeed(r, how) : null;
-          p = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said) + (sp ? " · " + sp.text : "");
+          // whose try answered, none when it can't be told. Its try done
+          // and the request not yet, the speed it wrote at so far stays
+          // until the request's own takes its place
+          const [, how, ok] = outcome(r), sp = !ok || tryseat(r, ok) !== id ? ""
+            : r.done ? rowSpeed(r, how)?.text || "" : ok.done && tryOk(ok) ? liveSpeed(r) : "";
+          p = (agents.size > 1 ? t("answered {agent}", { agent: agentName(r.agent) }) : t("answered this request")) + (said && " · " + said) + (sp ? " · " + sp : "");
           named = titleOf(r);
         }
       }
@@ -4453,7 +4512,7 @@ function routingPage(part) {
         el("span", "", rp ? t("How the request at {time} was routed", { time: clock(r.time) })
           : pinned ? t("How the request at {time} was routed", { time: clock(r.time) }) : t("How the last request was routed")));
       // what masking kept from the vendor, its record a click away
-      if ((r.masked?.n || r.masked?.warned) && !rp) logHead.append(maskedBadge(r.masked));
+      if ((r.masked?.n || r.masked?.warned || r.masked?.unread) && !rp) logHead.append(maskedBadge(r.masked));
       logHead.append(el("span", "grow"));
       if (!rp && r.done) {
         const usage = el("button", "text", t("View usage"));
@@ -4495,8 +4554,9 @@ function routingPage(part) {
   // it: without the archive an older request says how to keep them.
   const bodiesGot = new Map(); // route id → { busy } | its bodies | { gone } | { error }
   // Show request content as the bodies were read (llxth1 on X): switched
-  // in Settings › Privacy, the bodies read before go
-  let hidRead = !!prefs?.hideRequestText;
+  // in Settings › Privacy, the bodies read before go; null, read before
+  // the settings were, which go once they are (it was on in gateway mode)
+  let hidRead = prefs ? !!prefs.requestTextHidden : null;
   const wireOpen = new Set(); // route ids whose HTTP headers are open
   async function loadBodies(id) {
     const pending = { busy: true };
@@ -4522,7 +4582,7 @@ function routingPage(part) {
       if (bodiesKey) { bodiesKey = ""; bodies.replaceChildren(); }
       return;
     }
-    if (prefs && !!prefs.hideRequestText !== hidRead) { hidRead = !hidRead; bodiesGot.clear(); bodiesKey = ""; }
+    if (prefs && !!prefs.requestTextHidden !== hidRead) { hidRead = !!prefs.requestTextHidden; bodiesGot.clear(); bodiesKey = ""; }
     if (!bodiesGot.has(r.id)) loadBodies(r.id);
     const got = bodiesGot.get(r.id);
     const key = JSON.stringify([document.documentElement.lang, r.id, r.archive || "", !!providers?.gateway?.archive?.on, got.busy ? "busy" : got.gone ? "gone" : got.error ? "error" : got.hidden ? "hidden" : "in", wireOpen.has(r.id)]);
@@ -4543,10 +4603,12 @@ function routingPage(part) {
       }
       // with the archive on, the request is one it didn't keep (made while
       // it was off, or not saved): saying to turn it on read as if it were
-      // off (wangb on Discord)
+      // off (wangb on Discord). In gateway mode the requests are other
+      // people's, and nothing asks to keep more of them (TuChuan9527 on X)
       bodies.replaceChildren(el("p", "rt-bodies-gone", providers?.gateway?.archive?.on
         ? t("magpie keeps the request and response of only the last 40 requests, until it quits. Request archive is on, but this request isn't in it: it was made while the archive was off, or it couldn't be saved.")
-        : t("magpie keeps the request and response of only the last 40 requests, until it quits. To keep every request's, turn on Request archive at the top of Usage › Requests.")));
+        : gatewayMode ? t("magpie keeps the request and response of only the last 40 requests, until it quits.")
+          : t("magpie keeps the request and response of only the last 40 requests, until it quits. To keep every request's, turn on Request archive at the top of Usage › Requests.")));
       return;
     }
     // Show request content off (llxth1 on X): no bodies, the headers kept
@@ -6661,11 +6723,11 @@ function routingPage(part) {
       }
       // a provider's keys, FOLD_AT or more, under one row that sums them
       // up (#1319), opened to each in place; its accounts too, folded
-      // when LONG or more
+      // from Fold accounts from's count (LONG unless picked)
       if (folding(w)) {
-        const ks = kin.get(kinOf(w));
-        if (ks.length >= FOLD_AT) {
-          const pk = w.provider + (w.kind === "account" ? "/@" : "/*"), open = isOpen(pk, w.kind === "account" && ks.length < LONG);
+        const ks = kin.get(kinOf(w)), acct = w.kind === "account";
+        if (ks.length >= (acct ? Math.min(FOLD_AT, acctsLong()) : FOLD_AT)) {
+          const pk = w.provider + (acct ? "/@" : "/*"), open = isOpen(pk, acct && ks.length < acctsLong());
           // folded, an account to sign in again is still drawn under it:
           // what the reader has to fix is never folded away
           const signIns = !open && ks.some(needsSignIn);
@@ -8427,6 +8489,7 @@ function routingPage(part) {
   const openGroupEditor = async (g) => {
     if (groupDirty() && !(await confirmDiscard())) return false;
     gEdit = { id: g.id, draft: editDraftOf(g) };
+    if (g.auto) gFoundOpen = true; // not kept: the reader didn't unfold it
     renderGroups();
     return true;
   };
@@ -8558,6 +8621,45 @@ function routingPage(part) {
       line.append(b);
     });
     return line;
+  }
+  // groupBand: where a group is listed on the page, each band in the order
+  // the user arranged: pinned (on, then off), the user's own (on, then
+  // off), then the ones magpie found. The page's order alone: agents'
+  // pickers and the groups a request falls back to follow the arranged
+  // order (provider.PinGroup)
+  const groupBand = (g) => (g.auto ? 4 : g.pinned ? 0 : 2) + (g.disabled ? 1 : 0);
+  // foundApart: the found groups are a section of their own, under the
+  // user's, when there are both
+  const foundApart = () => {
+    const l = groups.groups.filter((g) => !g.hidden);
+    return l.some((g) => g.auto) && l.some((g) => !g.auto);
+  };
+  // gFoundOpen: that section unfolded, as the reader left it (folded at
+  // first: the groups they made are what they come here to change)
+  let gFoundOpen = false;
+  try { gFoundOpen = localStorage.getItem("magpie.routingFoundOpen") === "1"; } catch {}
+  const gFoundHead = el("div", "rt-gfoundfold");
+  const gFoundBtn = el("button", "");
+  gFoundBtn.type = "button";
+  gFoundBtn.onclick = async () => {
+    // a found group's editor folds away with them, its changes asked first
+    const ed = gEdit?.id && groups.groups.find((g) => g.id === gEdit.id);
+    if (gFoundOpen && ed?.auto) {
+      if (groupDirty() && !(await confirmDiscard())) return;
+      gEdit = null;
+    }
+    gFoundOpen = !gFoundOpen;
+    try { localStorage.setItem("magpie.routingFoundOpen", gFoundOpen ? "1" : "0"); } catch {}
+    renderGroups();
+    gFoundBtn.focus({ preventScroll: true });
+  };
+  gFoundHead.append(gFoundBtn);
+  function foundFold(n, open, held) {
+    gFoundBtn.replaceChildren(el("span", "", t("Found by magpie")), el("span", "note", String(n)));
+    gFoundBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    gFoundBtn.disabled = held;
+    gFoundHead.classList.toggle("open", open);
+    return gFoundHead;
   }
   function renderGroups(filterOnly = false) {
     if (!groups) return;
@@ -9307,9 +9409,11 @@ function routingPage(part) {
     if (!filterOnly) { groupsQuotas = typeof quotas === "undefined" ? undefined : quotas; queueMicrotask(askUpdates); queueMicrotask(askSavings); queueMicrotask(askTokens); }
     // the ones switched off are listed after the ones on, each part in the
     // order the user set (justacati on X); moving one still moves it in
-    // that order, which is the one agents' pickers show
+    // that order, which is the one agents' pickers show. The ones pinned
+    // come first and the ones magpie found last (groupBand), so the groups
+    // the user changes aren't lost among what magpie finds (an X user)
     const listed = groups.groups.filter((g) => !g.hidden);
-    const all = [...listed.filter((g) => !g.disabled), ...listed.filter((g) => g.disabled)], hidden = groups.groups.filter((g) => g.hidden);
+    const all = listed.slice().sort((a, b) => groupBand(a) - groupBand(b)), hidden = groups.groups.filter((g) => g.hidden);
     const words = gQ.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     // the group being changed stays, whatever the filter
     const shown = words.length ? all.filter((g) => gEdit?.id === g.id || gSmart?.of?.id === g.id || groupMatches(g, words)) : all;
@@ -9402,8 +9506,18 @@ function routingPage(part) {
       return groupRows.get(id);
     };
     if (gEdit && !gEdit.id) rows.push(rowFor("", () => groupEditor(null)));
+    // the groups magpie found, under the user's own, fold under one line
+    // (foundFold); a filter, Select, or one of them being changed holds
+    // them open
+    const apart = foundApart(), found = shown.filter((g) => g.auto);
+    const held = !!(words.length || gSel || found.some((g) => gEdit?.id === g.id || gSmart?.of?.id === g.id));
+    const open = !apart || gFoundOpen || held;
     // Smart edit's box stands in the row of the group it changes
-    for (const g of shown) rows.push(!gSel && gSmart?.of?.id === g.id ? smartBox() : rowFor(g.id, () => rowOrFlag(g, () => gSel ? pickedRow(g) : gEdit?.id === g.id ? groupEditor(g) : groupRow(g))));
+    for (const g of shown) {
+      if (apart && g === found[0]) rows.push(foundFold(found.length, open, held));
+      if (g.auto && !open) continue;
+      rows.push(!gSel && gSmart?.of?.id === g.id ? smartBox() : rowFor(g.id, () => rowOrFlag(g, () => gSel ? pickedRow(g) : gEdit?.id === g.id ? groupEditor(g) : groupRow(g))));
+    }
     if (!rows.length && all.length) rows.push(el("div", "none rt-gnone", t("No group or model matches “{q}”", { q: gQ.value.trim() })));
     if (!rows.length) rows.push(el("div", "none rt-gnone", groups.found === false
       ? t("No group yet. New group makes one of any models you like.")
@@ -9411,7 +9525,7 @@ function routingPage(part) {
     // the found groups removed stay removed, magpie doesn't make them
     // again: not listed, one line under the list says how many, and its
     // menu brings one back. With found groups off, none would be anyway.
-    if (hidden.length && groups.found !== false) {
+    if (hidden.length && groups.found !== false && (open || !found.length)) {
       const h = el("div", "rt-ghidden");
       const b = el("button", "text rt-gremoved");
       b.type = "button";
@@ -9662,6 +9776,8 @@ function routingPage(part) {
   // Compare — and Restore saves it as a new version, so going back can be
   // undone too.
   const HIST_ICON = "M2.6 8a5.4 5.4 0 1 0 1.6-3.8M2.6 2.6v2.6h2.6M8 5.2v3l2 1.3";
+  // a pushpin: its head, its rim and its point
+  const PIN_ICON = "M6 2.5h4M6.8 2.5v3.8L4.5 9.5h7L9.2 6.3V2.5M8 9.5v4";
   const HIST_KIND = { before: "Before the first change", created: "Created", changed: "Changed", renamed: "Renamed", restored: "Restored v{n}", removed: "Removed", found: "Restored magpie's auto-discovered group" };
   // each field as the editor labels it; a list is told apart item by item
   const HIST_FIELDS = [["name", "Name"], ["note", "Note"], ["listedAs", "Listed as"], ["members", "Models", "list"], ["match", "Patterns", "list"], ["rules", "Rules", "list"],
@@ -10909,7 +11025,8 @@ function routingPage(part) {
   galShare.type = "button";
   galShare.setAttribute("aria-haspopup", "menu");
   galShare.setAttribute("aria-expanded", "false");
-  const shareable = () => (groups?.groups || []).filter((g) => !g.auto && !g.hidden);
+  // in the page's order (groupBand), the pinned first
+  const shareable = () => (groups?.groups || []).filter((g) => !g.auto && !g.hidden).sort((a, b) => groupBand(a) - groupBand(b));
   // galShareShow: Share… there only while the user has a group to share
   function galShareShow() {
     galShare.textContent = t("Share…");
@@ -11787,7 +11904,7 @@ function routingPage(part) {
     ics.append(stackIcon(groupIcons(g)));
     const main = el("div", "main"), nm = el("div", "nm");
     nm.append(el("b", "", g.name), el("code", "mdl", g.ref || "group/" + g.id));
-    if (g.auto) nm.append(el("small", "auto", t("found by magpie")));
+    if (g.auto) { if (!foundApart()) nm.append(el("small", "auto", t("found by magpie"))); }
     else if (g.template) nm.append(pickedTag());
     main.append(nm, memberLine(g, shownMembers(g)));
     row.append(cb, ics, main);
@@ -11989,8 +12106,11 @@ function routingPage(part) {
     const ics = groupHandle(g, row);
     const main = el("div", "main");
     const nm = el("div", "nm");
-    nm.append(el("b", "", g.name), el("code", "mdl", g.ref || "group/" + g.id));
-    if (g.auto) nm.append(el("small", "auto", t("found by magpie")));
+    nm.append(el("b", "", g.name));
+    if (g.pinned && !g.auto) nm.append(pinMark());
+    nm.append(el("code", "mdl", g.ref || "group/" + g.id));
+    // under the Found by magpie line, the line says it
+    if (g.auto) { if (!foundApart()) nm.append(el("small", "auto", t("found by magpie"))); }
     else if (g.template) nm.append(pickedTag());
     main.append(nm);
     // the user's own word on it (ConatusMoon2222 on X), one quiet line,
@@ -12175,7 +12295,7 @@ function routingPage(part) {
       // an editor open in the list is no row to move past: the rows
       // dragged among are the cards, and where one is let go is named by
       // the card it lands on
-      const rows = [...gList.children].filter((r) => r.classList.contains("rt-group") && r.classList.contains("disabled") === !!g.disabled);
+      const band = groupBand(g), rows = [...gList.children].filter((r) => r.classList.contains("rt-group") && bandOf(r.dataset.id) === band);
       groupArranging = dragRows(e, b, row, gList, rows, (to) => moveGroup(g.id, shownGroups().indexOf(rows[to].dataset.id)), closeAgentMenu, arranged);
     };
     return b;
@@ -12197,7 +12317,12 @@ function routingPage(part) {
             t("Your changes are replaced by the group magpie finds now, which follows what it finds again. History keeps your version to go back to."), t("Restore"))) return;
           groupAction("refind", { id: g.id }, t("{name} is magpie's auto-discovered group again", { name: g.name }));
         } }] : [],
-      { name: "Move up", icon: MOVE_UP, sep: true, key: ALT + "↑", off: up < 0, run: () => moveGroup(g.id, up, true) },
+      // held at the top of this list (an X user: the ones they change
+      // were lost among the ones magpie found); a found one is magpie's
+      // until changed, as Share says
+      { name: g.pinned ? "Unpin" : "Pin to top", icon: PIN_ICON, sep: true, off: !!g.auto, why: g.auto ? t("Found by magpie: change it first to make it yours") : "",
+        run: () => pinGroup(g, !g.pinned) },
+      { name: "Move up", icon: MOVE_UP, key: ALT + "↑", off: up < 0, run: () => moveGroup(g.id, up, true) },
       { name: "Move down", icon: MOVE_DOWN, key: ALT + "↓", off: down < 0, run: () => moveGroup(g.id, down, true) },
       // the group as it is, models, routing and rules, listed after it, to
       // change without touching the one agents use (lc on Discord)
@@ -12216,12 +12341,33 @@ function routingPage(part) {
   // nextTo: where a group moved one up (-1) or down goes, among them all:
   // the place of the card listed next to it, so a filtered list moves it
   // past the one the reader sees; -1 at either end
+  const bandOf = (id) => { const g = groups.groups.find((x) => x.id === id); return g ? groupBand(g) : -1; };
   function nextTo(id, by) {
-    // among the ones on, or among the ones off: they are listed apart
-    const off = !!groups.groups.find((g) => g.id === id)?.disabled;
-    const seen = [...gList.querySelectorAll(".rt-group[data-id]")].filter((r) => r.classList.contains("disabled") === off).map((r) => r.dataset.id);
+    // within its band (groupBand): on and off, pinned, the user's and the
+    // found ones are listed apart
+    const band = bandOf(id);
+    const seen = [...gList.querySelectorAll(".rt-group[data-id]")].filter((r) => bandOf(r.dataset.id) === band).map((r) => r.dataset.id);
     const n = seen[seen.indexOf(id) + by];
     return n === undefined || !seen.includes(id) ? -1 : shownGroups().indexOf(n);
+  }
+  // pinGroup: a group held at the top of the page's list, or let go. An
+  // editor open on another group stays open, its draft as it was
+  async function pinGroup(g, on) {
+    try {
+      groups = groupsFrom(await api("groups/pin", { id: g.id, on }));
+      renderGroups();
+      status(t(on ? "{name} pinned" : "{name} unpinned", { name: g.name }), "ok");
+      load(); // the tray panel lists the pinned manual groups first
+    } catch (e) { status(e.message, "err"); }
+  }
+  // pinMark: the pin by a pinned group's name
+  function pinMark() {
+    const m = el("span", "rt-gpin");
+    m.title = t("Pinned");
+    m.setAttribute("role", "img");
+    m.setAttribute("aria-label", m.title);
+    m.append(svg(PIN_ICON, 11, 1.5));
+    return m;
   }
   // moveGroup puts the group at index `to` among the ones listed; the
   // removed ones keep their places after them. The list is drawn in its new
@@ -14886,7 +15032,8 @@ function routingPage(part) {
   // member a button that opens the members as a menu.
   const prPickOf = new Map(); // group id → its picker's latest options
   function panelPicks() {
-    const gs = (groups?.groups || []).filter((g) => g.routing === "manual" && !g.hidden && !g.disabled && g.members.length > 1);
+    // the ones pinned on the Routing page first
+    const gs = (groups?.groups || []).filter((g) => g.routing === "manual" && !g.hidden && !g.disabled && g.members.length > 1).sort((a, b) => !!b.pinned - !!a.pinned);
     if (!gs.length) return null;
     const box = el("div", "pr-picks");
     for (const g of gs) {

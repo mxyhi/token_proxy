@@ -56,6 +56,7 @@ type modelJSON struct {
 	On         bool    `json:"on"`                  // exposed to agents
 	Best       bool    `json:"best,omitempty"`      // the newest of its family in the list: what Best in family serves (provider.NewestInFamily)
 	Context    int     `json:"context,omitempty"`   // the window agents are told: the user's, else Listed
+	Whole      int     `json:"whole,omitempty"`     // the window prompt and reply share, when models.dev gives one larger than Context, its input limit (catalog.WholeOf; plugins#2380): what the context badge says
 	Output     int     `json:"output,omitempty"`    // the reply limit agents are told: provider.ReplyLimit within Context (provider.OutputWithin)
 	Listed     int     `json:"listed,omitempty"`    // its window before the user's: its vendor's list's, else models.dev's; absent when Context
 	Max        int     `json:"max,omitempty"`       // the most its context may be set to, above Listed
@@ -691,6 +692,10 @@ type providerJSON struct {
 	Outputs  map[string]int      `json:"outputs,omitempty"`  // the reply limits the user set (provider.OutputsOf)
 	Compacts map[string]int      `json:"compacts,omitempty"` // where Codex and Claude Code compact on its models (provider.CompactsOf)
 	Fetched  *time.Time          `json:"fetched,omitempty"`  // when the list came from the vendor; the page says how long ago in its language
+	// Recent are the models its vendor's list first had in the last week,
+	// its first fetch aside (provider.RecentIDs): those the editor marks
+	// new where it has no record yet of what the user has seen
+	Recent []string `json:"recent,omitempty"`
 	// ListError is why a plugin's account has only the plugin's defaults
 	// (provider.ListError): the editor says so under its models
 	ListError string             `json:"listError,omitempty"`
@@ -1663,6 +1668,12 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if j.Listed == j.Context {
 			j.Listed = 0
 		}
+		// GPT-5.4 and later: 922,000 of prompt (Context), 1,050,000 in all,
+		// as OpenAI names it; only a window models.dev gives as an input
+		// limit has one
+		if w := catalog.WholeOf(m.ID, j.Context); w > j.Context {
+			j.Whole = w
+		}
 		if j.ListedOutput == j.Output {
 			j.ListedOutput = 0
 		}
@@ -1832,6 +1843,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 	}
 	if t, ok := p.Listed(); ok {
 		out.Fetched = &t
+		out.Recent = p.RecentIDs(avail, time.Now())
 	}
 	out.ListError = p.ListError()
 	for _, a := range agents {
@@ -4108,6 +4120,38 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				fail(rw, err)
 				return
 			}
+		case "pushlook", "pushupdate":
+			// a Remote magpie's update pushed from here (KaCli on Discord,
+			// provider.PushRemoteUpdate): pushlook is whether it is behind
+			// and can take one, pushupdate the push
+			p, err := provider.Find(in.ID)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			if p.Preset != provider.RemoteMagpiePreset {
+				fail(rw, errors.New("only a Remote magpie takes an update pushed from here"))
+				return
+			}
+			if r.PathValue("action") == "pushlook" {
+				ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+				defer cancel()
+				look, err := provider.RemotePushLook(ctx, *p, update.Latest)
+				if err != nil {
+					fail(rw, err)
+					return
+				}
+				writeJSON(rw, look)
+				return
+			}
+			// it goes on if the page goes away: the file is sent once
+			out, err := provider.PushRemoteUpdate(context.WithoutCancel(r.Context()), *p, update.Latest)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			writeJSON(rw, out)
+			return
 		case "peekcert":
 			// the certificate the form's HTTPS address shows, taken
 			// unchecked, for its editor to offer it to be trusted

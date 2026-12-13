@@ -130,7 +130,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(m.pageW <= m.winW, "the page doesn't scroll sideways");
 
         // Cancel: what was typed goes, nothing is sent, the rule is as it was
-        await ed.locator("input.rule-match").fill("changed_[0-9]+");
+        const matchField = ed.locator("input.rule-match");
+        await reach(page, matchField);
+        await matchField.fill("changed_[0-9]+");
         await click(ed.locator("button.rule-cancel"));
         await ed.waitFor({ state: "detached" });
         assert.deepEqual(calls, []);
@@ -142,7 +144,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // a pattern that doesn't compile: said in the row, what was typed kept
         await ed.locator("input.rule-kind").fill("NS_KEY");
-        await ed.locator("input.rule-match").fill("ns_[0-9a-f");
+        await reach(page, matchField);
+        await matchField.fill("ns_[0-9a-f");
         await click(ed.locator("button.rule-save"));
         await ed.locator(".sub.err").waitFor();
         assert.match(await ed.locator(".sub.err").textContent(), /doesn't work/);

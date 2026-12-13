@@ -153,6 +153,67 @@ func TestSealedTaskRefusedByAnotherRelay(t *testing.T) {
 	}
 }
 
+func TestRemoteCompactionSealedMessageFallsBackWithoutCiphertext(t *testing.T) {
+	fresh(t)
+	var firstRequests, secondRequests []string
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		firstRequests = append(firstRequests, string(b))
+		if strings.Contains(string(b), `"compaction_trigger"`) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":{"code":null,"message":"Sub2API-test: 内容审计命中风险规则，请调整输入后重试（hash: 0000000000000000000000000000000000000000000000000000000000000000） (HTTP 403, content_filter, request id 00000000-0000-4000-8000-000000000000)`+"\n"+`magpie: test-model refused this request (safety filter: content_filter) via Sub2API-test","param":null,"type":"invalid_request_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(`data: {"type":"response.output_text.delta","delta":"ready"}`,
+			`data: {"type":"response.completed","response":{"id":"lead","status":"completed","output":[]}}`))
+	}))
+	t.Cleanup(first.Close)
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		secondRequests = append(secondRequests, string(b))
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, nativeSealedReply("gAAAAA-sealed-by-s2b"))
+	}))
+	t.Cleanup(second.Close)
+	for _, p := range []provider.Provider{
+		{ID: "s2a", Name: "Sub2API A", Key: "k-a", Models: []string{"gpt-6-astra"}, Responses: first.URL + "/v1"},
+		{ID: "s2b", Name: "Sub2API B", Key: "k-b", Models: []string{"gpt-6-astra"}, Responses: second.URL + "/v1"},
+	} {
+		if err := provider.Save(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nativeOn(t, "s2a")
+	nativeOn(t, "s2b")
+	refusalGroup(t, "s2a/gpt-6-astra", "s2b/gpt-6-astra")
+	s := New()
+	if rec := codexSubTurn(s, "group/g", "lead-1", "", leadAsk); rec.Code != http.StatusOK {
+		t.Fatalf("lead: %d %s", rec.Code, rec.Body.String())
+	}
+
+	message := `{"type":"agent_message","author":"/root/worker","recipient":"/root","content":[{"type":"input_text","text":"Message Type: MESSAGE\nTask name: /root\nSender: /root/worker\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"gAAAAATest_message_ciphertext=="}]}`
+	rec := codexSubTurn(s, "group/g", "worker-1", "lead-1", message+`,{"type":"compaction_trigger"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"type":"compaction"`) {
+		t.Fatalf("remote compaction: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(firstRequests) != 2 || len(secondRequests) != 1 {
+		t.Fatalf("first relay got %d requests, second got %d; want lead, refusal, then fallback", len(firstRequests), len(secondRequests))
+	}
+	fallback := secondRequests[0]
+	if !strings.Contains(fallback, `"type":"compaction_trigger"`) || !strings.Contains(fallback, "left out") ||
+		strings.Contains(fallback, "gAAAAATest_message_ciphertext==") {
+		t.Fatalf("fallback did not preserve compaction or remove unreadable ciphertext: %s", fallback)
+	}
+
+	rec = codexSubTurn(s, "group/g", "worker-task", "lead-1", sealedHandoff+`,{"type":"compaction_trigger"}`)
+	if rec.Code == http.StatusOK || len(firstRequests) != 3 || len(secondRequests) != 1 ||
+		!strings.Contains(firstRequests[2], "Message Type: NEW_TASK") {
+		t.Fatalf("sealed NEW_TASK escaped its reader: status=%d first relay requests=%d second relay requests=%d", rec.Code, len(firstRequests), len(secondRequests))
+	}
+}
+
 // #5198: the relay that sealed a subagent's task, marked as having turned
 // Codex's custom tools away before, is still sent the task as it came: the
 // downgrade to a translation reads an agent_message's text and images

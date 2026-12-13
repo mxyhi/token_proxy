@@ -3966,10 +3966,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// lead's turn with its subagent's sealed reply in it, back to the one
 	// that has answered the lead's conversation (#1237); with none, it is
 	// turned away before anyone is asked
-	sealedTask := from == provider.Responses && hasSealedAgentMessage(body)
+	// MESSAGE can be left out for another channel; NEW_TASK cannot.
+	sealedAgentMessage := from == provider.Responses && hasSealedAgentMessage(body)
+	sealedTask := sealedAgentMessage && sealedTaskIn(body)
 	sealedLead := ""
 	var sealers []string
-	if sealedTask {
+	var sealedMessagesWithoutPayload []byte
+	if sealedAgentMessage {
 		parent := metadata.Parent
 		if parent == "" {
 			parent = r.Header.Get("x-codex-parent-thread-id")
@@ -4003,8 +4006,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// text (#1613)
 			if b, ok := withoutSealedMessages(body); ok {
 				body = b
-				sealedTask = hasSealedAgentMessage(body)
+				sealedAgentMessage = hasSealedAgentMessage(body)
+				sealedTask = sealedAgentMessage && sealedTaskIn(body)
 			}
+		} else if !sealedTask {
+			sealedMessagesWithoutPayload, _ = withoutSealedMessages(body)
 		}
 		if sealedTask && !readable() {
 			call.Status, call.Error = 400, "sealed subagent task"
@@ -4482,7 +4488,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	}
 	defer opened(stuck)
 	leadAccount := ""
-	if sealedTask && !aff.Kept {
+	if sealedAgentMessage && !aff.Kept {
 		parent := metadata.Parent
 		if parent == "" {
 			parent = r.Header.Get("x-codex-parent-thread-id")
@@ -5920,6 +5926,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if err == nil {
 				if queued > 0 {
 					s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1].Queued = queued })
+				}
+				// A candidate that cannot read a sealed MESSAGE gets the
+				// turn without that ciphertext; NEW_TASK candidates were
+				// already restricted to readers before routing.
+				if len(sealedMessagesWithoutPayload) > 0 && !s.sealedReader(c.p, c.model, sealers) &&
+					hasSealedAgentMessage(attemptBody) {
+					if without, ok := withoutSealedMessages(attemptBody); ok {
+						attemptBody = without
+					} else {
+						attemptBody = sealedMessagesWithoutPayload
+					}
 				}
 				func() {
 					// the slot is the vendor's until the reply is read to

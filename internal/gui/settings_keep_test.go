@@ -173,6 +173,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		FetchPrivate:            []string{"nas.lan"},
 		GitHubToken:             "ghp_kept",
 		HideRequestText:         true,
+		ShowRequestText:         true,
 		RequestArchive:          true,
 		RequestArchiveMaxMB:     64,
 		RequestArchiveMB:        2048,

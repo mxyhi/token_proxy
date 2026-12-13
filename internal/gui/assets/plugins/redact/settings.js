@@ -475,6 +475,161 @@ function maskSetRow(s, sel) {
     try { area.setSelectionRange(...sel); } catch {}
   }
 }
+// renderMaskActions: Settings › Privacy's Instead of masking, what is done
+// with each kind found (redactActions), drawn by renderRedact; moved here
+// from app.js, which carries none of the redact page
+let maskActAll = false;
+function maskActKinds(s) {
+  const acts = s.redactActions || {}, first = [], rest = [];
+  const add = (k, front) => {
+    if (first.includes(k) || rest.includes(k)) return;
+    (front || acts[k] ? first : rest).push(k);
+  };
+  if (s.redact) {
+    for (const k of MASK_SECRET_KINDS) add(k, true);
+    for (const r of s.redactRules || []) add(maskRuleKind(r.kind), true);
+  }
+  if (s.redactWords?.length) add("TERM", true);
+  if (s.redactPersonal) for (const k of MASK_PERSONAL_KINDS) add(k, false);
+  // a choice kept for a kind not masked now stays in view, to be undone
+  for (const k of Object.keys(acts)) add(k, true);
+  return { first, rest };
+}
+function renderMaskActions(s) {
+  const box = $("#maskActList");
+  if (!box) return;
+  box.replaceChildren();
+  const acts = s.redactActions || {};
+  const set = (next) => writingPrefs(api("settings/redact-actions", { actions: next }))
+    .then((ns) => { prefs = ns; renderSettings(); status(t("Saved"), "ok", 1500); })
+    .catch(settingsErr);
+  const row = (name, sub, ...tools) => {
+    const r = el("div", "row pref");
+    const who = el("div", "who"), val = el("div", "val");
+    who.append(el("div", "name", name), el("div", "sub", sub));
+    val.append(...tools);
+    r.append(who, val);
+    box.append(r);
+    return r;
+  };
+  const { first, rest } = maskActKinds(s);
+  if (!first.length && !rest.length) {
+    row(t("Mask everything found"), t("Turn on Mask secrets or Mask personal data first"));
+  }
+  for (const k of maskActAll ? [...first, ...rest] : first) {
+    const now = acts[k] || "mask";
+    const r = row(maskKindName(k), t(MASK_ACT_SUB[now]),
+      segs([["mask", t("Mask")], ["warn", t("Warn")], ["block", t("Block")]], now, (v) => {
+        const next = { ...acts };
+        if (v === "mask") delete next[k]; else next[k] = v;
+        set(next);
+      }));
+    r.classList.add("mask-act");
+    r.dataset.kind = k;
+    r.querySelector(".name").prepend(maskDot(k));
+    if (now !== "mask") r.querySelector(".sub").classList.add(now === "block" ? "act-block" : "act-warn");
+  }
+  if (rest.length) {
+    const more = el("button", "text", maskActAll ? t("Show fewer") : t("Show all kinds ({n} more)", { n: rest.length }));
+    more.onclick = () => { maskActAll = !maskActAll; renderSettings(); };
+    row(t("Personal data"), t("Emails, phone numbers, names and the rest, masked unless set here"), more).classList.add("mask-act-more");
+  }
+  // Never mask's list goes under these, the redact plugin's (wordList)
+}
+
+// imageRows: the text in the images a request carries (rigentei on X),
+// read on this computer and covered where masking finds a value in it
+// (internal/imgmask), on unless turned off; Unavailable where this system
+// has no reader, so such images go as written. Holding a request back
+// for an image left unread is rare, so it sits under Advanced. While
+// nothing is masked it waits, as the model and the rules do. PP-OCR's
+// row (ocrRow) goes beside it where the system has no reader of its own,
+// else under Advanced.
+let imagesMoreOpen = false;
+function imageRows(find, s, keep, why) {
+  $("#imageReaderRow")?.remove();
+  const onOff = (on, fn) => segs([["off", t("Off")], ["on", t("On")]], on ? "on" : "off", (v) => fn(v === "on"));
+  const r = el("div", "row pref");
+  r.id = "redactImagesRow";
+  const who = el("div", "who"), val = el("div", "val");
+  who.append(el("div", "name", t("Text in images")));
+  if (why) {
+    who.append(el("div", "sub", why));
+    val.append(el("span", "static-pill", t("Off")));
+  } else {
+    if (!s.imageReader && !s.redactImagesOff) val.append(el("span", "static-pill", t("Unavailable")));
+    val.append(onOff(!s.redactImagesOff, (on) => savePrefs({ ...keep, redactImagesOff: !on })));
+  }
+  r.append(who, val);
+  find.append(r);
+  let d = $("#findMore");
+  if (!d) {
+    let inner;
+    [d, inner] = advFold({ open: imagesMoreOpen || !!s.redactImagesStrict, keep: (o) => { imagesMoreOpen = o; }, inner: "list prefs" });
+    d.id = "findMore";
+    inner.id = "findMoreList";
+    find.after(d);
+  }
+  const list = $("#findMoreList");
+  list.replaceChildren();
+  d.hidden = !!s.redactImagesOff || !!why;
+  if (d.hidden) return;
+  const h = el("div", "row pref");
+  h.id = "redactImagesStrictRow";
+  const hw = el("div", "who"), hv = el("div", "val");
+  hw.append(el("div", "name", t("Hold back requests with unread images")));
+  hv.append(onOff(!!s.redactImagesStrict, (redactImagesStrict) => savePrefs({ ...keep, redactImagesStrict })));
+  h.append(hw, hv);
+  list.append(h);
+  ocrRow(s);
+}
+// ocrRow: PP-OCR (rigentei on X), a reader for the text in images that
+// runs on this computer, downloaded once (/api/image-reader, pii's
+// ocr.go); once it is on disk images are read by it in place of the
+// system's own. Its state is read on each draw, and each second while it
+// downloads; when the reader changes, Text in images' Unavailable follows.
+let ocrState = null, ocrTimer = 0;
+function ocrRow(s) {
+  clearTimeout(ocrTimer);
+  const draw = (m, fresh) => {
+    $("#imageReaderRow")?.remove();
+    if (!m?.model || !$("#redactImagesRow")) return;
+    if (fresh && s.imageReader !== m.reader) {
+      s.imageReader = m.reader;
+      const pill = $("#redactImagesRow .static-pill");
+      if (m.reader) pill?.remove();
+      else if (!pill && !s.redactImagesOff) $("#redactImagesRow .val").prepend(el("span", "static-pill", t("Unavailable")));
+    }
+    const r = el("div", "row pref");
+    r.id = "imageReaderRow";
+    const who = el("div", "who"), val = el("div", "val");
+    let sub;
+    if (m.downloading) sub = t("Downloading the model: {done} of {total}", { done: fmtBytes(m.done || 0), total: fmtBytes(m.total || m.size) });
+    else if (m.error) sub = t("The download stopped: {error}", { error: m.error });
+    else if (m.installed) sub = t("Reads text in images ({size} on disk)", { size: fmtBytes(m.size) });
+    else sub = m.system ? t("Reads text in images in place of {reader}: {size}, downloaded once", { reader: m.system, size: fmtBytes(m.size) }) : t("Reads text in images on this computer: {size}, downloaded once", { size: fmtBytes(m.size) });
+    who.append(el("div", "name", m.name), el("div", m.downloading || m.error ? "sub say" : "sub", sub));
+    const b = el("button", "text", m.downloading ? t("Cancel") : m.installed ? t("Delete model") : t("Download"));
+    b.onclick = async () => {
+      if (m.downloading) return act("cancel");
+      if (!m.installed) return act("download");
+      const after = m.system ? t("Images are read by {reader} again.", { reader: m.system }) : t("Text in images can't be read on this computer until it is downloaded again.");
+      if (await confirmAction(t("Delete the model?"), after, t("Delete"))) act("remove");
+    };
+    val.append(b);
+    r.append(who, val);
+    if (m.system) $("#findMoreList")?.prepend(r);
+    else $("#redactImagesRow").after(r);
+    clearTimeout(ocrTimer);
+    if (m.downloading) ocrTimer = setTimeout(load, 1000);
+  };
+  const got = (m) => { ocrState = m; draw(m, true); };
+  const load = () => api("image-reader").then(got).catch(() => {});
+  const act = (doing) => api("image-reader", { do: doing }).then(got).catch((e) => { statusTErr(e); load(); });
+  if (s.redactImagesOff || $("#findMore")?.hidden) return;
+  draw(ocrState);
+  load();
+}
 {
   const draw = renderRedact;
   renderRedact = function (s, keep) {
@@ -522,6 +677,10 @@ function maskSetRow(s, sel) {
     if (s.redact || s.redactPersonal || (s.redactWords || []).length) redactRouteRow(s);
     unmaskedRow(s);
     maskSetRow(s, ssel);
+    // after the rules in how a value is found, waiting with them while
+    // nothing is masked
+    const find = $("#findList");
+    if (find) imageRows(find, s, keep, s.redact || s.redactPersonal ? "" : t("Turn on Mask secrets or Mask personal data first"));
   };
 }
 

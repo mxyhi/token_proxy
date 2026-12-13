@@ -453,14 +453,6 @@ function status(msg, kind = "", ms = kind === "err" ? 8000 : 3500) {
   s.onmouseleave = () => end(2000);
   end(statusShown(msg, ms));
 }
-// listChangeSaid: how a fetched list differs from the one before (provider.ListChange), none on a first fetch
-function listChangeSaid(c) {
-  if (!c) return [];
-  const a = c.added?.length || 0, d = c.removed?.length || 0, out = [];
-  if (a) out.push(t(a === 1 ? "1 new model" : "{n} new models", { n: a }));
-  if (d) out.push(t(d === 1 ? "1 fewer model" : "{n} fewer models", { n: d }));
-  return out.length ? out : [t("same as last time")];
-}
 // as long as a long one takes to read, 15s at most (water5433), and while the pointer is on it
 function statusShown(msg, ms) { return Math.max(ms, Math.min(msg.length * 80, 15000)); }
 
@@ -673,15 +665,23 @@ function renderAgents() {
         if (ev.target.closest(".ag-open, .ag-handle, .ag-fix, .ag-show")) return;
         const open = panelOpenAgent !== a.id;
         panelOpenAgent = open ? a.id : null;
-        // the panel's edge moves with the rows, on their curve
-        let grow = open ? openBox.querySelector(".ag-body").offsetHeight : 0;
-        for (const r of $("#agents").querySelectorAll(".row.agent.open")) {
-          grow -= r.querySelector(".ag-in")?.offsetHeight || 0;
+        const was = [...$("#agents").querySelectorAll(".row.agent.open")];
+        for (const r of was) {
           r.classList.remove("open");
           r.setAttribute("aria-expanded", "false");
         }
         row.classList.toggle("open", open);
         row.setAttribute("aria-expanded", String(open));
+        // the panel's edge moves with the rows, on their curve: from each
+        // box's height as fit reads it now to where it ends. Read after the
+        // change, since a box that closes at once (no transition, as under
+        // reduced motion) is gone from the page already, and counting it
+        // off again left the panel at its least (ALL on Discord)
+        let grow = 0;
+        for (const r of new Set([...was, row])) {
+          const now = r.querySelector(".ag-in")?.offsetHeight || 0;
+          grow += (r.classList.contains("open") ? r.querySelector(".ag-body")?.offsetHeight || 0 : 0) - now;
+        }
         fit(grow, open ? ROW_OPEN : ROW_CLOSE);
         const settle = (ev) => {
           if (ev.target !== openBox || ev.propertyName !== "grid-template-rows") return;
@@ -911,8 +911,11 @@ function renderProfiles() {
   }
   $(".profiles > .chip-input")?.remove(); // a name field open goes with the list it was for
   $(".profiles").classList.remove("naming", "detailed");
-  $("#save").textContent = t("＋ Save current");
-  $("#save").title = t("A profile holds each agent's settings and model list, and who gets what from the Library. Providers, routing and Settings stay as they are.");
+  // in the same words, left as it is: every read of the state draws this
+  // (a window shown again laid it out anew, Fishking Li on Discord)
+  const save = $("#save"), saveSays = t("＋ Save current");
+  if (save.textContent !== saveSays) save.textContent = saveSays;
+  save.title = t("A profile holds each agent's settings and model list, and who gets what from the Library. Providers, routing and Settings stay as they are.");
   // the panel's button names the profile in use, else how many there are
   // (superhtoooth on X: a count read as a name)
   const cur = state.profiles.find((p) => p.inUse);
@@ -5606,12 +5609,16 @@ function tellTag(tell) {
 // contextTag: the small grey 1M by a model that holds a million tokens or
 // more (Cursor's names said it, and no longer do); the usual 128K–400K
 // aren't marked, as nearly every model has one of those; nor is a name
-// that says it itself ("GPT-5.5 Mini (1M)", kept to tell it from another)
-function contextTag(n, name) {
+// that says it itself ("GPT-5.5 Mini (1M)", kept to tell it from another).
+// o is the model or option: marked by its whole window when it has one,
+// else its context, so GPT-5.4 and later are marked by the 1,050,000
+// OpenAI names, not the 922,000 a prompt may take (plugins#2380)
+function contextTag(o, name) {
+  const n = o.whole || o.context;
   if (!(n >= 1e6) || /\b\d+M\b/.test(name || "")) return null;
   const m = n / 1e6;
   const tag = el("span", "badge ctx", (Number.isInteger(m) ? m : m.toFixed(1)) + "M");
-  tag.title = t("holds {n} tokens", { n: n.toLocaleString(intlLang()) });
+  tag.title = windowWords(n, o.context);
   return tag;
 }
 
@@ -5740,7 +5747,7 @@ function renderList() {
     if (o.free || o.zero || (pick.modelPicker && o.value && namedFree(o.value, o.label))) words.append(freeBadge(o.free, o.zero));
     const rate = rateTag(o.rate, o.rateWas);
     if (rate) words.append(rate);
-    const ctx = contextTag(o.context, o.label);
+    const ctx = contextTag(o, o.label);
     if (ctx) words.append(ctx);
     const speed = pick.modelPicker && speedTag(o);
     if (speed) words.append(speed);
@@ -6264,6 +6271,9 @@ async function loadProvidersNow() {
   // than this read
   if (kept && providers !== kept) return;
   providers = next;
+  // a list read fresh, not one kept from the run before: what is new in
+  // it is told from the first record of it (modelsSeen, newmodels.js)
+  modDraw("seeModels", () => import("./newmodels.js"), () => seeModels(providers.providers || []));
   renderSideGw(providers.gateway);
   // a reload's provider may be gone since
   checkEditor();
@@ -6537,7 +6547,8 @@ function renderProviders(quiet) {
   // while picking (pvpick.js), its rows and bar take the place of these
   $("#pvSelect").hidden = !!pvSel || providers.providers.length < 2;
   if (pvSel) pvSelBar();
-  renderExcluded();
+  // the sign-ins magpie leaves alone, drawn by excluded.js
+  modDraw("renderExcluded", () => import("./excluded.js"), () => renderExcluded());
   renderFileError();
   renderMovable();
   renderProviderDiscovery();
@@ -6839,47 +6850,6 @@ function depLine(kind, head, why, ...acts) {
   a.append(...acts);
   card.append(el("span", "dep-dot"), body, a);
   return card;
-}
-
-// Sign-ins magpie found but leaves alone, so nobody wonders why an agent that
-// is clearly logged in is not in the list: the ones the user removed.
-function renderExcluded() {
-  const box = $("#excluded");
-  box.replaceChildren();
-  for (const x of providers.excluded) {
-    if (x.quiet) continue; // dismissed: the Add sheet offers it back (#116)
-    const r = el("div", "excluded");
-    r.append(icon(x.agentIcon), el("span", "", ""));
-    r.lastChild.append(el("b", "", t(x.signedOut ? "{agent}'s saved accounts aren't offered. " : "{agent} is signed in, but stays out of this list. ", { agent: x.agentName })), x.signedOut ? x.why : t(x.why));
-    if (x.provider) {
-      const back = el("button", "link", t("Add it back"));
-      back.onclick = () => providerAction("show", { id: x.provider }, t("{name} added back", { name: x.agentName }));
-      const quiet = el("button", "link", t("Don't remind me"));
-      quiet.title = t("Hide this line; Add a provider still offers it back");
-      quiet.onclick = () => providerAction("quiet", { id: x.provider });
-      const out = el("button", "link", t("Sign out"));
-      out.title = t("magpie signs out the accounts it keeps for {name}; adding it again signs in afresh", { name: x.agentName });
-      out.onclick = () => forgetAsk("askForgetAccount", x);
-      r.lastChild.append(" ", back, " · ", quiet, " · ", out);
-    }
-    // an agent signed out here (a banned account logged out, say) lists
-    // its saved accounts nowhere else, so this is where they are removed
-    // the keychain didn't give Codex's sign-in (#2367): read it once more,
-    // the refusal magpie kept dropped, rather than wait it out or restart
-    if (x.retry) {
-      const again = el("button", "link", t("Try again"));
-      again.title = t("Ask the macOS keychain for {agent}'s sign-in again", { agent: x.agentName });
-      again.onclick = () => providerAction("keychain-retry", {}, t("{agent}'s sign-in was read from the keychain", { agent: x.agentName }));
-      r.lastChild.append(" ", again);
-    }
-    if (x.signedOut && x.users?.length) {
-      const rm = el("button", "link", t("Remove"));
-      rm.title = t("magpie forgets the accounts it saved; {agent}'s own files are left as they are", { agent: x.agentName });
-      rm.onclick = () => forgetAsk("askForgetSaved", x);
-      r.lastChild.append(x.retry ? " · " : " ", rm);
-    }
-    box.append(r);
-  }
 }
 
 // askForgetSaved, askForgetAccount and askSignOutLogin are in forgetask.js,
@@ -7930,12 +7900,30 @@ async function cancelEdit(keep) {
   editing = null; draft = null; acctModels = null; importing = null; importingApps = null; renderProviders();
   return true;
 }
+// leaveDirty: typed input a reload of the page would lose
+const leaveDirty = () => !!(providerDirty() || magpie.call("routing", "dirty") || (view === "library" && (magpie.call("library", "modalDirty") ?? modalFormDirty())) || ((importing || importingApps) && modalFormDirty()));
 window.addEventListener("beforeunload", (e) => {
-  if (providerDirty() || magpie.call("routing", "dirty") || (view === "library" && (magpie.call("library", "modalDirty") ?? modalFormDirty())) || ((importing || importingApps) && modalFormDirty())) {
+  if (leaveDirty()) {
     e.preventDefault();
     e.returnValue = "";
   }
 });
+// magpieGo: the window, already up, is asked for a page (the panel's
+// Settings or Manage accounts, a tray card, a link; openMain's goJS). It
+// was loaded again at the address, and a sheet half filled in while the
+// user signed in in the browser was gone, the page back at its start
+// (gpt666666 on X). The page asked for, when it is the one shown, stays as
+// it is, its sheet and what was typed in it too; another page asks first
+// when typed input or a sign-in under way would go; else the address is
+// loaded, as before. Nothing of it is kept anywhere but the page.
+window.magpieGo = async (url) => {
+  const want = new URL(url, location.href).searchParams;
+  if (want.get("view") === view && [...want.keys()].every((k) => k === "view" || k === "theme")) return;
+  const signingNow = signing && !/^(failed|imported)$/.test(signing.state);
+  // a provider's editor is providerDirty's: its sheet is drawn again as its reads come
+  if ((leaveDirty() || (!editing && modalFormDirty()) || signingNow) && !(await confirmDiscard())) return;
+  location.replace(url);
+};
 
 // priceTypedError: a model with no list price given half a price in Names &
 // levels holds the Save, its empty box focused, rather than drop the half.
@@ -9531,11 +9519,13 @@ function edAlignAt(n) {
 }
 const edAligned = (n) => (edAlign.observe(n), n);
 // frame holds an editor's head and its buttons still while the fields
-// between them scroll.
+// between them scroll. A placeholder (a Comment) a lazy module fills goes
+// with the fields, so its rows land in the body's grid, not between the
+// head and the body (LOYSoLuI4PG4WlN on X: a Remote magpie's Model names).
 function frame(ed) {
   if (!ed.matches(".editor") || ed.querySelector(":scope > .ebody")) return;
   const body = el("div", "ebody");
-  body.append(...[...ed.children].filter((c) => !c.matches(".ehead, .bar")));
+  body.append(...[...ed.childNodes].filter((c) => !c.matches?.(".ehead, .bar")));
   ed.querySelector(":scope > .bar") ? ed.querySelector(":scope > .bar").before(body) : ed.append(body);
   ed.classList.add("framed");
 }
@@ -10325,12 +10315,11 @@ function drawEditor(p, presetID) {
       to.append(...field(head, l));
     }
   }
-  // lcc580 on X
+  // a Remote magpie's Model names, and a saved one's Update
+  // (remotemagpie.js)
   if ((p?.preset || pr?.id) === "remote-magpie") {
-    const [l, c] = tick(t("With the provider serving it there"), !!draft.upstreamProviders);
-    l.classList.add("upstream-providers");
-    c.onchange = () => { draft.upstreamProviders = c.checked; draft.onUpstreamProviders?.(); };
-    ed.append(...field(t("Model names"), l));
+    const at = ed.appendChild(new Comment()), d = draft;
+    import("./remotemagpie.js").then(() => remoteMagpieRows(p, at, () => draft === d && at.isConnected), statusErr);
   }
 
   // A user-defined provider can have its own picture; presets keep theirs.
@@ -11949,8 +11938,12 @@ function renderModels(p) {
     chips.replaceChildren();
     const f = (q?.value || "").trim().toLowerCase();
     let shown = 0, hidden = 0, unpicked = 0;
-    // Picked only, unfiltered: the picks alone (unpickedShown)
+    // Picked only, unfiltered: the picks alone (unpickedShown), and those
+    // new to the user, marked (freshModels in newmodels.js, which Providers
+    // loads, drawn again if it isn't yet; Usage only routes none of them)
     const picksOnly = draft.chosen[0] && !f && unpickedShown !== p.id && !decideOnly(p);
+    if (!self.freshModels) modDraw("freshModels", () => import("./newmodels.js"), () => chips.isConnected && draw());
+    const fresh = new Set(!self.freshModels || !draft.chosen[0] && draft.none && !draft.picking ? [] : freshModels(p, draft.chosen).map((m) => m.id));
     // none picked: what the vendor's list serves is drawn as served (#614,
     // #1818), none after Select none
     const served = draft.chosen[0] || draft.picking || decideOnly(p) || draft.none ? new Set() : new Set(dashed());
@@ -11966,12 +11959,13 @@ function renderModels(p) {
       const on = draft.chosen.includes(m.id);
       if (f && !m.id.toLowerCase().includes(f) && !(m.name || "").toLowerCase().includes(f) && !(m.default || "").toLowerCase().includes(f)) continue;
       // past the first 80 only the picked are drawn, till the rest are asked for (#685)
-      if (picksOnly && !on) { unpicked++; continue; }
-      if (shown >= 80 && !f && !showAll && !on) { hidden++; continue; }
+      if (picksOnly && !on && !fresh.has(m.id)) { unpicked++; continue; }
+      if (shown >= 80 && !f && !showAll && !on && !fresh.has(m.id)) { hidden++; continue; }
       const off = m.disabled;
       const c = el("button", "mchip pick" + (on ? " on" : served.has(m.id) ? " auto" : "") + (noAPI(m) || off ? " noapi" : ""));
       c.dataset.model = m.id; // the Routing page's model names lead here
       c.append(el("span", "", m.name && m.name !== m.id ? m.name : m.id));
+      if (fresh.has(m.id)) c.append(el("span", "badge new", t("New")));
       if (off) c.append(el("span", "badge", t("disabled")));
       const tell = tellTag(rawId(m) || tells.get(m.id));
       if (tell) c.append(tell);
@@ -11988,7 +11982,7 @@ function renderModels(p) {
       if (mt) c.append(mt);
       const load = loadTag(m.loadTo != null ? [m.load, m.loadTo] : m.load, m.loads);
       if (load) c.append(load);
-      const ctx = contextTag(m.context, m.name);
+      const ctx = contextTag(m, m.name);
       if (ctx) c.append(ctx);
       // the number Claude Desktop's menu says beside this model (#2578)
       if (m.desktop) {
@@ -11999,6 +11993,7 @@ function renderModels(p) {
       if (m.default) c.title = `${m.id} · ${m.default}`;
       else if (m.name && m.name !== m.id) c.title = m.id;
       if (free) c.title = (c.title || m.id) + " · " + freeWhy(m.free, m.zero);
+      if (fresh.has(m.id)) c.title = (c.title || m.id) + "\n" + t("New in the vendor's list since your last Save");
       if (noAPI(m)) c.title = (c.title || m.id) + "\n" + t("{p} has no URL for the API its list serves it on ({apis}), so agents aren't offered it. Add that URL, or set the API it is asked on in Model settings.", { p: p.name, apis: (apiNow(m.id) ? [apiNow(m.id)] : m.auto || []).map(apiLabel).join(" · ") });
       if (off) c.title = (c.title || m.id) + "\n" + t("Disabled in Settings › Models ({pattern}): refused on every route", { pattern: off });
       if (served.has(m.id)) c.title = (c.title || m.id) + "\n" + t(draft.unlisted ? "Routing groups use it: none are picked, so the vendor's list is used" : "Agents see it: none are picked, so the vendor's list is used") + "\n" + t("Click to pick just this model");
@@ -12575,11 +12570,13 @@ function renderModels(p) {
       // (withtee on X: "Free models only" turned off still listed the
       // free models alone until a Save)
       const r = await api("provider/models", { ...asTyped(), ...(draft?.pluginOptions ? { pluginOptions: draft.pluginOptions } : {}), id: p.id });
-      // and how it differs from the list before, a second longer to read it (chen on Discord)
-      const said = [t("{p}: {n} models", { p: p.name, n: r.count }), ...listChangeSaid(r.change)].join(" · ");
-      status(said, "ok", statusShown(said, 3500) + 1000);
       // picks the vendor dropped leave this editor's draft too, or Save put them back
       if (r.dropped?.length && editing === p.id && draft) draft.chosen = draft.chosen.filter((x) => !r.dropped.includes(x));
+      // and how it differs from the list before, a second longer to read it (chen on Discord),
+      // with the models in it new to the user and not picked (canlee886 on X)
+      await import("./newmodels.js");
+      const said = [t("{p}: {n} models", { p: p.name, n: r.count }), ...fetchSaid(r, editing === p.id && draft?.chosen)].join(" · ");
+      status(said, "ok", statusShown(said, 3500) + 1000);
       // the redraw keeps the draft and its picks (#464)
       await loadProviders();
     } catch (e) { statusErr(e); refresh.classList.remove("busy"); }
@@ -16021,6 +16018,8 @@ async function providerAction(action, body, okMsg, base = "provider/") {
   try {
     const was = editing;
     providers = await api(base + action, body);
+    // a saved one's models are seen: none of them new once saved (modelsSeen)
+    if (action === "save") self.seeModels?.((providers.providers || []).filter((x) => x.id === body.id), true);
     dropSigningIn(was); // saved or removed, the editor takes its sign-in with it
     editing = null;
     draft = null;
@@ -16353,6 +16352,8 @@ function quotasOpened() {
 // A load is never swallowed by a lesser one on its way. A stale answer
 // (X-Magpie-Reading) is asked again every 1.5s, 30s at most (#959).
 let quotasLoading = null, quotasLater = 0, quotasTries = 0;
+// when the last whole read went out (Date.now()), answered or not
+let quotasSentAt = 0;
 // accounts the gateway is reading yet (X-Magpie-Reading, asked again):
 // their cards keep the room they had (usageWaiting in page.js)
 let quotasReading = false;
@@ -16367,6 +16368,7 @@ function loadQuotas(asked, again) {
   const p = Promise.resolve(quotasLoading).catch(() => {})
     .then(() => {
       began = quotaRefreshVersion;
+      quotasSentAt = Date.now();
       // the curves come on their own: the allowances now never wait for
       // them (a remote magpie's history can take seconds; #3192)
       loadQuotaHist();
@@ -16392,12 +16394,35 @@ function loadQuotas(asked, again) {
       globalThis.markBalances?.();
       if (reading && !quotasLater && ++quotasTries <= 20) quotasLater = setTimeout(() => { quotasLater = 0; loadQuotas(false, true); }, 1500);
       if (mode === "panel" && state?.agents && !panelAccts) panelAccounts();
+      quotasInSight(false);
     });
   p.asked = asked;
   quotasLoading = p;
   if (mode !== "panel") globalThis.quotaReading?.(p);
   return p;
 }
+
+// quotasInSight: Routing, its groups and Providers draw the allowances
+// Usage last read (quotas). While one of them is in sight they are read
+// again, unasked, a minute after the last read went out, and at once when
+// the page, or the window, comes back after that: Routing showed what it
+// read on the way in until the reader went to Providers and refreshed a
+// card by hand (JNDliuliuM on X). An unasked
+// read is the one Usage's timer makes: each vendor is asked at most once
+// a minute (the caches in internal/provider), a Claude account on its own
+// longer wait, and with allowances read only when asked (#1518) none is
+// asked at all; it gives what the last read left. Out of sight nothing
+// waits (#3185). read false only sets the next one going (a read landed).
+let quotasSightTimer = 0;
+function quotasInSight(read = true) {
+  clearTimeout(quotasSightTimer);
+  if (mode === "panel" || document.hidden || !(rtView(view) || view === "providers" && !featuresOff.has("usage"))) return;
+  const due = Math.max(quotasSentAt, quotasAt) + 60e3 - Date.now();
+  // a read's end sets the next one going
+  if (read && (!quotas || due <= 0)) return loadQuotas();
+  quotasSightTimer = setTimeout(quotasInSight, Math.max(due, 1e3));
+}
+document.addEventListener("visibilitychange", () => quotasInSight());
 
 // loadQuotaHist reads the allowances' history for the curves, and draws
 // them again only when it differs from what is drawn, or on its first
@@ -19167,12 +19192,15 @@ function quotaWindows(sub) {
       r.lastChild.textContent += " ·";
       r.append(" ", pace);
     }
-    // credits that run out before then, or with no reset at all
+    // credits that run out before then, or with no reset at all; amber,
+    // as a pace over is, once they go within a week (百威 on Discord):
+    // further off it is the line every credit card carries, not a warning
     const out = runsOutText(w);
     if (out) {
       if (!r) quota.append(r = el("div", "quota-reset"));
       else r.append(" · ");
-      r.append(el("span", "", out + " ·"), " ", el("span", "", untilText(new Date(w.runsOutAt))));
+      const at = new Date(w.runsOutAt), lapse = "quota-lapse" + (at - Date.now() < 7 * 864e5 ? " soon" : "");
+      r.append(el("span", lapse, out + " ·"), " ", el("span", lapse, untilText(at)));
       quota.title = tipLines(quota.title, runsOutText(w, (at) => at.toLocaleString(intlLang())));
     }
     // what the whole window holds, by what magpie routed in it (Chiao), on
@@ -20172,6 +20200,7 @@ function setSetTab(tab, remember) {
   setShown = tab;
   // each agent's row is read only where it is shown
   if (view === "settings" && tab === "privacy" && !setQuery) loadSessionReads();
+  if (view === "settings" && tab === "about" && !setQuery) modDraw("loadRam", () => import("./ramuse.js"), () => loadRam());
   $("#setTabs").setAttribute("aria-label", t("Settings"));
   $("#setQ").setAttribute("aria-label", t("Find a setting"));
   if (view === "settings") syncURL();
@@ -20466,6 +20495,9 @@ function renderSettings() {
     o.onclick = () => api("settings/log/reveal", {}).catch(statusErr);
     row(t("Log"), t("What magpie has logged, to send with a bug report"), s.log, copyBtn(s.log, t("Path")), o).id = "logRow";
   }
+  // what magpie holds in memory and where (ramuse.js), shown once read
+  Object.assign(row(t("Memory in use"), "", ""), { id: "ramRow", hidden: true });
+  modDraw("drawRam", () => import("./ramuse.js"), () => drawRam());
   const cli = row(t("Command line"), t("Checking your shells…"), "");
   modDraw("renderCLI", () => import("./clirow.js"), () => renderCLI(cli));
   // served to other machines (magpie web), the one they reach (noahhrreion)
@@ -21668,9 +21700,10 @@ function renderRedact(s, keep) {
   if (window.hideAccounts) rowIn(share, t("Hide accounts"), t("Email addresses, account names, and the addresses you gave providers are blurred on every page, for a screenshot to share"),
     onOff(window.hideAccounts.on(), (on) => { window.hideAccounts.set(on); renderSettings(); }));
   // what the last requests said, on Routing and Gateway (llxth1 on X);
-  // off, the gateway keeps none of it (gateway/request_text.go)
+  // off, the gateway keeps none of it (gateway/request_text.go). In
+  // gateway mode off unless turned on here (TuChuan9527 on X)
   rowIn(share, t("Show request content"), t("What the last requests said, on the Routing and Gateway pages, kept in memory only. Off, magpie keeps none of it"),
-    onOff(!s.hideRequestText, (on) => savePrefs({ ...keep, hideRequestText: !on }))).id = "hideRequestTextRow";
+    onOff(!s.requestTextHidden, (on) => savePrefs({ ...keep, hideRequestText: !on, showRequestText: on }))).id = "hideRequestTextRow";
   rowIn(share, t("Turn off telemetry for all agents"), t("Over each agent's own Telemetry switch, an agent found later too"),
     onOff(s.agentTelemetryOff, (off) => writingPrefs(api("settings/agent-telemetry", { off })).then((ns) => {
       prefs = state.settings = ns;
@@ -21714,6 +21747,7 @@ const MASK_KINDS = {
   PERSON: "Names", ADDRESS: "Addresses", ACCOUNT: "Account numbers",
   SSN: "SSNs", PASSPORT: "Passports", IBAN: "IBANs", BIRTHDAY: "Birthdays", MAC: "MAC addresses", SERIAL: "Serial numbers",
   USERNAME: "User names", HOSTNAME: "Computer names", IP: "IP addresses", BUCKET: "Buckets", TERM: "Your words",
+  IMAGE: "Images",
 };
 // who found a value (redact.By*)
 const MASK_BY = { rule: "Rules", yours: "Your rules", word: "Your words", model: "Local model", known: "Seen before" };
@@ -21813,14 +21847,16 @@ function maskPlace(cls, p, x) {
 // Recent calls and the Routing page; it opens that request's record
 function maskedBadge(m) {
   // a request whose values only went as written, which the user set a kind
-  // to do, is told in amber with how many
-  const warned = !m.n && m.warned > 0;
+  // to do, or whose images went unread, is told in amber with how many
+  const w = m.warned || 0, u = m.unread || 0, warned = !m.n && w + u > 0;
   const b = el("button", "mask-badge" + (warned ? " warn" : ""));
   b.type = "button";
-  b.append(svg(SHIELD, 11, 1.7), el("span", "", fmtN(warned ? m.warned : m.n)));
+  b.append(svg(SHIELD, 11, 1.7), el("span", "", fmtN(warned ? w + u : m.n)));
   const kinds = Object.entries(m.kinds || {}).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${maskKindName(k)} ${n}`).join(", ");
-  b.title = warned ? t(m.warned === 1 ? "1 value went to the vendor as written, as you set" : "{n} values went to the vendor as written, as you set", { n: fmtN(m.warned) })
-    : t(m.n === 1 ? "1 value masked before it went to the vendor: {kinds}" : "{n} values masked before it went to the vendor: {kinds}", { n: fmtN(m.n), kinds });
+  // an image whose text this computer couldn't read went as it was
+  b.title = [m.n && t(m.n === 1 ? "1 value masked before it went to the vendor: {kinds}" : "{n} values masked before it went to the vendor: {kinds}", { n: fmtN(m.n), kinds }),
+    w && t(w === 1 ? "1 value went to the vendor as written, as you set" : "{n} values went to the vendor as written, as you set", { n: fmtN(w) }),
+    u && t(u === 1 ? "1 image went as written: its text couldn't be read on this computer" : "{n} images went as written: their text couldn't be read on this computer", { n: fmtN(u) })].filter(Boolean).join("\n");
   b.setAttribute("aria-label", b.title);
   b.onclick = (e) => { e.stopPropagation(); openMaskRecord(m.key); };
   b.onkeydown = (e) => e.stopPropagation(); // Enter on it isn't the row's
@@ -21896,68 +21932,10 @@ const MASK_ACT_SUB = {
   warn: "Goes to the vendor as written, and is recorded below",
   block: "The request is held back: nothing is sent, and the agent is told why",
 };
-let maskActAll = false;
 // a rule's kind as its placeholders have it (redact.RuleKind)
 function maskRuleKind(k) {
   const x = String(k || "").trim().toUpperCase().replace(/[ .-]/g, "_").replace(/[^A-Z0-9_]/g, "").replace(/^_+|_+$/g, "");
   return x || "CUSTOM";
-}
-function maskActKinds(s) {
-  const acts = s.redactActions || {}, first = [], rest = [];
-  const add = (k, front) => {
-    if (first.includes(k) || rest.includes(k)) return;
-    (front || acts[k] ? first : rest).push(k);
-  };
-  if (s.redact) {
-    for (const k of MASK_SECRET_KINDS) add(k, true);
-    for (const r of s.redactRules || []) add(maskRuleKind(r.kind), true);
-  }
-  if (s.redactWords?.length) add("TERM", true);
-  if (s.redactPersonal) for (const k of MASK_PERSONAL_KINDS) add(k, false);
-  // a choice kept for a kind not masked now stays in view, to be undone
-  for (const k of Object.keys(acts)) add(k, true);
-  return { first, rest };
-}
-function renderMaskActions(s) {
-  const box = $("#maskActList");
-  if (!box) return;
-  box.replaceChildren();
-  const acts = s.redactActions || {};
-  const set = (next) => writingPrefs(api("settings/redact-actions", { actions: next }))
-    .then((ns) => { prefs = ns; renderSettings(); status(t("Saved"), "ok", 1500); })
-    .catch(settingsErr);
-  const row = (name, sub, ...tools) => {
-    const r = el("div", "row pref");
-    const who = el("div", "who"), val = el("div", "val");
-    who.append(el("div", "name", name), el("div", "sub", sub));
-    val.append(...tools);
-    r.append(who, val);
-    box.append(r);
-    return r;
-  };
-  const { first, rest } = maskActKinds(s);
-  if (!first.length && !rest.length) {
-    row(t("Mask everything found"), t("Turn on Mask secrets or Mask personal data first"));
-  }
-  for (const k of maskActAll ? [...first, ...rest] : first) {
-    const now = acts[k] || "mask";
-    const r = row(maskKindName(k), t(MASK_ACT_SUB[now]),
-      segs([["mask", t("Mask")], ["warn", t("Warn")], ["block", t("Block")]], now, (v) => {
-        const next = { ...acts };
-        if (v === "mask") delete next[k]; else next[k] = v;
-        set(next);
-      }));
-    r.classList.add("mask-act");
-    r.dataset.kind = k;
-    r.querySelector(".name").prepend(maskDot(k));
-    if (now !== "mask") r.querySelector(".sub").classList.add(now === "block" ? "act-block" : "act-warn");
-  }
-  if (rest.length) {
-    const more = el("button", "text", maskActAll ? t("Show fewer") : t("Show all kinds ({n} more)", { n: rest.length }));
-    more.onclick = () => { maskActAll = !maskActAll; renderSettings(); };
-    row(t("Personal data"), t("Emails, phone numbers, names and the rest, masked unless set here"), more).classList.add("mask-act-more");
-  }
-  // Never mask's list goes under these, the redact plugin's (wordList)
 }
 
 // a rule open to change in its place; its row is in ruleedit.js, loaded
@@ -22258,7 +22236,7 @@ function prefsKeep(s) {
     uiFont: s.uiFont || null, codeFont: s.codeFont || null, fallbackFont: s.fallbackFont || "",
     otel: s.otel || {},
     trayUsages: s.trayUsages || [],
-    redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, codexWarmup: s.codexWarmup || "",
+    redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, redactImagesOff: !!s.redactImagesOff, redactImagesStrict: !!s.redactImagesStrict, codexWarmup: s.codexWarmup || "",
     claudeWarmup: s.claudeWarmup || "", codexWarmAt: s.codexWarmAt || "", claudeWarmAt: s.claudeWarmAt || "",
     codexWarmAts: warmTimes(s.codexWarmAts, s.codexWarmAt), claudeWarmAts: warmTimes(s.claudeWarmAts, s.claudeWarmAt), workbuddyCheckin: !!s.workbuddyCheckin, traeCheckin: !!s.traeCheckin, minimaxCheckin: !!s.minimaxCheckin, qoderCheckin: !!s.qoderCheckin, checkinAt: s.checkinAt || "", noStats: !!s.noStats, noUsageStats: !!s.noUsageStats, signInLinkOnly: !!s.signInLinkOnly,
     replyModel: s.replyModel || "", noLoopGuard: !!s.noLoopGuard, claudeLeanPrompt: !!s.claudeLeanPrompt, claudeNoExtraUsage: !!s.claudeNoExtraUsage, claudeRegionHold: !!s.claudeRegionHold, claudeWaysOut: s.claudeWaysOut || [], claudePrintMode: !!s.claudePrintMode, refusalRetries: s.refusalRetries ?? null, retryAfterCap: s.retryAfterCap ?? null, keepHeldAfter: s.keepHeldAfter ?? null,
@@ -22814,8 +22792,9 @@ async function show(v) {
   if (v === "providers" && providersBehind) renderProviders();
   if (v === "providers" || rtView(v) || providersPage(v)) show.providers = loadProviders().then(back, statusErr);
   // Routing's accounts' windows as Usage read them (#1833), never an asked read
-  // and Providers' balances (rowBalance, plugins/usage/page.js)
-  if ((rtView(v) || v === "providers" && !featuresOff.has("usage")) && (!quotas || Date.now() - quotasAt > 60e3)) loadQuotas();
+  // and Providers' balances (rowBalance, plugins/usage/page.js), and again
+  // while the page is in sight (quotasInSight); another page lets it go
+  quotasInSight();
   if (v === "settings") (settingsLoad = loadSettings()).then(back, settingsUnread);
   if (v === "plugins") window.loadPlugins?.()?.then(back);
   // Agents opened from another page reads them again when the last read is

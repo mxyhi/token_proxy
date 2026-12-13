@@ -33,6 +33,16 @@ English and Chinese at 980px and 420px on Chromium and WebKit, with
 Playwright's clock; `MAGPIE_ASSETS` selects older assets to see it fail,
 `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
 
+`routing-quotas-in-sight.test.cjs` checks that Routing's allowances stay
+current while it is in sight (JNDliuliuM on X: they stood as first read
+until a card was refreshed by hand on Providers). A minute after the last
+read the page reads them again and the account's tooltip shows the new
+window; out of sight nothing is read for minutes, and coming back reads
+at once, once; Agents reads none, Providers reads as Routing does; every
+read is unasked. All five languages at 1100px and 420px on Chromium and
+WebKit, with Playwright's clock; `MAGPIE_ASSETS` selects older assets to
+see it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run.
+
 `routing-list-containment.test.cjs` checks Routing's requests and accounts
 have a layout boundary without paint clipping (#9157), and compares every
 box and the page's scroll range with that boundary disabled. Both stacked
@@ -1572,7 +1582,8 @@ no regex lookbehind, v flag or modifiers, class static block, decorator,
 import attributes or `using`, in a literal or `new RegExp("…")`; no built-in
 newer than 15.0 (`.at`, `findLast`, `structuredClone`, `Object.hasOwn`,
 `toSorted`, Set methods, `Object.groupBy`, `Promise.withResolvers` …) unless
-`compat.js`, loaded before the rest, fills it in; the styles no `:has()`, no
+`compat.js`, loaded before the rest, fills it in; the styles no `:has()`
+outside a positive `@supports selector(:has(> *))` check, no
 `:focus-visible` in a list with other selectors, no nesting or dvh units, and
 container queries, `subgrid` columns and a `color-mix()` custom property
 only with an `@supports not (…)` fallback in the same file. Then, in WebKit
@@ -1970,6 +1981,16 @@ then swept from 1100 to 600px, and the tabs keep 7.5px from the magpie (or
 the header's padding past the traffic lights) and from the buttons, which
 stay in the header; drawn in all the way, they scroll in the room between.
 Chromium and WebKit, with `/api/settings` faked.
+
+`window-shown-keeps-labels.test.cjs` hides and shows the window and the
+tray panel as the app tells the page (Fishking Li on Discord: on Windows
+the panel hitched as it opened, and the window opened from minimised came
+up wrong, then right). The show reads the state and sets the language
+again, and no `[data-t]` label's text, `[data-tt]` tooltip or `[data-tp]`
+placeholder is written over in the same words; the language changed while
+hidden still reaches every label. Every language, Chromium and WebKit;
+`MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER` and `LANGS`
+narrow a run.
 
 `strip-scrollbar.test.cjs` lays out an overflowing tab strip (`segs regions`,
 the Sessions page's agents and a provider's regions) in Chromium with its
@@ -2988,6 +3009,19 @@ Install and the installed plugin's "v… out". It runs in Chromium and
 WebKit, in English and Chinese:
 node --test internal/gui/tests/plugin-progressive.test.cjs
 
+`plugin-readme-math.test.cjs` opens a plugin whose README has TeX math
+(magpie-speed-lab's own lines, KaCli on Discord) and checks it is drawn
+as MathML by Temml, which the page asks of magpie (`vendor/temml`) only
+then, once, and never of another host; a README with none loads nothing.
+Both display formulas are block math, the inline ones keep their place in
+bold and emphasis, prices ($5 and $10), code spans, a fence and an
+escaped `\$` stay words, and math Temml can't read keeps its source. A
+display formula wider than a 420px window scrolls inside its own line and
+never the page. All five languages at 980px and 420px, Chromium and
+WebKit; the API is faked, `MAGPIE_ASSETS` selects older assets to see it
+fail, and `ARTIFACT_DIR` keeps screenshots:
+node --test internal/gui/tests/plugin-readme-math.test.cjs
+
 `lightweight.test.cjs` checks Settings → General's Lightweight mode row
 (#580): off for a user who never chose, On and Off saved as `lightweight`
 true and false without the page moving, another setting's save keeping the
@@ -3625,3 +3659,28 @@ assets to see it fail, and `ARTIFACT_DIR` keeps screenshots.
 ```sh
 node --test internal/gui/tests/routing-card-rows.test.cjs
 ```
+
+`main-go-keeps.test.cjs` checks that the window, already up, asked for a
+page again keeps what is open in it (gpt666666 on X: a custom provider half
+filled in while signing in in the browser was gone once the panel brought
+the window back). It runs what `openMain` hands the page (`goJS`): the page
+shown stays as it is, sheet and typed text too; another page asks first
+when typed text or a sign-in under way would go, Cancel keeps it all and
+Discard goes there; with nothing typed it goes there at once. All five
+languages at 980px and 420px on Chromium and WebKit; `MAGPIE_ASSETS`
+selects older assets to see it fail, `BROWSER` and `LANGS` narrow a run.
+
+```sh
+node --test internal/gui/tests/main-go-keeps.test.cjs
+```
+
+`remote-rows-in-body.test.cjs` opens a Remote magpie's editor from the
+Add sheet and a saved one's (LOYSoLuI4PG4WlN on X: "Model names" stood
+alone at the far right of a row above the fields, its tick at the far
+left) and checks that its Model names row, and the saved one's Update
+row, are in the dialog's scrolling body: each label in the label column
+and its tick or button where MCP servers' tick is, under that row, and
+the dialog nothing but its head, body and bar. In all five languages at
+947px and 420px on Chromium and WebKit; `MAGPIE_ASSETS` selects older
+assets to see it fail, `BROWSER`, `LANGS` and `WIDTHS` narrow a run, and
+`ARTIFACT_DIR` keeps a screenshot of each.

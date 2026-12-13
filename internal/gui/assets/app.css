@@ -1360,6 +1360,7 @@ body.panel .row.pref.flash { border-radius: 10px; }
    is used than an even pace would have */
 .quota-reset .quota-pace { font-variant-numeric: tabular-nums; }
 .quota-reset .quota-pace.over { color: var(--amber); }
+.quota-reset .quota-lapse.soon { color: var(--amber); }
 /* a window's whole (WindowHolds): a line of its own under the reset */
 .quota-reset .quota-holds { flex-basis: 100%; display: flex; flex-wrap: wrap; column-gap: 4px; min-width: 0; }
 .quota-reset .quota-holds > span { white-space: normal; min-width: 0; }
@@ -2487,7 +2488,7 @@ body.panel .ag-open .field.open { box-shadow: inset 0 0 0 1px var(--accent); }
 .eslide.drag .knob { transform: scale(.94); }
 .eslide.drag .knob, .eslide.drag .fill { transition-duration: .14s; }
 .eslide:focus-visible .knob { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18), 0 1px 3px rgba(0, 0, 0, .22), 0 0 0 3px var(--accent-soft); }
-@media (prefers-reduced-motion: reduce) { .eslide .knob, .eslide .fill, .ag-open, .ag-body { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .eslide .knob, .eslide .fill, .ag-open, .ag-body, .row.agent.open .ag-open, .row.agent.open .ag-body { transition: none; } }
 .ag-open .effort-head { margin-bottom: 4px; }
 .ag-open .effort-head span { font-size: 11px; color: var(--faint); }
 .ag-open .extras-cell { display: flex; justify-content: flex-start; gap: 6px; }
@@ -3405,6 +3406,7 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .provider.off .name { color: var(--muted); }
 .badge.off { background: var(--pill); color: var(--muted); }
 .badge.free { background: var(--green-soft); color: var(--green); }
+.badge.new { background: var(--accent-soft); color: var(--accent); }
 /* a model's context, when it is a large one: grey, as it is a fact, not a warning */
 /* which way a model goes (#726): through magpie, or straight to its vendor */
 .badge.path { letter-spacing: .02em; text-transform: none; white-space: nowrap; }
@@ -4532,7 +4534,7 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
    its padding gets back what the trim took (--trim), so no box changes
    size; a text button holding more than words (an icon, a count) is let
    be, and so is an engine without text-box, as before. */
-@supports (text-box: trim-both cap alphabetic) {
+@supports (text-box: trim-both cap alphabetic) and selector(:has(> *)) {
   .opt, .seg button, .cxpick, .text:not(:has(> *)), .mchip > span, .acc .plan, .acc.add > .n, label.tick > span {
     text-box: trim-both cap alphabetic; --trim: calc((1lh - 1cap) / 2);
   }
@@ -6550,6 +6552,9 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 .server-pin .hint.err { color: var(--red); overflow-wrap: anywhere; }
 .server-pin .pin-acts { display: flex; flex-wrap: wrap; gap: 12px; }
 .server-pin .pin-peek.busy { pointer-events: none; opacity: .6; }
+/* a Remote magpie's Update row (remotemagpie.js) */
+.push-update { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+.push-update .push-go.busy { pointer-events: none; opacity: .6; }
 /* WebKitGTK draws without accelerated compositing (webkit_linux.go), so a
    backdrop blur is redone by the CPU for its whole box on every frame: a
    full-window modal took 25ms a frame where the same page took 16ms with none
@@ -6605,4 +6610,4 @@ body.linux .action-confirm::backdrop { -webkit-backdrop-filter: none; backdrop-f
 .claude-folder-ask .lib-confirm { grid-column: 1 / -1; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--fg-2); }
 .claude-folder-name { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .claude-folder-name > input { flex: 1; min-width: 0; }
-.claude-folder-name > span { flex: none; font: 12px var(--code-font, var(--code)); color: var(--muted); }
+.claude-folder-name > span { flex: none; font: var(--code-style, normal) var(--code-weight, 400) 12px var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--muted); }

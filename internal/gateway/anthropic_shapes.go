@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -328,11 +329,18 @@ func withoutForeignDisplay(body []byte) []byte {
 	if !bodyHas(body, `"display"`) || !topGet(body, "thinking").Get("display").Exists() {
 		return body
 	}
-	m := modelOf(body)
-	if _, _, ok := claudeVersionOf(m); ok || m == "" || strings.Contains(strings.ToLower(m), "claude") {
+	if !foreignDisplay(modelOf(body)) {
 		return body
 	}
 	return withDisplay(body, true)
+}
+
+// foreignDisplay says a body naming model m has its thinking.display
+// taken out (withoutForeignDisplay): m names no Claude, however a relay
+// spells it.
+func foreignDisplay(m string) bool {
+	_, _, claude := claudeVersionOf(m)
+	return !claude && m != "" && !strings.Contains(strings.ToLower(m), "claude")
 }
 
 // withDisplay is body with thinking.display left out, or (not all) only a
@@ -340,24 +348,33 @@ func withoutForeignDisplay(body []byte) []byte {
 // thinking still shown; "updates", or any other, left out, as Claude Code
 // itself sends it again.
 func withDisplay(body []byte, all bool) []byte {
-	var v struct {
-		Thinking map[string]any `json:"thinking"`
+	return rewriteTopMember(body, "thinking", func(raw []byte) ([]byte, bool) {
+		return thinkingDisplayCut(raw, all)
+	})
+}
+
+// thinkingDisplayCut is withDisplay's thinking for raw, the thinking
+// object as it came; false when it stays as it is.
+func thinkingDisplayCut(raw []byte, all bool) ([]byte, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var t map[string]any
+	if dec.Decode(&t) != nil || t == nil {
+		return nil, false
 	}
-	if json.Unmarshal(body, &v) != nil || v.Thinking == nil {
-		return body
-	}
-	d, _ := v.Thinking["display"].(string)
+	d, _ := t["display"].(string)
 	switch {
 	case all:
-		delete(v.Thinking, "display")
+		delete(t, "display")
 	case knownDisplay(d):
-		return body
+		return nil, false
 	case d == "highlights":
-		v.Thinking["display"] = "summarized"
+		t["display"] = "summarized"
 	default:
-		delete(v.Thinking, "display")
+		delete(t, "display")
 	}
-	return withFields(body, map[string]any{"thinking": v.Thinking})
+	out, err := marshalPlain(t)
+	return out, err == nil
 }
 
 // hasTurnEffort is a request with an output_config on one of its messages.

@@ -145,6 +145,16 @@ var heldBodies struct {
 	facts map[*byte]heldFacts
 	// long: what longBody found of a held body, by its first byte
 	long map[*byte]heldLong
+	// unq: a held body's long escaped strings as factStringView decoded
+	// them, by the body's first byte, then by where each string starts
+	unq map[*byte]map[*byte]heldString
+}
+
+// heldString is a string value of a held body, decoded: n is its length
+// in the body, quotes included.
+type heldString struct {
+	n int
+	s string
 }
 
 // heldLong is what longBody found of a held body: valid or not, and its
@@ -224,6 +234,7 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 		}
 		delete(heldBodies.facts, key)
 		delete(heldBodies.long, key)
+		delete(heldBodies.unq, key)
 		next := slices.Delete(slices.Clone(cur), i, i+1)
 		heldBodies.list.Store(&next)
 	}
@@ -292,21 +303,31 @@ func validWithin(raw []byte) bool {
 	if inHeldBody(raw) {
 		return true
 	}
+	key, n := heldBodyOf(raw)
+	if key == nil {
+		return false
+	}
+	heldBodies.Lock()
+	e, ok := heldBodies.long[key]
+	heldBodies.Unlock()
+	return ok && e.valid && e.n == n
+}
+
+// heldBodyOf is the held body raw lies within: its first byte and length,
+// or nil.
+func heldBodyOf(raw []byte) (*byte, int) {
 	l := heldBodies.list.Load()
 	if l == nil || len(raw) == 0 {
-		return false
+		return nil, 0
 	}
 	p := uintptr(unsafe.Pointer(unsafe.SliceData(raw)))
 	for _, b := range *l {
 		s := uintptr(unsafe.Pointer(unsafe.SliceData(b)))
 		if p >= s && p+uintptr(len(raw)) <= s+uintptr(len(b)) {
-			heldBodies.Lock()
-			e, ok := heldBodies.long[unsafe.SliceData(b)]
-			heldBodies.Unlock()
-			return ok && e.valid && e.n == len(b)
+			return unsafe.SliceData(b), len(b)
 		}
 	}
-	return false
+	return nil, 0
 }
 
 // misfit is the closing bracket of the array or object that open starts
@@ -1522,6 +1543,59 @@ func withoutTopMember(body []byte, key string) []byte {
 	return append(out, body[start+len(raw):]...)
 }
 
+// rewriteTopMember is body with the value of its top-level member key
+// given by f, from the value body has (the last one when body names key twice,
+// as a decoder reads it), every other byte as it came: a request with a
+// 400 KB conversation isn't decoded and written again whole for one small
+// member. A body that isn't a valid JSON object, has no such member, or
+// one f leaves as it is (false), is returned as it is.
+func rewriteTopMember(body []byte, key string, f func(old []byte) ([]byte, bool)) []byte {
+	var members []memberSpan
+	if len(body) >= validMemoMin {
+		var valid bool
+		if valid, members = longBody(body); !valid {
+			return body
+		}
+	} else if !jsonCheck(body) {
+		return body
+	}
+	start := skipJSONSpace(body, 0)
+	raw := trimJSON(body)
+	if raw[0] != '{' {
+		return body
+	}
+	if members == nil {
+		eachMemberAt(raw, func(k0, k1, v0, v1 int) bool {
+			members = append(members, memberSpan{k0, k1, v0, v1})
+			return true
+		})
+	}
+	last := -1
+	for i, m := range members {
+		if keyIs(raw[m.k0:m.k1], key) {
+			last = i
+		}
+	}
+	if last < 0 {
+		return body
+	}
+	val, ok := f(raw[members[last].v0:members[last].v1:members[last].v1])
+	if !ok {
+		return body
+	}
+	out := make([]byte, 0, len(body)+len(val))
+	out = append(out, body[:start]...)
+	at := 0
+	for _, m := range members {
+		if keyIs(raw[m.k0:m.k1], key) {
+			out = append(append(out, raw[at:m.v0]...), val...)
+			at = m.v1
+		}
+	}
+	out = append(out, raw[at:]...)
+	return append(out, body[start+len(raw):]...)
+}
+
 // memberOf is topMember of obj, a valid JSON object.
 func memberOf(obj []byte, key string) (val []byte, found bool) {
 	eachMember(obj, func(k, v []byte) bool {
@@ -1586,7 +1660,54 @@ func factStringView(raw []byte) (string, bool) {
 	if s := raw[1 : len(raw)-1]; plainASCII(s) {
 		return unsafe.String(unsafe.SliceData(s), len(s)), true
 	}
+	if len(raw) >= heldStringMin {
+		return heldUnquote(raw)
+	}
 	return unquoteJSON(raw)
+}
+
+// heldStringMin is the shortest escaped string factStringView decodes once
+// for a held body.
+const heldStringMin = 1 << 10
+
+// heldUnquote decodes raw, a string of a held body, once for the body: a
+// request's facts and its prompt each read the conversation's texts, and
+// each decoded every escaped one (in a Claude Code request, most of its
+// texts, ~90 KB a read of a 424 KB request). The decoded string lives as
+// long as the hold, the request; a body the hold has ended, or one never
+// held, is decoded each time.
+func heldUnquote(raw []byte) (string, bool) {
+	key, _ := heldBodyOf(raw)
+	if key == nil {
+		return unquoteJSON(raw)
+	}
+	at := unsafe.SliceData(raw)
+	heldBodies.Lock()
+	h, ok := heldBodies.unq[key][at]
+	heldBodies.Unlock()
+	if ok && h.n == len(raw) {
+		return h.s, true
+	}
+	s, ok := unquoteJSON(raw)
+	if !ok {
+		return s, false
+	}
+	heldBodies.Lock()
+	defer heldBodies.Unlock()
+	// the body may have been let go while raw was decoded: an entry
+	// kept after its release would keep the body too
+	if l := heldBodies.list.Load(); l != nil && slices.ContainsFunc(*l, func(b []byte) bool { return unsafe.SliceData(b) == key }) {
+		if heldBodies.unq == nil {
+			heldBodies.unq = map[*byte]map[*byte]heldString{}
+		}
+		m := heldBodies.unq[key]
+		if m == nil {
+			m = map[*byte]heldString{}
+			heldBodies.unq[key] = m
+		}
+		m[at] = heldString{len(raw), s}
+	}
+	return s, true
 }
 
 // jsonDataNonEmpty reports whether raw, a valid JSON value, is a string whose

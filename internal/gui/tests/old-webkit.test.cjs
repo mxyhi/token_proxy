@@ -9,7 +9,7 @@
 //   (16.4), decorators, import attributes, `using`;
 // - no built-in newer than it is used unless compat.js (loaded before the
 //   rest) fills it in;
-// - the styles have no :has() (15.4), :focus-visible only in rules of its
+// - the styles have no unguarded :has() (15.4), :focus-visible only in rules of its
 //   own (a list with it and more drops them all before 15.4), no nesting, no dvh
 //   units, and container queries, subgrid and a color-mix() custom property
 //   only with an @supports fallback in the same file;
@@ -194,6 +194,8 @@ test("compat.js is the first of the page's own scripts", async () => {
   // navorder.js once a page order is kept, or Settings › Sidebar pages draws;
   // tzshim.js inside boot.js, after bootPrefs, when a time zone is set;
   // passkeys.js when Settings draws Network and sharing in a browser;
+  // vendor/temml/temml.min.js, by a script element mdmath.js adds when a
+  // README first has math;
   // the checks above
   // still read them. Resolve literal imports from the importing script,
   // and the URL-based imports of page plugins from the document root.
@@ -212,7 +214,23 @@ test("compat.js is the first of the page's own scripts", async () => {
       for (const node of babelParse(code, f, false).program.body) record(node.source?.value);
     }
   }
-  for (const f of await scripts()) if (!lazy.has(f) && !["webfonts.js", "cfgblocked.js", "signsheets.js", "ruleedit.js", "ratewindows.js", "traywindows.js", "autoresetown.js", "registry.js", "navlamp.js", "whatsnew.js", "claudemode.js", "ctxtext.js", "resetask.js", "quotaall.js", "quotatable.js", "quitask.js", "checkinnow.js", "proxies.js", "autobackup.js", "scrollends.js", "profilerename.js", "settingshints.js", "keyspend.js", "syncfiles.js", "agentcompact.js", "agentwindow.js", "balfound.js", "passerrors.js", "tlscerts.js", "keybalance.js", "modellimits.js", "notices.js", "videogen.js", "provlinks.js", "setfeats.js", "pageshare.js", "panelfirst.js", "panelarrange.js", "modelfind.js", "agentsmanager.js", "agentsuffix.js", "phonetabs.js", "pluginmd.js", "bark.js", "acctexport.js", "plugincounts.js", "navicons.js", "autoswitchtip.js", "codexprojects.js", "pipecheck.js", "relaycheck.js", "addfloat.js", "plugingrid.js", "plugininstalled.js", "rotfig.js", "ompadvisor.js", "kimisub.js", "agentspeed.js", "claudemagpie.js", "keyrates.js", "maximages.js", "qianwenplan.js", "qianfanplan.js", "agymove.js", "updatetrust.js", "currencyprefs.js", "appearance.js", "mirroredit.js", "navorder.js", "instancename.js", "tzshim.js", "passkeys.js"].includes(f)) assert(all.includes(f), f + " is not loaded by index.html, and no script imports it");
+  for (const f of await scripts()) if (!lazy.has(f) && !["webfonts.js", "cfgblocked.js", "signsheets.js", "ruleedit.js", "ratewindows.js", "traywindows.js", "autoresetown.js", "registry.js", "navlamp.js", "whatsnew.js", "claudemode.js", "ctxtext.js", "resetask.js", "quotaall.js", "quotatable.js", "quitask.js", "checkinnow.js", "proxies.js", "autobackup.js", "scrollends.js", "profilerename.js", "settingshints.js", "keyspend.js", "syncfiles.js", "agentcompact.js", "agentwindow.js", "balfound.js", "passerrors.js", "tlscerts.js", "keybalance.js", "modellimits.js", "notices.js", "videogen.js", "provlinks.js", "setfeats.js", "pageshare.js", "panelfirst.js", "panelarrange.js", "modelfind.js", "agentsmanager.js", "agentsuffix.js", "phonetabs.js", "pluginmd.js", "bark.js", "acctexport.js", "plugincounts.js", "navicons.js", "autoswitchtip.js", "codexprojects.js", "pipecheck.js", "relaycheck.js", "addfloat.js", "plugingrid.js", "plugininstalled.js", "rotfig.js", "ompadvisor.js", "kimisub.js", "agentspeed.js", "claudemagpie.js", "keyrates.js", "maximages.js", "qianwenplan.js", "qianfanplan.js", "agymove.js", "updatetrust.js", "currencyprefs.js", "appearance.js", "mirroredit.js", "navorder.js", "instancename.js", "tzshim.js", "passkeys.js", "vendor/temml/temml.min.js"].includes(f)) assert(all.includes(f), f + " is not loaded by index.html, and no script imports it");
+});
+
+function unguardedHas(css) {
+  const guardedBlockOrHas = /@supports\s+(?:\([^(){}]+\)\s+and\s+)?selector\(:has\(> \*\)\)\s*\{(?:[^{}]|\{[^{}]*\})*\}|:has\(/g;
+  return Array.from(css.matchAll(guardedBlockOrHas)).filter(match => match[0] === ":has(");
+}
+
+test("only a positive :has() feature check protects the rules inside it", () => {
+  const rule = ".text:not(:has(> *)) { display: inline-block; }";
+  const guarded = `@supports (text-box: trim-both cap alphabetic) and selector(:has(> *)) { ${rule} ${rule} }`;
+  assert.equal(unguardedHas(guarded).length, 0);
+  assert.equal(unguardedHas(`${rule} ${guarded} ${rule}`).length, 2);
+  for (const condition of ["not selector(:has(> *))", "(display: grid) or selector(:has(> *))", "(text-box: trim-both cap alphabetic)"]) {
+    const css = `@supports ${condition} { ${rule} }`;
+    assert.equal(unguardedHas(css).at(-1).index, css.lastIndexOf(":has("));
+  }
 });
 
 test("the styles hold up in Safari 15.0", async () => {
@@ -221,7 +239,7 @@ test("the styles hold up in Safari 15.0", async () => {
     const css = (await read(f)).replace(/\/\*[\s\S]*?\*\//g, "");
     const lineOf = (i) => css.slice(0, i).split("\n").length;
     const each = (re, what) => { for (const m of css.matchAll(re)) bad.push(`${f}:~${lineOf(m.index)} ${what}: ${m[0].trim().slice(0, 90)}`); };
-    each(/:has\(/g, ":has() (Safari 15.4)");
+    for (const match of unguardedHas(css)) bad.push(`${f}:~${lineOf(match.index)} unguarded :has() (Safari 15.4)`);
     each(/[\d.]+(dvh|svh|lvh|dvw|svw|lvw)\b/g, "dynamic viewport units (Safari 15.4)");
     each(/[^{}]*&[^{}]*\{/g, "nesting (Safari 16.5)");
     // a selector list with :focus-visible and more: all of it is dropped

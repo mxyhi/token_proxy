@@ -2,6 +2,8 @@ package gui
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -28,6 +30,12 @@ type maskedRecord struct {
 	// Key is a string, as gateway.Masked's: a JS number rounds it
 	Key    int64         `json:"key,string"`
 	Values []maskedValue `json:"values,omitempty"`
+	// Held: memory has the record (maskrec.Held), so what its answer put
+	// back is known, nothing put back included, whatever text is kept
+	Held bool `json:"held,omitempty"`
+	// Hidden: Show request content is off (hidesMaskedText), which is
+	// why no text or value of it is shown, not a restart
+	Hidden bool `json:"hidden,omitempty"`
 	// Hits are the placeholders whose values the search found, for the
 	// row to say which of its values it was listed for
 	Hits []string `json:"hits,omitempty"`
@@ -61,7 +69,7 @@ func shownRecord(r maskrec.Record, t gwmw.Teller, hide bool) maskedRecord {
 	if hide {
 		r.Snips = nil
 	}
-	out := maskedRecord{Record: r, Key: r.Key}
+	out := maskedRecord{Record: r, Key: r.Key, Held: maskrec.Held(r.Key), Hidden: hide}
 	for _, v := range r.Values {
 		mv := maskedValue{Value: v}
 		if t != nil {
@@ -181,6 +189,24 @@ func maskingRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(rw, settingsState())
+	})
+	// Settings › Privacy's Export › Save as a file (JenrySun on X): Masked
+	// words or Never mask as saved, a word a line, as Import… takes them
+	// back, written to Downloads beside any earlier one
+	mux.HandleFunc("POST /api/masking/words/export", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			List string `json:"list"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		path, n, err := saveMaskWords(in.List, downloads())
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]any{"path": tilde(path), "n": n})
 	})
 	mux.HandleFunc("POST /api/masking/allow", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -341,4 +367,35 @@ func maskingRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(rw, map[string]any{"values": out})
 	})
+}
+
+// maskWordFiles names the word lists Export saves, by the page's key.
+var maskWordFiles = map[string]string{"words": "magpie-masked-words", "allow": "magpie-never-mask"}
+
+// saveMaskWords writes the saved list (Masked words or Never mask) into
+// dir, a word a line, and says where and how many. A settings file that
+// can't be read is an error, never an empty file.
+func saveMaskWords(list, dir string) (string, int, error) {
+	stem, ok := maskWordFiles[list]
+	if !ok {
+		return "", 0, fmt.Errorf("no word list %q", list)
+	}
+	s, err := settings.LoadChecked()
+	if err != nil {
+		return "", 0, err
+	}
+	words := s.RedactWords
+	if list == "allow" {
+		words = s.RedactAllow
+	}
+	if len(words) == 0 {
+		return "", 0, errors.New("the list has no words")
+	}
+	var b strings.Builder
+	for _, w := range words {
+		b.WriteString(w)
+		b.WriteByte('\n')
+	}
+	path, err := saveDownload(dir, stem, ".txt", strings.NewReader(b.String()))
+	return path, len(words), err
 }

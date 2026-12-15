@@ -409,6 +409,26 @@ func TestCodexDesktopCatalogAskedAgainForANewModel(t *testing.T) {
 	}
 }
 
+// Join the loop and its last asynchronous refresh before any fixture cleanup.
+func startCodexDeskLoop() func() {
+	wasLook := codexDeskLook
+	codexDeskLook = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() { KeepCodexDeskFresh(ctx); close(ended) }()
+	return func() {
+		cancel()
+		<-ended
+		codexDesk.Lock()
+		done := codexDesk.done
+		codexDesk.Unlock()
+		if done != nil {
+			<-done
+		}
+		codexDeskLook = wasLook
+	}
+}
+
 // The loop of the magpie serving the gateway asks for the list once it is
 // due, with no sync to start it, and tells a change, so the file is written
 // again.
@@ -424,10 +444,10 @@ func TestKeepCodexDeskFreshAsksWhenDue(t *testing.T) {
 		}
 		io.WriteString(w, `{"models":[`+slugs+`]}`)
 	}))
-	defer up.Close()
+	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	defer func() { provider.CodexBase = was }()
+	t.Cleanup(func() { provider.CodexBase = was })
 	wasListed := codexDeskListed
 	codexDeskListed = func() ([]string, time.Time, bool) { return nil, time.Time{}, false }
 	t.Cleanup(func() { codexDeskListed = wasListed })
@@ -442,13 +462,8 @@ func TestKeepCodexDeskFreshAsksWhenDue(t *testing.T) {
 		}
 	}
 
-	wasLook := codexDeskLook
-	codexDeskLook = 20 * time.Millisecond
-	t.Cleanup(func() { codexDeskLook = wasLook })
-	ctx, cancel := context.WithCancel(context.Background())
-	ended := make(chan struct{})
-	go func() { KeepCodexDeskFresh(ctx); close(ended) }()
-	t.Cleanup(func() { cancel(); <-ended })
+	stop := startCodexDeskLoop()
+	defer stop()
 
 	CodexDesktopCatalog()
 	waitChange("the first list")

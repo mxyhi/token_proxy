@@ -91,8 +91,10 @@ const LiveFilterEvery = "6h"
 
 // RefreshSchedule is the schedule the provider's list is fetched on, as
 // written: its user's, or else a Remote magpie's default
-// (RemoteMagpieEvery), a live filter's (LiveFilterEvery) or an OpenCode
-// Go or Zen provider's (OpenCodeListEvery); "" for only when asked.
+// (RemoteMagpieEvery), a live filter's (LiveFilterEvery), an OpenCode
+// Go or Zen provider's (OpenCodeListEvery) or one whose list holds the
+// window its user set (HeldListEvery, list_holds_window.go); "" for only
+// when asked.
 func (p Provider) RefreshSchedule() string {
 	if !p.ownList() {
 		return ""
@@ -105,6 +107,8 @@ func (p Provider) RefreshSchedule() string {
 			return LiveFilterEvery
 		case p.openCodeCatalog() != "":
 			return OpenCodeListEvery
+		case p.ListHoldsWindow():
+			return HeldListEvery
 		}
 	}
 	return p.RefreshEvery
@@ -160,10 +164,11 @@ func SetRefreshEvery(id, every string) error {
 	p.RefreshEvery = ""
 	if d > 0 {
 		p.RefreshEvery = strings.ToLower(strings.TrimSpace(every))
-	} else if p.IsRemoteMagpie() || p.followsByRule() || p.openCodeCatalog() != "" {
+	} else if p.IsRemoteMagpie() || p.followsByRule() || p.openCodeCatalog() != "" || p.Contexts["*"] > 0 {
 		// kept as said: none set is RemoteMagpieEvery for a Remote magpie,
 		// LiveFilterEvery under Free only or Best in family,
-		// OpenCodeListEvery at OpenCode Go or Zen
+		// OpenCodeListEvery at OpenCode Go or Zen, HeldListEvery while
+		// the list holds a window set for all its models
 		p.RefreshEvery = "off"
 	}
 	return Save(*p)
@@ -213,7 +218,7 @@ func SetAutoInclude(id string, rules []string) ([]string, error) {
 	if len(rules) == 0 {
 		return nil, nil
 	}
-	return takeMatching(id, func(string) bool { return true })
+	return takeMatching(id, func(string) bool { return true }, stampEdits)
 }
 
 // takeMatching adds to the saved provider's picks the models it lists that
@@ -221,8 +226,9 @@ func SetAutoInclude(id string, rules []string) ([]string, error) {
 // answers them. The picks start from what it serves now (Exposed: the picks
 // with what withNewlyListed adds, or the vendor's list it serves with none
 // picked), so nothing served is taken away; with nothing to add nothing is
-// written.
-func takeMatching(id string, isNew func(string) bool) ([]string, error) {
+// written. stamps is whose change it is: the user's rule just set, or
+// magpie's, a list fetched (edited.go).
+func takeMatching(id string, isNew func(string) bool, stamps stampMode) ([]string, error) {
 	p, err := Find(id)
 	if err != nil {
 		return nil, err
@@ -271,6 +277,7 @@ func takeMatching(id string, isNew func(string) bool) ([]string, error) {
 	for _, m := range avail {
 		q.PickedFrom = append(q.PickedFrom, m.ID)
 	}
+	f.stamps = stamps
 	if err := store(f); err != nil {
 		return nil, err
 	}
@@ -334,13 +341,13 @@ func refreshDueLists(ctx context.Context, now time.Time) []string {
 		listsTried.Lock()
 		_, triedOnce := listsTried.m[p.ID]
 		listsTried.Unlock()
-		_, fetched := p.Fetched()
+		at, fetched := p.Fetched()
 		once := !triedOnce && fetched && catalog.LiveOutdated(p.ID)
 		// one that lists nothing (Preset.NoList) has no list to keep fresh
 		if every == 0 && !once || p.Off || !p.lists() {
 			continue
 		}
-		if at, ok := p.Fetched(); ok && !once && now.Sub(at) < every {
+		if fetched && !once && now.Sub(at) < every && !heldSinceEdit(p, at) {
 			continue
 		}
 		listsTried.Lock()

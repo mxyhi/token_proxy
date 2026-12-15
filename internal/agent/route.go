@@ -399,6 +399,15 @@ func buildModels(agent string) []catalog.Model {
 	var out []catalog.Model
 	agent, shown := catalogShown(agent)
 	labels := provider.LabelsFor(agent, shown)
+	// a Codex here is handed its list from a file magpie writes
+	// (magpie-models.json, T3 Code's magpie-codex-models.json), not from
+	// the gateway's answer, and names two entries its picker would call
+	// the same apart there too: a group magpie found and one of the
+	// user's own, named alike (#10092)
+	var apart []string
+	if agent == "codex" || agent == "t3code" {
+		apart = provider.CodexApart(shown, labels)
+	}
 	// a model magpie describes images to takes them (provider.Described)
 	seen := describedNow()
 	// the agent's own Long conversations, if it has one (ForAgent)
@@ -424,6 +433,9 @@ func buildModels(agent string) []catalog.Model {
 		inputs, outputs := e.Modalities()
 		m := catalog.Model{ID: e.ID, Name: labels[i], Provider: firstOf(e.Provider.Catalogs()), Efforts: efforts, Images: e.Images || seen, ImageInput: e.ImageInput, InputModalities: inputs, OutputModalities: outputs, Context: e.Context, Output: e.Output, OutputSet: e.OutputSet, AgentsV2: e.AgentsV2, Reasoning: e.Thinks(),
 			AlwaysThinks: e.AlwaysThinks, DynamicTools: e.DynamicTools, DefaultEffort: e.DefaultEffort}
+		if apart != nil {
+			m.Apart = apart[i]
+		}
 		if headed {
 			m.Heading = dshGroupsHeading
 			if e.Group == "" && e.Provider != nil {
@@ -477,11 +489,18 @@ func buildModels(agent string) []catalog.Model {
 		// them: what an agent plugin's connect is told (cleary5779)
 		m.Endpoints = provider.NativeEndpoints(e)
 		if e.Group != "" {
+			groupMembers := members(e.ID)
+			// the group's members as the ids they are served under here:
+			// codexcat gives the group its members' instructions when they
+			// all resolve to the same ones (#10198)
+			for _, member := range groupMembers {
+				m.Members = append(m.Members, member.Provider.ID+"/"+member.Model)
+			}
 			// a group's, the APIs every member relays as it is
 			// (provider.GroupEndpoints), which /v1/models leaves out: a
 			// remote magpie sends a group's request on in the client's
 			// API, for the other side to pick per member
-			m.Endpoints = provider.GroupEndpoints(members(e.ID))
+			m.Endpoints = provider.GroupEndpoints(groupMembers)
 		}
 		// Codex's /fast on a ChatGPT account's own GPT model, which
 		// OpenCode has no command for and takes as variants (#2379); a

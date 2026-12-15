@@ -295,6 +295,7 @@ func TestMigratedAgentUsesEnabledLocalKey(t *testing.T) {
 	}
 	s := settings.Load()
 	s.RequireLocalKey = true
+	s.LocalKey = true
 	s.LocalKeyID = keys[0].ID
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
@@ -304,7 +305,7 @@ func TestMigratedAgentUsesEnabledLocalKey(t *testing.T) {
 			t.Fatal("connected agent received a placeholder key")
 		}
 	}
-	if gateway.ClientToken() != secret || gateway.TokenFor("image") != secret {
+	if !ourKey(secret) || !keeping().ours(secret) || gateway.ClientToken() != secret || gateway.TokenFor("image") != secret || gateway.OwnKeyFor("image") != secret {
 		t.Fatal("local tool received a placeholder key")
 	}
 	for _, base := range []string{"http://127.0.0.1:9208", "http://localhost:9208"} {
@@ -315,11 +316,17 @@ func TestMigratedAgentUsesEnabledLocalKey(t *testing.T) {
 	if ClientKeyAt("https://another.example") != gateway.Token {
 		t.Fatal("local tool exposed the migrated key to another gateway")
 	}
+	if _, err := SetKeyHere(false); err == nil || !settings.Load().LocalKey {
+		t.Fatal("device key switch changed the migrated configuration")
+	}
 	if _, err := access.Update("off-key", access.Change{Key: s.LocalKeyID}); err != nil {
 		t.Fatal(err)
 	}
 	if keyAt("http://127.0.0.1:9208") != "" || gateway.ClientToken() != "" || ClientKeyAt("http://127.0.0.1:9208") != "" {
 		t.Fatal("disabled key was reused or replaced")
+	}
+	if namedKey("", "image") || keyPathAt("http://127.0.0.1:9208") != "" {
+		t.Fatal("empty key recognized after disabling the migrated key")
 	}
 }
 

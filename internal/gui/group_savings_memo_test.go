@@ -15,7 +15,11 @@ import (
 // again, so the log isn't read and priced again; a new call, a new price
 // or savedRebuild going by reads it again, and the figures follow.
 func TestSavedReadAgainOnlyOnChange(t *testing.T) {
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	// a reading is of its day, so the minutes the test steps through stay
+	// in one: held at noon, never the real time, which within 25 minutes
+	// of midnight stepped into the next day and read again (#10099)
+	y, m, d := time.Now().Date()
+	now := time.Date(y, m, d, 12, 0, 0, 0, time.Local)
 	savingsFixtureAt(t, now)
 	if _, known := usage.LogVersion(); !known {
 		t.Fatal("the fixture's log can't say it is unchanged")

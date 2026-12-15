@@ -47,10 +47,10 @@ func TestGroupSavings(t *testing.T) {
 }
 
 // savingsFixture: two groups, their members priced, and a week of calls
-func savingsFixture(t *testing.T) {
-	savingsFixtureAt(t, time.Now())
-}
+func savingsFixture(t *testing.T) { savingsFixtureAt(t, time.Now()) }
 
+// savingsFixtureAt is savingsFixture with its calls stamped from now, for a
+// test that holds its clock (TestSavedReadAgainOnlyOnChange)
 func savingsFixtureAt(t *testing.T, now time.Time) {
 	sandboxHome(t)
 	savings.Lock()

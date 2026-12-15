@@ -537,6 +537,21 @@ func boxOf(lines []Line, s string) (image.Rectangle, bool) {
 	return image.Rectangle{}, false
 }
 
+// Vision can insert a letter in the unchanged label beside a placeholder.
+// Compare every glyph pixel with the same label rendered on its own.
+func checkScreenshotLabel(t *testing.T, out image.Image, darkTheme bool, name string) {
+	t.Helper()
+	label := decoded64(t, screenshot(t, 1100, 64, darkTheme, "export "+name))
+	bg := label.At(0, 0)
+	for y := range label.Bounds().Dy() {
+		for x := range label.Bounds().Dx() {
+			if want := label.At(x, y); want != bg && want != out.At(x, y) {
+				t.Fatalf("dark %v: label changed at (%d, %d)", darkTheme, x, y)
+			}
+		}
+	}
+}
+
 // On each real reader, a generated screenshot with a made-up key, an
 // email and a phone number in it goes with all three covered: read
 // again, none of them is there, each is read as its placeholder, and
@@ -606,6 +621,10 @@ func TestMaskRealScreenshot(t *testing.T) {
 				}
 				bare := strings.NewReplacer("_", "", " ", "")
 				for _, v := range []string{name, "contact:", "phone"} {
+					if v == name && e.Name() == "Vision" {
+						checkScreenshotLabel(t, out, darkTheme, name)
+						continue
+					}
 					if !strings.Contains(alike(bare.Replace(after)), alike(bare.Replace(v))) {
 						t.Errorf("dark %v: %q isn't read any more:\n%s", darkTheme, v, after)
 					}

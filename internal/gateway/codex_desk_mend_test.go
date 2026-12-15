@@ -32,10 +32,10 @@ func TestCodexDeskMendWritesAMissingListAgain(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"models":[{"slug":"gpt-5.5","priority":1,"visibility":"list"}]}`)
 	}))
-	defer up.Close()
+	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	defer func() { provider.CodexBase = was }()
+	t.Cleanup(func() { provider.CodexBase = was })
 	wasListed := codexDeskListed
 	codexDeskListed = func() ([]string, time.Time, bool) { return nil, time.Time{}, false }
 	t.Cleanup(func() { codexDeskListed = wasListed })
@@ -78,10 +78,10 @@ func TestKeepCodexDeskFreshMendsAMissingList(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"models":[{"slug":"gpt-5.5","priority":1,"visibility":"list"}]}`)
 	}))
-	defer up.Close()
+	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	defer func() { provider.CodexBase = was }()
+	t.Cleanup(func() { provider.CodexBase = was })
 	wasListed := codexDeskListed
 	codexDeskListed = func() ([]string, time.Time, bool) { return nil, time.Time{}, false }
 	t.Cleanup(func() { codexDeskListed = wasListed })

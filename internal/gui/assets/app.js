@@ -904,6 +904,7 @@ function renderAgents() {
   paintUpdateAll();
   paintInstalls();
   renderProfiles();
+  if (view === "agents") remoteAgentsAt(list);
   fit(0, agentsGlide);
   agentsGlide = null;
 }
@@ -1550,6 +1551,13 @@ function connectLine(a, kind) {
     line.append(appRestart(a));
     return line;
   }
+  // its ChatGPT account used up, kept signed in to it: said, never
+  // switched (AGI_on_the_way on X)
+  if (a.usedUp) {
+    const o = a.usedUp;
+    say(o.until ? t("Connected · ChatGPT allowance used up until {when}", { when: resetClock(new Date(o.until)) }) : t("Connected · ChatGPT allowance used up until the reset"), "wait");
+    return line;
+  }
   if (staleNow(a)) {
     if (kindOf(a) === "claude") say(t("Connected · new sessions take it"));
     else {
@@ -1934,7 +1942,7 @@ function guideCard(g) {
   x.setAttribute("aria-label", x.title);
   x.append(svg(GUIDE_X, 12, 1.6));
   x.disabled = guideBusy === "hide";
-  x.onclick = (e) => { e.stopPropagation(); hideGuide(); };
+  x.onclick = (e) => { e.stopPropagation(); guideDo("hideGuide"); };
   head.append(x);
   card.append(head);
   const list = el("ol", "guide-steps");
@@ -1977,6 +1985,7 @@ function guideCard(g) {
     if (found.length > GUIDE_CHIPS) chips.append(el("span", "guide-more", t("+{n} more below", { n: found.length - GUIDE_CHIPS })));
     two.body.append(chips);
   }
+  if (!g.agent) magpie.call("gateway", "guide", two.body, found.length > 0);
   list.append(two.li);
 
   // 3, optional: a routing group of the user's own models
@@ -1996,7 +2005,7 @@ function guideCard(g) {
       add.dataset.kind = tp.kind;
       add.title = t(GUIDE_TEMPLATE_SAYS[tp.kind] || "") + "\n" + tp.group.members.join(" → ");
       add.disabled = !!guideBusy;
-      add.onclick = (e) => { e.stopPropagation(); guideTemplate(tp, name); };
+      add.onclick = (e) => { e.stopPropagation(); guideDo("guideTemplate", tp, name); };
       acts.append(add);
     }
     const open = el("button", "text guide-open", t("Open routing groups"));
@@ -2059,40 +2068,7 @@ async function guideConnect(a, ev) {
   }
 }
 
-async function guideTemplate(tp, name) {
-  if (guideBusy) return;
-  guideBusy = "template";
-  guideRedraw();
-  try {
-    guideGroups = await api("groups/template", { kind: tp.kind, name });
-    guideBusy = "";
-    status(t("Added {name}", { name }), "ok");
-    // the agents' pickers list the new group
-    state = await api("state");
-    renderAgents();
-  } catch (err) {
-    guideBusy = "";
-    guideRedraw();
-    status(t(err.message), "err");
-  }
-}
-
-async function hideGuide() {
-  if (guideBusy) return;
-  guideBusy = "hide";
-  guideRedraw();
-  try {
-    prefs = await writingPrefs(api("settings/guide", { hidden: true }));
-    state.settings = prefs;
-    guideBusy = "";
-    renderAgents();
-    status(t("Get started hidden; Settings › General brings it back"), "ok");
-  } catch (err) {
-    guideBusy = "";
-    guideRedraw();
-    status(t(err.message), "err");
-  }
-}
+const guideDo = (f, ...a) => import("./guideback.js").then(() => window[f](...a), statusErr);
 
 async function addProviderFromAgents() {
   if (!await show("providers")) return;
@@ -2196,7 +2172,7 @@ function appOutSaid(a) {
     : t("{agent}'s ChatGPT allowance is used up, so magpie serves its turns until it resets.", { agent: a.name });
   s += " " + t("Till then the {agent} app's ChatGPT side is off: its ChatGPT chats and projects, browser use (its Chrome control), cloud tasks, its phone connection, its account, its usage meter and Log out. They come back after the reset, once the app's app-server restarts: this row offers the restart then.", { agent: a.name });
   if (o.stuck) s += " " + t("magpie couldn't restart the {agent} app's app-server: quit the app and open it again to send.", { agent: a.name });
-  s += " " + t("Keep on ChatGPT (its sign-in's Always ChatGPT) leaves {agent} on its ChatGPT account instead: it shows its own limit message till the reset, and magpie no longer takes it over.", { agent: a.name });
+  s += " " + t("Keep on ChatGPT (its sign-in's ChatGPT) leaves {agent} on its ChatGPT account instead: it shows its own limit message till the reset, and magpie no longer takes it over.", { agent: a.name });
   return s + " " + t("Always magpie keeps {agent} on magpie for good (its sign-in's Always magpie): nothing switches at the limit or the reset, and its ChatGPT accounts in magpie still serve it through magpie's models and routing groups.", { agent: a.name });
 }
 
@@ -2227,7 +2203,7 @@ function appBackRestart() {
 // Discord), or (alwaysMagpie) Codex kept on magpie for good, its sign-in's
 // Always magpie, so nothing switches at the limit or the reset (#6140)
 function keepChatGPT(a) {
-  return loginButton(a, t("Keep on ChatGPT"), "chatgpt");
+  return loginButton(a, t("Keep on ChatGPT"), "");
 }
 
 function alwaysMagpie(a) {
@@ -2759,18 +2735,9 @@ function paintUpdateAll(fresh = false) {
   const say = el("span", "ag-updates-say");
   const parts = [say];
   bar.classList.toggle("failed", !running && !!cliAll?.failed.length);
-  if (running) {
-    say.textContent = t("Updating {agent}… ({i} of {n})", { agent: cliAll.now, i: cliAll.done + 1, n: cliAll.n });
-    const b = el("button", "ag-up ag-up-all busy");
-    b.type = "button";
-    b.setAttribute("aria-busy", "true");
-    b.append(svg(CLI_SPIN, 11, 1.8), el("span", "", t("Updating…")));
-    parts.push(b);
-  } else if (cliAll) {
-    say.textContent = updatedSay(); // agentsupdateall.js, which set cliAll
-    // one line, cut short when narrow: every change and error in full here
-    say.title = [...cliAll.changed, ...cliAll.failed.map((f) => f.msg)].join("\n");
-  } else {
+  // an Update all on, or how it went: agentsupdateall.js, which set cliAll
+  if (cliAll) updatingSay(say, parts, running);
+  else {
     // what is behind now, the ones being updated by their own pill too
     const behind = (state?.agents || []).filter((a) => cliInfo[a.id]?.update || cliBusy.has(a.id));
     say.textContent = behind.length >= 2 ? t("{n} agents have updates: {names}", { n: behind.length, names: behind.map((a) => a.name).join(", ") })
@@ -2791,6 +2758,10 @@ function paintUpdateAll(fresh = false) {
 // Update all updates every agent behind in turn (updateAllNow, in
 // agentsupdateall.js, loaded when it is clicked)
 const updateAllCLIs = () => import("./agentsupdateall.js").then(() => updateAllNow(), statusErr);
+// the agents that called this gateway from other computers, after at
+// (remoteagents.js, #8318): the window's and a browser's, not the panel's,
+// asked while Agents is the page open (renderAgents, show)
+const remoteAgentsAt = (at) => mode === "panel" || import("./remoteagents.js").then(() => remoteAgents(at), () => {});
 
 // ---------- installing the agents not here (#727) ----------
 // Under the list, the agents magpie knows that aren't on this machine, each
@@ -22567,6 +22538,7 @@ async function show(v) {
   quotasInSight();
   if (v === "settings") (settingsLoad = loadSettings()).then(back, settingsUnread);
   if (v === "plugins") window.loadPlugins?.()?.then(back);
+  if (v === "agents") remoteAgentsAt($("#agents"));
   // Agents opened from another page reads them again when the last read is
   // over 15 s old, or a plugin was added or removed since (agentsStale): the
   // same read the window's focus makes, never a rescan
@@ -23789,6 +23761,9 @@ window.noteAccounts = noteAccounts;
   const page = (() => {
     const view = document.body;
     const tipWrote = new WeakMap(); // an element → the tooltip it was given here
+    // masked nodes kept off-document (e.g. folded Routing rows, #10305)
+    const kept = new Set(), gc = new FinalizationRegistry((r) => kept.delete(r));
+    const keep = (e, r = new WeakRef(e)) => (kept.add(r), gc.register(e, r), e);
     function mask(root = view) {
       const all = finder(), reOf = (e) => e?.closest(NAMELESS) || e?.closest?.(LABELS) ? lean : all;
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), found = [];
@@ -23803,7 +23778,7 @@ window.noteAccounts = noteAccounts;
         let last = 0;
         for (const m of hits(n.data, reOf(n.parentElement), n.parentElement)) {
           if (m.index > last) bits.push(n.data.slice(last, m.index));
-          const s = el("span", "pii", dots(m[0]));
+          const s = keep(el("span", "pii", dots(m[0])));
           s.dataset.raw = m[0];
           bits.push(s);
           last = m.index + m[0].length;
@@ -23812,7 +23787,7 @@ window.noteAccounts = noteAccounts;
         if (last < n.data.length) bits.push(n.data.slice(last));
         // one piece still, where the text was: in a flex row each would
         // otherwise stand as an item of its own
-        if (bits.length > 1) { const run = el("span", "pii-run"); run.append(...bits); n.replaceWith(run); }
+        if (bits.length > 1) { const run = keep(el("span", "pii-run")); run.append(...bits); n.replaceWith(run); }
         else n.replaceWith(...bits);
       }
       // a tooltip, and a field's placeholder: a key's "sk-…abcd · paste a
@@ -23833,13 +23808,15 @@ window.noteAccounts = noteAccounts;
         e.dataset[d] = v;
         e.setAttribute(a, out + v.slice(last));
         tipWrote.set(e, { ...tipWrote.get(e), [a]: e.getAttribute(a) });
+        keep(e);
       }
     }
     function unmask() {
-      for (const s of view.querySelectorAll(".pii")) s.replaceWith(s.dataset.raw);
-      for (const r of view.querySelectorAll(".pii-run")) r.replaceWith(r.textContent);
-      view.normalize();
-      for (const e of view.querySelectorAll("[data-pii-title], [data-pii-placeholder]")) for (const [a, d] of PII_ATTRS) if (d in e.dataset) { e.setAttribute(a, e.dataset[d]); delete e.dataset[d]; }
+      const live = [...kept].map((r) => r.deref()).filter(Boolean), norm = new Set([view]);
+      kept.clear();
+      for (const k of ["pii", "pii-run"]) for (const e of live) if (e.classList.contains(k) && e.parentNode) { if (!e.isConnected) norm.add(e.parentNode); e.replaceWith(k === "pii" ? e.dataset.raw : e.textContent); }
+      for (const p of norm) p.normalize();
+      for (const e of live) for (const [a, d] of PII_ATTRS) if (d in e.dataset) { const w = tipWrote.get(e)?.[a]; if (w == null || e.getAttribute(a) === w) e.setAttribute(a, e.dataset[d]); delete e.dataset[d]; }
     }
     // only what changed is looked through again, not the whole window on
     // each tick of Routing's live view

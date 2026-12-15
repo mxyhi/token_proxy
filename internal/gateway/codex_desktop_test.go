@@ -409,8 +409,7 @@ func TestCodexDesktopCatalogAskedAgainForANewModel(t *testing.T) {
 	}
 }
 
-// Defer the stop: t.Cleanup would run after the test restores CodexBase
-// and closes its server. A refresh started by the loop may still be in flight.
+// Join the loop and its last asynchronous refresh before any fixture cleanup.
 func startCodexDeskLoop() func() {
 	wasLook := codexDeskLook
 	codexDeskLook = 20 * time.Millisecond
@@ -445,10 +444,10 @@ func TestKeepCodexDeskFreshAsksWhenDue(t *testing.T) {
 		}
 		io.WriteString(w, `{"models":[`+slugs+`]}`)
 	}))
-	defer up.Close()
+	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	defer func() { provider.CodexBase = was }()
+	t.Cleanup(func() { provider.CodexBase = was })
 	wasListed := codexDeskListed
 	codexDeskListed = func() ([]string, time.Time, bool) { return nil, time.Time{}, false }
 	t.Cleanup(func() { codexDeskListed = wasListed })

@@ -306,6 +306,11 @@ type agentJSON struct {
 	// signed in to is used up (agent.Agent.AppOut), which turns the Codex
 	// app's ChatGPT side off until the reset
 	AppOut *appOutJSON `json:"appOut,omitempty"`
+	// UsedUp: Codex stays on the ChatGPT account it is signed in to, as
+	// its sign-in ChatGPT keeps it, while that account's allowance is used
+	// up: the row says so and when it has room again. A used-up allowance
+	// is no sign-out (AGI_on_the_way on X), and nothing switches for it.
+	UsedUp *appOutJSON `json:"usedUp,omitempty"`
 	// AppBack: magpie gave Codex back its ChatGPT account at the reset
 	// and left the Codex app on the app-server it started while magpie
 	// was its provider, which shows no account or usage till it restarts
@@ -4282,6 +4287,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	})
 	agentModelsAPI(mux)
 	agentsOffAPI(mux)
+	remoteAgentsAPI(mux)
 	ramAPI(mux)
 	speedsAPI(mux)
 	modelPriceRoutes(mux)
@@ -4451,6 +4457,11 @@ func state() stateJSON {
 				aj.AppOut = codexAppOut()
 			} else if a.ID == "codex" && a.WSL == "" {
 				aj.AppBack = provider.CodexAppBack()
+				// on its ChatGPT sign-in (ChatGPT, joined or beside it)
+				// with the account used up: said, never switched
+				if vals["login"] == "" && (aj.Joined || a.Beside != nil && a.Beside()) && provider.CodexUsedUpKnown() {
+					aj.UsedUp = codexUsedUp()
+				}
 			}
 		} else {
 			aj.Source = a.Source()
@@ -5161,7 +5172,15 @@ type appOutJSON struct {
 }
 
 func codexAppOut() *appOutJSON {
-	o := &appOutJSON{Stuck: provider.CodexAppStuck()}
+	o := codexUsedUp()
+	o.Stuck = provider.CodexAppStuck()
+	return o
+}
+
+// codexUsedUp is the ChatGPT account Codex is signed in to, used up, and
+// when it has room again, as last read.
+func codexUsedUp() *appOutJSON {
+	o := &appOutJSON{}
 	for _, l := range provider.Logins("codex") {
 		if l.Active {
 			o.User = l.User

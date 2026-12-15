@@ -10898,6 +10898,21 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 			return res.StatusCode, msg, true
 		}
+		if chatThoughtEmpty(proto, sniff.tail.thought, sniff.tail.hasUsage, sniff.u.Stop) &&
+			!sniff.tail.said() && replyCheck(r.Context()) == nil {
+			// reasoned and counted usage, yet emitted no text or tool call and
+			// stopped cleanly (#7446): drop the held end and say the empty
+			// reply's error in its place, [DONE] after
+			msg := emptyReplyFailed(p.Name, sniff.u)
+			holdTail, heldTail = false, nil
+			dropHalf()
+			w.Write(append(apart(), streamFailure(provider.Chat, msg)...))
+			w.Write([]byte("data: [DONE]\n\n"))
+			if f != nil {
+				f.Flush()
+			}
+			return res.StatusCode, msg, true
+		}
 		// not a void, or a short probe's answer: the end goes as it came
 		holdTail = false
 		if _, err := write(heldTail); err != nil {
@@ -10918,12 +10933,22 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if json.Unmarshal(heldBody, &v) == nil && v.Usage != nil {
 			spent = v.Usage.CompletionTokens
 		}
-		if cutVoid(upstreamStop(heldBody), !sniff.tail.said(), spent, capped) &&
+		stop := upstreamStop(heldBody)
+		if cutVoid(stop, !sniff.tail.said(), spent, capped) &&
 			replyCheck(r.Context()) == nil {
 			if capped <= 0 {
 				s.noteVoid(p, model, spent)
 			}
 			msg := cutVoidFailed(p.Name, capped)
+			return writeError(w, proto, 502, msg), msg, true
+		}
+		if chatThoughtEmpty(proto, sniff.tail.thought, sniff.tail.hasUsage, stop) &&
+			!sniff.tail.said() && replyCheck(r.Context()) == nil {
+			eu := sniff.u
+			if eu.Output == 0 {
+				eu.Output = spent
+			}
+			msg := emptyReplyFailed(p.Name, eu)
 			return writeError(w, proto, 502, msg), msg, true
 		}
 		w.WriteHeader(res.StatusCode)
@@ -12911,9 +12936,10 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		msg := p.Name + ": " + errEndedShort.Error()
 		return writeError(w, from, 502, msg), msg
 	}
-	// a Chat reply that said nothing and never gave a finish_reason is
-	// empty too, as streamTranslated has it (28b8244d4)
-	if (empty || repliesCounted(actual) && uncounted(col.res.Usage) || cutVoidAt(actual) && col.res.Stop == "") && !saidAnything(col.res.Parts) && answersNothing(col.res.Stop) {
+	// a Chat reply that said nothing and never gave a finish_reason — or only
+	// reasoned with counted usage and stopped cleanly (#7446) — is empty too,
+	// as streamTranslated has it (28b8244d4)
+	if (empty || repliesCounted(actual) && uncounted(col.res.Usage) || cutVoidAt(actual) && col.res.Stop == "" || chatThoughtEmpty(actual, tail.thought, tail.hasUsage, col.res.Stop)) && !saidAnything(col.res.Parts) && answersNothing(col.res.Stop) {
 		msg := emptyReplyFailed(p.Name, col.res.Usage)
 		return writeError(w, from, 502, msg), msg
 	}
@@ -13003,6 +13029,20 @@ func uncounted(u Usage) bool {
 // safety filter (told as a refusal, #248).
 func answersNothing(stop string) bool {
 	return stop != "length" && stop != "filter"
+}
+
+// chatThoughtEmpty tells whether a Chat reply that carried reasoning and
+// counted usage, yet emitted no text or tool call and stopped cleanly, is
+// an empty reply (#7446). stop is the upstream's own finish_reason
+// (passthrough) or the translated one (streamTranslated, translate): a
+// cut at its length, a filter's refusal ("content_filter", InternLM's
+// "sensitive", every filterReasons word) and an "error" are no clean
+// stop, and say why themselves (endsEmptyChat). A refusal after shown
+// reasoning goes to the next candidate (refusalHandover), or to the
+// agent as the vendor's own when no one else is left, not as an empty
+// reply. Replies that reasoned without counting usage stay #6712's rule.
+func chatThoughtEmpty(proto provider.Protocol, thought, hasUsage bool, stop string) bool {
+	return proto == provider.Chat && thought && hasUsage && endsEmptyChat(stop) && answersNothing(stop)
 }
 
 // cutVoidTokens is a short probe's worth of output tokens. A reply capped

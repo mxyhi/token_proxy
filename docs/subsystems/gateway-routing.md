@@ -815,8 +815,10 @@ the search's items and progress, and all later events. A retryable error
 (including overload) drops those held events and hands over to the next
 candidate. Reasoning already sent stays; the next stream follows its
 item and sequence numbers. This avoids leaving an unfinished search or
-numbering gaps with the client. A successful answer releases the held
-events in order; search progress after the first search is consequently
+numbering gaps with the client. A successful answer, including a completed
+response with only a hosted search, releases the held events in order
+without retrying (`TestResponsesSearchHandoverSuccessAndOptOut`).
+Search progress after the first search is consequently
 shown with the answer. Text, function/custom/computer calls and MCP calls
 end this recovery window. Unknown calls are not assumed read-only.
 The existing byte limit (`holdMost`) and client event-idle limit

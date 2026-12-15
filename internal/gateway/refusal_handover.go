@@ -137,7 +137,8 @@ func (h *holdWriter) passOver(b []byte) {
 			// #7446): longcat-2.5's reasoning that a call was next, then
 			// "stop" with none. Its usage and terminator go to nobody,
 			// and the next member's answer follows the reasoning.
-			if !h.emptyFails {
+			// A held hosted search is output too, even without final text.
+			if !h.emptyFails || len(o.search) > 0 {
 				o.spoke = true
 				break
 			}

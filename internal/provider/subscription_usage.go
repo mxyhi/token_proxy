@@ -277,6 +277,12 @@ type SubscriptionQuota struct {
 	// account's balance with others (balance_shared.go): the name of the
 	// first of them, whose card shows it once for all
 	SharedBalance string `json:"sharedBalance,omitempty"`
+	// CreditsPool is set on each ChatGPT account whose Balance is its
+	// workspace's credits, another account of that workspace being signed
+	// in too (credits_pool.go): the name of the first of them, the same on
+	// each, so a sum counts the credits once. Set as cards are handed out,
+	// never cached.
+	CreditsPool string `json:"creditsPool,omitempty"`
 	// SamePlan is set on a ChatGPT API account's row in the account lists
 	// (LoginUsageShown) that shows the reading of the Codex account that
 	// is the same ChatGPT account: that Codex account's user, whose card
@@ -287,7 +293,11 @@ type SubscriptionQuota struct {
 	// doesn't say which).
 	Until *time.Time `json:"until,omitempty"`
 	Renew string     `json:"renew,omitempty"`
-	Error string     `json:"error,omitempty"`
+	// SignInEnds is, on a Claude account's card, when its sign-in ends,
+	// set within claudeEndsWithin of it or past it (withSignInEnds), and
+	// told a magpie reading this one's cards; nil otherwise. Never cached.
+	SignInEnds *time.Time `json:"signInEnds,omitempty"`
+	Error      string     `json:"error,omitempty"`
 	// PluginError is an Error a plugin's own usage read gave, in its own
 	// words: magpie has no reading of it to say better, so the GUI shows
 	// it on the card rather than only in a tooltip (aqiu817/magpie-sensenova#1).
@@ -874,17 +884,10 @@ func perLogin(ctx context.Context, ls []Login, face cardFace) []func() Subscript
 	return out
 }
 
+// accountJSON reads an account's JSON at url into dst, tried again when
+// the way to the vendor fails under it (accountGet).
 func accountJSON(ctx context.Context, url, token string, headers map[string]string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	res, err := Keyed(http.DefaultClient).Do(req)
+	res, err := accountGet(ctx, url, token, headers)
 	if err != nil {
 		return err
 	}

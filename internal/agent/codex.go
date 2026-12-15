@@ -328,7 +328,7 @@ func codexIn(at place) *Agent {
 		// with the bare slugs of a ChatGPT account's own models, which the
 		// reset after a takeover sets the model back to
 		// (codexcat.WithBareSlugs)
-		return codexcat.WithBareSlugs(codexcat.CatalogUsed(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed()))
+		return codexcat.WithBareSlugs(codexcat.CatalogUsedAudio(magpieModels(at.list("codex")), get("model_reasoning_effort"), usage.CodexUsed(), codexAudioAt(at)))
 	}
 	ownList := func() []byte {
 		cur, _ := edit.Read(catalogPath)
@@ -524,6 +524,17 @@ func codexIn(at place) *Agent {
 			}
 		}
 		return false
+	}
+	// deskMissing: the list is wanted for the Codex app and not in place,
+	// no model_catalog_json or one naming magpie's list with the file
+	// gone. A model_catalog_json of the user's own is theirs, never
+	// missing. The cheap reads first: deskWanted looks for the app, and
+	// every Agents poll asks this (Check).
+	deskMissing := func() bool {
+		if c := get("model_catalog_json"); c != "" && !(deskCatalog(c) && deskGone()) {
+			return false
+		}
+		return deskWanted()
 	}
 	// deskList writes the list for the Codex app again, or takes it out
 	// where it isn't wanted: the key, and the file. A list not known now
@@ -736,7 +747,7 @@ func codexIn(at place) *Agent {
 		return signedIn && !codexUsedUp(), true
 	}
 	putProvider := func() error {
-		kvs := codexProviderTable(at.v1(), keptBearerToken("model_providers."+magpieID))
+		kvs := codexProviderTable(at.v1(), keptBearerToken("model_providers."+magpieID), codexProviderName(at, path, "model_providers."+magpieID))
 		// the table's capabilities, the user's or the background
 		// compaction's, aren't lost as it is written again
 		if caps := codexProviderCaps(path); caps != nil {
@@ -2234,6 +2245,7 @@ func codexIn(at place) *Agent {
 			}
 			return deskNames(b)
 		},
+		DeskMissing: deskMissing,
 		HoldMatters: func() bool {
 			return stashShared()[at.key("codex.login")] == "" && chatGPT() &&
 				(viaBase() || asProvider() && stashShared()[at.key("codex.out")] == "1")
@@ -2414,9 +2426,11 @@ func codexIn(at place) *Agent {
 				}
 			}
 			// in a distro, the base URL magpie wrote where the distro
-			// doesn't reach magpie now follows it (codexWSLStale)
+			// doesn't reach magpie now follows it (codexWSLStale), and one
+			// with a local key it isn't given now takes the one it is
+			// (codexKeyStale)
 			if wired() {
-				if u := get("openai_base_url"); codexWSLStale(at, u) {
+				if u := get("openai_base_url"); codexWSLStale(at, u) || codexKeyStale(at, u) {
 					if err := edit.SetTOMLTop(path, edit.KV{Path: "openai_base_url", Value: at.codexURL()}); err != nil {
 						return err
 					}
@@ -2505,7 +2519,15 @@ func codexIn(at place) *Agent {
 				}
 			case viaBase():
 				if u := get("openai_base_url"); strings.TrimSuffix(u, "/") != at.codexURL() {
-					return "Codex's openai_base_url is " + u + ", not magpie's gateway at " + at.codexURL()
+					return "Codex's openai_base_url is " + gateway.HideLocalKey(u) + ", not magpie's gateway at " + gateway.HideLocalKey(at.codexURL())
+				}
+				// the base URL alone gives the CLI magpie's models; the
+				// Codex app shows them only from the list magpie names for
+				// it. Taken out, the row said connected while the app's
+				// picker had ChatGPT's own models alone (hh0592821 on
+				// Discord)
+				if deskMissing() {
+					return "Codex's config names no model list of magpie's for the Codex app (model_catalog_json, " + deskPath + "), so the app shows ChatGPT's own models alone"
 				}
 			default:
 				return "Codex's config no longer sends its model through magpie (no openai_base_url or model_provider of magpie's), so Codex asks OpenAI for a model OpenAI doesn't have"
@@ -2795,6 +2817,7 @@ func codexIn(at place) *Agent {
 	// yet is managed there (switching then left config.toml's wiring behind,
 	// and Codex on its own list; kakzyanaba on X)
 	a.Fields = append(a.Fields, codexScopeField(at, func() *Agent { return a }, func() bool { return a.Wired() || a.Routed() || a.FailingOver() }))
+	a.Fields = append(a.Fields, codexNameField(at, path, "model_providers."+magpieID))
 	// the footer's quota (codex_statusline.go), taken out with magpie
 	statusField := codexStatusField(at, path, onHere)
 	a.Fields = append(a.Fields, statusField)
@@ -3117,6 +3140,22 @@ func codexOwnOf(id string) string {
 // reach magpie.
 func codexGatewayURL() string { return gateway.URL() + gateway.CodexPath }
 
+// codexAtGateway says u, Codex's openai_base_url, is this computer's
+// gateway at its Codex path (codexGatewayURL), with or without a local key
+// before it (keyPathAt): one written while a key was asked here or not.
+func codexAtGateway(u string) bool {
+	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
+	if u == codexGatewayURL() {
+		return true
+	}
+	seg, ok := strings.CutPrefix(u, gateway.URL()+"/")
+	if !ok {
+		return false
+	}
+	seg, ok = strings.CutSuffix(seg, gateway.CodexPath)
+	return ok && gateway.LocalKeySegment(seg)
+}
+
 // codexKeptGateway is the gateway's URL for this machine's Codex: the
 // address its config names when that is magpie's gateway on a host other
 // than this one's loopback (openai_base_url at the Codex path, or
@@ -3174,6 +3213,23 @@ func codexWSLStale(at place, u string) bool {
 		return offLoopback(at.gw()) && p.Port() == gateway.Port()
 	}
 	return wslHost(base)
+}
+
+// codexKeyStale says u, Codex's openai_base_url, is magpie's gateway at
+// at with another local key in its path than the one it is given now
+// (keyPathAt): one written while a key was asked here and no longer is,
+// or the other way round, or with a key made anew.
+func codexKeyStale(at place, u string) bool {
+	u = strings.TrimSuffix(strings.TrimSpace(u), "/")
+	base, ok := strings.CutSuffix(u, gateway.CodexPath)
+	if !ok || u == at.codexURL() {
+		return false
+	}
+	if base == at.gw() {
+		return true
+	}
+	seg, ok := strings.CutPrefix(base, at.gw()+"/")
+	return ok && gateway.LocalKeySegment(seg)
 }
 
 // codexMoveGateway points Codex's config at to where it names magpie's

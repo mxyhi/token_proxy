@@ -88,16 +88,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.match(hint, /max_tokens/, hint);
         assert.match(hint, /Anthropic/, hint);
         if (lang !== "en") assert.doesNotMatch(hint, /sent as max_tokens/, "translated: " + hint);
-        // With a mouse the field's explanation is read in its hover card.
-        const name = page.locator(".editor").getByText(await page.evaluate(() => t("Max output")), { exact: true });
-        await name.scrollIntoViewIfNeeded();
-        await page.mouse.move(1, 1);
-        await name.hover();
+        // with a mouse the hint rests out of sight and shows in a card on
+        // resting over the field (settingshints.js): that card, the hint's
+        // text in it, is what has to fit the window. The field is scrolled
+        // to first, and its scroll event let pass: a scroll takes the card
+        // away, and Chromium sends hover()'s own scroll after its pointerover
+        await box.scrollIntoViewIfNeeded();
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await box.hover();
         const card = page.locator(".set-hint.on");
         await card.waitFor();
-        assert.equal((await card.textContent()).trim(), hint.trim(), "the visible card explains this field");
-        const over = await card.evaluate((h) => {
-          return h.scrollWidth - h.clientWidth + Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert.equal((await card.textContent()).trim(), hint.trim(), "the card says the hint");
+        const over = await card.evaluate((c) => {
+          const r = c.getBoundingClientRect();
+          return Math.max(0, -r.left) + Math.max(0, r.right - innerWidth) + c.scrollWidth - c.clientWidth + Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
         });
         assert.equal(over, 0, "the hint wraps inside the window");
         const rect = await card.boundingBox();

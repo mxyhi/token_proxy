@@ -363,9 +363,12 @@ func fetchGit(ctx context.Context, src Source) (string, error) {
 	}
 	// git tells nothing of how far it has come: the page's bar doesn't fill
 	dlStart(ctx, -1)
+	env := gitEnv(git)
+	if anonymous(ctx) {
+		env = anonGitEnv(git)
+	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	env := gitEnv(git)
 	tmp, err := newDownload()
 	if err != nil {
 		return "", roomFor(src.Repo, err, 0)
@@ -537,4 +540,31 @@ func checkGitSkill(s *Skill, f *fetcher, asked map[string]string) (SkillCheck, s
 func isGit(s string) bool {
 	_, ok, err := gitSource(s)
 	return ok && err == nil
+}
+
+// RemoteSkillSource refuses, for skills installed by a caller that isn't
+// this computer's user (the management API's Library key, new_niu_ma on
+// X), a source that isn't a repository on another host reached over
+// https: a folder on this computer, a file:// address, or an SSH one,
+// which git reaches with this computer's own key.
+func RemoteSkillSource(input string) error {
+	input = strings.TrimSpace(skillsCommand(input))
+	if dir := expand(input); input == "" || filepath.IsAbs(dir) || filepath.VolumeName(dir) != "" {
+		return fmt.Errorf("give a skills repository's https address: a folder on this computer is installed from the app")
+	}
+	if src, ok := githubSource(input); ok {
+		owner, repo, _ := strings.Cut(src.Repo, "/")
+		if strings.HasPrefix(owner, ".") || strings.HasPrefix(repo, ".") {
+			return fmt.Errorf("%s isn't a GitHub repository", input)
+		}
+		return nil
+	}
+	src, ok, err := gitSource(input)
+	if err != nil {
+		return err
+	}
+	if u, perr := url.Parse(src.Repo); !ok || perr != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return fmt.Errorf("give a skills repository's https address: %s isn't one", input)
+	}
+	return nil
 }

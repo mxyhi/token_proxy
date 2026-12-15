@@ -1,11 +1,12 @@
 package gateway
 
 import (
-	"github.com/yetone/magpie/internal/access"
-	"github.com/yetone/magpie/internal/settings"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 func TestTauriLocalAuthentication(t *testing.T) {
@@ -39,6 +40,17 @@ func TestTauriLocalAuthentication(t *testing.T) {
 		if got := call(path, key); got != 204 {
 			t.Fatalf("%s refused enabled key: %d", path, got)
 		}
+	}
+	// A generated device key must not replace a scoped key from the migration.
+	if err := settings.SetLocalKey(true); err != nil {
+		t.Fatal(err)
+	}
+	device := LocalKey()
+	if device == "" || call("/v1/models", device) != 401 || call("/v1", "") != 401 {
+		t.Fatal("device authentication replaced the migrated key policy")
+	}
+	if call("/v1/models", key) != 204 {
+		t.Fatal("migrated key refused with device authentication on")
 	}
 	keys, _ := access.List()
 	if _, err = access.Update("off-key", access.Change{Key: keys[0].ID}); err != nil {

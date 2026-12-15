@@ -1753,6 +1753,10 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 .usage-note { padding: 10px 4px 2px; font-size: 11px; color: var(--faint); user-select: text; -webkit-user-select: text; }
 /* a way to what the note names, read as part of its sentence (#usageScope) */
 .usage-note .link { font-size: inherit; padding: 0; white-space: normal; }
+.usage-scope-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 10px 4px 2px; }
+.usage-scope-bar[hidden] { display: none; }
+.usage-scope-bar .usage-note { padding: 0; margin: 0; flex: 1 1 240px; min-width: 0; }
+.usage-scope-bar .segs { flex: none; margin-left: auto; }
 .usage-clear { margin: 0; padding: 2px 0 6px; }
 .usage-clear button { font-size: 11px; }
 .usage-pane { display: flex; flex-direction: column; flex: none; }
@@ -4108,6 +4112,9 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .signing.choose > .text { margin: 0; max-width: 100%; white-space: normal; height: auto; min-height: 26px; line-height: 1.3; }
 .signing .acts { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0 0 -4px; min-width: 0; }
 .signing .acts .link { color: var(--fg-2); }
+/* Download Claude Code automatically, under Claude's sign-in proxy */
+.signing .claude-dl label.tick { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--fg-2); font-size: 11.5px; cursor: pointer; }
+.signing .claude-dl label.tick input { margin: 0; }
 /* the proxy the sign-in goes through (#1663): a long address ends in an
    ellipsis inside the sheet */
 .signing .acts .via { max-width: 100%; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }

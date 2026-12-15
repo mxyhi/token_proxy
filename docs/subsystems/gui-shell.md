@@ -3052,6 +3052,16 @@ available scroll. The threshold uses the full content displacement, so a
 new Library failure card cannot make a clamped view alternate between zero
 and its foot. `group-template`, `library-all` and `click-scroll` cover this.
 
+### Usage overview scope
+
+The [Overview](../../internal/gui/assets/plugins/usage/page.js) defaults to All,
+including calls from local agents' session files alongside gateway calls.
+It remembers the choice in `magpie.usageVia`. Only All sends `via=all` to
+[`GET /api/usage`](../../internal/gui/usage.go); Through magpie and clients
+that omit the parameter keep the gateway-only summary. The two summaries
+use separate cache entries. See `TestUsageRouteViaAllIncludesDirectSessionCalls`
+and `TestPageAllInSeparatesCacheFromPageIn`.
+
 ## Verification
 
 The session readers include Cursor CLI chat stores, Cursor editor project

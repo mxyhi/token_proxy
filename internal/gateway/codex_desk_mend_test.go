@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -99,13 +98,8 @@ func TestKeepCodexDeskFreshMendsAMissingList(t *testing.T) {
 		}
 	}
 
-	wasLook := codexDeskLook
-	codexDeskLook = 20 * time.Millisecond
-	t.Cleanup(func() { codexDeskLook = wasLook })
-	ctx, cancel := context.WithCancel(context.Background())
-	ended := make(chan struct{})
-	go func() { KeepCodexDeskFresh(ctx); close(ended) }()
-	t.Cleanup(func() { cancel(); <-ended })
+	stop := startCodexDeskLoop()
+	defer stop()
 
 	select {
 	case <-written:

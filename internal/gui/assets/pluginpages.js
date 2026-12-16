@@ -21,7 +21,7 @@
   // let go, and loads again the next time it is opened, unless its
   // package keeps it (magpie.page.keepAlive)
   const IDLE_MS = 10 * 60e3;
-  const pages = new Map(); // key → { entry, frame, hello, timer, shown, idle }
+  const pages = new Map(); // key → { entry, frame, hello, timer, shown, idle, busy }
   const panels = new Map(); // frame → { entry, frame, context, hello, timer, body }
   let panelList = []; // /api/plugin-panels: every panel of a plugin on
   let ctx = null;
@@ -81,6 +81,15 @@
     if (p.shown === visible) return;
     p.shown = visible;
     if (p.hello) post(p.frame?.contentWindow, { event: "visibility", data: { visible } });
+    renderBusy();
+  }
+
+  // A page at work that the reader left (magpie.busy: the chat page while
+  // it answers) shows as a pill in the header that takes them back to it
+  // (chen on Discord: a chat left mid-answer was easy to forget).
+  // pagebusy.js draws it, imported once a page says it is busy.
+  function renderBusy() {
+    if ([...pages.values()].some((p) => p.busy) || !$("#pageBusy").hidden) import("./pagebusy.js").then(() => pageBusy(pages, titled));
   }
 
   // the page's frame, made the first time the page is opened (and again
@@ -104,6 +113,7 @@
     p.frame = f;
     p.hello = false;
     p.shown = true;
+    p.busy = false;
     p.ready = new Promise((resolve, reject) => {
       p.said = resolve;
       clearTimeout(p.timer);
@@ -115,7 +125,8 @@
 
   // the reader went to another page: this one is told, and its frame is
   // let go after IDLE_MS there, with what it holds (its scripts, timers,
-  // connections); one that is back by then, or keeps itself, stays
+  // connections); one that is back by then, or keeps itself, stays, and
+  // one at work (magpie.busy) is let go IDLE_MS after it is done
   function leave(key) {
     const p = pages.get(key);
     if (!p?.frame) return;
@@ -123,29 +134,12 @@
     clearTimeout(p.idle);
     if (p.entry.keepAlive) return;
     p.idle = setTimeout(() => {
-      if (view === key || !p.frame) return;
+      if (view === key || !p.frame || p.busy) return;
       clearTimeout(p.timer);
       p.frame.remove();
       p.frame = null;
       p.hello = false;
     }, IDLE_MS);
-  }
-
-  // A page that goes on to its local service, in the desktop window: a
-  // service whose frame-ancestors keeps this window out (`*` doesn't
-  // take wails://) leaves the frame blank, with nothing the window can
-  // see, so the server reads the service's headers (pageframed.go) and
-  // the page says why instead (maohy915 on X: 窗口预热 was empty on a
-  // Mac). A browser's page reaches its service through the server.
-  async function framedCheck(p) {
-    if (p.entry.service) return;
-    const f = p.frame;
-    let r;
-    try { r = await api("plugin-pages/framed", { spec: p.entry.spec }); } catch { return; }
-    if (!r?.refused || p.frame !== f || !f?.isConnected) return;
-    const why = t("{name}'s page can't be shown in magpie's window: its local service allows only other windows to frame it ({policy}). Update the plugin; if it is up to date, tell its author.", { name: titled(p.entry), policy: r.refused });
-    console.error(`[magpie] ${p.entry.name}: page ${p.entry.key}: ${why}`);
-    broke(p.entry.key, why);
   }
 
   async function answer(p, m) {
@@ -155,7 +149,8 @@
         p.hello = true;
         clearTimeout(p.timer);
         p.said?.();
-        if (!p.context) framedCheck(p);
+        // pageframed.js: a service that keeps this window out of its frame
+        if (!p.context && !e.service) import("./pageframed.js").then(() => framedCheck(p, titled, broke), () => {});
         // a panel is told where it is: the provider whose editor it is in;
         // a page served to a browser, where its local service is through
         // this server (pageservice.go), relative to the page
@@ -209,6 +204,12 @@
       if (p.context) panelBroke(p, why); else broke(key, why);
       return;
     }
+    // a page says it is at work, or done (renderBusy): done while away, it
+    // is let go IDLE_MS after; a panel has no pill
+    if (m.method === "busy") {
+      if (key) { p.busy = m.params?.busy === true; if (!p.busy && view !== key) leave(key); renderBusy(); }
+      return;
+    }
     // a panel is as tall as what it draws; a page fills its view
     if (m.method === "size") {
       const h = Number(m.params?.height);
@@ -219,7 +220,8 @@
     try {
       post(src, { id: m.id, result: await answer(p, m) });
     } catch (err) {
-      post(src, { id: m.id, error: String(err?.message || err) });
+      // with its code, when it has one a page can act on (options_too_large)
+      post(src, { id: m.id, error: String(err?.message || err), ...(typeof err?.code === "string" && { code: err.code }) });
     }
   });
 
@@ -333,6 +335,8 @@
       at.after(b);
       at = b;
     }
+    // a page gone, or loaded again, has no work to show
+    renderBusy();
     // a tab made here comes after start.js's navHides: the pages the
     // reader left out of the sidebar (navpages.js) stay out, a plugin's
     // too (dolacmeo on X: hidden at once, back after a reload; #7335), and

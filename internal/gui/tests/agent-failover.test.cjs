@@ -57,11 +57,11 @@ const codexProvider = {
   },
 };
 
-const said = "Not connected · goes through magpie only to fail over to your other ChatGPT accounts";
+const said = "Goes through magpie only to fail over to your other ChatGPT accounts";
 const title = "magpie set openai_base_url in {agent}'s config.toml, so a request the ChatGPT account {agent} is signed in to has no allowance for goes on to your other ChatGPT accounts on in magpie. {agent} keeps to its own models. To stop it, tick Only switch {agent}'s sign-in under Providers › ChatGPT, or switch those accounts off; connecting {agent} adds magpie's models.";
 const manage = "Manage accounts…";
 const only = "Only switch {agent}'s sign-in";
-const plain = "Not connected · {agent} uses its own settings";
+const plain = "{agent} uses its own settings";
 const row = (id) => `.row.agent[data-id="${id}"]`;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -106,7 +106,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => new URL(location.href).searchParams.get("view") === "providers");
         await page.waitForFunction(() => new URL(location.href).searchParams.get("edit") === "codex");
         // its editor, with the accounts to switch off, is what opens
-        await page.waitForFunction(() => !document.querySelector("#modal").hidden && document.querySelector("#modal").innerText.startsWith("ChatGPT"));
+        // (its title, after the "‹ Providers" way back at the head's leading edge)
+        await page.waitForFunction(() => !document.querySelector("#modal").hidden && document.querySelector("#modal .ehead > b")?.textContent === "ChatGPT");
         assert.ok(await page.locator(".row.provider.selected[data-id=codex]").count(), "the ChatGPT row is the one open");
         assert.deepEqual(dialogs, []);
         assert.deepEqual(errors, []);

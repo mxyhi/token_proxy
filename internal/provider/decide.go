@@ -35,8 +35,72 @@ import (
 const JevLatest = "jev-latest"
 
 // BailianDecision is Alibaba Cloud Bailian's decision model, asked on the
-// same System One API as Jev (#647).
-const BailianDecision = "decision-model-preview"
+// same System One API as Jev (#647), and on the Qwen AI platform (#1506).
+// Its API doc (help.aliyun.com/zh/model-studio/decision-model-api) says
+// of the body's model "必选 设为 decision-model", as the Token Plan's and
+// the Qwen AI platform's docs do.
+const BailianDecision = "decision-model"
+
+// bailianDecisionPreview is the id the decision model had in its preview,
+// which magpie asked until 12-15 (hoky on X: Bailian answered 404). An
+// account's saved models, its cached list and a routing group's classifier
+// may still name it: at a Bailian or Qwen AI platform host it is the
+// decision model, and is asked as BailianDecision (DecideModelSent).
+const bailianDecisionPreview = "decision-model-preview"
+
+// DecideModelSent is the id p's decision API is sent for model: Bailian's
+// and the Qwen AI platform's decision model named by its preview id is
+// sent as the id their docs give (BailianDecision); any other as it is.
+// A dated snapshot or a fine-tune of it is the user's own id, and goes as
+// written.
+func (p Provider) DecideModelSent(model string) string {
+	if strings.EqualFold(strings.TrimSpace(model), bailianDecisionPreview) && bailianDecides(p.Decide) {
+		return BailianDecision
+	}
+	return model
+}
+
+// currentDecisions is ms with Bailian's preview id read as its decision
+// model (DecideModelSent), once: a list saved before 12-15 names the one
+// it lists now.
+func (p Provider) currentDecisions(ms []catalog.Model) []catalog.Model {
+	if !bailianDecides(p.Decide) || !slices.ContainsFunc(ms, func(m catalog.Model) bool { return p.DecideModelSent(m.ID) != m.ID }) {
+		return ms
+	}
+	out := make([]catalog.Model, 0, len(ms))
+	for _, m := range ms {
+		if id := p.DecideModelSent(m.ID); id != m.ID {
+			m.ID = id
+			if m.Name == "Decision model (preview)" {
+				m.Name = bailianDecisionName
+			}
+		}
+		if !slices.ContainsFunc(out, func(o catalog.Model) bool { return o.ID == m.ID }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// currentPicks is ids with the Bailian decision model's former id as it
+// is now (currentDecisions), each once: a decision-only provider's picks
+// as they read back from a file saved before 12-15. The slice is new
+// only when one changed.
+func (p Provider) currentPicks(ids []string) []string {
+	if !bailianDecides(p.Decide) || !slices.ContainsFunc(ids, func(id string) bool { return p.DecideModelSent(id) != id }) {
+		return ids
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id = p.DecideModelSent(id); !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// bailianDecisionName is what Bailian's model page calls BailianDecision.
+const bailianDecisionName = "Decision model"
 
 // bailianDecides reports whether base is Bailian's: a workspace's host or
 // the Token Plan's, <x>.<region>.maas.aliyuncs.com, or the Qwen AI
@@ -218,7 +282,7 @@ func vendorDecisions(base string) []catalog.Model {
 	case googleDecides(base):
 		return []catalog.Model{{ID: GoogleDecision, Name: "Gemini Decision 1"}}
 	case bailianDecides(base):
-		return []catalog.Model{{ID: BailianDecision, Name: "Decision model (preview)"}}
+		return []catalog.Model{{ID: BailianDecision, Name: bailianDecisionName}}
 	case arkDecides(base):
 		return []catalog.Model{{ID: ArkDecision, Name: "Doubao Seed 2.1 Lite"}}
 	case perplexityDecides(base):
@@ -231,7 +295,12 @@ func vendorDecisions(base string) []catalog.Model {
 }
 
 // vendorDecides reports whether model is one of vendorDecisions(base).
+// Bailian's preview id, which a routing group saved before 12-15 names,
+// is its decision model too.
 func vendorDecides(base, model string) bool {
+	if bailianDecides(base) && strings.EqualFold(strings.TrimSpace(model), bailianDecisionPreview) {
+		return true
+	}
 	return slices.ContainsFunc(vendorDecisions(base), func(m catalog.Model) bool { return m.ID == model })
 }
 
@@ -267,7 +336,7 @@ func (p Provider) ownDecideModels() []catalog.Model {
 	if len(out) == 0 {
 		out = vendorDecisions(p.Decide)
 	}
-	return out
+	return p.currentDecisions(out)
 }
 
 // ChatsToo reports whether model, a decision model of p's, is one of its
@@ -368,6 +437,18 @@ func (p Provider) pluginMarks(model string) bool {
 	}
 	m, ok := pluginModel(pp, model)
 	return ok && m.Decides
+}
+
+// PluginDecideUnsaid is why a System One or Decisions request for model
+// on p gets no answer, when p's plugin marks it a decision model but
+// doesn't say decide on its provider (#10344): the mark is ignored, as the
+// plugin docs say, so the request is told what is missing rather than
+// that OpenAI's Decisions API isn't served. "" for any other model.
+func (p Provider) PluginDecideUnsaid(model string) string {
+	if !p.IsPlugin() || p.Decides() || !p.pluginMarks(model) {
+		return ""
+	}
+	return fmt.Sprintf("%s's plugin marks %s a decision model (decides: true), but its config hook doesn't say decide: true on the provider (cfg.provider[%q].decide = true), so magpie has no System One to ask it on. The plugin sets it, and magpie asks POST {baseURL}/systemone through its fetch", p.Name, model, p.PluginProvider())
 }
 
 // pluginDecisions are the decision models a plugin's account lists, in
@@ -674,7 +755,7 @@ func (p Provider) decideModels() []catalog.Model {
 		})
 		ms = append(set, ms...)
 	}
-	return withDecideFacts(ms)
+	return withDecideFacts(p.currentDecisions(ms))
 }
 
 // A decision model's window and whether it reads images, as its vendor's
@@ -682,7 +763,7 @@ func (p Provider) decideModels() []catalog.Model {
 // showed neither on the Gateway list): Jev holds 32k tokens of state and
 // reads text alone (TypeSafe's docs; OpenRouter's and Vercel's lists say
 // 32000 too), Cloudflare's Clef and Clef Flash 65,536 and up to 4 images,
-// Bailian's decision model 65,536 and text alone.
+// Bailian's decision model 268,288.
 type decideFact struct {
 	context int
 	images  bool
@@ -696,8 +777,11 @@ func decideFactOf(id string) (decideFact, bool) {
 		return decideFact{context: 32_000}, true
 	case last == "clef" || last == "clef-flash":
 		return decideFact{context: 65_536, images: true}, true
-	case last == BailianDecision:
-		return decideFact{context: 65_536}, true
+	case last == BailianDecision || last == bailianDecisionPreview:
+		// "上下文长度 268,288" (its model page, decision-model-stable);
+		// it reads images at the top of a request (image, images), which
+		// magpie's System One carries to no Bailian model yet
+		return decideFact{context: 268_288}, true
 	case last == GoogleDecision:
 		// "up to 262,144 tokens" of text, images, video, audio and PDFs
 		// (its model page)
@@ -766,7 +850,8 @@ func (p Provider) decideListed() []catalog.Model {
 	}
 	if p.DecideOnly() {
 		if live, _, ok := catalog.Live(p.ID); ok && len(live) > 0 {
-			return live
+			// a Bailian list fetched before 12-15 names the preview id
+			return p.currentDecisions(live)
 		}
 	} else if live, _, ok := catalog.LiveShared(p.ID); ok && len(live) > 0 {
 		// the few decision models among a gateway's chat ones, read from
@@ -1041,16 +1126,20 @@ func deciders(keep func(id string) bool) []Entry {
 		// whose decideModels are offered instead, it was its whole list
 		// decorated for nothing, twice a load of the Routing page
 		var ms []catalog.Model
-		if p.DecideOnly() || !(len(p.Models) == 0 || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
+		if p.DecideOnly() || !(!p.picking() || p.listsDecisions() || p.bailianApart() || p.IsRemoteMagpie() || p.IsPlugin()) {
 			ms = p.Exposed()
 		} else {
 			ms = p.decideModels() // the conversation picker's limit does not hide Jev
 			// a vendor's own one decision model (Bailian's, Ark's) is no
 			// list to pick from: its chat models picked, it is offered
 			// still, as nothing in the picks says it isn't wanted
-			if keep != nil && len(p.Models) > 0 && !p.bailianApart() {
+			if keep != nil && p.picking() && !p.bailianApart() {
+				chosen := p.Models
+				if len(p.Match) > 0 {
+					chosen = append(slices.Clone(p.Models), p.MatchedOf(ms, p.Models)...)
+				}
 				ms = slices.DeleteFunc(ms, func(m catalog.Model) bool { // decideModels' own list
-					return !slices.Contains(p.Models, m.ID) && !keep(p.ID+"/"+m.ID)
+					return !slices.Contains(chosen, m.ID) && !keep(p.ID+"/"+m.ID)
 				})
 			}
 		}
@@ -1204,6 +1293,9 @@ func DecideRouteStatus(err error) int {
 func resolveDecideModel(p Provider, name string) (string, bool) {
 	if !p.DecidesModel(name) {
 		return "", false
+	}
+	if sent := p.DecideModelSent(name); sent != name {
+		return sent, true // Bailian's preview id, as saved before 12-15
 	}
 	for _, m := range p.decideModels() {
 		if m.ID == name {
@@ -1416,6 +1508,14 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 	}
 	if pat, off := ModelDisabled(p.ID, model); off { // never asked (#1867)
 		return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, model, pat)
+	}
+	// Bailian's preview id, saved before 12-15, goes as decision-model,
+	// and is held to the disabled list under that id too
+	if sent := p.DecideModelSent(model); sent != model {
+		if pat, off := ModelDisabled(p.ID, sent); off {
+			return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, sent, pat)
+		}
+		model = sent
 	}
 	u, err := p.DecideModelURL(ctx, model)
 	if err != nil {

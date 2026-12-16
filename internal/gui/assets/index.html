@@ -89,6 +89,7 @@
     <button data-gl="extend" data-view="plugins"><svg class="nav-ic" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5h4v2.5a1.5 1.5 0 0 0 3 0V3.5h1.5v13H4v-4h2.5a1.5 1.5 0 0 0 0-3H4v-6z"/></g></svg><span data-t>Plugins</span></button>
   </nav>
   <div class="actions" style="--wails-draggable:no-drag">
+    <button class="page-busy" id="pageBusy" type="button" hidden><i class="page-busy-spin"></i><span></span></button>
     <span class="update-wrap">
       <button class="update" id="update" hidden>
         <svg viewBox="0 0 16 16" width="11" height="11"><path d="M8 13V3.5M3.75 7.5 8 3.25l4.25 4.25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -161,18 +162,16 @@
     <div class="who" role="status" aria-live="polite"><b id="providerDiscoveryCount"></b><span id="providerDiscoverySources"></span></div>
     <div class="actions"><button class="text primary" id="reviewProviderDiscovery">Review and import…</button><button class="text" id="dismissProviderDiscovery" data-t data-tt="Hide these configurations until they change">Ignore</button></div>
   </aside>
-  <div class="pv-head" id="pvHead" hidden><input class="sess-filter pv-q" id="pvQ" type="search" spellcheck="false" autocomplete="off" placeholder="Find a provider" aria-label="Find a provider" data-tp><button class="text pv-select" id="pvSelect" type="button" hidden data-tt="Pick providers to put in a group, or remove together" data-t>Select</button><button class="text rt-mask" id="pvMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
+  <div class="pv-head" id="pvHead" hidden><span class="pv-acts" id="pvActs"><input class="sess-filter pv-q" id="pvQ" type="search" spellcheck="false" autocomplete="off" placeholder="Find a provider" aria-label="Find a provider" data-tp><button class="text pv-select" id="pvSelect" type="button" hidden data-tt="Pick providers to put in a group, or remove together" data-t>Select</button><button class="text rt-mask" id="pvMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses, account names, and the addresses you gave providers — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button><button class="text primary pv-add" id="addProvider" type="button"><span data-t>Add provider</span></button></span></div>
+  <section class="sheet" id="addSheet" hidden></section>
   <div class="pv-sel" id="pvSel" hidden></div>
   <p class="set-none pv-none" id="pvNone" role="status" hidden></p>
   <div class="list" id="providers"></div>
   <div class="row-head off-head" id="offHead" hidden><button class="fold" id="foldOff" aria-expanded="false" aria-controls="offProviders"><span class="label" data-t>Turned off</span><span class="note" id="offCount"></span></button></div>
   <div class="list" id="offProviders" hidden></div>
   <div id="excluded"></div>
-  <div class="after-list">
-    <button class="text" id="addProvider" data-t>＋ Add provider</button>
-  </div>
+  <div class="after-list pv-foot" id="pvFoot" hidden><button class="text pv-foot-add" id="addProviderFoot" type="button" hidden><span data-t>Add provider</span></button></div>
   <div id="pvEnd"></div>
-  <section class="sheet" id="addSheet" hidden></section>
 </main>
 
 <!-- the pages plugins add (kernel.js) go here, in the order they register -->
@@ -230,20 +229,6 @@
         <div class="who"><div class="name" data-t>Routing savings</div></div>
         <div id="savingsSegs"></div>
       </div>
-      <div class="row pref">
-        <div class="who"><div class="name" data-t>Language</div></div>
-        <button type="button" id="langPick" class="sess-pick pref-pick" aria-label="Language" aria-haspopup="menu" aria-expanded="false"></button>
-      </div>
-      <div class="row pref" id="gatewayModeRow" hidden>
-        <div class="who"><div class="name" data-t>Gateway mode</div><div class="sub" id="gatewayModeSub"></div></div>
-        <div id="gatewayModeSegs"></div>
-      </div>
-      <div class="row pref" id="navPagesRow" hidden>
-        <div class="who"><div class="name" data-t>Sidebar pages</div></div>
-      </div>
-      <div class="row pref" id="guideBackRow" hidden>
-        <div class="who"><div class="name" data-t>Get started</div></div>
-      </div>
       <div class="row pref" id="textSizeRow">
         <div class="who"><div class="name" data-t>Text size</div></div>
         <div id="textSizeSegs"></div>
@@ -263,6 +248,23 @@
           <button type="button" class="proto pick font-style" aria-haspopup="menu" aria-expanded="false"></button>
           <div class="font-preview">Aa 0123 · 中文</div>
         </div>
+      </div>
+    </div>
+    <!-- the look in one group, the rest in another (Guanran928 on X) -->
+    <div class="list prefs">
+      <div class="row pref">
+        <div class="who"><div class="name" data-t>Language</div></div>
+        <button type="button" id="langPick" class="sess-pick pref-pick" aria-label="Language" aria-haspopup="menu" aria-expanded="false"></button>
+      </div>
+      <div class="row pref" id="gatewayModeRow" hidden>
+        <div class="who"><div class="name" data-t>Gateway mode</div><div class="sub" id="gatewayModeSub"></div></div>
+        <div id="gatewayModeSegs"></div>
+      </div>
+      <div class="row pref" id="navPagesRow" hidden>
+        <div class="who"><div class="name" data-t>Sidebar pages</div></div>
+      </div>
+      <div class="row pref" id="guideBackRow" hidden>
+        <div class="who"><div class="name" data-t>Get started</div></div>
       </div>
       <div class="row pref app-only">
         <div class="who"><div class="name" data-t>Click the tray icon to</div></div>
@@ -349,6 +351,14 @@
           <div class="who"><div class="name" data-t>Tokens on group cards</div></div>
           <div id="groupTokensSegs"></div>
         </div>
+        <div class="row pref" id="pvFootAddRow">
+          <div class="who"><div class="name" data-t>Add button under the provider list</div></div>
+          <div id="pvFootAddSegs"></div>
+        </div>
+        <div class="row pref" id="nameLinksRow" data-feature="routing">
+          <div class="who"><div class="name" data-t>Names open their settings</div></div>
+          <div id="nameLinksSegs"></div>
+        </div>
         <div class="row pref" id="fallbackFontRow">
           <div class="who"><div class="name" data-t>Fallback font</div></div>
           <button type="button" class="proto pick font-family" aria-haspopup="menu" aria-expanded="false"></button>
@@ -420,31 +430,6 @@
       </div>
       <div id="provPrefLinks"></div>
     </div>
-    <details class="adv-fold prefs-more" id="usageMore">
-      <summary data-t>Advanced</summary>
-      <div class="list prefs">
-        <div class="row pref" id="quotaEveryRow">
-          <div class="who"><div class="name" data-t>Background refresh</div></div>
-          <div id="quotaEveryPick"></div>
-        </div>
-        <div class="row pref app-only" id="trayCurrencyRow">
-          <div class="who"><div class="name" data-t>Menu bar currency</div></div>
-          <div id="trayCurrencySegs"></div>
-        </div>
-        <div class="row pref" id="cardDetailsRow">
-          <div class="who"><div class="name" data-t>Allowance card details</div></div>
-          <div id="cardDetailsPick"></div>
-        </div>
-        <div class="row pref" id="inUncachedRow">
-          <div class="who"><div class="name" data-t>In without cache</div><div class="sub" data-t>Requests' In counts only input the cache didn't read or write, also where the cache columns are left out</div></div>
-          <div id="inUncachedSegs"></div>
-        </div>
-        <div class="row pref" id="timeZoneRow">
-          <div class="who"><div class="name" data-t>Time zone</div></div>
-          <div class="val" id="timeZoneVal"></div>
-        </div>
-      </div>
-    </details>
     <div class="row-head" id="alertHead"><span class="label" data-t>Alerts</span></div>
     <div class="list prefs" id="alertList">
       <div class="row pref" id="usageAlertRow">
@@ -492,9 +477,29 @@
         <div id="barkDailySegs" class="warm-at"></div>
       </div>
     </div>
-    <details class="adv-fold prefs-more" id="alertMore">
+    <details class="adv-fold prefs-more" id="usageMore">
       <summary data-t>Advanced</summary>
       <div class="list prefs">
+        <div class="row pref" id="quotaEveryRow">
+          <div class="who"><div class="name" data-t>Background refresh</div></div>
+          <div id="quotaEveryPick"></div>
+        </div>
+        <div class="row pref app-only" id="trayCurrencyRow">
+          <div class="who"><div class="name" data-t>Menu bar currency</div></div>
+          <div id="trayCurrencySegs"></div>
+        </div>
+        <div class="row pref" id="cardDetailsRow">
+          <div class="who"><div class="name" data-t>Allowance card details</div></div>
+          <div id="cardDetailsPick"></div>
+        </div>
+        <div class="row pref" id="inUncachedRow">
+          <div class="who"><div class="name" data-t>In without cache</div><div class="sub" data-t>Requests' In counts only input the cache didn't read or write, also where the cache columns are left out</div></div>
+          <div id="inUncachedSegs"></div>
+        </div>
+        <div class="row pref" id="timeZoneRow">
+          <div class="who"><div class="name" data-t>Time zone</div></div>
+          <div class="val" id="timeZoneVal"></div>
+        </div>
         <div class="row pref" id="telegramApiRow">
           <div class="who"><div class="name" data-t>Telegram API server</div></div>
           <div id="telegramApiBox" class="bark-box"></div>
@@ -558,10 +563,6 @@
     <div class="list prefs" id="speechList"></div>
     <div class="row-head"><span class="label" data-t>Web search</span></div>
     <div class="list prefs" id="searchList"></div>
-    <details class="adv-fold prefs-more" id="searchMore" hidden>
-      <summary data-t>Advanced</summary>
-      <div class="list prefs" id="searchMoreList"></div>
-    </details>
     <div class="row-head"><span class="label" data-t>Quick check</span><span class="grow"></span><button type="button" class="text" id="pipeCheckAll" title="One real call each, at the provider's price" data-t data-tt>Test all</button></div>
     <div class="list prefs" id="pipeCheckList"></div>
     <div class="row-head"><span class="label" data-t>Replies</span></div>
@@ -577,15 +578,11 @@
         <div class="val" id="contextCapVal"></div>
       </div>
     </div>
-    <details class="adv-fold prefs-more" id="routeMore">
-      <summary data-t>Advanced</summary>
-      <div class="list prefs" id="routeMoreList"></div>
-    </details>
     <div class="row-head"><span class="label" data-t>Disabled models</span></div>
     <div class="list prefs" id="disabledModelsList"></div>
     <details class="adv-fold prefs-more" id="modelsMore">
       <summary data-t>Advanced</summary>
-      <div class="list prefs" id="modelsMoreList"></div>
+      <div class="list prefs" id="modelsMoreList" data-parts="search route models"></div>
     </details>
   </section>
   <section class="set-page" id="setPage-privacy" role="tabpanel" aria-labelledby="setTab-privacy">
@@ -605,9 +602,9 @@
     <div class="list prefs" id="signInOpenList"></div>
     <div class="row-head"><span class="label" data-t>Agents' session history</span></div>
     <div class="list prefs" id="sessionReadsList"></div>
-    <details class="adv-fold prefs-more" id="privacyMore" data-feature="sessions">
+    <details class="adv-fold prefs-more" id="privacyMore" hidden>
       <summary data-t>Advanced</summary>
-      <div class="list prefs" id="gatewayKeepList"></div>
+      <div class="list prefs" id="privacyMoreList" data-parts="pm ocr img keep"></div>
     </details>
   </section>
   <section class="set-page" id="setPage-otel" role="tabpanel" aria-labelledby="setTab-otel" data-feature="otel">
@@ -620,7 +617,7 @@
     <div class="plugin-slot" data-slot="settings" hidden></div>
   </section>
   <section class="set-page" id="setPage-about" role="tabpanel" aria-labelledby="setTab-about">
-    <div class="list prefs" id="about"></div>
+    <div class="about-groups" id="about"></div>
   </section>
 </main>
 
@@ -805,7 +802,7 @@
 <script src="plugins/redact/i18n.js"></script>
 <script src="plugins/redact/client.js"></script>
 <script src="plugins/otel/i18n.js"></script>
-<script src="purposes.js"></script>
+<script src="plugins/routing/purposes.js"></script>
 <script src="app.js"></script>
 <script src="plugins.js"></script>
 <script src="pluginpages.js"></script>

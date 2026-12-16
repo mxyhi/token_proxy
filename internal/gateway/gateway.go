@@ -5448,6 +5448,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// it with nothing yet said: the next candidate answers in the
 			// same stream (refusalHandover; yhwangl on X)
 			hw.over = &refusalHandover{proto: from, seq: -1}
+		} else if refusedLast && streams && from == provider.Responses && !pass && !hw.wantWhole && patience > 0 &&
+			(len(busyNow) > 0 || !c.p.RetryInPlaceOff && waitsOf(c.patience, patienceFallback) > 0) {
+			// The last member may still be asked again by replan. A
+			// capacity error after reasoning alone needn't end the turn.
+			hw.over = &refusalHandover{proto: from, seq: -1, overloadOnly: true}
 		}
 		// the reasoning's hold, above, once the handover is known
 		hw.thinkingShown = !s.holdsThinking(c, hw.over != nil) || refusedLast

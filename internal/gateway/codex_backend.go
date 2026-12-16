@@ -1286,6 +1286,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	}
 	streams := streamOf(body)
 	kept := &keptAlive{proto: provider.Responses, told: start, streams: streams}
+	var resumed *splicedWriter
+	fallBack := func() {
+		out := w0
+		if resumed != nil {
+			// The fallback masks for itself, but continues the same
+			// sequence and output indices as the retries already sent.
+			resumed.w = w0
+			out = resumed
+		}
+		s.codexFallBack(out, r, body0, kept)
+	}
 	busyAgain := 0     // times the turn was asked again for an overload
 	var tried []string // what each of those said, for the request log
 	// a turn goes in the Routing view's live trace as the others do, to
@@ -1773,7 +1784,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				said := provider.APIError(msg, res.Status)
 				handOn(res.StatusCode, said, 0)
 				end(res.StatusCode, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				fallBack()
 				return
 			}
 			if overload && codexAccountOut(res.StatusCode, msg) && s.codexFallsBack(r, body) {
@@ -1784,7 +1795,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				said := provider.APIError(msg, res.Status)
 				handOut(res.StatusCode, said, msg)
 				end(res.StatusCode, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				fallBack()
 				return
 			}
 			if said, ok := codexSaidNothing(rest, modelOf(body), codexWho(base, on), res, msg); ok {
@@ -1813,6 +1824,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			hw.alive, hw.streams, hw.ctx, hw.stop = kept, true, r.Context(), cancel
 			// reasoning goes to Codex at once, as it always went
 			hw.thinkingShown = true
+			hw.over = &refusalHandover{proto: provider.Responses, seq: -1, overloadOnly: true}
 			out = hw
 		}
 		for k, vs := range res.Header {
@@ -1879,23 +1891,29 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			break
 		}
 		hw.settle()
+		if hw.handedOver {
+			if resumed == nil {
+				resumed = &splicedWriter{w: w, proto: provider.Responses, seq: hw.over.seq + 1}
+				w = resumed
+			}
+			resumed.off += hw.over.items
+		}
 		if hw.mayAskAgain() && hw.failure != 0 && !hw.refused && codexBusy(hw.failure, hw.errBody()) && r.Context().Err() == nil {
-			// the backend too busy for the turn, said on its stream before
-			// any of the reply (#1418)
+			// The backend was busy before the answer began (#1418).
 			said := "OpenAI: " + string(hw.errBody())
-			if wait, ok := passing(hw.failure, res.Header, hw.errBody(), busyAgain); ok {
+			if wait, ok := passing(hw.failure, hw.header, hw.errBody(), busyAgain); ok {
 				res.Body.Close()
 				if !askAgain(hw.failure, said, wait) {
 					return
 				}
 				continue
 			}
-			restOver(hw.failure, res.Header, hw.errBody())
+			restOver(hw.failure, hw.header, hw.errBody())
 			if s.codexFallsBack(r, body) {
 				res.Body.Close()
 				handOn(hw.failure, said, 0)
 				end(hw.failure, said, 0, 0)
-				s.codexFallBack(w0, r, body0, kept)
+				fallBack()
 				return
 			}
 		}
@@ -1906,7 +1924,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			res.Body.Close()
 			handOut(hw.failure, said, hw.errBody())
 			end(hw.failure, said, 0, 0)
-			s.codexFallBack(w0, r, body0, kept)
+			fallBack()
 			return
 		}
 		hw.release()

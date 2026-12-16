@@ -35,6 +35,9 @@ type refusalHandover struct {
 	pending []byte // an event not yet whole
 	spoke   bool   // the answer began: nothing is handed over any more
 	search  []byte // Responses: a hosted search and what follows, held until an answer
+	// With no next candidate, only a model overload may restart a
+	// reasoning-only Responses stream, within the usual retry budget.
+	overloadOnly bool
 
 	blocks int          // Anthropic: content blocks begun
 	open   map[int]bool // Anthropic: begun, not yet stopped
@@ -104,7 +107,7 @@ func (h *holdWriter) passOver(b []byte) {
 		}
 		ev := p[:end]
 		kind, status, msg := streamEvent(ev)
-		if kind == eventContent && o.proto == provider.Responses && responseSearch(ev) {
+		if !o.overloadOnly && kind == eventContent && o.proto == provider.Responses && responseSearch(ev) {
 			// A hosted search runs upstream, not in the client. Hold it
 			// and the events after it so an overload can still hand over
 			// without leaving an unfinished search or holes in numbering.
@@ -115,6 +118,10 @@ func (h *holdWriter) passOver(b []byte) {
 		}
 		switch kind {
 		case eventRefusal, eventRefusalError:
+			if o.overloadOnly {
+				o.spoke = true
+				break
+			}
 			o.pending, o.search = nil, nil
 			h.handOver(status, msg, true)
 			return
@@ -124,9 +131,14 @@ func (h *holdWriter) passOver(b []byte) {
 			// over as a refusal is, as it went to the next candidate
 			// while the reasoning was held (#4166). One that isn't
 			// retryable is the agent's, as before.
-			if !retryable(status, []byte(msg)) {
+			if !retryable(status, []byte(msg)) || o.overloadOnly && (status < 500 || !vendorOverloaded(status, []byte(msg))) {
 				o.spoke = true
 				break
+			}
+			if o.overloadOnly {
+				// The retry loop may be out of time or attempts. Keep
+				// the original terminal event for release in that case.
+				h.held.Write(ev)
 			}
 			o.pending, o.search = nil, nil
 			h.handOver(status, msg, false)

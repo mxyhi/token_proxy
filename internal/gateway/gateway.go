@@ -13025,10 +13025,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 	// a Chat reply that said nothing and never gave a finish_reason — or only
 	// reasoned with counted usage and stopped cleanly (#7446) — is empty too,
 	// as streamTranslated has it (28b8244d4)
-	// Gemini generateContent keeps a thought-only candidate and its usage,
-	// even when the client opted out of seeing the thought parts.
-	thoughtOnly := from != provider.Gemini && chatThoughtEmpty(actual, tail.thought, tail.hasUsage, col.res.Stop)
-	if (empty || repliesCounted(actual) && uncounted(col.res.Usage) || cutVoidAt(actual) && col.res.Stop == "" || thoughtOnly) && !saidAnything(col.res.Parts) && answersNothing(col.res.Stop) {
+	if (empty || repliesCounted(actual) && uncounted(col.res.Usage) || cutVoidAt(actual) && col.res.Stop == "" || chatThoughtEmpty(actual, tail.thought, tail.hasUsage, col.res.Stop)) && !saidAnything(col.res.Parts) && answersNothing(col.res.Stop) {
 		msg := emptyReplyFailed(p.Name, col.res.Usage)
 		return writeError(w, from, 502, msg), msg
 	}

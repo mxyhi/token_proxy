@@ -804,9 +804,11 @@ incomplete reply. `TestVertexChatArgumentStream` and
 The provider's **All rests off** (`RestCapAllOff`, `restCap: -2`) returns
 `By: "off"` for every failure, including unavailable models, authentication
 refusals, quota, credit, rate limits and slow starts. It records no new
-rest, backoff or sink. `restOf` and `sunkAt` read the saved setting when
-an existing rest or sink would apply, so GUI and CLI changes take effect
-without restarting; existing rests are discarded when read. The image
+rest, backoff, sink or missing-model refusal. `restOf`, `sunkAt` and
+[`lacksModel`](../../internal/gateway/lacks.go) check the saved setting
+before applying an existing record and discard it when rests are off.
+This also covers the 24-hour model exclusion after its shorter rest ends.
+GUI and CLI changes take effect without restarting. The image
 and relayed Codex paths honor the setting too. Retry eligibility, retry
 waits, retry bounds and fallback remain unchanged. User-disabled entries,
 spend/usage caps and concurrency limits still apply. See

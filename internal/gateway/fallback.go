@@ -4601,6 +4601,19 @@ func (h *holdWriter) errBody() []byte {
 // nothing said: a reply held whole, or an error status that is one.
 func (h *holdWriter) settle() {
 	defer h.settleLegal()
+	if h.stream && h.failure >= 500 && !h.refused && vendorOverloaded(h.failure, []byte(h.failMsg)) {
+		// A Responses overload can name its wait inside the error,
+		// after the HTTP headers went out. Keep only the retry hints.
+		gjson.Get(h.failMsg, "headers").ForEach(func(k, v gjson.Result) bool {
+			switch name := http.CanonicalHeaderKey(k.String()); name {
+			case "Retry-After", "Retry-After-Ms":
+				if h.header.Get(name) == "" {
+					h.header.Set(name, v.String())
+				}
+			}
+			return true
+		})
+	}
 	if h.passing || h.failure != 0 {
 		return
 	}

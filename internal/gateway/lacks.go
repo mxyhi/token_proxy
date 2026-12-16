@@ -31,7 +31,7 @@ const lacksKeep = 24 * time.Hour
 
 // noteLacks remembers c's account lacks c's model.
 func noteLacks(c candidate, now time.Time) {
-	if c.model == "" {
+	if c.model == "" || c.p.NoRest() || restsOff(c.p.ID) {
 		return
 	}
 	lacking.Lock()
@@ -55,10 +55,20 @@ func lacksModel(c candidate, now time.Time) bool {
 	if c.model == "" {
 		return false
 	}
+	id := c.restID()
 	lacking.Lock()
-	defer lacking.Unlock()
-	at, ok := lacking.m[c.restID()]
-	return ok && now.Sub(at) < lacksKeep
+	at, ok := lacking.m[id]
+	lacking.Unlock()
+	if !ok || now.Sub(at) >= lacksKeep {
+		return false
+	}
+	// All rests off also clears a previous refusal. Only consult saved
+	// settings on a hit, outside the lock, as restOf does for a cooldown.
+	if c.p.NoRest() || restsOff(c.p.ID) {
+		forgetLacks(id, false)
+		return false
+	}
+	return true
 }
 
 // forgetLacks lets go of what is remembered under key, a restID, and with

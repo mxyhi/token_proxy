@@ -128,6 +128,31 @@ func TestRestAllOffStillFailsOver(t *testing.T) {
 	}
 }
 
+func TestRestAllOffDiscardsMissingModel(t *testing.T) {
+	fresh(t)
+	scriptedOn(t, "a", provider.Chat, &scripted{replies: []reply{{200, "", chatOK}}})
+	c := candidate{p: provider.Provider{ID: "a"}, rest: "a", model: "m"}
+	now := time.Now()
+	noteLacks(c, now)
+	if !lacksModel(c, now) {
+		t.Fatal("missing model was not remembered with default rests")
+	}
+	if err := provider.SetRestCap("a", provider.RestCapAllOff); err != nil {
+		t.Fatal(err)
+	}
+	if lacksModel(c, now) {
+		t.Fatal("old missing-model refusal still changes routing with all rests off")
+	}
+	// A request started before the setting changed may still report a refusal.
+	noteLacks(c, now)
+	if err := provider.SetRestCap("a", 0); err != nil {
+		t.Fatal(err)
+	}
+	if lacksModel(c, now) {
+		t.Fatal("returning to default brought back a missing-model refusal")
+	}
+}
+
 func TestRestAllOffSavedDuringCooldown(t *testing.T) {
 	fresh(t)
 	forgetSinks(t)

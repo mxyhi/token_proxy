@@ -94,6 +94,7 @@ func IngestReported(recs []Record) ([]bool, error) {
 	took, err := ingestReported(recs)
 	if err == nil && slices.Contains(took, true) {
 		SettleShared()
+		appended()
 	}
 	return took, err
 }
@@ -122,6 +123,9 @@ func ingestReported(recs []Record) ([]bool, error) {
 		}
 		r.Source = SourceReported
 		r.CallerKeyID, r.CallerKeyName, r.CallerIssuerID = "", "", ""
+		// its account and key name are labels: a key's spend is counted
+		// by its id, which a reported row never carries
+		r.ProviderKeyID = ""
 		b, err := json.Marshal(r)
 		if err != nil {
 			return nil, err

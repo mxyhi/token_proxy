@@ -286,6 +286,20 @@ type Group struct {
 	// PatienceOff gives the agent the last one's error once each has been
 	// asked.
 	Patience int `json:"patience,omitempty"`
+	// WaitFull keeps a request on the member routing picked when that
+	// member's key or account is only full — its requests at once
+	// (MaxConcurrency) all out, or its minute's (MaxRPM) sent — rather
+	// than handing it to the next member with room (Goodwu on Discord:
+	// ZCode at three at once with 90% of its quota left, and the three
+	// more sent together spent the Codex quota kept for other work). It
+	// waits in that one's queue, within its QueueLimit and QueueWait;
+	// the next member is asked once those run out, or the member fails,
+	// rests or runs out of quota. Another key or account of the same
+	// provider with room still takes it. A member with no limit never
+	// waits. Off, the default, a full member gives way (laneMate,
+	// waitMate in the gateway). Every routing but Manual, which has one
+	// member to send to.
+	WaitFull bool `json:"waitFull,omitempty"`
 	// Off are the members switched off: kept where they are in the
 	// order, with their rules, but sent nothing until switched on again,
 	// so trying a group without one doesn't mean taking it out.
@@ -397,6 +411,13 @@ type Group struct {
 	// weighs 1. Kept while the group routes otherwise, for when it is by
 	// weight again.
 	Weights map[string]int `json:"weights,omitempty"`
+	// Caps are, for the members (as Members spells them) held to some,
+	// how many of the group's requests each may have in flight at once
+	// (sloceanxc on X; MemberCap): one full is passed over for the next
+	// member in the group's order with room, and with every member full
+	// the request waits as for a key's MaxConcurrency. A group in the
+	// group can be held too: the cap counts every request through it.
+	Caps map[string]int `json:"caps,omitempty"`
 	// EffortMaps are, for the members (as Members spells them) that
 	// follow the group's effort, the level each sends in place of the one
 	// asked for ("high" → "xhigh"): see groupeffortmap.go. A level not in
@@ -655,7 +676,7 @@ func cloneGroups(gs []Group) []Group {
 		g.Off, g.Levels, g.Fast, g.Ultra, g.Standard = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra), slices.Clone(g.Standard)
 		g.Accounts, g.Seen, g.Keys = slices.Clone(g.Accounts), slices.Clone(g.Seen), slices.Clone(g.Keys)
 		g.Former, g.ClassifierMore = slices.Clone(g.Former), slices.Clone(g.ClassifierMore)
-		g.Weights = maps.Clone(g.Weights)
+		g.Weights, g.Caps = maps.Clone(g.Weights), maps.Clone(g.Caps)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
 		if g.IntentSure != nil {
 			v := *g.IntentSure
@@ -781,6 +802,12 @@ func withoutRemoved(g Group, have map[string]bool) Group {
 		}
 		return m
 	})
+	g.Caps = renamedWeights(g.Caps, func(m string) string {
+		if gone(m) {
+			return ""
+		}
+		return m
+	})
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string {
 		if gone(m) {
 			return ""
@@ -870,6 +897,7 @@ func (g Group) own() Group {
 	g.Seen = slices.Clone(g.Seen)
 	g.Former = slices.Clone(g.Former)
 	g.Weights = maps.Clone(g.Weights)
+	g.Caps = maps.Clone(g.Caps)
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
 	g.Rules = slices.Clone(g.Rules)
 	for i, r := range g.Rules {
@@ -1973,7 +2001,7 @@ func resolveAlso(entries []Entry, id string, also func(p Provider, model string)
 // and a model the vendor serves that no list can name (servesUnlisted:
 // Codex's codex-auto-review) had no box to uncheck.
 func unpicked(find entryOf, p Provider, m string) bool {
-	if len(p.Models) == 0 || find(p.ID, m) >= 0 || p.DecidesModel(m) || p.servesUnlisted(m) {
+	if !p.picking() || find(p.ID, m) >= 0 || p.DecidesModel(m) || p.servesUnlisted(m) {
 		return false
 	}
 	// an id a plugin's model was listed by before is that model's
@@ -2111,7 +2139,7 @@ func Unticked(id string) (Provider, string, bool) {
 	}
 	entries := providerEntries()
 	p, m, ok := resolveIn(entries, id)
-	if !ok || len(p.Models) == 0 {
+	if !ok || !p.picking() {
 		return Provider{}, "", false
 	}
 	find := func(pid, model string) int {
@@ -2725,6 +2753,9 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	if err := cleanWeights(entries, &g); err != nil {
 		return Group{}, err
 	}
+	if err := cleanCaps(entries, &g); err != nil {
+		return Group{}, err
+	}
 	if err := cleanEffortMaps(entries, &g); err != nil {
 		return Group{}, err
 	}
@@ -3324,12 +3355,14 @@ func RenameGroup(from, to string) error {
 				f.Groups[i].Off[j] = now
 			}
 		}
-		f.Groups[i].Weights = renamedWeights(f.Groups[i].Weights, func(m string) string {
+		renamed := func(m string) string {
 			if m == old {
 				return now
 			}
 			return m
-		})
+		}
+		f.Groups[i].Weights = renamedWeights(f.Groups[i].Weights, renamed)
+		f.Groups[i].Caps = renamedWeights(f.Groups[i].Caps, renamed)
 		f.Groups[i].EffortMaps = renamedEffortMaps(f.Groups[i].EffortMaps, func(m string) string {
 			if m == old {
 				return now

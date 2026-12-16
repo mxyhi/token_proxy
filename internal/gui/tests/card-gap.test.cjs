@@ -13,6 +13,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { recordNavigationErrors } = require("./reader.cjs");
 const { cardsTouching } = require("./card-cramp.cjs");
 const { server, visitPages } = require("./app-pages.cjs");
 
@@ -32,7 +33,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           page.setDefaultTimeout(10000);
           page.setDefaultNavigationTimeout(60000);
           const errors = [];
-          page.on("pageerror", (e) => errors.push(e.message));
+          recordNavigationErrors(page, engine, errors);
           await page.route("**/*", server(lang, { folds: true }));
           const bad = [], seen = {};
           const check = async (where) => {
@@ -71,6 +72,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           if (process.env.CARDS_SEEN) console.log(lang, width, JSON.stringify(seen));
           for (const where of ["library", "settings › usage", "library › memory", "library › skills"]) {
             assert.ok(seen[where] >= 2, `${where}: only ${seen[where]} cards were found`);
+          }
+          // the page's card, a card for each of two WSL distros, the agents
+          for (const where of ["library › rtk", "library › bili"]) {
+            assert.ok(seen[where] >= 4, `${where}: only ${seen[where]} cards were found`);
           }
           assert.deepEqual(bad, [], `${bad.length} pairs of cards touch`);
           assert.deepEqual(errors, []);

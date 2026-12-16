@@ -87,8 +87,11 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
   // Savings on group cards: the line under each routing group's Tokens
   // row, what its last 7 days saved, on its own, the page's panel and the
   // small cards kept (chen, 12-07); the line's right-click Hide this line
-  // turns it off and says to come here. Routing savings Off hides it too
+  // turns it off and says to come here. Routing savings Off hides the
+  // lines too, so the row leaves while it is Off, not saying On over
+  // lines no card shows (chen, 12-16); the page's panel's Hide doesn't
   const groupsOff = !!s.noGroupSavings && !featuresOff.has("routing") && !featuresOff.has("groups");
+  $("#groupSavingsRow").hidden = !!s.noSavings;
   $("#groupSavingsSegs").replaceChildren(segsOO(!groupsOff, (on) =>
     writingPrefs(api("settings/savings", { groups: on }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
@@ -101,8 +104,24 @@ window.drawGeneralMore = function drawGeneralMore(s, keep) {
     writingPrefs(api("settings/group-tokens", { on }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
       .catch(settingsErr)));
+  // Add button under the provider list: Add provider at the foot of
+  // Providers' list too, unrolling the sheet there, as it was before it
+  // went to the page's head (chen on Discord, 12-16)
+  const footAdd = !!s.providersFootAdd;
+  $("#pvFootAddSegs").replaceChildren(segsOO(footAdd, (on) =>
+    writingPrefs(api("settings/providers-foot-add", { on }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); window.pvFootLay?.(); })
+      .catch(settingsErr)));
+  // Names open their settings: the group, provider and model names on
+  // Routing and Routing groups that open their settings (chen on Discord,
+  // 12-15); Off, they are plain words (routing/client.js dress)
+  const linksOff = !!s.noNameLinks && !featuresOff.has("routing");
+  $("#nameLinksSegs").replaceChildren(segsOO(!linksOff, (on) =>
+    writingPrefs(api("settings/name-links", { on }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
+      .catch(settingsErr)));
   // the fallback font's row is in every mode, so the fold is too
   const fallback = drawFallbackFont(s);
   $("#generalMore").hidden = false;
-  if (((ids || first) && !gatewayMode) || fallback || groupsOff || tokensOff || tray) $("#generalMore").open = true;
+  if (((ids || first) && !gatewayMode) || fallback || groupsOff || tokensOff || footAdd || linksOff || tray) $("#generalMore").open = true;
 };

@@ -6,9 +6,10 @@
 // the lines say is internal/update's signed.go and attest.go.
 // settingshints.js imports this, so the core doesn't carry it; Settings'
 // About is drawn again whole, so each drawing of the row is watched for.
+// The row is in About's update group, a card of #about's (Guanran928 on X).
 const about = document.getElementById("about");
 const mark = () => {
-  const row = about?.querySelector(":scope > .update-auto-row");
+  const row = about?.querySelector(":scope > .list > .update-auto-row");
   const who = row?.querySelector(":scope > .who");
   if (!who || who.querySelector(".update-trust")) return;
   if (prefs?.tokenProxyUpdates) who.append(el("div", "sub update-trust", t("Token Proxy updates come from GitHub and require a verified build attestation and SHA-256 checksum.")));

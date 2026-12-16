@@ -104,7 +104,7 @@ function windowCell(w, name) {
   }
   const at = w.resetsAt ? new Date(w.resetsAt) : null;
   if (at) box.append(el("div", "qt-reset", at > Date.now() ? resetClock(at) : t("Reset time passed")));
-  box.title = tipLines(winName(w) + " · " + text, at && resetTip(at), elapsedTip(w), w.tiers && tiersText(w));
+  box.title = tipLines(winName(w) + " · " + text, at ? resetTip(at) : noResetText(w), elapsedTip(w), w.tiers && tiersText(w));
   return box;
 }
 
@@ -186,7 +186,8 @@ function quotaTable(subs) {
     const row = checkinRow(sub, !switched.has(by), subs);
     switched.add(by);
     if (alone) {
-      row.querySelector(".ci-say")?.remove();
+      for (const e of row.querySelectorAll(".ci-say, .ci-days, .ci-past")) e.remove();
+      row.classList.remove("ci-open");
       if (!row.childElementCount) return null;
     }
     return row;

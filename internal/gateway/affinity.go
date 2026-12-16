@@ -28,14 +28,16 @@ package gateway
 
 import (
 	"bufio"
-	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -388,11 +390,11 @@ func saveSticks() {
 	ks := make([]keptStick, 0, len(sticks.m))
 	for k, st := range sticks.m {
 		if now.Sub(st.at) <= stickKeep {
-			ks = append(ks, keptStick{k, st.at})
+			ks = append(ks, keptStick{k, stickOrder(st.at)})
 		}
 	}
 	sticks.Unlock()
-	slices.SortFunc(ks, func(a, b keptStick) int { return b.at.Compare(a.at) })
+	slices.SortFunc(ks, func(a, b keptStick) int { return cmp.Compare(b.at, a.at) })
 	ks = ks[:min(len(ks), sticksKept)]
 	path := sticksPath()
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
@@ -420,63 +422,66 @@ func saveSticks() {
 }
 
 // keptStick is a conversation a write of the file keeps, and when it was
-// answered, to sort by.
+// answered, to sort by: as stickOrder gives it, 8 bytes where a time.Time
+// is 24, 74 KB less a write of 4,596 conversations.
 type keptStick struct {
 	key string
-	at  time.Time
+	at  int64
+}
+
+// stickOrderMaxSec is the first Unix second whose every nanosecond an
+// int64 no longer holds.
+const stickOrderMaxSec = math.MaxInt64 / 1_000_000_000
+
+// stickOrder is t to sort conversations by, newest first: its Unix
+// nanoseconds, or the largest for a time past what they hold (the year
+// 2262), so a time a hand-edited file holds there still sorts newest, as
+// Time.Compare sorts it. A time before 1678 never reaches it: stickKeep
+// leaves out what is more than 30 days old. The wall clock is compared,
+// not the monotonic reading Time.Compare uses when both times have one;
+// the two differ only after the clock is set, and then only in which
+// conversations of the same few seconds sort first.
+func stickOrder(t time.Time) int64 {
+	if t.Unix() >= stickOrderMaxSec {
+		return math.MaxInt64
+	}
+	return t.UnixNano()
 }
 
 // writeSticks writes the conversations ks names to path as one JSON
 // object, key to savedStick, streamed a conversation at a time: each is
 // read as it is now, under sticks a moment, and one gone since is left
-// out.
+// out. Each is written by appendSavedStick, as encoding/json would: up to
+// 4,096 conversations, every 2 seconds a busy gateway answers, went
+// through json's reflection twice each.
 func writeSticks(path string, ks []keptStick) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(f, 64<<10)
-	var one bytes.Buffer
-	enc := json.NewEncoder(&one)
-	// value is one value's JSON, without the newline Encode ends it with
-	value := func(v any) ([]byte, error) {
-		one.Reset()
-		if err := enc.Encode(v); err != nil {
-			return nil, err
-		}
-		return bytes.TrimSuffix(one.Bytes(), []byte{'\n'}), nil
-	}
+	one := make([]byte, 0, 512)
 	w.WriteByte('{')
 	first := true
-	// encoded through pointers: a value put in an any is copied to the
-	// heap, each conversation's twice
-	var name string
-	var sv savedStick
 	for _, k := range ks {
-		name = k.key
 		sticks.Lock()
-		st, ok := sticks.m[name]
+		st, ok := sticks.m[k.key]
 		sticks.Unlock()
 		if !ok {
 			continue
 		}
+		one = one[:0]
 		if !first {
-			w.WriteByte(',')
+			one = append(one, ',')
+		}
+		one = appendJSONString(one, k.key)
+		one = append(one, ':')
+		if one, err = appendSavedStick(one, &st); err != nil {
+			f.Close()
+			return err
 		}
 		first = false
-		b, err := value(&name)
-		if err != nil {
-			f.Close()
-			return err
-		}
-		w.Write(b)
-		w.WriteByte(':')
-		sv = savedStick{st.rest, st.who, st.model, st.effort, st.turn, st.at, st.cacheRead, st.cacheWrite, st.hour.tokens, st.hour.at, st.stoodIn, st.pin, st.probed}
-		if b, err = value(&sv); err != nil {
-			f.Close()
-			return err
-		}
-		w.Write(b)
+		w.Write(one)
 	}
 	w.WriteByte('}')
 	if err := w.Flush(); err != nil {
@@ -484,6 +489,73 @@ func writeSticks(path string, ks []keptStick) error {
 		return err
 	}
 	return f.Close()
+}
+
+// appendSavedStick appends st as encoding/json writes its savedStick:
+// the same fields in the same order, the same omitted, strings escaped
+// and times written as json does, and an error for a time json can't
+// write (a year past 9999), as json gives one.
+func appendSavedStick(b []byte, st *stick) ([]byte, error) {
+	var err error
+	b = append(b, `{"rest":`...)
+	b = appendJSONString(b, st.rest)
+	b = append(b, `,"who":`...)
+	b = appendJSONString(b, st.who)
+	if st.model != "" {
+		b = append(b, `,"model":`...)
+		b = appendJSONString(b, st.model)
+	}
+	if st.effort != "" {
+		b = append(b, `,"effort":`...)
+		b = appendJSONString(b, st.effort)
+	}
+	if st.turn != 0 {
+		b = append(b, `,"turn":`...)
+		b = strconv.AppendInt(b, int64(st.turn), 10)
+	}
+	b = append(b, `,"at":`...)
+	if b, err = appendJSONTime(b, st.at); err != nil {
+		return b, err
+	}
+	if st.cacheRead != 0 {
+		b = append(b, `,"cacheRead":`...)
+		b = strconv.AppendInt(b, int64(st.cacheRead), 10)
+	}
+	if st.cacheWrite != 0 {
+		b = append(b, `,"cacheWrite":`...)
+		b = strconv.AppendInt(b, int64(st.cacheWrite), 10)
+	}
+	if st.hour.tokens != 0 {
+		b = append(b, `,"cacheHour":`...)
+		b = strconv.AppendInt(b, int64(st.hour.tokens), 10)
+	}
+	if !st.hour.at.IsZero() {
+		b = append(b, `,"cacheHourAt":`...)
+		if b, err = appendJSONTime(b, st.hour.at); err != nil {
+			return b, err
+		}
+	}
+	if st.stoodIn {
+		b = append(b, `,"stoodIn":true`...)
+	}
+	if st.pin != "" {
+		b = append(b, `,"pin":`...)
+		b = appendJSONString(b, st.pin)
+	}
+	if st.probed {
+		b = append(b, `,"probed":true`...)
+	}
+	return append(b, '}'), nil
+}
+
+// appendJSONTime appends t as its MarshalJSON writes it.
+func appendJSONTime(b []byte, t time.Time) ([]byte, error) {
+	b = append(b, '"')
+	b, err := t.AppendText(b)
+	if err != nil {
+		return b, err
+	}
+	return append(b, '"'), nil
 }
 
 // turnOf counts the user's turns in a request's conversation, and says

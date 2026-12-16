@@ -4,6 +4,7 @@ const { execFile, execFileSync } = require("node:child_process");
 const run = require("node:util").promisify(execFile);
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { recordNavigationErrors } = require("./reader.cjs");
 const { fixture } = require("./fixtures/caller-keys.cjs");
 const { reach, settled } = require("./reader.cjs");
 
@@ -48,7 +49,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           page.setDefaultTimeout(6000);
           page.setDefaultNavigationTimeout(60000);
           const errors = [];
-          page.on("pageerror", (e) => errors.push(e.message));
+          recordNavigationErrors(page, engine, errors);
           const serve = fixture(lang, "light", [], { lan: true });
           // the gateway key picked is one of the user's own, quotes and all
           await page.route("**/*", (route) => serve(new Proxy(route, { get: (r, k) => k !== "fulfill" ? r[k].bind?.(r) ?? r[k]

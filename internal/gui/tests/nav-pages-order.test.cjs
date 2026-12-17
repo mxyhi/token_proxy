@@ -155,6 +155,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await phone.keyboard.press("Escape");
       await phone.goto(BASE + "?view=settings");
       await phone.waitForSelector("#navPagesRow:not([hidden]) .nav-pages-pick");
+      await reach(phone, phone.locator(".nav-pages-pick"));
       await phone.locator(".nav-pages-pick").tap();
       await phone.waitForSelector(".nav-pages-menu .grip");
       assert.equal(await phone.locator('.nav-pages-menu [data-v="routing"] .grip').isVisible(), true, "a phone shows the grip");

@@ -125,10 +125,11 @@ for (const engine of engines) {
       assert.equal(control.scans, 2, "an import immediately rescans, bypassing the cache");
       assert.equal(await page.locator("#providerDiscoveryCount").textContent(), lang === "zh" ? "发现 1 项本地供应商配置" : "Found 1 local provider configuration");
       await page.locator("#reviewProviderDiscovery").click();
-      await picker.locator(".approw input:not(:disabled)").waitFor();
+      await picker.locator(".approw", { hasText: "Beta Relay" }).locator("input:enabled").waitFor();
       await picker.locator(".bar .primary").click();
       await page.locator('#providers .row[data-id="beta"]').waitFor();
       await page.locator("#providerDiscovery").waitFor({ state: "hidden" });
+      assert.deepEqual(control.posts[1], { picks: [{ source: "codex", ref: "beta", mode: "add" }] });
       assert.equal(control.posts.length, 2);
     });
   }

@@ -154,7 +154,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#cardDetailsPick button").waitFor({ state: "attached" });
         assert.equal(await page.locator("#usageMore").evaluate((d) => d.open), false, `${where}: Advanced is closed while every part shows`);
         assert.equal(await row.evaluate((r) => !!r.closest("#usageMore")), true, `${where}: the row is under Advanced`);
-        await page.locator("#usageMore > summary").click();
+        const advanced = page.locator("#usageMore > summary");
+        await reach(page, advanced);
+        await advanced.click();
         await row.waitFor();
         assert.equal((await row.locator(".name").textContent()).trim(), w.row, where);
         assert.equal(await row.locator(".sub").count(), 0, `${where}: no line under its name`);

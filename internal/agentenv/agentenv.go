@@ -184,6 +184,8 @@ var Vars = []string{
 	// nvm's and fnm's folders, which hold the Node versions an agent's CLI
 	// is installed under, and which of them a terminal uses
 	"NVM_DIR", "FNM_DIR",
+	// proc searches both PNPM_HOME and its bin for installed agent CLIs.
+	"PNPM_HOME",
 	// mise's and asdf's folders, whose shims stand for an agent's CLI and
 	// whose installs hold the Node versions it is under
 	"MISE_DATA_DIR", "ASDF_DIR",

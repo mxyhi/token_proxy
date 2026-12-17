@@ -46,7 +46,7 @@ var Keys = []string{
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter",
+	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter", "retryCount", "retryCodes", "passCodes",
 	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
@@ -202,6 +202,17 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// nor how long a held stream waits before its 200 (#1421)
 	if _, sent := fields["keepHeldAfter"]; !sent {
 		in.KeepHeldAfter = cur.KeepHeldAfter
+	}
+	// nor how often a failed request is asked again, nor the codes that
+	// are or go straight to the agent (#10287)
+	if _, sent := fields["retryCount"]; !sent {
+		in.RetryCount = cur.RetryCount
+	}
+	if _, sent := fields["retryCodes"]; !sent {
+		in.RetryCodes = cur.RetryCodes
+	}
+	if _, sent := fields["passCodes"]; !sent {
+		in.PassCodes = cur.PassCodes
 	}
 	// nor whether updates download by themselves (#2296)
 	if _, sent := fields["noAutoDownload"]; !sent {
@@ -365,9 +376,6 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// nor whether the routing groups' Tokens rows are shown, set by the
 	// row's own Hide this line and its row in General's Advanced alone
 	in.NoGroupTokens = cur.NoGroupTokens
-	// nor whether Providers' list has an Add provider at its foot, set by
-	// its row in General's Advanced alone
-	in.ProvidersFootAdd = cur.ProvidersFootAdd
 	// nor whether Routing's names open their settings, set by its row in
 	// General's Advanced alone
 	in.NoNameLinks = cur.NoNameLinks
@@ -505,7 +513,6 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RedactAllow = cur.RedactAllow                   // set on its own (redact-allow)
 	in.DisabledModels = cur.DisabledModels             // set on their own (disabled-models, #1867)
 	in.AgentTelemetryOff = cur.AgentTelemetryOff       // set on its own (agent-telemetry), which writes the agents' files
-	in.PrivacyNoticeSeen = cur.PrivacyNoticeSeen       // set on its own (privacy-notice), the window's card dismissed
 	// the request archive on this computer: the archive's switch while no
 	// S3 bucket or Azure Blob container, and its size in settings.json only
 	in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
@@ -571,6 +578,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.GuideHidden = cur.GuideHidden
 	// and the tray panel's newest artifacts hidden, from the section itself
 	in.PanelArtHidden = cur.PanelArtHidden
+	// and what the user uses magpie for, picked in its own sheet (usefor)
+	in.UseFor, in.UseForChosen, in.UseForShown, in.UseForHintOff = cur.UseFor, cur.UseForChosen, cur.UseForShown, cur.UseForHintOff
 
 	in.CodexTitles = cur.CodexTitles             // set on its own (codex-titles)
 	in.CodexDescriptions = cur.CodexDescriptions // set on its own (codex-descriptions)

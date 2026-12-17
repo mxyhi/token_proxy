@@ -1737,7 +1737,6 @@ magpie.plugin("library", (ctx) => {
   let memRemoving = null; // the memory whose Delete was clicked once
   let memMore = false;   // the Advanced fold under the card, opened by the user
   let mcpMore = null;    // the MCP tab's Advanced fold, as the user left it
-  let routerMore = false; // the skill router's Advanced fold, opened by the user
   let skillMore = null;  // the Skills tab's Advanced fold, as the user left it
   // Select (RealZeroP27 on X): a box on each memory shown, and a bar that
   // keeps, archives, restores or deletes the ones picked at once
@@ -3458,6 +3457,15 @@ magpie.plugin("library", (ctx) => {
     }
     const pis = (piView.pis || []).filter((p) => !isHidden({ id: p.id }));
     const live = pis.filter((p) => !p.asleep && !p.err);
+    // the plugin check's reminder, once, when a package has its tag
+    // (gandli on X)
+    const scans = pis.flatMap((p) => (p.packages || []).map((k) => k.scan).filter(Boolean));
+    if (scans.length) {
+      const scanHint = el("div", "lib-scanpickhint-wrap");
+      scanHint.hidden = true;
+      body.append(scanHint);
+      withCheck((c) => c.pickHint(scanHint, scans));
+    }
     for (const p of pis) {
       const rh = el("div", "row-head lib-pi-head");
       rh.dataset.pi = p.id;
@@ -3477,7 +3485,9 @@ magpie.plugin("library", (ctx) => {
           const tags = [tag(k.kind)];
           if (!k.installed) tags.push(tag(t("Not installed"), "", t("Pi installs it when it next starts")));
           else if (k.version) tags.push(tag("v" + k.version));
-          list.append(piRow(p, others, { pkg: k.source }, k.name, k.source, k.on, tags, k.filtered, () => confirmRemovePi(p, k)));
+          const row = piRow(p, others, { pkg: k.source }, k.name, k.source, k.on, tags, k.filtered, () => confirmRemovePi(p, k));
+          list.append(row);
+          if (k.scan) withCheck((c) => c.pickTag(k.scan, row.querySelector(".name"), row));
         }
         if (!(p.extensions || []).length && !(p.packages || []).length) list.append(el("div", "lib-none", t("No extensions or packages yet.")));
       }
@@ -3934,9 +3944,30 @@ magpie.plugin("library", (ctx) => {
     if (text !== x.text) tags.append(tag(t("Not saved yet"), "warn"));
     const sh = sharedOf("instructions", x.id);
     if (sh) tags.append(tag(t(sh.public ? "In the market" : "Shared"), "", sh.url));
+    const removeSet = () => {
+      removingSet = null;
+      delete texts[x.id];
+      if (openSet === x.id) openSet = null;
+      change("instructions/save", { remove: x.id }, t("{name} removed", { name: setName(x) }));
+    };
+    const quickRm = [];
+    if (x.id !== "default") {
+      if (removingSet === x.id) {
+        const sure = button(t("Remove"), "primary danger-fill lib-set-sure", removeSet);
+        sure.title = x.file ? t("Remove {name} — the file stays", { name: setName(x) }) : t("Remove {name} and its text", { name: setName(x) });
+        const cancel = button(t("Cancel"), "action lib-set-cancel", () => { removingSet = null; render(); });
+        quickRm.push(sure, cancel);
+      } else {
+        const rm = button("", "lib-icon danger lib-rm lib-set-rm", () => { removingSet = x.id; render(); });
+        rm.append(svg(GLYPH.trash, 13, 1.4));
+        rm.title = t("Remove {name}", { name: setName(x) });
+        rm.setAttribute("aria-label", rm.title);
+        quickRm.push(rm);
+      }
+    }
     const chev = el("span", "chev");
     chev.append(svg(CHEV_R, 11, 1.7));
-    row.append(who, tags, ...forSome, sw, chev);
+    row.append(who, tags, ...forSome, ...quickRm, sw, chev);
     row.onclick = () => { openSet = isOpen ? null : x.id; removingSet = null; render(); };
     if (!isOpen) return [row];
 
@@ -6128,6 +6159,7 @@ magpie.plugin("library", (ctx) => {
         };
         const go = button(t("Finish sign-in"), "action", finish);
         go.type = "submit";
+        if (sg.cbBusy) saving(go, t("Signing in…"));
         go.disabled = !(sg.cbURL || "").trim() || !!sg.cbBusy;
         u.oninput = () => { sg.cbURL = u.value; go.disabled = !u.value.trim() || !!sg.cbBusy; };
         u.onkeydown = (e) => { e.stopPropagation(); if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") finish(e); };
@@ -7390,8 +7422,13 @@ magpie.plugin("library", (ctx) => {
         body.append(rh);
       }
       const list = el("div", "list lib-list");
-      list.append(...onlyBundle("subagents", [...subs]).sort((a, b) => a.name.localeCompare(b.name)).map((s) => subagentRow(s, all)));
-      body.append(...bundleBar("subagents"), list);
+      const shown = onlyBundle("subagents", [...subs]).sort((a, b) => a.name.localeCompare(b.name));
+      list.append(...shown.map((s) => subagentRow(s, all)));
+      // the check's reminder, once, when a row has its tag (gandli on X)
+      const scanHint = el("div", "lib-scanlisthint-wrap");
+      scanHint.hidden = true;
+      withCheck((c) => c.subagents.listHint(lib, scanHint, shown.map((s) => s.name)));
+      body.append(...bundleBar("subagents"), scanHint, list);
       if (picking) body.append(pickBar(all));
       const after = el("div", "after-list");
       after.append(button(t("＋ Add subagent"), "", () => editSubagent(null)));
@@ -7485,6 +7522,12 @@ magpie.plugin("library", (ctx) => {
       box.append(f);
     }
     const list = el("div", "lib-picks");
+    // the skill check of each one's prompt, before it is imported
+    const scanHint = el("div", "lib-scanpickhint-wrap");
+    scanHint.hidden = true;
+    const scans = c.filter((x) => x.scan && saPickable(x)).map((x) => x.scan);
+    if (scans.length) withCheck((k) => k.pickHint(scanHint, scans));
+    box.append(scanHint);
     const drawList = () => {
       list.replaceChildren();
       const q = p.filter.toLowerCase();
@@ -7504,6 +7547,7 @@ magpie.plugin("library", (ctx) => {
         else if (x.state === "edited") r.append(tag(t("Changed here"), "lib-as", t("You changed it here, so importing it again leaves it as it is.")));
         else if (x.as) r.append(tag(t("adds as {name}", { name: x.as }), "lib-as", t("The library has another subagent called {name}. This one goes in beside it as {as}.", { name: x.name, as: x.as })));
         list.append(r);
+        if (x.scan && saPickable(x)) withCheck((k) => k.pickTag(x.scan, r));
       }
     };
     drawList();
@@ -7531,7 +7575,10 @@ magpie.plugin("library", (ctx) => {
   function subagentRow(s, all) {
     const row = el("div", "row lib-row click lib-subagent");
     const who = el("div", "who");
-    who.append(withPlugin(el("div", "name mono", s.name), s, "subagents"));
+    const nm = el("div", "name mono", s.name);
+    who.append(withPlugin(nm, s, "subagents"));
+    // what the skill check found in its prompt (gandli on X)
+    if (!picking) withCheck((c) => c.subagents.rowTag(s.name, lib, nm, () => editSubagent(s)));
     who.append(el("div", "lib-subagentdesc", s.description));
     const line = subagentLine(s);
     if (line) who.append(el("div", "sub lib-subagentuses", line));
@@ -7634,6 +7681,9 @@ magpie.plugin("library", (ctx) => {
     const head = el("div", "ehead");
     head.append(glyph(GLYPH.subagent), el("b", "", s ? s.name : t("New subagent")));
     ed.append(head);
+    // its check (skillcheck.js): what its prompt tells an agent to do
+    const check = el("div", "lib-scanbox");
+    if (s) ed.append(check);
     const err = el("div", "editor-error");
     // a file of the user's own's example follows the name
     let own = null;
@@ -7754,6 +7804,7 @@ magpie.plugin("library", (ctx) => {
     const original = JSON.stringify(d);
     modal = { save, dirty: () => JSON.stringify(d) !== original };
     openLib(ed);
+    if (s) withCheck((c) => c.subagents.viewSection(s.name, check));
     if (!s) requestAnimationFrame(() => name.focus());
   }
 
@@ -7790,7 +7841,11 @@ magpie.plugin("library", (ctx) => {
     } else {
       const list = el("div", "list lib-list");
       list.append(...[...cmds].sort((a, b) => a.name.localeCompare(b.name)).map((c) => commandRow(c, all)));
-      body.append(list);
+      // the check's reminder, once, when a row has its tag (gandli on X)
+      const scanHint = el("div", "lib-scanlisthint-wrap");
+      scanHint.hidden = true;
+      withCheck((k) => k.commands.listHint(lib, scanHint, cmds.map((c) => c.name)));
+      body.append(scanHint, list);
       const after = el("div", "after-list");
       after.append(button(t("＋ Add slash command"), "", () => editCommand(null)));
       body.append(after);
@@ -7863,6 +7918,12 @@ magpie.plugin("library", (ctx) => {
       box.append(f);
     }
     const list = el("div", "lib-picks");
+    // the skill check of each one's prompt, before it is imported
+    const scanHint = el("div", "lib-scanpickhint-wrap");
+    scanHint.hidden = true;
+    const scans = c.filter((x) => x.scan && cmdPickable(x)).map((x) => x.scan);
+    if (scans.length) withCheck((k) => k.pickHint(scanHint, scans));
+    box.append(scanHint);
     const drawList = () => {
       list.replaceChildren();
       const q = p.filter.toLowerCase();
@@ -7892,6 +7953,7 @@ magpie.plugin("library", (ctx) => {
         else if (x.clash) r.append(tag(t("Differs by agent"), "lib-as", t("/{name} says something else in another agent: pick one.", { name: x.name })));
         else if (x.state === "same") r.append(tag(t("in the library"), "", t("The library has it saying the same: importing it gives it to these agents too.")));
         list.append(r);
+        if (x.scan && cmdPickable(x)) withCheck((k) => k.pickTag(x.scan, r));
       }
     };
     drawList();
@@ -7914,7 +7976,10 @@ magpie.plugin("library", (ctx) => {
   function commandRow(c, all) {
     const row = el("div", "row lib-row click lib-command");
     const who = el("div", "who");
-    who.append(el("div", "name mono", "/" + c.name));
+    const nm = el("div", "name mono", "/" + c.name);
+    who.append(nm);
+    // what the skill check found in its prompt (gandli on X)
+    withCheck((k) => k.commands.rowTag(c.name, lib, nm, () => editCommand(c)));
     if (c.description) who.append(el("div", "lib-commanddesc", c.description));
     row.append(glyph(GLYPH.command), who,
       agentChips(all, c.agents, chipsChange("commands/agents", c.name, "commands", (x) => commandRow(x, all)), { problems: c.problems, blocked: commandBlocked, all: true }));
@@ -7931,6 +7996,9 @@ magpie.plugin("library", (ctx) => {
     const head = el("div", "ehead");
     head.append(glyph(GLYPH.command), el("b", "", c ? "/" + c.name : t("New slash command")));
     ed.append(head);
+    // its check (skillcheck.js): what its prompt tells an agent to do
+    const check = el("div", "lib-scanbox");
+    if (c) ed.append(check);
     const err = el("div", "editor-error");
     const name = field2(d.name, t("e.g. review"), (v) => { d.name = v.trim(); });
     name.classList.add("mono");
@@ -7991,6 +8059,7 @@ magpie.plugin("library", (ctx) => {
     const original = JSON.stringify(d);
     modal = { save, dirty: () => JSON.stringify(d) !== original };
     openLib(ed);
+    if (c) withCheck((k) => k.commands.viewSection(c.name, check));
     if (!c) requestAnimationFrame(() => name.focus());
   }
 
@@ -8416,6 +8485,15 @@ magpie.plugin("library", (ctx) => {
         e?.stopPropagation?.();
         btn.disabled = true;
         btn.classList.add("busy");
+        // its text warns (the skill check, libshare.Item.Check): the sheet
+        // with what was found, whose Import takes it
+        let p = null;
+        try { p = await libPage(kind, c); } catch {}
+        if (p?.scan?.findings?.some((f) => f.level === "warn")) {
+          btn.disabled = false;
+          btn.classList.remove("busy");
+          return openLibItem(kind, c);
+        }
         // a rule waits in its editor, which Cancel can close
         const ok = await importShared(kind, c);
         if ((!ok || kind === "rules") && btn.isConnected) { btn.disabled = false; btn.classList.remove("busy"); }
@@ -8452,6 +8530,9 @@ magpie.plugin("library", (ctx) => {
     head.append(ic, who, libLike(c));
     ed.append(head);
     if (c.description) ed.append(el("p", "mk-about", c.description));
+    // what the skill check found in its text (gandli on X)
+    const check = el("div", "lib-scanbox");
+    ed.append(check);
     const paths = el("div", "mono lib-mktpaths");
     const text = el("pre", "lib-mkttext", "…");
     if (kind === "rules") ed.append(...field(t("Only for files"), paths));
@@ -8492,6 +8573,7 @@ magpie.plugin("library", (ctx) => {
         else paths.replaceWith(el("span", "note", t("Every conversation")));
         shown(r.body);
       } else shown(p.item.instructions.text);
+      if (p.scan) withCheck((k) => { const x = k.section(p.scan); if (x && check.isConnected) check.replaceChildren(x); });
     } catch (e) { text.textContent = e.message; }
   }
 
@@ -8653,7 +8735,11 @@ magpie.plugin("library", (ctx) => {
     list.append(...[...plugins].sort((a, b) => a.name.localeCompare(b.name)).map((p) => pluginRow(p, all)));
     const head = pluginsHead(plugins);
     if (head) body.append(head);
-    body.append(list, discover("claude"));
+    // the plugin check's reminder, once, when a row has its tag
+    const scanHint = el("div", "lib-scanlisthint-wrap");
+    scanHint.hidden = true;
+    withCheck((c) => c.plugins.listHint(lib, scanHint, plugins.map((p) => p.name)));
+    body.append(scanHint, list, discover("claude"));
     filterPlugins(body);
     if (!agentless()) renderProjects(body, "plugins");
   }
@@ -8713,6 +8799,10 @@ magpie.plugin("library", (ctx) => {
   function pluginPicks(p) {
     const box = el("div", "lib-probe");
     const list = el("div", "lib-picks");
+    // the plugin check of each pick's files, before it is installed
+    const scanHint = el("div", "lib-scanpickhint-wrap");
+    scanHint.hidden = true;
+    const scans = [];
     for (const x of p.found.candidates) {
       const r = el("label", "lib-pick lib-plpick" + (x.have ? " dim" : ""));
       const cb = el("input");
@@ -8728,8 +8818,10 @@ magpie.plugin("library", (ctx) => {
       r.append(cb, w);
       if (x.have) r.append(tag(t("in the library"), ""));
       list.append(r);
+      if (x.scan && !x.have) { scans.push(x.scan); withCheck((k) => k.pickTag(x.scan, r)); }
     }
-    box.append(list);
+    if (scans.length) withCheck((k) => k.pickHint(scanHint, scans));
+    box.append(scanHint, list);
     const foot = el("div", "lib-probefoot");
     const agentsBox = el("div");
     const drawAgents = () => agentsBox.replaceChildren(agentChips(shownAgents(), p.agents, sheetPick(agentsBox, "plugins", (n) => { p.agents = n; drawAgents(); }), { names: false, all: true }));
@@ -8853,6 +8945,8 @@ magpie.plugin("library", (ctx) => {
     // what the last check found, tagged as a skill's is
     if (p.check?.status === "update") nm.append(tag(t("Update available"), "lib-new", p.source));
     else if (p.check?.status === "unknown") nm.append(tag(t("Not checked"), "lib-unchecked", p.check.error));
+    // what the plugin check found in its files (gandli on X)
+    withCheck((c) => c.plugins.rowTag(p.name, lib, nm, () => pluginDetail(p)));
     who.append(nm);
     if (p.description) who.append(el("div", "lib-subagentdesc", p.description));
     // counts, not every name: PStack has a hundred (jinpwng on X); the
@@ -8904,6 +8998,8 @@ magpie.plugin("library", (ctx) => {
     head.append(glyph(GLYPH.folder), el("b", "", p.name));
     ed.append(head);
     if (p.description) ed.append(el("p", "lib-subagentdesc", p.description));
+    const check = el("div", "lib-scanbox");
+    ed.append(check);
     // a plugin's slash commands are Claude Code's, named as it names them
     const commands = (p.commands || []).map((c) => "/" + c.name);
     const rows = [[t("Skills"), p.skills], [t("MCP servers"), p.mcp], [t("Hooks"), p.hooks], [t("Subagents"), p.subagents], [t("Slash commands"), commands], [t("Pi extensions"), p.extensions]].filter(([, v]) => v?.length);
@@ -8947,6 +9043,7 @@ magpie.plugin("library", (ctx) => {
     }
     modal = { dirty: () => false };
     openLib(ed);
+    withCheck((c) => c.plugins.viewSection(p.name, check));
   }
 
   // ---------- skills ----------
@@ -8977,6 +9074,8 @@ magpie.plugin("library", (ctx) => {
       if (lib.skills.length > 8) rh.append(skillFilter(box, all));
       else skillQuery = "";
       if (all.length > 1) rh.append(skillAgentPick(all));
+      if (lib.skillRouter && lib.skills.length > 1) rh.append(skillRoutePick());
+      else skillRoute = "";
       const fresh = lib.skills.filter((s) => s.kind === "github" || s.kind === "git" || s.origin);
       rh.append(el("span", "grow"));
       if (lib.skills.length > 1) rh.append(sortBy("libSkills", SKILL_SORTS(), () => { if (box.isConnected) drawSkills(box, all); }));
@@ -9072,10 +9171,13 @@ magpie.plugin("library", (ctx) => {
       if (checkNames.length) withCheck((c) => c.listHint(lib, scanHint, checkNames));
       drawSkills(box, all);
       body.append(box);
-      // under the list, so the skills stay where they were above it
-      body.append(skillMorePart());
-      if (picking) body.append(pickBar(all));
+    } else {
+      skillRoute = "";
     }
+    // one Advanced fold for the whole Skills tab (under the list, or under the
+    // install card while empty and the router is on; #9872)
+    if (lib.skills.length || lib.skillRouter) body.append(skillMorePart());
+    if (lib.skills.length && picking) body.append(pickBar(all));
     if (lib.newSkills?.length) renderNewSkills(body);
     // no agent here: nothing of agents' own skills, projects or folders
     if (agentless()) { body.append(discover("skills")); return; }
@@ -9421,6 +9523,13 @@ magpie.plugin("library", (ctx) => {
   // folder. The list narrows as the filter's does; nothing is given or
   // taken. Kept while the window is open, as the filter is.
   let skillAgent = "";
+  // While the skill router is on, filter by whether a skill goes through it
+  // (new_niu_ma on X): "" all, "routed" listed in it, "direct" kept out of it
+  // (marked direct or manual-only, matching routable() in skill_router.go).
+  let skillRoute = "";
+  const skillDirect = (s) => s.router === "direct" || !!s.manual;
+  const skillRouteMatch = (s) => !skillRoute || (skillRoute === "direct" ? skillDirect(s) : !skillDirect(s));
+  const skillNarrowed = (q) => !!(q || skillAgent || skillRoute);
   const hasSkill = (s, id) => (s.agents || []).includes(id) || !!s.always?.includes(id)
     || (agentOf(id)?.skillsAlso || []).some((o) => (s.agents || []).includes(o));
   const foundHas = (f, id) => f.agents.includes(id) || !!f.copies?.includes(id);
@@ -9454,11 +9563,30 @@ magpie.plugin("library", (ctx) => {
   // What a group shows: its skills the filter matches, and whether it's
   // folded. While filtering a group is open unless folded since the filter
   // changed; else as the user last left it, or folded when there are many.
+  function skillRoutePick() {
+    const direct = lib.skills.filter(skillDirect).length;
+    const opts = [
+      { v: "", name: t("All"), note: String(lib.skills.length), literalName: true },
+      { v: "routed", name: t("Through the router"), note: String(lib.skills.length - direct), literalName: true },
+      { v: "direct", name: t("Not through the router"), note: String(direct), literalName: true },
+    ];
+    const cur = skillRoute ? opts.find((o) => o.v === skillRoute) : null;
+    const b = menuButton(cur ? cur.name : t("Skill router"), "lib-skillroute" + (cur ? " set" : ""), () => {
+      if (b.classList.contains("open")) return closeProtoMenu();
+      openProtoMenu(b, opts, skillRoute, (v) => { skillRoute = v; unfiltered.clear(); render(); }, "Skill router", "lib-routemenu");
+    });
+    b.title = cur ? cur.name : "";
+    return b;
+  }
+
   // the filter matches a skill's plugin too (#7280), and a plugin's tag
   // picked shows only what it brought
   const skillHits = (g, q) => {
-    const b = bundleOnly.skills, a = skillAgent;
-    return q || b || a ? g.skills.filter((s) => (!b || s.bundle === b) && (!a || hasSkill(skillNamed(s.name) || s, a)) && (!q || g.text.get(s).includes(q))) : g.skills;
+    const b = bundleOnly.skills, a = skillAgent, r = skillRoute;
+    return q || b || a || r ? g.skills.filter((s) => {
+      const full = a || r ? skillNamed(s.name) || s : s;
+      return (!b || s.bundle === b) && (!a || hasSkill(full, a)) && (!r || skillRouteMatch(full)) && (!q || g.text.get(s).includes(q));
+    }) : g.skills;
   };
   const groupFolded = (g, q) => (q ? unfiltered.has(g.key) : folds[g.key] ?? lib.skills.length > MANY);
 
@@ -9506,7 +9634,7 @@ magpie.plugin("library", (ctx) => {
   let foldAllBtn = null;
   function foldAllButton(box, all) {
     const b = button("", "lib-updall lib-foldall", () => {
-      const q = skillQuery.trim().toLowerCase(), narrow = !!(q || skillAgent);
+      const q = skillQuery.trim().toLowerCase(), narrow = skillNarrowed(q);
       const shown = skillGroups().filter((g) => skillHits(g, q).length);
       if (shown.length < 2) return;
       const fold = shown.some((g) => !groupFolded(g, narrow));
@@ -9546,7 +9674,7 @@ magpie.plugin("library", (ctx) => {
     box.style.setProperty("--lib-hand-cols", box._handCols);
     box.classList.toggle("picking", !!picking);
     const groups = skillGroups();
-    const q = skillQuery.trim().toLowerCase(), narrow = !!(q || skillAgent);
+    const q = skillQuery.trim().toLowerCase(), narrow = skillNarrowed(q);
     if (drawn?.box !== box) drawn = { box, lists: new Map() };
     const hitsOf = (g) => skillHits(g, q);
     const cards = [];
@@ -9573,7 +9701,14 @@ magpie.plugin("library", (ctx) => {
         cards.push(card);
       } else cards.push(groupCard(g, hits, all, folded, narrow, w, redraw));
     }
-    if (!cards.length) cards.push(el("div", "list lib-none", q ? t("No skill matches “{q}”.", { q: skillQuery.trim() }) : t("{agent} has none of the library's skills.", { agent: nameOf(skillAgent) })));
+    if (!cards.length) {
+      const msg = q ? t("No skill matches “{q}”.", { q: skillQuery.trim() })
+        : skillAgent && skillRoute ? t("No skill matches the current filter.")
+        : skillRoute === "direct" ? t("No skill is kept out of the router.")
+        : skillRoute === "routed" ? t("No skill goes through the router.")
+        : t("{agent} has none of the library's skills.", { agent: nameOf(skillAgent) });
+      cards.push(el("div", "list lib-none", msg));
+    }
     box.replaceChildren(...cards);
     paintFoldAll(shown, narrow);
     if (box.isConnected) { syncLists(); if (picking) syncPicks(); } // the bar's All counts what the filter shows
@@ -9932,7 +10067,7 @@ magpie.plugin("library", (ctx) => {
   // the library's skills in the order they are drawn, in the groups and
   // parts open now: the list draws only the rows in sight (windowed)
   function skillOrder() {
-    const groups = skillGroups(), q = skillQuery.trim().toLowerCase(), narrow = !!(q || skillAgent), single = groups.length === 1, out = [];
+    const groups = skillGroups(), q = skillQuery.trim().toLowerCase(), narrow = skillNarrowed(q), single = groups.length === 1, out = [];
     for (const g of groups) {
       const hits = skillHits(g, q);
       if (!hits.length || (!single && groupFolded(g, narrow))) continue;
@@ -9989,7 +10124,7 @@ magpie.plugin("library", (ctx) => {
     const bar = el("div", "row lib-row lib-pickbar");
     const servers = picking === "servers", hooks = picking === "hooks", subs = picking === "subagents";
     const own = servers ? lib.servers : hooks ? lib.hooks || [] : subs ? lib.subagents || [] : lib.skills;
-    const shown = servers || hooks || subs ? own : shownSkills(), q = !servers && !hooks && !subs && (skillQuery.trim() || skillAgent || bundleOnly.skills);
+    const shown = servers || hooks || subs ? own : shownSkills(), q = !servers && !hooks && !subs && (skillQuery.trim() || skillAgent || skillRoute || bundleOnly.skills);
     const every = el("label", "lib-pickall");
     every.append(pickAll(shown), el("span", "", q ? t("All {n} that match", { n: shown.length }) : t("All {n}", { n: shown.length })));
     every.onclick = (e) => e.stopPropagation();
@@ -11178,12 +11313,37 @@ magpie.plugin("library", (ctx) => {
   // updating by themselves is left: the skills it fetches again are the
   // ones the magpies that use this one take. How, where and an agent's own
   // by the same name are about agents on this computer.
+  function skillRouterNamePart() {
+    const name = lib.skillRouterName || "magpie-skills";
+    const list = el("div", "list lib-list lib-routername-list");
+    const nr = el("div", "row lib-row lib-routername-row");
+    const nw = el("div", "who");
+    nw.append(el("div", "name", t("Skill router name")));
+    const field = input(lib.skillRouterNamed ? name : "", "magpie-skills");
+    field.className = "lib-setname lib-routername";
+    field.setAttribute("aria-label", t("Skill router name"));
+    const was = field.value;
+    field.onchange = () => {
+      const v = field.value.trim();
+      if (v === was) return;
+      change("skills/router-name", { name: v }, t("The agents' router skill is called {name} now — restart them to use it", { name: v || "magpie-skills" }));
+    };
+    const keys = field.onkeydown;
+    field.onkeydown = (e) => { keys(e); if (e.key === "Enter") field.blur(); };
+    nr.append(nw, el("span", "grow"), field);
+    list.append(nr);
+    return list;
+  }
+
   function skillMorePart() {
-    const agents = skillAgents().length > 0;
-    const changed = !!(lib.autoUpdateSkills || agents && (lib.copySkills || lib.sharedSkills || lib.skillOwnWay && lib.skillOwnWay !== "ask" || skillAgents().some((a) => a.howOwn) || lib.foundSkip?.length));
+    const hasSkills = lib.skills.length > 0;
+    const agents = hasSkills && skillAgents().length > 0;
+    const named = !!(lib.skillRouter && lib.skillRouterNamed);
+    const changed = !!(named || hasSkills && lib.autoUpdateSkills || agents && (lib.copySkills || lib.sharedSkills || lib.skillOwnWay && lib.skillOwnWay !== "ask" || skillAgents().some((a) => a.howOwn) || lib.foundSkip?.length));
     const [more] = advFold({ cls: "lib-skillmore", open: skillMore ?? changed, keep: (o) => { skillMore = o; }, inner: false });
+    if (lib.skillRouter) more.append(skillRouterNamePart());
     if (agents) more.append(skillHowBar(), skillWhereBar(), ownWayBar(), foundSkipBar());
-    more.append(...skillAutoPart());
+    if (hasSkills) more.append(...skillAutoPart());
     return more;
   }
 
@@ -11473,26 +11633,6 @@ magpie.plugin("library", (ctx) => {
       p.dataset.why = "unnamed";
       out.push(p);
     }
-    // what few change, folded under Advanced below the card: the one
-    // skill's name. Open while the user gave it one, or keeps it open.
-    const [more, adv] = advFold({ cls: "lib-routermore", open: routerMore || !!lib.skillRouterNamed, keep: (o) => { routerMore = o; }, inner: "list lib-list" });
-    const nr = el("div", "row lib-row lib-routername-row");
-    const nw = el("div", "who");
-    nw.append(el("div", "name", t("Name")));
-    const field = input(lib.skillRouterNamed ? name : "", "magpie-skills");
-    field.className = "lib-setname lib-routername";
-    field.setAttribute("aria-label", t("Skill router name"));
-    const was = field.value;
-    field.onchange = () => {
-      const v = field.value.trim();
-      if (v === was) return;
-      change("skills/router-name", { name: v }, t("The agents' router skill is called {name} now — restart them to use it", { name: v || "magpie-skills" }));
-    };
-    const keys = field.onkeydown;
-    field.onkeydown = (e) => { keys(e); if (e.key === "Enter") field.blur(); };
-    nr.append(nw, el("span", "grow"), field);
-    adv.append(nr);
-    out.push(more);
     return out;
   }
 

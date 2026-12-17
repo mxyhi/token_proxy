@@ -107,14 +107,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const label = ed.locator(".rt-gadv > .inner > label.rt-greview");
         await label.waitFor();
         assert.equal((await label.textContent()).trim(), w.label);
-        const chip = ed.locator("button.rt-greview-b");
+        const chip = ed.getByRole("button", { name: w.label + ":" });
         const said = async () => (await chip.textContent()).trim();
         assert.equal(await said(), w.off);
         assert.doesNotMatch((await chip.getAttribute("class")) || "", /\bon\b/);
         assert.equal(await ed.locator("select").count(), 0);
 
         await reach(page, chip);
-        const top = () => page.evaluate(() => { let e = document.querySelector(".rt-greview-b"); while ((e = e.parentElement) && !(e.scrollHeight > e.clientHeight + 2 && getComputedStyle(e).overflowY !== "visible")); return e ? e.scrollTop : scrollY; });
+        const top = () => chip.evaluate((e) => { while ((e = e.parentElement) && !(e.scrollHeight > e.clientHeight + 2 && getComputedStyle(e).overflowY !== "visible")); return e ? e.scrollTop : scrollY; });
         const was = await top();
         await chip.click();
         await option(page, "glm-5").waitFor();
@@ -125,8 +125,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await said(), models[1].name);
         assert.match((await chip.getAttribute("class")) || "", /\bon\b/);
 
-        const over = await page.evaluate(() => {
-          const ed = document.querySelector(".rt-gedit"), b = ed.querySelector(".rt-greview-b");
+        const over = await chip.evaluate((b) => {
+          const ed = b.closest(".rt-gedit");
           return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth, row: b.getBoundingClientRect().right - ed.getBoundingClientRect().right };
         });
         assert(over.page <= 0, `the page scrolls sideways by ${over.page}px`);
@@ -141,7 +141,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         test(`${engine} ${lang}: a reviewer is kept by Save and the card's routing, and goes with its member`, async (t) => {
           const { page, card, errors, posts } = await open(engine, lang, width, BIG, t);
           await card.locator("button", { hasText: w.edit }).click();
-          const ed = page.locator(".rt-gedit"), chip = ed.locator("button.rt-greview-b");
+          const ed = page.locator(".rt-gedit"), chip = ed.getByRole("button", { name: w.label + ":" });
           await chip.waitFor();
           assert.equal(await ed.locator(".rt-gadv").evaluate((d) => d.open), true, "Advanced opens on a reviewer");
           assert.equal((await chip.textContent()).trim(), models[1].name);

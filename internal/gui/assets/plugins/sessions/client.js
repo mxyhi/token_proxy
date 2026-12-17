@@ -1927,7 +1927,10 @@ magpie.plugin("sessions", (ctx) => {
       const after = (got.tr.from || 0) + got.tr.parts.length;
       api("sessions/transcript?agent=" + encodeURIComponent(s.agent) + "&id=" + encodeURIComponent(s.id) + (sub ? "&sub=" + encodeURIComponent(sub) : "") + "&after=" + after).then((more) => {
         if (talks.get(k) !== got) return;
-        got.tr = { ...got.tr, parts: [...got.tr.parts, ...(more?.parts || [])], cut: !!more?.cut && (more?.parts || []).length > 0 };
+        const moreParts = more?.parts || [];
+        const cut = got.tr.source === "gateway" ? !!more?.cut : !!more?.cut && moreParts.length > 0;
+        const tail = !!more?.tail && moreParts.length > 0;
+        got.tr = { ...got.tr, parts: [...got.tr.parts, ...moreParts], cut, tail };
         for (const currentBox of document.querySelectorAll(".sess-talk")) {
           if (currentBox.dataset.talk === k) drawTalk(currentBox, s, sub, find);
         }
@@ -2050,10 +2053,11 @@ magpie.plugin("sessions", (ctx) => {
     const fold = found?.closest(".sess-steps");
     if (fold) fold.open = true;
     if (found?.classList.contains("brief")) found.classList.add("full");
-    // a long session is read a part at a time: the rest of the agent's
-    // file is read when asked, never left out unsaid (usrname1833 on
-    // Discord). What the gateway kept has no rest to read.
-    if (got.tr?.cut && got.tr?.source !== "gateway") out.push(restButton(box, k, s, sub, find));
+    // a long session is read a part at a time: the rest is read when asked,
+    // never left out unsaid (usrname1833 on Discord). For gateway sessions,
+    // tail says more recorded turns follow; cut alone says a part was clipped
+    // when saved and has no next page.
+    if (got.tr?.source === "gateway" ? got.tr?.tail : got.tr?.cut) out.push(restButton(box, k, s, sub, find));
     else if (got.tr?.cut) out.push(el("p", "cx-none", t("There was more than is shown here")));
     out.push(el("p", "cx-src", t(got.tr?.source === "gateway" ? "Recorded gateway traffic only; earlier, expired or uncaptured content may be missing" : "Read from the agent's session file; magpie keeps no copy")));
     box.replaceChildren(...out);
@@ -2252,7 +2256,8 @@ magpie.plugin("sessions", (ctx) => {
     if (n > 5) names.append(el("li", "more", t("+{n} more", { n: n - 5 })));
     ed.append(names);
     // a gateway session has no files of its agent's here: say what goes
-    if (list.some((s) => !s.gateway && !s.forget)) ed.append(el("p", "lib-confirm", t("Their files are moved to magpie's trash ({dir}), not erased: Trash puts them back. A session written to in the last minute is left alone, as {agent} may still be running it.", { dir: data.trashDir, agent: a.name })));
+    if (list.some((s) => !s.gateway && !s.forget && !s.permanent)) ed.append(el("p", "lib-confirm", t("Their files are moved to magpie's trash ({dir}), not erased: Trash puts them back. A session written to in the last minute is left alone, as {agent} may still be running it.", { dir: data.trashDir, agent: a.name })));
+    if (list.some((s) => s.permanent)) ed.append(el("p", "lib-confirm", t("Deleted through {agent}'s own command ({cmd}): the session and its child sessions are removed from {agent}'s database for good and cannot be restored from Trash. Usage keeps what it spent. A session written to in the last minute is left alone.", { agent: a.name, cmd: "opencode session delete" })));
     if (list.some((s) => s.forget)) ed.append(el("p", "lib-confirm", t("{agent} isn't installed here. These sessions leave this list; its own files are not touched, and Trash puts them back.", { agent: a.name })));
     if (list.some((s) => s.gateway)) ed.append(el("p", "lib-confirm sm-gw-confirm", t("A session seen only through the gateway leaves this list, and any conversation magpie recorded of it is moved to magpie's trash ({dir}): Trash puts it back. {agent}'s own files elsewhere are not touched, and Usage keeps what it spent. One with a request in the last minute is left alone.", { dir: data.trashDir, agent: a.name })));
     const bar = el("div", "bar");
@@ -2279,8 +2284,13 @@ magpie.plugin("sessions", (ctx) => {
         status(active.length ? t(active.length === 1 ? "{title} is still being written to; close it in {agent} and try again in a minute" : "{n} sessions are still being written to; close them in {agent} and try again in a minute", { title: s?.title || first.id, n: active.length, agent: a.name })
           : (s?.title || first.id) + ": " + first.error, "err");
       } else {
-        const gone = convs(out.deleted.map((id) => byID.get(id) || { id })).length;
-        status(t(gone === 1 ? "Moved to magpie's trash" : "{n} sessions moved to magpie's trash", { n: gone }), "ok");
+        const deletedList = out.deleted.map((id) => byID.get(id) || { id });
+        const gone = convs(deletedList).length;
+        if (deletedList.length && deletedList.every((s) => s.permanent)) {
+          status(t(gone === 1 ? "Deleted from {agent}" : "{n} sessions deleted from {agent}", { n: gone, agent: a.name }), "ok");
+        } else {
+          status(t(gone === 1 ? "Moved to magpie's trash" : "{n} sessions moved to magpie's trash", { n: gone }), "ok");
+        }
       }
       await load();
     };

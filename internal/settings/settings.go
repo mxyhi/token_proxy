@@ -122,13 +122,6 @@ type Settings struct {
 	// /api/settings/group-tokens only; a save of the Settings page never
 	// changes it. Off means shown, as magpie opens.
 	NoGroupTokens bool `json:"noGroupTokens,omitempty"`
-	// ProvidersFootAdd brings back the Add provider button at the foot of
-	// Providers' list, which unrolls the add sheet there, under the list,
-	// beside the one at the page's head (chen on Discord, 12-16, who added
-	// in place at the list's end). Set by /api/settings/providers-foot-add
-	// only, Settings › General › Advanced; a save of the Settings page never
-	// changes it. Off, as magpie opens, has the head's button alone.
-	ProvidersFootAdd bool `json:"providersFootAdd,omitempty"`
 	// NoNameLinks makes the names that open their settings on Routing and
 	// Routing groups (a group's, a provider's, a model's: .rt-open in
 	// plugins/routing/client.js) plain words again: no underline, nothing
@@ -836,6 +829,21 @@ type Settings struct {
 	// reaches the agent as a status. Past it a failure reaches the agent
 	// as the stream's error.
 	KeepHeldAfter *int `json:"keepHeldAfter,omitempty"`
+	// RetryCount is how many more times a request that failed is asked
+	// again in place, of the last account or member left, before its
+	// error goes to the agent (#10287, HeavenZhi on X). Unset is magpie's
+	// own: twice for a busy vendor, three times for a 429. A provider's
+	// own (provider.RetryCount) wins over it. However many, a 429 waits
+	// at least magpie's own pause and its Retry-After, and a refusal for
+	// what the request says is never asked again.
+	RetryCount *int `json:"retryCount,omitempty"`
+	// RetryCodes are the statuses asked again, in place and of the next
+	// account or member, as ParseCodes reads them ("429, 500-599"); any
+	// other goes to the agent. "" leaves it to magpie (retryable).
+	RetryCodes string `json:"retryCodes,omitempty"`
+	// PassCodes are statuses that go to the agent at once, never asked
+	// again, of this one or another: over RetryCodes and magpie's own.
+	PassCodes string `json:"passCodes,omitempty"`
 	// NoAccountDiscovery leaves every agent's sign-in unread (#1535,
 	// MaxHaiCom): no credential file, Keychain item or agent CLI is asked
 	// who is signed in, and no subscription is offered; API-key providers
@@ -858,11 +866,6 @@ type Settings struct {
 	// NoUsageStats keeps which agents, providers and models magpie is
 	// used with out of that event, which then counts the user only.
 	NoUsageStats bool `json:"noUsageStats,omitempty"`
-	// PrivacyNoticeSeen: the window's one-time card of what those two send
-	// (and its two switches) was dismissed, so it never shows again
-	// (coldin04, Lovislexus and niyezaimenglima on X). Set only by its
-	// route, POST /api/settings/privacy-notice.
-	PrivacyNoticeSeen bool `json:"privacyNoticeSeen,omitempty"`
 	// AgentTelemetryOff turns off the telemetry of every agent with a
 	// switch for it, an agent found later too, over each agent's own
 	// Telemetry row (agent/telemetry_all.go; OipsAnthony on X). Set only
@@ -1446,6 +1449,23 @@ type Settings struct {
 	// Discord); Settings › General brings it back. Shown by default
 	// (@WJaunita45604 on X asked for them).
 	PanelArtHidden bool `json:"panelArtHidden,omitempty"`
+	// UseFor is what the user picked in "What do you want to do with
+	// magpie?" (usefor.go): the sidebar shows the pages those need, and
+	// the rest wait under More. "all" shows every page. It changes which
+	// pages show and nothing else: a built-in's switch in plugins.yml is
+	// never touched. Kept here, not in the page's storage, so the window,
+	// the tray panel and magpie web agree.
+	UseFor []string `json:"useFor,omitempty"`
+	// UseForChosen: the user picked (UseFor may be empty, the base pages
+	// alone). Until then every page shows, as it always has.
+	UseForChosen bool `json:"useForChosen,omitempty"`
+	// UseForShown are pages brought back to the sidebar after the pick:
+	// opened from More and kept, or come back by themselves once the user
+	// started using them (one toast each). A new pick starts it again.
+	UseForShown []string `json:"useForShown,omitempty"`
+	// UseForHintOff: a user from before the pick put away the Agents
+	// page's line that offers it.
+	UseForHintOff bool `json:"useForHintOff,omitempty"`
 	// CompactAt is the window told for a longer one when FullContext is
 	// off, in tokens: 0 is WorkingWindow (#876: 272K was the only one).
 	// A provider's or a model's own (ModelCompacts) comes before it.
@@ -3567,6 +3587,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if !slices.Contains(Trays, s.Tray) {
 		return fmt.Errorf("tray must be one of %v, not %q", Trays, s.Tray)
+	}
+	if err := RetryRulesOK(s.RetryCount, s.RetryCodes, s.PassCodes); err != nil {
+		return err
 	}
 	if s.SessionTerminal != "" && s.SessionTerminal != "system" && !validTerminalBundleID.MatchString(s.SessionTerminal) {
 		return fmt.Errorf("session terminal must be an app bundle id or system, not %q", s.SessionTerminal)

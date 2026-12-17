@@ -44,6 +44,7 @@ func TestIsolate(t *testing.T) {
 		t.Setenv(k, os.Getenv(k)) // restored after the test
 	}
 	os.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex"))
+	t.Setenv("PNPM_HOME", filepath.Join(t.TempDir(), "pnpm"))
 	// the machine's system folders, where a package keeps its autostart entry
 	os.Setenv("XDG_CONFIG_DIRS", "/etc/xdg")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9") // the machine's own, which net/http would freeze into its first read
@@ -65,8 +66,10 @@ func TestIsolate(t *testing.T) {
 	if p := os.Getenv("XDG_CONFIG_DIRS"); !within(p, home) {
 		t.Errorf("XDG_CONFIG_DIRS is %q, outside %q", p, home)
 	}
-	if _, ok := os.LookupEnv("CODEX_HOME"); ok {
-		t.Error("CODEX_HOME is still set")
+	for _, k := range []string{"CODEX_HOME", "PNPM_HOME"} {
+		if _, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s is still set", k)
+		}
 	}
 	remove(home)
 	if _, err := os.Stat(home); !os.IsNotExist(err) {

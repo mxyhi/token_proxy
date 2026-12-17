@@ -14,7 +14,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
-const { expectStatus } = require("./reader.cjs");
+const { expectStatus, inEditor } = require("./reader.cjs");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
@@ -134,6 +134,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const add = box.locator(".budget-add");
         assert.equal(await add.textContent(), w.add);
         const menu = page.locator(".proto-menu");
+        await inEditor(page, add);
         await add.hover();
         await page.waitForTimeout(150);
         await add.click();
@@ -152,7 +153,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the button drawn in the field's place; pick from it, else open it
         await page.locator(".editor .budgets .budget-add").waitFor();
         await page.waitForTimeout(300);
-        if (!(await menu.isVisible())) await page.locator(".editor .budgets .budget-add").click();
+        if (!(await menu.isVisible())) {
+          await inEditor(page, add);
+          await add.click();
+        }
         await menu.waitFor();
         await menu.locator(".pm-item").first().click();
         await input.waitFor();
@@ -170,8 +174,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the menu opened closes it, as the reader's own scroll does
         n = posts.length;
         const first = page.locator(".editor .budgets .budget-pill").first();
-        await first.scrollIntoViewIfNeeded();
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await inEditor(page, first);
         await first.click();
         await menu.waitFor();
         await menu.locator(".pm-item", { has: page.locator(".pm-name", { hasText: new RegExp(`^${w.remove}$`) }) }).click();

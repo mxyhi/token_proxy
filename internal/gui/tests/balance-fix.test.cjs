@@ -11,6 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const relay = {
@@ -302,7 +303,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               await page.locator(".editor input[type=url]").first().fill("https://relay.example.com/v1");
               assert.equal(await page.locator(".editor .bal-fix").textContent(), "", "no token, no warning");
               // the account's token is under Advanced
-              await page.locator(".editor details.advanced > summary").click();
+              const advanced = page.locator(".editor details.advanced > summary");
+              await inEditor(page, advanced);
+              await advanced.click();
               const tokHint = await page.evaluate(() => t("optional · the account's system access token"));
               await page.getByPlaceholder(tokHint, { exact: true }).fill("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln");
             } else {

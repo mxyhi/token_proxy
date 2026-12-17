@@ -31,6 +31,9 @@
   let checking = false;  // Check for updates: npm being asked now (a spec: that plugin's own Check)
   let checked = null;    // ...and what it said: { at, by: spec → check }
   let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
+  // the plugin check (gandli on X): the library's skill check over a
+  // plugin's package as installed (plugins/library/skillcheck.js)
+  const chk = (f) => import("./plugins/library/skillcheck.js").then(() => f(window.skillCheck.packages), () => {});
   let shown = "";
 
   const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
@@ -432,8 +435,14 @@
     draw();
     if (pkg === "*" && op === "update") watchUpdate();
     try {
-      await api("plugins/" + op, body);
+      // Install sends the warnings of the check the user saw (held below)
+      if (op === "add") body.seen = window.skillCheck?.packages.seen(body.spec);
+      const r = await api("plugins/" + op, body);
       busy.delete(pkg);
+      // the plugin check held a new one back, taken out again before
+      // anything loaded it: its sheet shows what it found, and Install
+      // there installs it past those
+      if (r?.held) return draw(), chk((c) => { c.held.set(body.spec, r.held.report); detail(listings?.find((x) => x.package === pkg) || { package: body.spec, name: label(body.spec) }); });
       for (const e of mine?.plugins || []) if (op === "update" || e.spec === body?.spec) delete heads[e.spec]; // stale once installed (#4802)
       await refresh();
       if (done) done();
@@ -1170,13 +1179,14 @@
       const rec = recSection(all);
       if (rec) out.push(rec);
       out.push(...market(all));
-      // a kind picked keeps the week's picks; pluginglide.js glides the bar up
-      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       out.push(manual(), footer());
       if (mine?.registry) {
         out.push(regBox = regBox || el("div", "pm-registry"));
         import("./registry.js").then(() => pmRegistry(regBox, mine, askNPM), statusTErr);
       }
+      // a kind picked keeps the week's picks; pluginglide.js glides the bar
+      // up, its room at the end, never between the cards and the install bar
+      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
       const at = shelfInSight();
       replaceKeeping(body, out);
       keepShelf(at);
@@ -1608,6 +1618,8 @@
     val.append(onoff, rm);
     r.append(val);
     r.onclick = (ev) => { if (!ev.target.closest("button, .pm-opts, .pm-chgs")) detail(l || (isGit(e.spec) ? { package: e.spec, name: shownName(e), icon: e.icon, npm: { version: e.version, repository: gitWeb(e.spec) } } : { package: pkg, name: shownName(e), icon: e.icon, npm: { version: e.latest } })); };
+    // the plugin check's tag when its package has warnings
+    chk((c) => c.rowTag(e.spec, mine, nm, r));
     return r;
   }
 
@@ -1995,6 +2007,10 @@
     const main = el("div", "pm-dbody");
     const sum = summary(l);
     if (sum) main.append(sumIn(el("p", "pm-dsum", sum), l));
+    // the plugin check: what an install held back on, else what its
+    // package as installed has
+    const sc = main.appendChild(el("div", "lib-scanbox"));
+    chk((c) => c.sheet(entryOf(l.package), l.package, sc));
     const facts = el("div", "pm-facts");
     const fact = (k, v) => { if (!v) return; const f = el("div", "pm-fact"); f.append(el("span", "k", k), typeof v === "string" ? el("span", "v", v) : v); facts.append(f); };
     // the version installed, else npm's (L_8ang on X: a folder plugin's
@@ -2029,17 +2045,9 @@
     const share = pl?.shareButton(l.package);
     if (share) links.append(share);
     main.append(links);
-    if (l.github) {
-      const w = el("p", "pm-note warn");
-      // from npm when its author published it there from the repository
-      const from = isGit(l.package)
-        ? "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from the repository as it stands, and runs with your sign-in or your requests."
-        : "Unofficial: {owner} tagged it {topic} on GitHub, and nobody at magpie has reviewed it. It is installed from npm, as its author published it from the repository, and runs with your sign-in or your requests.";
-      w.append(glyph(SHIELD, 12, 1.5), el("span", "", t(from, { owner: l.github.owner, topic })));
-      main.append(w);
-    }
-    // pluginlink.js's, for a package the market doesn't list
-    main.append(l.note || "");
+    // pluginlink.js's: a package someone tagged on GitHub, one the
+    // market doesn't list
+    main.append(l.github && pl?.unofficial(l, isGit(l.package), topic) || "", l.note || "");
     if (l.replaces) main.append(el("p", "pm-note", t("magpie's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it.")));
     const readme = el("div", "pm-readme");
     const pageKey = l.package + "\n" + (document.documentElement.lang || "en");

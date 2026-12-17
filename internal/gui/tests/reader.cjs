@@ -125,16 +125,26 @@ async function wheeled(page, id, dy) {
   if (target === was) return false;
   await page.mouse.move(x, y);
   await page.mouse.wheel(0, dy);
-  await page.waitForFunction(([id, target, max]) => {
-    const v = document.getElementById(id);
-    // Opening another row can shorten the page while the wheel is in
-    // flight. Its former end is unreachable; WebKit may clamp before
-    // applying the wheel, Chromium after it.
-    return v.scrollHeight - v.clientHeight !== max || Math.abs(v.scrollTop - target) < 1;
-  }, [id, target, max], { timeout: 1000 });
-  // A changed extent invalidates the target. Wait for the remaining
-  // motion, then let reach measure the control again.
-  if (await page.locator("#" + id).evaluate((v, max) => v.scrollHeight - v.clientHeight !== max, max)) await scrollStill(page.locator("#" + id));
+  try {
+    await page.waitForFunction(([id, target, max, dy]) => {
+      const v = document.getElementById(id);
+      // Opening another row can shorten the page while the wheel is in
+      // flight. Its former end is unreachable; WebKit may clamp before
+      // applying the wheel, Chromium after it.
+      return v.scrollHeight - v.clientHeight !== max ||
+        (dy > 0 ? v.scrollTop >= target - 1 : v.scrollTop <= target + 1);
+    }, [id, target, max, dy], { timeout: 3000 });
+  } catch (error) {
+    const actual = await page.locator("#" + id).evaluate((v) => ({
+      scrollTop: v.scrollTop,
+      max: v.scrollHeight - v.clientHeight,
+      behavior: getComputedStyle(v).scrollBehavior,
+    }));
+    throw new Error(`${error.message}; wheel expected ${JSON.stringify({ was, target, max })}, actual ${JSON.stringify(actual)}`);
+  }
+  // WebKit can still be carrying the wheel after it crosses the target.
+  // Let it stop before reach reads the control's new position.
+  await scrollStill(page.locator("#" + id));
   return true;
 }
 

@@ -4296,11 +4296,11 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 .signing:is(.import, .export) .res .why { flex-basis: 100%; font-size: 11.5px; overflow-wrap: anywhere; }
 .signing .spinner { width: 16px; height: 16px; flex: none; margin-top: 1px; border-radius: 50%; border: 1.75px solid var(--line); border-top-color: var(--fg); animation: spin .8s linear infinite; }
 .signing .mark { width: 16px; height: 16px; flex: none; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; background: var(--fg); color: var(--card); font-size: 11px; font-weight: calc(700 + var(--ui-shift, 0)); }
-.fallback { display: grid; gap: 6px; }
-.fallback .fbl { display: grid; gap: 2px; }
+.fallback, .mpats { display: grid; gap: 6px; }
+.fallback .fbl, .mpats .fbl { display: grid; gap: 2px; }
 /* an empty list takes no row, so the control under it starts level with its
    label rather than a gap lower */
-.fallback .fbl:empty { display: none; }
+.fallback .fbl:empty, .mpats .fbl:empty { display: none; }
 .fbrow { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12.5px; }
 .fbrow .i { width: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fbrow .grow { flex: 1; }
@@ -4430,7 +4430,7 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 #gwModels[hidden] + #gwMedia > .gw-kind:first-child { margin-top: 2px; }
 #view-gateway .gw-kind .fold { flex: none; }
 #view-gateway .gw-kind .fold:disabled { cursor: default; background: none; }
-#view-gateway .gw-kind .gw-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--code); color: var(--muted); user-select: text; -webkit-user-select: text; }
+#view-gateway .gw-kind .gw-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) var(--code-weight, 400) 11px var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--muted); user-select: text; -webkit-user-select: text; }
 #view-gateway .gw-kind .copy { flex: none; opacity: 0; }
 #view-gateway .gw-kind:hover .copy, #view-gateway .gw-kind .copy.done { opacity: 1; }
 #view-gateway .gw-kind .copy:focus-visible { opacity: 1; }

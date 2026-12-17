@@ -20,7 +20,7 @@ window.pickPatterns = function (holder, p, redraw) {
     const add = el("button", "text", t("Add pattern"));
     const row = el("div", "rt-patadd");
     row.append(pin, add);
-    holder.className = "fallback rt-pats mpats";
+    holder.className = "rt-pats mpats";
     holder.replaceChildren(list, row);
     // per pattern, the gateway's word on it over this list: {models, meant}
     holder.pm = { d, p, list, pin, said: new Map() };

@@ -16,6 +16,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const vllm = {
@@ -170,10 +171,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(text.length > 20);
         assert.equal(await line.evaluate(inSight), false, `${label}'s explanation shows at rest`);
         assert.equal(await line.evaluate((h) => h.offsetParent === h.parentElement), true, `${label}'s explanation is placed outside its row`);
-        await row.scrollIntoViewIfNeeded();
+        const name = row.locator(".txt > b");
+        await reach(page, name);
         await page.mouse.move(1, 1);
         await page.locator(".set-hint").waitFor({ state: "hidden" });
-        await row.locator(".txt > b").hover();
+        await name.hover();
         const card = page.locator(".set-hint.on");
         await card.waitFor();
         assert.equal((await card.textContent()).includes(text), true, `${label}'s card doesn't say its line`);

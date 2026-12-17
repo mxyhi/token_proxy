@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { fixture } = require("./fixtures/caller-keys.cjs");
-const { openPart, watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { openPart, reach, watchSettingsReads, settingsDrawn } = require("./reader.cjs");
 
 // The fork's Website row opens Token Proxy releases, in every language
 // and at the tray panel's width.
@@ -30,8 +30,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const row = page.locator("#about .row", { has: page.locator(".who", { hasText: words[lang] }) });
         await row.waitFor();
         assert.equal(await row.locator("code").textContent(), "mxyhi/token_proxy");
+        const website = row.locator("button.text");
+        await reach(page, website);
         const opened = page.waitForRequest((r) => r.url().includes("/api/open"));
-        await row.locator("button.text").click();
+        await website.click();
         assert.equal(JSON.parse((await opened).postData()).url, "https://github.com/mxyhi/token_proxy/releases");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "About wider than the window");
         assert.deepEqual(errors, []);

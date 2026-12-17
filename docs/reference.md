@@ -1335,7 +1335,9 @@ you give ending in `/systemone` or `/decisions` is asked as it is; any other
 has `/systemone` added.
 
 A Google Gemini provider with an AI Studio key (the `google` preset) decides
-with `google/gemini-decision-1` on Google's Decisions API, on the same keys.
+with `google/gemini-decision-2` or `google/gemini-decision-1` on Google's
+Decisions API, on the same keys; a later `gemini-decision-<n>` Google lists
+is one of its decision models once the provider's models are fetched again.
 `/v1/systemone` sends it the state, the questions, and `images` and `audio`,
 each a list of data: URLs or URLs. A decision model that can't take audio
 is refused a request with audio, with a 400 that says so.
@@ -2810,6 +2812,20 @@ busy moment or a dropped connection before its error reaches the agent;
 `magpie provider retry-in-place <id> no` sends the agent that error at once,
 for an agent that retries and fails over by itself. A provider you added
 has both in its editor's Advanced fold (#1421).
+
+**How often, and at which errors.** Settings › Models › Advanced
+has *Retries*: how many times a failed request is asked again before its
+agent is told (Default is magpie's own, two for a busy moment, three for a
+429), *Retry on*: the status codes asked again, single codes or ranges as
+`429, 500-599` (empty: magpie's own), and *Pass to the agent*: codes the
+agent gets at once, never asked again nor sent on to another provider.
+While retries remain the agent sees no error; only the last one goes back.
+A 429 never waits less than magpie's own pause or its Retry-After, and a
+refusal of the request's content or policy, or of the account, is never
+asked again, whatever is listed. A provider you added has its own in its
+editor's Advanced fold, over Settings' (empty: as in Settings);
+`magpie provider retries <id> count=3 on=429,500-599 pass=400-403` sets
+them from the terminal, `default` giving each back (#10287).
 
 **When the safety filter refuses.** A reply the vendor's safety filter
 refuses before any of it is said rests nobody: it is about what was asked,

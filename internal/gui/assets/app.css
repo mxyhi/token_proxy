@@ -1097,10 +1097,30 @@ body.window .row.agent .who .ag-cli { flex: 0 1 auto; overflow: hidden; }
 .ag-install-plugins .puzzle { flex: none; width: 18px; height: 18px; display: grid; place-items: center; }
 .ag-install-pnames { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .ag-install-plugins > .chev { flex: none; display: inline-flex; opacity: .7; }
+.ag-install-row.has-about { flex-wrap: wrap; row-gap: 0; cursor: pointer; }
+.ag-install-row.has-about > .ag-install-cmds { flex: 1 1 0; }
+.ag-install-row.has-about > .ag-link { flex: none; margin-left: auto; align-self: flex-start; }
+.ag-install-row.has-about > .ag-exp { flex: 0 0 calc(100% + 28px); margin: 10px -14px -12px; padding: 4px 16px 14px 40px; border-radius: 0 0 9px 9px; }
+.ag-catalog { margin-top: 8px; }
+.ag-catalog-body { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
+.ag-catalog-filter { width: 100%; max-width: 320px; }
+.ag-catalog-empty { padding: 10px 2px; font-size: 12px; color: var(--muted); }
+.row.ag-cat-row { flex-wrap: wrap; align-content: flex-start; row-gap: 0; cursor: pointer; }
+.row.ag-cat-row > .ic { flex: none; opacity: .85; }
+.row.ag-cat-row > .who { flex: 1 1 0; min-height: 34px; }
+.row.ag-cat-row > .ag-link { margin-left: auto; align-self: center; }
+.row.ag-cat-row > .ag-exp { flex: 0 0 calc(100% + 26px); margin: 7px -12px -7px -14px; padding: 4px 16px 14px 48px; }
 @media (max-width: 600px) {
   .ag-install-row { flex-direction: column; gap: 6px; }
   .ag-install-plugins { flex-direction: row; }
   .ag-install-who { flex: none; }
+  .ag-install-cmds { width: 100%; }
+  .ag-install-row.has-about { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .ag-install-row.has-about > .ag-install-who { flex: 1 1 140px; padding-top: 0; }
+  .ag-install-row.has-about > .ag-install-cmds { order: 1; flex: 1 1 100%; width: 100%; }
+  .ag-install-row.has-about > .ag-link { margin-left: auto; align-self: center; }
+  .ag-install-row.has-about > .ag-exp { order: 2; flex: 0 0 calc(100% + 28px); margin: 6px -14px -12px; padding: 4px 14px 12px; }
+  .row.ag-cat-row > .ag-exp { padding-left: 16px; }
 }
 /* the panel's name column has no room for it: there it is a badge on the
    agent's logo, the name and the columns left as every other row's */
@@ -2518,7 +2538,7 @@ body.panel .view { padding-top: var(--ring-room); }
 .ptabs button { position: relative; z-index: 1; flex: 1; display: flex; align-items: center; justify-content: center; gap: 3px; height: 26px; border-radius: 7px; font-size: 12px; color: var(--muted); transition: color .15s, background-color .15s; }
 .ptabs button:hover:not(.on) { color: var(--fg-2); }
 .ptabs button.on { color: var(--mark); font-weight: calc(550 + var(--ui-shift, 0)); }
-.ptabs button[hidden] { display: none; }
+.ptabs button[hidden], .ptabs button.uf-off { display: none; }
 .ptabs em { font-style: normal; font-weight: calc(400 + var(--ui-shift, 0)); color: var(--faint); font-variant-numeric: tabular-nums; }
 body.panel[data-ptab="usage"] :is(#agents, #panelArt, #panelRouting, #panelUsage),
 body.panel[data-ptab="stats"] :is(#agents, #panelArt, #panelRouting, #panelQuota),
@@ -3164,7 +3184,7 @@ body .foot .status.lift { white-space: normal; overflow-wrap: anywhere; text-ove
 .pv-sk-name { width: 112px; height: 11px; }
 .pv-sk-sub { width: min(260px, 64%); height: 8px; }
 .pv-sk-key { width: 64px; height: 18px; border-radius: 9px; flex: none; }
-#view-providers.loading :is(.pv-foot, .pv-acts) { visibility: hidden; }
+#view-providers.loading .after-list { visibility: hidden; }
 /* the agents' rows while they are first read: the icon, the name and the two setting columns */
 .ag-sk-icon { width: 18px; height: 18px; border-radius: 5px; flex: none; }
 body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
@@ -3283,46 +3303,12 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* Providers' search (#1614): a toolbar field over the list, at its right
    edge as Settings' is; across the page when the window is narrow. While
    searching, the Turned off fold stays open on the ones that match. */
-/* as tall as its search, so Add provider sits where it does when the
-   search is hidden (no providers yet) */
-#view-providers .pv-head { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 26px; margin: 0 0 var(--find-gap); flex: none; }
-/* Add provider: the page's one filled button, at its head's right end, as
-   Routing's groups' add button is (chen on Discord: at the list's foot it read as
-   a heading, and it moved with the list's length). The head's tools are
-   one group (pv-acts), which never leaves sight (chen again): scrolled
-   away beside the sidebar it shows in the title bar's empty right (app.js
-   pvActsFloat), as Routing's groups' buttons do; in a narrow window the
-   head stays at the top of the page */
-#view-providers .pv-acts { display: contents; }
-#view-providers .pv-add { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: 4px; white-space: nowrap; order: 3; }
-#view-providers .pv-add svg { flex: none; }
-body.side-nav #view-providers .pv-acts.afloat {
-  display: flex; align-items: center; justify-content: flex-end; position: fixed; z-index: 11; top: 0;
-  left: var(--tools-l, 50%); right: var(--tools-r, 64px); height: var(--top-h, 46px); margin: 0; gap: 8px;
-  pointer-events: none; --wails-draggable: drag;
-}
-body.side-nav.mac #view-providers .pv-acts.afloat { padding-top: calc(2px / var(--zoom, 1)); }
-body.side-nav #view-providers .pv-acts.afloat > * { pointer-events: auto; --wails-draggable: no-drag; margin: 0; }
-body.side-nav.tools-tight #view-providers .pv-acts.afloat .rt-mask > span { display: none; }
-/* a narrow window has no room in its bar: the head stays at the top over
-   the rows, frosted once they are under it, as Routing's groups' head is;
-   not while the add sheet's own head or the Select bar holds that place */
-body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head { position: sticky; top: 0; z-index: 5; }
-body.window:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head { top: -2px; }
-body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head::before {
-  content: ""; position: absolute; z-index: -1; pointer-events: none;
-  top: -6px; bottom: -6px; left: -6px; right: -6px; border-radius: 0 0 13px 13px;
-  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
-  -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
-  box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
-}
-body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.stuck::before { opacity: 1; box-shadow: 0 1px 0 var(--line-2); }
-@supports not (color: color-mix(in srgb, red 50%, blue)) { body:not(.side-nav) #view-providers .pv-head::before { background: var(--bg); } }
+#view-providers .pv-head { display: flex; justify-content: flex-end; gap: 8px; margin: 0 0 var(--find-gap); flex: none; }
 /* Hide accounts, on Routing, Usage and (its own switch) Providers. On, it
    says so in its struck eye and its words, a shade darker: a page tool,
    not a banner */
 .rt-mask { display: inline-flex; align-items: center; gap: 5px; }
-#view-providers .pv-head .rt-mask { flex: none; }
+#view-providers .pv-head > .rt-mask { flex: none; }
 .rt-mask svg { width: 13px; height: 13px; flex: none; }
 .rt-mask[aria-pressed="true"] { color: var(--fg-2); }
 #view-providers .pv-q { flex: 0 1 220px; min-width: 120px; }
@@ -3335,7 +3321,7 @@ body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.st
 #view-providers .pv-sel input, #view-providers .pv-pickbox { margin: 0; flex: none; accent-color: var(--fg); }
 #view-providers .row.pv-pick { cursor: default; user-select: none; -webkit-user-select: none; }
 #view-providers .row.pv-pick.picked { background: var(--card-2); }
-#view-providers.pv-picking :is(.pv-foot, #addProvider, #addSheet, #providerDiscovery) { display: none; }
+#view-providers.pv-picking .after-list, #view-providers.pv-picking #addSheet, #view-providers.pv-picking #providerDiscovery { display: none; }
 /* a confirmation's list of what it removes, by name */
 .action-confirm .confirm-names { margin: 12px 0 0; padding: 8px 12px; max-height: 168px; overflow-y: auto; list-style: none; border-radius: 8px; background: var(--card-2); color: var(--fg); font-size: 12.5px; line-height: 1.7; white-space: normal; }
 .action-confirm .confirm-names li { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
@@ -3385,12 +3371,7 @@ body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.st
 #view-providers .pv-ghead.pv-drop .fold { background: var(--pill); color: var(--muted); }
 #view-providers .pv-slot { min-height: 0; padding: 0; border: 0; box-sizing: border-box; background: none; box-shadow: none; pointer-events: none; }
 #view-providers .pv-sel .pv-move { flex: none; }
-/* phone-wide: the buttons on the head's first line, Add provider at its
-   right end as everywhere, the search the whole of the next */
-@media (max-width: 520px) {
-  #view-providers .pv-head { flex-wrap: wrap; align-content: flex-start; row-gap: 8px; min-height: 0; }
-  #view-providers .pv-head .pv-q { order: 4; flex: 1 1 100%; }
-}
+@media (max-width: 520px) { #view-providers .pv-q { flex: 1 1 100%; } }
 /* the Models head folds the list away: the label, how many, then the chevron (the owner, 12-02: 带旋转的 icon 放在文字后面) */
 .fold { display: inline-flex; align-items: center; gap: 5px; margin-left: -6px; padding: 3px 6px; border-radius: 6px; color: var(--faint); transition: background .12s, color .12s; }
 .fold:hover { background: var(--pill); color: var(--muted); }
@@ -3570,6 +3551,27 @@ body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.st
 .provider .name > .nm { overflow: var(--line-clip, hidden); text-overflow: ellipsis; min-width: 0; }
 .badge { font-size: 9.5px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .04em; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: var(--amber-soft); color: var(--amber); vertical-align: 1px; }
 .provider.selected { background: var(--card-2); }
+/* newly added provider row (pvadded.js): a rounded accent outline pulses twice
+   inside the list's inner radius so the user sees where it landed without
+   shifting the row or clipping its corners; calm static outline under reduced motion */
+.row.provider.pv-added { position: relative; }
+.row.provider.pv-added::before {
+  content: ""; position: absolute; inset: 0; border-radius: 11px; pointer-events: none; z-index: 1;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  opacity: 0;
+  animation: pv-added-ring 1.6s ease-out var(--pv-added-delay, 0s) 1 both;
+}
+body.panel .row.provider.pv-added::before { border-radius: 10px; }
+@keyframes pv-added-ring {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  28% { opacity: .25; }
+  46% { opacity: 1; }
+  68% { opacity: .8; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .row.provider.pv-added::before { animation: none; opacity: 1; } }
 /* switched off (#163): kept, dimmed, and said so by its name */
 .provider.off > .ic, .provider.off .who .sub, .provider.off .uses, .provider.off .key { opacity: .45; }
 .provider.off .name { color: var(--muted); }
@@ -4204,6 +4206,7 @@ body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.st
 .acc-line > .quota-refresh { width: 14px; margin: 0 0 0 -5px; opacity: 1; }
 .acc .aq-w { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; max-width: 100%; white-space: nowrap; }
 .acc .aq-until { white-space: nowrap; }
+.acc .aq > .aq-again { flex: none; margin: -2px 0 -2px -10px; padding: 1px 6px; font-size: 10.5px; color: var(--accent); }
 /* an account's own Check in now, at its usage line's end (xwoffice_91592) */
 .acc .aq > .ci-acct { flex: none; margin: -2px 0 -2px auto; padding: 1px 7px; font-size: 10.5px; }
 .acc .aq-track { width: 54px; height: var(--px4); border-radius: 2px; background: var(--pill); overflow: hidden; }
@@ -4306,26 +4309,22 @@ body:not(.side-nav) #view-providers:not(.pv-picking):not(.pv-adding) .pv-head.st
 .fbrow > svg { flex: none; color: var(--muted); }
 .fallback .mchips:empty { display: none; }
 .after-list { display: flex; align-items: center; gap: 8px; padding: 8px 4px 0; flex: none; }
-/* the Providers page's foot holds the import hint (renderProviderDiscovery):
-   Add provider is at the page's head */
-#view-providers .pv-foot { padding: 12px 4px 0; }
-/* and Add provider too while Settings › General › Advanced's Add button
-   under the provider list is on (pvFootAdd), staying at the view's foot
-   over a long list as it did before; its fade reaches 12px past each side
-   from a ::before, the bar's own box in the content box (a negative
-   margin-end was sideways scroll in macOS 15's WebKit: see .lib-head,
-   #1236) */
-#view-providers .pv-foot-add { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-#view-providers .pv-foot-add svg { flex: none; }
-#view-providers.pv-foot-add .pv-foot { position: sticky; bottom: -8px; z-index: 2; margin: 0 0 -8px; padding: 14px 4px 12px; transition: opacity .18s ease, visibility 0s; }
-#view-providers.pv-foot-add .pv-foot::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px); mask-image: linear-gradient(to bottom, transparent, #000 12px); } /* the bar's room is out of the padding */
+/* the Providers page's add button stays at the view's foot over a long list,
+   filled in the theme accent so it stands out; its fade reaches 12px past
+   each side from a ::before, the bar's own box in the content box (a
+   negative margin-end was sideways scroll in macOS 15's WebKit: see
+   .lib-head, #1236) */
+#view-providers .pv-add { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
+#view-providers .pv-add svg { flex: none; }
+#view-providers .after-list { position: sticky; bottom: -8px; z-index: 2; margin: 0 0 -8px; padding: 14px 4px 12px; transition: opacity .18s ease, visibility 0s; }
+#view-providers .after-list::before { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--bar, 0px) - 12px) 0 -12px; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px); mask-image: linear-gradient(to bottom, transparent, #000 12px); } /* the bar's room is out of the padding */
 /* the fade is there only while rows are under the stuck bar (app.js marks
-   it .over): at the list's end the bar is the label alone, with or without
+   it .over): at the list's end the bar is the button alone, with or without
    a picture, never a band of its own (Antony Starr on Discord) */
-#view-providers.pv-foot-add .pv-foot.over::before { background: var(--ground); }
+#view-providers .after-list.over::before { background: var(--ground); }
 /* stepping aside it fades, then goes; back, it is there at once, so the
    focus can go to it as the sheet closes */
-#view-providers.pv-foot-add .pv-foot.away { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }
+#view-providers .after-list.away { opacity: 0; visibility: hidden; transition: opacity .18s ease, visibility 0s .18s; }
 #movable { margin: 0 0 10px; }
 /* a built-in subscription a community plugin can run: an outlined amber
    word, apart from the filled "sponsored" */
@@ -5929,7 +5928,7 @@ body.panel .modal { padding: 16px 12px; }
   body.web .usage-head .usage-refresh .sess-pick::after, body.web .usage-range-menu::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; bottom: auto; height: 44px; transform: translateY(-50%); }
   /* the filters under a tab: the search and Export CSV share the last line */
   body.web .sess-filter { order: 1; flex: 1 1 100%; width: 100%; }
-  body.web .pv-head .rt-mask { order: 2; }
+  body.web .pv-head > .rt-mask { order: 2; }
   body.web #ledgerPane .sess-tools > .sess-filter { flex: 1 1 50%; width: auto; min-width: 0; }
   body.web #ledgerPane .sess-tools > #ledExport { order: 2; padding: 8px 2px 8px 6px; }
   body.web #ledgerPane .sess-tools .segs .opt { height: 28px; }
@@ -6016,7 +6015,7 @@ body.panel .modal { padding: 16px 12px; }
 .provider-discovery b { font-size: 12.5px; font-weight: calc(500 + var(--ui-shift, 0)); }
 .provider-discovery .who > span { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
 .provider-discovery .actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-left: auto; }
-#view-providers .pv-foot { flex-wrap: wrap; }
+#view-providers .after-list { flex-wrap: wrap; }
 .provider-discovery.compact { padding: 0; margin: 0 0 0 auto; border: 0; background: none; }
 .provider-discovery.compact .who { display: none; }
 .editor.importapps { grid-template-columns: minmax(0, 1fr); }
@@ -6131,9 +6130,9 @@ body.panel .modal { padding: 16px 12px; }
   .accts.sorting > [data-account-id], #agents.sorting > .row, .subscription-usage.sorting > .subscription-card, .subscription-remote.sorting > .subscription-bound, .pq-alist.sorting > .pq-arow, .drag-slot { transition: none; }
 }
 /* the show while the session files are indexed: the words on the left, a
-   field of dots that light up as the files land on the right, a hairline
-   along the foot. The hero holds its own layout (:has) whatever the class,
-   which another watch's stop may take off. */
+   field of dots that light up as the files land on the right. The hero
+   holds its own layout (:has) whatever the class, which another watch's
+   stop may take off. */
 .stats.indexing { display: block; background: var(--card); }
 .sess-indexing { position: relative; display: grid; grid-template-columns: minmax(250px, 34%) 1fr; align-items: center; gap: 8px; min-height: 164px; padding: 0 0 0 26px; overflow: hidden; }
 .si-words { position: relative; z-index: 1; display: grid; gap: 4px; min-width: 0; padding: 22px 0; }
@@ -6154,12 +6153,6 @@ body.panel .modal { padding: 16px 12px; }
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 94%, transparent);
   mask-image: linear-gradient(90deg, transparent, #000 14%, #000 94%, transparent); }
 .si-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.si-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.si-bar i { position: absolute; inset: 0 auto 0 0; width: 22%; background: linear-gradient(90deg, transparent, var(--accent));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
-  animation: si-sweep 2.2s cubic-bezier(.5, 0, .3, 1) infinite; }
-@keyframes si-sweep { from { transform: translateX(-100%); } to { transform: translateX(560%); } }
-.sess-indexing.known .si-bar i { animation: none; transform: none; transition: width .5s ease-out; background: var(--accent); }
 @container (max-width: 560px) {
   .sess-indexing { display: block; padding: 0 20px; }
   .si-field { position: absolute; inset: 0; opacity: .4; -webkit-mask-image: none; mask-image: none; }
@@ -6172,9 +6165,8 @@ body.panel .modal { padding: 16px 12px; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .si-spin, .si-tip.in, .si-bar i { animation: none; }
+  .si-spin, .si-tip.in { animation: none; }
   .si-spin { background: conic-gradient(var(--accent) 0 70%, color-mix(in srgb, var(--accent) 20%, transparent) 0); }
-  .sess-indexing:not(.known) .si-bar i { width: 100%; opacity: .35; }
 }
 /* Safari before 16.2 (macOS 12's, #220) has no color-mix(): a declaration
    with one is dropped, and where nothing else is under it the page would go
@@ -6482,7 +6474,13 @@ body.window .row + .row.agent.conn > .who { min-height: 41px; } /* the line abov
 .row.agent.conn > .fields + .ag-link { margin-left: 0; }
 .row.agent.conn > .ag-conn { margin-left: 4px; align-self: center; cursor: pointer; }
 .row.agent.conn > .ag-link + .ag-conn { margin-left: 4px; }
+.row.agent.conn > .ag-link + .ag-add, .row.agent.conn > .ag-link + .ag-cant { margin-left: 8px; }
 .row.agent.conn > .who + .ag-conn, .row.agent.conn > .who + .ag-add, .row.agent.conn > .who + .ag-cant { margin-left: auto; }
+body.window .row.agent.has-about { flex-wrap: wrap; align-content: flex-start; row-gap: 0; }
+body.window .row.agent.has-about:not(.conn) > .who { min-height: 34px; }
+body.window .row.agent.has-about > .ag-link { margin-left: auto; align-self: center; }
+body.window .row.agent.has-about > .ag-link + .ag-conn,
+body.window .row.agent.has-about > .ag-link + .fields { margin-left: 8px; }
 .row.agent.conn > .who + span[hidden] + .ag-conn { margin-left: auto; }
 .row.agent.conn > .ag-twin { margin-left: 8px; align-self: center; }
 .row.agent.conn > .ag-twin + .ag-conn { margin-left: 10px; }
@@ -6517,6 +6515,10 @@ body.window .row + .row.agent.conn > .who { min-height: 41px; } /* the line abov
 .ag-v { min-width: 0; padding: 11px 0; border-top: 1px solid var(--line-2); font-size: 12.5px; color: var(--fg-2); display: grid; gap: 4px; }
 .ag-kv:first-child > .ag-k, .ag-kv:first-child > .ag-v { border-top: 0; }
 .ag-vl { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 24px; }
+.ag-about-desc { margin: 0; padding-top: 2px; line-height: 1.55; color: var(--fg-2); overflow-wrap: anywhere; }
+a.link.ag-site { display: inline-flex; align-items: center; margin-left: -4px; text-decoration: none; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+a.link.ag-site:hover { text-decoration: underline; text-underline-offset: 2px; }
+a.link.ag-site:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
 .ag-vl > .fields { margin-left: 0; }
 /* the opened row has the whole width under the name to lay its settings out
    in, so they are a line of pills that wraps rather than the shut row's two
@@ -6641,9 +6643,11 @@ details.adv-fold { display: block; }
 .uninstall-ask .un-err { margin: 0 0 6px; font-size: 12px; color: var(--red); }
 .uninstall-ask .un-out { max-height: min(34vh, 260px); overflow: auto; margin: 0 0 10px; padding: 8px; border-radius: 6px; background: var(--pill); font-family: var(--code-font, var(--code)); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 @media (max-width: 600px) {
-  body.window .row.agent.conn { display: flex; }
+  body.window .row.agent.conn, body.window .row.agent.has-about { display: flex; }
   /* the name beside its logo; the link and the switch wrap under it when short of room */
-  body.window .row.agent.conn > .who { width: auto; flex: 1 1 160px; min-width: 0; }
+  body.window .row.agent.conn > .who, body.window .row.agent.has-about > .who { width: auto; flex: 1 1 160px; min-width: 0; }
+  .row.agent.has-about > .fields { order: 1; flex: 1 1 100%; margin: 6px 0 0 34px; }
+  .row.agent.has-about > .ag-exp { order: 2; }
   .ag-exp { padding-left: 16px; }
   .ag-settings { display: block; }
   .ag-kv { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 11px 0; border-top: 1px solid var(--line-2); }
@@ -6817,15 +6821,14 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 /* a Remote magpie's Update row (remotemagpie.js) */
 .push-update { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
 .push-update .push-go.busy { pointer-events: none; opacity: .6; }
-/* WebKitGTK draws without accelerated compositing (webkit_linux.go), so a
-   backdrop blur is redone by the CPU for its whole box on every frame: a
-   full-window modal took 25ms a frame where the same page took 16ms with none
-   (lagging scroll, Lsheng2012 on X, KDE). Each of these grounds is 92% opaque
-   or a dim, so the blur is barely seen; the Linux app draws without it. */
-body.linux .modal, body.linux .pop, body.linux.panel .profiles.open,
-body.linux:not(.side-nav) #view-settings .set-head::before,
-body.linux:not(.side-nav) #view-providers .pv-head::before,
-body.linux .action-confirm::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* WebKitGTK draws without accelerated compositing (webkit_linux.go), or on
+   integrated GPUs where every backdrop blur repaints its whole box on every
+   frame (Lsheng2012 on X, KDE; xiy1591077 on X, Linux iGPU): a full-window
+   modal took 25ms a frame against 16ms with none, and sticky headers, tooltips
+   (.set-hint), scroll capsules (.view-ends) and plugin bars (.lib-savebar,
+   .msk-onebar) all paid the same blur cost. Every ground is already 86-92%
+   opaque or a dim, so the Linux desktop app disables backdrop-filter globally. */
+body.linux *, body.linux *::before, body.linux *::after, body.linux ::backdrop { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 /* what syncs (#6428): the keys' tick under Providers; a preview's items */
 .editor.sync-form .sync-sub-tick { padding-left: 22px; }
 .editor.sync-form .sync-except { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }

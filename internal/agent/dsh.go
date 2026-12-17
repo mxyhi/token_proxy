@@ -1773,6 +1773,7 @@ func dshSettingsRoute(dir string, on bool, models []catalog.Model, gw string) er
 			return err
 		}
 		dshProfilesCompat(dir, providers)
+		dshProfilesEfforts(dir, providers, gw)
 		if err := dshKeepImported(dir); err != nil {
 			return err
 		}
@@ -1800,6 +1801,7 @@ func dshSettingsRoute(dir string, on bool, models []catalog.Model, gw string) er
 			return err
 		}
 		dshProfilesCompat(dir, providers)
+		dshProfilesEfforts(dir, providers, gw)
 		return edit.SetYAML(path, edit.KV{Path: dshPiRow + ".providers", Value: providers})
 	}
 	if pi.Kind != yaml.MappingNode {
@@ -1815,6 +1817,7 @@ func dshSettingsRoute(dir string, on bool, models []catalog.Model, gw string) er
 			return false, false
 		}
 		dshProfilesCompat(dir, providers)
+		dshProfilesEfforts(dir, providers, gw)
 		if !on && len(providers.Content) == 0 {
 			yamlDelKey(n, "providers")
 		}
@@ -2095,8 +2098,8 @@ func dshPutRoute(items []dshItem, on bool, models []catalog.Model, gw string, na
 
 // dshPutProviders puts magpie's routes for models into providers, a
 // llm-pi-ai config's providers mapping, or with on false takes them out. The
-// user's own routes there stay, and so do the protocol and compat switches
-// picked for magpie's in dsh's Models page. A route of the user's under one
+// user's own routes there stay, and so do the protocol, compat switches and
+// reasoningEfforts picked for magpie's in dsh's Models page. A route of the user's under one
 // of magpie's keys is never written over or taken out: magpie's goes under
 // the key names gives it (dshNames.key).
 func dshPutProviders(providers *yaml.Node, on bool, models []catalog.Model, gw string, names dshNames) error {
@@ -2163,38 +2166,44 @@ func dshPutProviders(providers *yaml.Node, on bool, models []catalog.Model, gw s
 		}
 		routes = append(routes, routeOf{k.key, dshKindConfig(k, ms, api, gw), yamlKey(providers, k.key)})
 	}
+	keys := make([]string, len(routes))
 	cfgs := make([]*dshPiRoute, len(routes))
+	curs := make([]*yaml.Node, len(routes))
 	for i := range routes {
-		cfgs[i] = &routes[i].cfg
+		keys[i], cfgs[i], curs[i] = routes[i].key, &routes[i].cfg, routes[i].cur
 	}
 	dshOutputsKept(cfgs, prev, gw)
-	for _, r := range routes {
-		var route yaml.Node
-		cfg, cur := r.cfg, r.cur
-		if err := route.Encode(cfg); err != nil {
+	dshDefaultOutputsKept(keys, cfgs, curs, gw)
+	encoded := make([]yaml.Node, len(routes))
+	for i := range routes {
+		if err := encoded[i].Encode(routes[i].cfg); err != nil {
 			return err
 		}
+	}
+	dshEffortsKept(encoded, curs, prev, gw)
+	for i, r := range routes {
+		route, cur := &encoded[i], r.cur
 		// the compat switches of the route's own models first, then of
 		// a model that was on another route of the same protocol
 		if cur != nil && cur.Kind == yaml.MappingNode {
-			dshKeepCompat(cur, &route)
+			dshKeepCompat(cur, route)
 		}
 		for _, p := range prev {
 			if p != cur {
-				dshKeepCompat(p, &route)
+				dshKeepCompat(p, route)
 			}
 		}
 		// what dsh's Models page added to it (a default level, headers)
 		// stays; magpie's fields are put as they are now
 		if cur != nil && cur.Kind == yaml.MappingNode {
 			for j := 0; j+1 < len(route.Content); j += 2 {
-				if k := route.Content[j].Value; (k == dshIdleKey || k == dshDefaultOutputKey) && yamlKey(cur, k) != nil {
+				if k := route.Content[j].Value; k == dshIdleKey && yamlKey(cur, k) != nil {
 					continue // the user's own value, or the one magpie wrote
 				}
 				yamlSetKey(cur, route.Content[j].Value, route.Content[j+1])
 			}
 		} else {
-			yamlSetKey(providers, r.key, &route)
+			yamlSetKey(providers, r.key, route)
 		}
 	}
 	if canon[0].key != dshRoute {
@@ -2502,6 +2511,37 @@ func dshOutputsKept(rs []*dshPiRoute, curs []*yaml.Node, gw string) {
 			if n := kept[r.Models[i].ID]; n > 0 {
 				r.Models[i].MaxTokens = n
 			}
+		}
+	}
+}
+
+// dshDefaultOutputsKept keeps a defaultMaxTokens the user typed on one of
+// magpie's dsh routes, while upgrading values magpie itself wrote (including
+// the fixed 32768 written before #10288, seeded via outputsKeptSeed) when a
+// route's largest omitted model changes.
+func dshDefaultOutputsKept(keys []string, rs []*dshPiRoute, curs []*yaml.Node, gw string) {
+	want := make(map[string]int, len(rs))
+	have := make(map[string]int, len(rs))
+	for i, r := range rs {
+		want[keys[i]] = r.DefaultMaxTokens
+		if cur := curs[i]; cur != nil && cur.Kind == yaml.MappingNode {
+			if v := yamlKey(cur, dshDefaultOutputKey); v != nil {
+				n, _ := strconv.Atoi(v.Value)
+				have[keys[i]] = n
+			}
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	path := "dsh:defaults"
+	if isGenKey(gw) {
+		path += "@" + gw
+	}
+	kept := outputsKeptSeed(path, want, have, dshDefaultOutput)
+	for i, r := range rs {
+		if n := kept[keys[i]]; n > 0 {
+			r.DefaultMaxTokens = n
 		}
 	}
 }
@@ -3243,13 +3283,15 @@ func dshRouteMaxTokens(m catalog.Model) int {
 	return 0
 }
 
-// dshDefaultOutput is the defaultMaxTokens magpie puts on its llm-pi-ai
-// routes: what dsh asks of a model listed with no maxTokens. It is
-// llm-pi-ai's own default from 0.1.5 to 0.2.1 and Claude Code's; 0.2.2
-// took it to 128000, more than many vendors answer, and a plain model's
-// max_tokens reaches the vendor as dsh asks it. A value already on the
-// route (one set in dsh, or by hand) stays.
-const dshDefaultOutput = 32768
+// dshDefaultOutput is the defaultMaxTokens floor magpie puts on its llm-pi-ai
+// routes when no model on the route whose maxTokens is omitted lists a larger
+// reply limit. When omitted models list a larger limit (e.g. 64K/128K/384K),
+// dshKindConfig raises the route's defaultMaxTokens to that maximum so dsh
+// still reserves nothing before compacting, and the gateway caps each DSH
+// request to that model's own published limit (or dshDefaultOutput when
+// unknown; #9522, #10288). A value the user typed on the route stays
+// (dshDefaultOutputsKept).
+const dshDefaultOutput = gateway.DshDefaultOutput
 
 // dshDefaultOutputKey is the route's field dshDefaultOutput goes in.
 const dshDefaultOutputKey = "defaultMaxTokens"
@@ -3273,6 +3315,11 @@ func dshKindConfig(k dshKind, models []catalog.Model, api, gw string) dshPiRoute
 		e := dshPiModel{ID: m.ID, Name: m.Name, ContextWindow: m.Context}
 		if m.Output > 0 {
 			e.MaxTokens = dshRouteMaxTokens(m)
+			if e.MaxTokens == 0 && !m.OutputSet {
+				if out := maxTokens(m); out > r.DefaultMaxTokens {
+					r.DefaultMaxTokens = out
+				}
+			}
 		}
 		switch {
 		case m.Images:

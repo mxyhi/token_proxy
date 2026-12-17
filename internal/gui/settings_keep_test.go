@@ -263,6 +263,10 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		DesktopIsolated:         true,
 		GuideHidden:             true,
 		PanelArtHidden:          true,
+		UseFor:                  []string{"own", "route"},
+		UseForChosen:            true,
+		UseForShown:             []string{"usage"},
+		UseForHintOff:           true,
 		GatewayMode:             "off",
 		QuotaReads:              "asked",
 		SearchAll:               true,
@@ -277,7 +281,6 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		RedactRouteTo:           "fake/m1",
 	}
 	was.RedactModelOff, was.RedactModelAuto = true, true
-	was.PrivacyNoticeSeen = true // the window's privacy notice dismissed, settings/privacy-notice
 	was.DesktopSubagentEffort = "high"
 	was.DesktopIsolatedClaude, was.DesktopIsolatedClaudeChosen = true, true
 	was.ReplyModel = settings.ReplyMember // memberModel, its mirror, is kept with it
@@ -352,8 +355,6 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.TranslateOK = true    // the listings' Translate, and Translation's Automatic, each sent alone (freefcw on X)
 	// the Claude subscription's Advanced › Download Claude Code automatically, settings/claude-code-download
 	was.ClaudeCodeNoDownload = true
-	// General's Advanced Add button under the provider list, settings/providers-foot-add
-	was.ProvidersFootAdd = true
 	if err := settings.Save(was); err != nil {
 		t.Fatal(err)
 	}

@@ -184,7 +184,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       else assert.notEqual(title, "What do you want to do with magpie?", "said in " + lang);
       if (lang === "zh") {
         assert.equal(title, "你想用 magpie 做什么？");
-        assert.equal(await page.locator('.uf-goal[data-goal="own"] b').innerText(), "资料归你，不绑定 agent");
+        assert.equal(await page.locator('.uf-goal[data-goal="own"] b').innerText(), "数据归你，不绑定 agent");
       }
       assert.deepEqual(await goalsOn(page), ["own", "sub", "pool"]);
       assert.equal(await page.locator(".uf-goal").count(), 7);
@@ -248,6 +248,56 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.waitForFunction(() => document.querySelector('#nav button[data-view="routing"]').offsetParent);
       assert.deepEqual(await inNav(page), ALL);
       assert.equal(await page.locator(".uf-more").count(), 0);
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
+    await t.test("pressing the words and ticks in Settings leaves the dialog in place", async () => {
+      const w = newWorld({ chosen: true, goals: ["all"], served: 3, wired: true });
+      const { context, page, errors } = await opened(browser, "zh", w);
+      // With reduced motion the cards never scale on press, hiding the drift.
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.locator("#nav button.on").waitFor();
+      await page.evaluate(() => window.show("settings"));
+      await page.locator("#useForRow:not([hidden]) button").click();
+      await page.locator(".uf-sheet").waitFor();
+      await page.waitForFunction(() => !document.querySelector("#modal").getAnimations({ subtree: true }).length);
+      const top = () => page.locator("#modal .dialog").evaluate((d) => d.getBoundingClientRect().top);
+      const start = await top();
+      for (const id of ["own", "pool"]) {
+        const card = page.locator(`.uf-goal[data-goal="${id}"]`);
+        for (const part of [".uf-say", "b", ".uf-tick"]) {
+          // Press twice. The second press doesn't get a fresh focus event.
+          for (const on of [false, true]) {
+            await card.locator(part).click({ delay: 100 });
+            assert.equal(await card.getAttribute("aria-pressed"), String(on));
+            assert.equal(await top(), start, `${id} ${part}: the dialog stays in place`);
+          }
+        }
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
+    await t.test("a backdrop click discards the picks in Settings before Providers has opened", async () => {
+      const w = newWorld({ chosen: true, goals: ["own", "sub", "pool"], served: 3, wired: true });
+      const { context, page, errors, posts } = await opened(browser, "zh", w);
+      await page.locator("#nav button.on").waitFor();
+      await page.evaluate(() => window.show("settings"));
+      const change = page.locator("#useForRow:not([hidden]) button");
+      await change.click();
+      await page.locator(".uf-own").click();
+      assert.deepEqual(await goalsOn(page), ["sub", "pool"]);
+      await page.mouse.click(5, 400);
+      await page.waitForFunction(() => document.querySelector("#modal").hidden || document.querySelector("#status.err"));
+      assert.deepEqual(await page.locator("#status.err").allTextContents(), []);
+      assert.deepEqual(posts, []);
+      await change.click();
+      await page.locator(".uf-sheet").waitFor();
+      assert.deepEqual(await goalsOn(page), w.goals);
+      await page.keyboard.press("Escape");
+      await page.locator(".uf-sheet").waitFor({ state: "detached" });
+      assert.deepEqual(posts, []);
       assert.deepEqual(errors, []);
       await context.close();
     });

@@ -56,6 +56,8 @@ jobs:
         run: |
           sh -n install.sh
           node --test build/token-proxy-install.test.mjs
+      - name: Check GUI script syntax
+        run: node --test internal/gui/tests/startup-syntax.test.cjs
 
   test-reuse:
     runs-on: ubuntu-latest

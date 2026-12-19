@@ -9307,7 +9307,6 @@ function keepPin() {
   }).observe(m);
   new MutationObserver(() => modalHold.touched ? holdModal() : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
   // the reader's own press or key: from here the dialog holds its place
-=======
   m.addEventListener("pointerdown", (e) => {
     modalHold.touched = true;
     // a key switch pressed: WebKit then focuses its row, marked by focusin

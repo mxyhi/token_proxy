@@ -11,6 +11,8 @@
 
 推送 `main` 后 `.github/workflows/token-proxy-release.yml` 构建该提交并检查安装器。如果该提交来自已合并的 PR，且 PR 最新一次 Test 全部成功、实际测试源码和工作流的完整 Git tree 都与 `main` 相同，则复用该结果，省去合并后的重复测试。源码记录缺失、内容不同、测试未通过或 GitHub API 查询失败时自动执行完整测试。判定结果和被复用的运行编号写入发布工作流摘要。
 
+PR 测试和正式版的安装器检查都会运行 `node --test internal/gui/tests/startup-syntax.test.cjs`。即使复用 PR 测试，发布时仍会重新解析 `index.html` 引用的静态启动脚本；缺文件或语法错误会阻止发布。动态生成的 `boot.js` 不在此检查内。
+
 所有检查通过后发布 `v0.2.0` 起的正式版并标记 Latest，后续递增补丁号。每个正式版另带旧 Tauri 的 `latest.json`，其中版本和签名包地址固定在 `v0.1.231`，旧用户可选择手动迁移。
 
 产物包括 macOS arm64/amd64 的 DMG 和 ZIP、Linux amd64/arm64 的 tar.gz、Windows amd64/arm64 的 ZIP、六个平台的独立 CLI 二进制，以及 SHA256SUMS。发布前用 GitHub Actions OIDC 生成 Sigstore 构建证明；不需要长期签名私钥或上游的 RELEASES_REPO_TOKEN。macOS 仍为 ad-hoc 签名，未经 Apple 开发者签名/公证。

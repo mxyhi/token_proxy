@@ -9175,7 +9175,6 @@ function holdModal(later) {
     if (s) { modalHold.at = s; y = modalDepth(s, d); stood = y != null; }
   }
   if (y == null && d.contains(document.activeElement)) { modalHold.at = document.activeElement; y = modalDepth(modalHold.at, d); }
-  const want = modalHold.off + (y == null ? 0 : modalHold.y - y);
   const c = getComputedStyle(m), h = d.getBoundingClientRect().height;
   const space = m.clientHeight - parseFloat(c.paddingTop) - parseFloat(c.paddingBottom);
   if (!modalHold.touched) {
@@ -9193,6 +9192,10 @@ function holdModal(later) {
     modalHold.screen = modalHold.off + modalHold.y + modalScrolled(modalHold.at);
     return;
   }
+  // The top recovered from a press's scale can be a fraction of a pixel
+  // off. As for the scroll correction below, don't add that to each press.
+  const shift = y == null ? 0 : modalHold.y - y;
+  const want = modalHold.off + (Math.abs(shift) < 0.5 ? 0 : shift);
   // grown to the window's foot it stays, capped there, its fields scrolling;
   // it moves up only for a window grown too short to show half of it
   modalHold.off = Math.max(0, Math.min(want, Math.max(space - h, modalHold.off), space / 2));
@@ -9304,7 +9307,15 @@ function keepPin() {
   }).observe(m);
   new MutationObserver(() => modalHold.touched ? holdModal() : later()).observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
   // the reader's own press or key: from here the dialog holds its place
-  m.addEventListener("pointerdown", (e) => { modalHold.touched = true; modalMark(e.target); }, true);
+  m.addEventListener("pointerdown", (e) => {
+    modalHold.touched = true;
+    // a key switch pressed: WebKit then focuses its row, marked by focusin
+    modalHold.key = !!e.target.closest(".key-switch");
+    // Hold the button throughout the press. While it scales, modalDepth
+    // measures its top. On release a label inside it would measure lower
+    // by its inset, lifting the dialog by that much on every click.
+    modalMark(e.target.closest("button") || e.target);
+  }, true);
   m.addEventListener("keydown", () => { modalHold.touched = true; }, true);
   m.addEventListener("focusin", (e) => { if (!modalRefocus) modalMark(e.target); }, true);
   // a scroll moves the marked element, never the dialog: one held low with
@@ -21005,7 +21016,9 @@ function renderAgentPrefs() {
   // Default window: each model's listed window, not the most it takes
   // (settings.DefaultWindow; Mahiro on Discord)
   const compactSegs = segs([["off", t("Compact at {n}", { n: at.toUpperCase() })], ["default", t("Default window")], ["on", t("Full window")]],
-    s.fullContext ? (s.defaultWindow ? "default" : "on") : "off", (v) => setCompact(v === "default" ? { on: true, default: true } : { on: v === "on" }));
+    // the size it says is picked, 272K too: kept apart from magpie's
+    // default, which gives way to a model's longer limit (Brian on Discord)
+    s.fullContext ? (s.defaultWindow ? "default" : "on") : "off", (v) => setCompact(v === "default" ? { on: true, default: true } : v === "on" ? { on: true } : { on: false, at: s.compactAt || 272000 }));
   const compactNum = input(s.compactAt ? at : "", "272k");
   compactNum.className = "words compact-num";
   compactNum.hidden = !!s.fullContext;

@@ -37,11 +37,11 @@ var keep [][]byte
 // up from the samples as pprof scales them: 48 MiB held here reads as
 // this package's, near 48 MiB.
 func TestHeapByPackage(t *testing.T) {
-	for range 48 {
-		b := make([]byte, 1<<20)
-		b[0] = 1
-		keep = append(keep, b)
-	}
+	// One large allocation avoids the default profile rate undersampling many
+	// 1 MiB blocks enough to fall below the 40 MiB floor.
+	b := make([]byte, 48<<20)
+	b[0] = 1
+	keep = append(keep, b)
 	// a record's in-use numbers are published by the cycles after it
 	runtime.GC()
 	runtime.GC()

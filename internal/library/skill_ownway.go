@@ -133,8 +133,10 @@ func PickSkillCopy(name, from string) (*Result, error) {
 				return err
 			}
 			err := mirrorDir(realDir(from), lib)
+			l.cacheMu.Lock()
 			delete(l.hashes, name)
 			l.specNames = nil
+			l.cacheMu.Unlock()
 			if err != nil {
 				return err
 			}
@@ -251,7 +253,7 @@ func skillFiles(dir string) (map[string][]byte, error) {
 		if err != nil {
 			return err
 		}
-		if p != dir && SkipInSkill(d.Name()) {
+		if p != dir && skipSkillEntry(d.Name(), d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

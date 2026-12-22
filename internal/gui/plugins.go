@@ -47,6 +47,10 @@ type pluginSubJSON struct {
 	// Accounts.
 	Keys   bool `json:"keys,omitempty"`
 	Models int  `json:"models"`
+	// KeysURL is where the plugin says its API keys are made (auth.keysUrl,
+	// else its config's), linked beside the key's field; the page opens it
+	// only once the user has confirmed its host (openKeysPage)
+	KeysURL string `json:"keysUrl,omitempty"`
 	// Importable says its accounts can be brought in from a file
 	// (auth.import); ImportFrom(s) is which file, as the plugin says it
 	Importable  bool              `json:"importable,omitempty"`
@@ -112,6 +116,7 @@ func pluginSubs() []pluginSubJSON {
 			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Keys: pp.TakesAPIKey() && len(pp.Accounts) > 0 && !slices.ContainsFunc(pp.Accounts, func(a plugin.Account) bool { return a.Type != "api" }), Models: len(pp.Models), Options: opts,
 			Importable: pp.Importable, ImportFrom: pp.ImportFrom, ImportFroms: pp.ImportFroms,
 			Risk: risk, RiskNote: note,
+			KeysURL: pp.KeysURL,
 		})
 	}
 	return out
@@ -128,6 +133,9 @@ type pluginEntryJSON struct {
 	// the page can show it: the plugin's, which its row shows before any
 	// of its providers' own (#1775)
 	Icon string `json:"icon,omitempty"`
+	// Malware is the advisory that calls the installed version malware:
+	// magpie switched it off, and the page says so (Stephen_Liam_ on X)
+	Malware *plugin.Malware `json:"malware,omitempty"`
 	// Package is the package installed from a git repository, which its
 	// own package.json names
 	Package string `json:"package,omitempty"`
@@ -155,9 +163,13 @@ type pluginEntryJSON struct {
 	// Looked is when npm or its repository was last asked for its newest
 	// version, and whether that ask got an answer: its page's Last checked
 	Looked *plugin.Look `json:"looked,omitempty"`
-	// Auto is whether magpie updates it by itself (plugin.AutoUpdates):
-	// the user's own choice (Entry's autoUpdate), else magpie's default
-	Auto bool `json:"auto"`
+	// Auto is whether magpie updates it by itself now (plugin.AutoUpdates):
+	// never while it is turned off. AutoWanted is what its Automatic
+	// updates switch shows (plugin.AutoUpdateWanted): the user's own
+	// choice (Entry's autoUpdate), else magpie's default, on or off the
+	// plugin, so a click on a turned-off one's switch sticks
+	Auto       bool `json:"auto"`
+	AutoWanted bool `json:"autoWanted"`
 	// Pinned is whether its spec names a version (plugin.Pinned): it
 	// stays at it, and takes no automatic updates choice
 	Pinned bool `json:"pinned,omitempty"`
@@ -240,11 +252,14 @@ type pluginToolJSON struct {
 
 // pluginPageInfoJSON is a plugin's page as its row says it.
 type pluginPageInfoJSON struct {
-	Title    string   `json:"title,omitempty"`
-	Replaces string   `json:"replaces,omitempty"` // the built-in page it takes the place of
-	Reads    []string `json:"reads"`
-	Hooks    bool     `json:"hooks,omitempty"`
-	Service  bool     `json:"service,omitempty"`
+	Title string `json:"title,omitempty"`
+	// Titles are its title by the window's language, which the plugin's
+	// name falls back to when nothing else names it, as its tab does
+	Titles   map[string]string `json:"titles,omitempty"`
+	Replaces string            `json:"replaces,omitempty"` // the built-in page it takes the place of
+	Reads    []string          `json:"reads"`
+	Hooks    bool              `json:"hooks,omitempty"`
+	Service  bool              `json:"service,omitempty"`
 }
 
 // pluginPanelInfoJSON is a panel a plugin adds, as its row says it.
@@ -392,8 +407,9 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 	for _, wt := range pu.Waiting {
 		pending[wt.Spec] = wt
 	}
+	flagged := plugin.Flagged()
 	for _, e := range l.Plugins {
-		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), Pinned: plugin.Pinned(e.Spec)}
+		j := pluginEntryJSON{Entry: e, Error: errs[e.Spec], Providers: names[e.Spec], Version: plugin.Installed(e.Spec), Named: answered, OwnName: plugin.InstalledName(e.Spec), Auto: plugin.AutoUpdates(e), AutoWanted: plugin.AutoUpdateWanted(e), Pinned: plugin.Pinned(e.Spec)}
 		if plugin.Gateway(plugin.Target(e.Spec)) != "" {
 			j.IsGateway = true
 			j.GatewayOnly = plugin.GatewayOnly(plugin.Target(e.Spec))
@@ -407,6 +423,9 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		}
 		if npmPlugin(e.Spec) {
 			j.Latest = known[plugin.Name(e.Spec)].Version
+		}
+		if m, ok := flagged[e.Spec]; ok {
+			j.Malware = &m
 		}
 		if j.Providers == nil {
 			j.Providers = []string{}
@@ -439,13 +458,15 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		// one whose providers are known, as those are named in the
 		// background and the button would come and go with them
 		j.OptionsExample = plugin.OptionsExample(plugin.Target(e.Spec))
-		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
+		model, _ := plugin.PrivacyModels(plugin.Target(e.Spec))
+		rulesPack, _ := plugin.PrivacyRules(plugin.Target(e.Spec))
+		if model != nil || rulesPack != nil {
 			j.IsPrivacy = true
 			j.InMagpieOnly = plugin.InMagpieOnly(plugin.Target(e.Spec))
 			if j.InMagpieOnly {
 				j.Named = false
 			}
-			if j.OptionsExample == nil {
+			if j.OptionsExample == nil && model != nil {
 				j.OptionsExample = map[string]any{"models": []any{}}
 			}
 		}
@@ -462,7 +483,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 				reads = []string{}
 			}
 			if w.Page != nil {
-				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
+				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Titles: w.Page.Titles, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
 			}
 			for _, p := range w.Panels {
 				j.Panels = append(j.Panels, pluginPanelInfoJSON{Slot: p.Slot, Title: p.Title})
@@ -710,6 +731,7 @@ var (
 	updatePlugins = plugin.Update
 	upgradePlugin = plugin.Upgrade
 	dropLeftover  = plugin.RemoveLeftover
+	keepPlugins   = plugin.Keep
 	// how far Update all has gone, which GET /api/plugins/progress gives
 	updateProgress = plugin.UpdateProgress
 	pluginsNow     = time.Now
@@ -720,8 +742,9 @@ var (
 // agent, page, panel, action, privacy, MCP tools) and freshly installed or
 // errored plugins are never flagged, and neither is any when the usage log
 // couldn't be read (logOK false): an unread log is unknown, not unused.
+// One the user said to keep (Entry.Kept) is never flagged again.
 func pluginIdleOf(j pluginEntryJSON, ps []plugin.Provider, lastUsed map[string]time.Time, logOK bool, now time.Time) *pluginIdleJSON {
-	if !logOK || j.Error != "" || len(ps) == 0 {
+	if !logOK || j.Error != "" || len(ps) == 0 || j.Kept {
 		return nil
 	}
 	if j.IsMiddleware || j.IsGateway || j.IsAgent || j.IsPage || j.IsPrivacy || j.InMagpieOnly ||
@@ -1100,6 +1123,8 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 			err = batchPluginOp(in.Specs, func(spec string) error { return setPluginOff(ctx, spec, true) })
 		case "batch-remove":
 			err = batchPluginOp(in.Specs, func(spec string) error { return removePlugin(ctx, spec) })
+		case "batch-keep":
+			err = keepPlugins(in.Specs)
 		case "options":
 			err = plugin.SetOptions(in.Spec, in.Options)
 		case "prefer":

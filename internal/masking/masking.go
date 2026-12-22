@@ -1,4 +1,4 @@
-// Package masking is Settings → Privacy's masking as the gateway's masker
+// Package masking is Settings → Privacy & Security's masking as the gateway's masker
 // (gwmw.Masker): secrets, personal data and the user's own words go to a
 // vendor as placeholders (internal/redact), and come back as they were.
 // It reads the settings on each call. plugins/redact serves it.
@@ -11,6 +11,8 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +30,21 @@ type Masker struct{}
 
 // Wanted says settings st ask for anything to be masked.
 func Wanted(st settings.Settings) bool {
+	st = Live(st)
 	return st.Redact || st.RedactPersonal || len(st.RedactWords) > 0
+}
+
+// Live is st as masking reads it: with masking turned off as a whole
+// (settings.MaskingOff; hgk0x on X) nothing under it masks, the user's
+// own words neither, though settings keep every choice for when it is on
+// again. Everything that decides whether and how a request is masked
+// reads st through it: Wanted, optionsCtx (the rules, the local model,
+// the plugins' rule packs, images, tool arguments) and Fingerprint.
+func Live(st settings.Settings) settings.Settings {
+	if st.MaskingOff {
+		st.Redact, st.RedactPersonal, st.RedactWords = false, false, nil
+	}
+	return st
 }
 
 func options() redact.Options { return optionsCtx(context.Background()) }
@@ -68,29 +84,76 @@ func WithUnread(ctx context.Context) (context.Context, func() int) {
 // route ctx has (WithRoute).
 func optionsCtx(ctx context.Context) redact.Options {
 	st := settings.Shared()
+	forced, _ := ctx.Value(forcedKey{}).(bool)
+	if forced {
+		// a key or an agent held to masking masks as the choices under
+		// the switch say, with masking turned off as a whole too
+		st.MaskingOff = false
+	}
+	st = Live(st)
 	o := redact.Options{Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords, WordsAnyCase: st.RedactWordsAnyCase, WordsWhole: st.RedactWordsWhole, Rules: st.RedactRules,
 		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
-	if forced, _ := ctx.Value(forcedKey{}).(bool); forced && !Wanted(st) {
+	if forced && !Wanted(st) {
 		o.Secrets, o.Personal = true, true
 		st.Redact, st.RedactPersonal = true, true
 	}
+	var gens []string
 	if (st.Redact || st.RedactPersonal) && ModelWanted(st) {
 		// until the model is on disk the rules mask alone, and nothing is
 		// held back for a download (it is started here); a plugin's model
 		// whose plugin is off or whose files are gone is the same, with
-		// nothing to download (Settings → Privacy says so)
+		// nothing to download (Settings → Privacy & Security says so)
 		m := picked(st)
 		if m.Installed() {
 			o.MinScore = pii.Threshold(st.RedactModelScore, m)
 			o.Model = model(ctx, m, o.MinScore, st.RedactModel)
-			o.ModelGeneration = m.Generation()
+			gens = append(gens, m.Generation())
 			o.NamesByModel = m.ID() == pii.AstrLinkGuard
 		} else if m.ManagesWeights() {
 			fetch(m, st.RedactModel)
 		}
 	}
+	// every pack names its kinds, even while personal data or the pack is
+	// off: a known value of one isn't taken for a secret's and masked
+	for _, p := range pii.RulePacks() {
+		kinds := pluginKinds(p)
+		for _, c := range p.Categories {
+			pk := kinds[c.Label]
+			o.PluginKinds = append(o.PluginKinds, pk)
+			if !p.Off && o.CatOn == nil {
+				o.CatOn = map[string]bool{}
+			}
+			if !p.Off {
+				o.CatOn[c.ID] = c.On
+			}
+		}
+		if !st.RedactPersonal || !p.Covers(st.RedactKinds) {
+			continue
+		}
+		o.ExtraModels = append(o.ExtraModels, redact.PluginModel{Model: ruleModel(ctx, p.Model()), Kinds: kinds})
+		gens = append(gens, p.Generation())
+	}
+	slices.Sort(gens)
+	o.ModelGeneration = strings.Join(gens, "+")
 	return o
+}
+
+func pluginKinds(p *pii.RulePack) map[string]redact.PluginKind {
+	kinds := make(map[string]redact.PluginKind, len(p.Categories))
+	for _, c := range p.Categories {
+		kinds[c.Label] = redact.PluginKind{Kind: c.Label, Cat: c.ID, Off: p.Off}
+	}
+	return kinds
+}
+
+func addRulePackModels(ctx context.Context, o *redact.Options, st settings.Settings) {
+	for _, p := range pii.RulePacks() {
+		if !p.Covers(st.RedactKinds) {
+			continue
+		}
+		o.ExtraModels = append(o.ExtraModels, redact.PluginModel{Model: ruleModel(ctx, p.Model()), Kinds: pluginKinds(p)})
+	}
 }
 
 // ModelWanted says st has masking ask the local model: the user turned it
@@ -230,31 +293,31 @@ func waitFor(strict bool) time.Duration {
 // model is the local model m (internal/pii) as redact's Model, keeping
 // what it is at least min sure of, waited for until ctx ends or the wait
 // runs out: defaultWait for the model on by default, strictWait for one
-// the user turned on (strict) unless it is behind (waitFor), from now. A
-// wait that runs out, or a ctx that ends, keeps what the model had read
-// of the texts by then (a
-// pii.Partial), and the rules mask the rest alone. A model that fails
+// the user turned on (strict) unless it is behind (waitFor), from the
+// call. A wait that runs out, or a ctx that ends, keeps what the model
+// had read of the texts by then (a pii.Partial), and the rules mask the
+// rest alone. A model that fails
 // (didn't load, isn't on disk, held back after a failure) panics where
 // the user turned it on, and the request is held back (gwmw.Safely)
 // rather than sent with only the rules' masking: the user asked for the
 // model's, and it is broken, not busy. On by default, it finds nothing
 // then: the rules mask alone.
 func model(ctx context.Context, m pii.Model, min float64, strict bool) redact.Model {
-	wait := waitFor(strict)
-	by := time.Now().Add(wait)
 	return func(texts []string) [][]redact.Found {
+		wait := waitFor(strict)
+		call := ctx
 		if !strict {
 			// what is new in it first, a backlog a little a request
-			ctx = pii.Bounded(ctx)
+			call = pii.Bounded(call)
 		}
-		ctx, cancel := context.WithDeadline(ctx, by)
+		call, cancel := context.WithTimeout(call, wait)
 		defer cancel()
-		got, err := find(ctx, m, texts)
+		got, err := find(call, m, texts)
 		var p *pii.Partial
 		switch {
 		case errors.As(err, &p):
 			notePartial(p, wait)
-			if n, _ := ctx.Value(unreadKey{}).(*atomic.Int64); n != nil && p.Missing > 0 {
+			if n, _ := call.Value(unreadKey{}).(*atomic.Int64); n != nil && p.Missing > 0 {
 				n.Add(int64(p.Missing))
 			}
 			if strict && p.Missing > 0 && errors.Is(p.Err, context.DeadlineExceeded) {
@@ -274,16 +337,45 @@ func model(ctx context.Context, m pii.Model, min float64, strict bool) redact.Mo
 				behind.Store(0)
 			}
 		}
-		out := make([][]redact.Found, len(got))
-		for i, fs := range got {
-			for _, f := range fs {
-				if f.Score >= min {
-					out[i] = append(out[i], f)
-				}
+		return modelFound(got, min)
+	}
+}
+
+// ruleModel is a rule pack's launcher as redact's Model: every call gets
+// its own wait, and any failure, timeout or incomplete answer panics so
+// the request is held back instead of sent masked by the built-in rules
+// alone. Unlike the local model, being behind does not shorten its wait
+// or let a partial answer through.
+func ruleModel(ctx context.Context, m pii.Model) redact.Model {
+	return func(texts []string) [][]redact.Found {
+		wait := strictWait
+		call, cancel := context.WithTimeout(pii.Full(ctx), wait)
+		defer cancel()
+		got, err := find(call, m, texts)
+		if err != nil {
+			var p *pii.Partial
+			if errors.As(err, &p) {
+				panic(fmt.Errorf("the rule pack didn't finish reading %d of %d texts in %s: %w", p.Missing, p.Of, wait, p.Err))
+			}
+			panic(err)
+		}
+		if len(got) != len(texts) {
+			panic(fmt.Errorf("the rule pack returned %d results for %d texts", len(got), len(texts)))
+		}
+		return modelFound(got, m.MinScore())
+	}
+}
+
+func modelFound(got [][]redact.Found, min float64) [][]redact.Found {
+	out := make([][]redact.Found, len(got))
+	for i, fs := range got {
+		for _, f := range fs {
+			if f.Score >= min {
+				out[i] = append(out[i], f)
 			}
 		}
-		return out
 	}
+	return out
 }
 
 // partialLogged is when notePartial last wrote to the log, so a burst of
@@ -345,7 +437,7 @@ func find(ctx context.Context, m pii.Model, texts []string) ([][]redact.Found, e
 	}
 }
 
-// ModelOn says Settings → Privacy's local model masks requests, as the
+// ModelOn says Settings → Privacy & Security's local model masks requests, as the
 // user turned it on: only then is a request held back for a model that
 // fails, and waited for it strictWait (model's strict).
 func ModelOn() bool { return settings.Shared().RedactModel }
@@ -431,15 +523,36 @@ func images(body []byte, o redact.Options, st settings.Settings, hits *[]gwmw.Hi
 	// a conversation sends again on each turn), read side by side
 	results := map[string]*imgmask.Result{}
 	var wg sync.WaitGroup
+	var panicMu sync.Mutex
+	var imgPanic any
+	imgPanicked := false
 	for _, im := range imgs {
 		if _, ok := results[im.Data]; ok {
 			continue
 		}
 		r := new(imgmask.Result)
 		results[im.Data] = r
-		wg.Go(func() { *r = imgmask.Mask(im.Type, im.Data, o) })
+		wg.Go(func() {
+			completed := false
+			defer func() {
+				if completed {
+					return
+				}
+				v := recover()
+				panicMu.Lock()
+				if !imgPanicked {
+					imgPanicked, imgPanic = true, v
+				}
+				panicMu.Unlock()
+			}()
+			*r = imgmask.Mask(im.Type, im.Data, o)
+			completed = true
+		})
 	}
 	wg.Wait()
+	if imgPanicked {
+		panic(imgPanic)
+	}
 	var unread error
 	for i, im := range imgs {
 		r := results[im.Data]
@@ -454,7 +567,7 @@ func images(body []byte, o redact.Options, st settings.Settings, hits *[]gwmw.Hi
 		imgs[i].Type, imgs[i].Data = r.Type, r.Data
 	}
 	if unread != nil && st.RedactImagesStrict {
-		panic(fmt.Errorf("an image's text couldn't be read (%v), and Settings › Privacy holds a request back for that", unread))
+		panic(fmt.Errorf("an image's text couldn't be read (%v), and Settings › Privacy & Security holds a request back for that", unread))
 	}
 	return redact.WithImages(body, imgs)
 }
@@ -492,6 +605,11 @@ func Preview(s string) (out string, hits []gwmw.Hit, off bool) {
 	o := options()
 	if !o.Secrets && !o.Personal && len(o.Words) == 0 {
 		o.Secrets, o.Personal, off = true, true, true
+	}
+	if o.Personal && len(o.ExtraModels) == 0 {
+		// masking was off when options() ran, so the rule packs weren't
+		// asked for: preview masking turned on shows them too.
+		addRulePackModels(context.Background(), &o, settings.Shared())
 	}
 	o.Seen = told(&hits)
 	out = redact.Preview(s, o)

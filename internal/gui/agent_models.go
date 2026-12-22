@@ -12,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/lazy"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -190,12 +191,18 @@ func ownFields(a *agent.Agent, vals map[string]string) []fieldJSON {
 func fieldsOf(a *agent.Agent, vals map[string]string, own bool) []fieldJSON {
 	out := []fieldJSON{}
 	// read once an agent, for a field that offers routing groups
-	unserved := sync.OnceValue(func() []provider.UnservedGroup { return provider.UnservedGroups(a.ListsFor()) })
+	unserved := lazy.Value(func() []provider.UnservedGroup { return provider.UnservedGroups(a.ListsFor()) })
 	for i, f := range a.Fields {
 		if f.Own != own || f.CLI {
 			continue
 		}
 		opts := a.Picks(f, vals)
+		// a setting of the user's own with nothing to pick and nothing
+		// set is not one now (Antigravity's flash model while it isn't on
+		// magpie, the only time it is written)
+		if own && f.Setting == nil && len(opts) == 0 && vals[f.Key] == "" {
+			continue
+		}
 		if opts == nil {
 			opts = []agent.Option{}
 		}

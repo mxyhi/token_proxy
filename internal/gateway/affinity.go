@@ -104,6 +104,20 @@ func coldAfter(p provider.Provider) time.Duration {
 	return cacheCold
 }
 
+// cacheOutlastsTurns says p's vendor documents keeping a prompt cache
+// unread for hours, so In turn, which goes round at each message the user
+// sends, keeps a conversation where its cache is until it goes cold
+// (coldAfter): DeepSeek's own API, whose context caching guide
+// (api-docs.deepseek.com/guides/kv_cache, read 12-22) clears an unused
+// cache "usually within a few hours to a few days". Not the ChatGPT
+// backend, whose hour (chatGPTCold) was measured, not documented, on a
+// plan whose allowance In turn is picked to spread, nor Anthropic's hour,
+// which the agent asks for one write at a time (hourCache): there In turn
+// goes round as the user picked it to.
+func cacheOutlastsTurns(p provider.Provider) bool {
+	return p.VendorHost() == deepseekHost
+}
+
 // Affinity is what the trace tells of a request's conversation and whether
 // it stayed with who answered it last.
 type Affinity struct {
@@ -138,7 +152,10 @@ type Affinity struct {
 	// key or account its session's main conversation is on: withSession),
 	// "probe" (a group or keys routed Speed first gave its turn to one not
 	// measured lately, at a new turn: probeLead), "measured" (that probe
-	// answered the last turn, and routing puts another first now).
+	// answered the last turn, and routing puts another first now),
+	// "share" (routed by weight, the one that answered it has run more
+	// than weightSlack requests further over its share than the round's
+	// pick, at a new turn: weightedAhead).
 	Why string `json:"why"`
 	// pin is the account the gone one named by X-Magpie-Account, for the
 	// refusal of a strict group set to refuse it (goneError)
@@ -820,7 +837,7 @@ func goneError(group string, a *Affinity) string {
 		who += " (" + AccountHeader + ": " + a.pin + ")"
 	}
 	return "This conversation stays on " + who + " (Stays: Strict), which is no longer in " + group +
-		": switched off, deleted, taken out of the group, or pinned to another account. magpie doesn't move the conversation to another account, as the group is set to refuse it. Start a new conversation to go on; a new one is routed as usual."
+		": switched off, deleted, signed out, taken out of the group, or pinned to another account. magpie doesn't move the conversation to another account, as the group is set to refuse it. Start a new conversation to go on; a new one is routed as usual."
 }
 
 // historyID is the hash of how a conversation's history begins: its turns
@@ -1006,6 +1023,12 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		a.Why = "first"
 	case at < 0:
 		a.Why, a.pin = "gone", st.pin
+	case signedOutBehind(pl.order, at):
+		// its sign-in is gone (signed_out.go), and another can answer:
+		// it would only refuse the conversation, under Strict too, whose
+		// next turn ended at its 401 until the account was turned off by
+		// hand (gaubeebangeel on X)
+		a.Why, a.pin = "gone", st.pin
 	case mode == provider.AffinityStrict:
 		// whatever it is — resting, all but used up, past its cap
 		// (strictKeep) — it is the one asked (#1797)
@@ -1115,10 +1138,30 @@ func affineAt(key, scope, mode string, rotate, spread, inOrder, hoursOver bool, 
 		// one key or account it has (#1016), or every one used up — it
 		// doesn't move
 		a.Why = "spent"
+	case !a.Within && !rotate && mode == "" && at > 0 && pl.order[0].Rest == nil && !pl.order[0].Aside && weightedAhead(cs[0], cs[at]):
+		// routed by weight, the one that kept it has run more than
+		// weightSlack requests further over its share than the round's
+		// pick: the new turn goes to the pick, sent the conversation
+		// afresh, or one cached conversation took every request while
+		// accounts weighted alike sat idle (gaubeebangeel on X). Within
+		// a turn it stays; Stays: Session or Strict, the user's own,
+		// keep it where it is
+		a.Why = "share"
 	case mode == provider.AffinitySession:
 		a.Why = "session"
 	case a.Within:
 		a.Why = "turn"
+	case rotate && mode == "" && cacheOutlastsTurns(cs[at].p) && st.cacheRead+st.cacheWrite >= cacheWorth && time.Since(st.at) <= coldAfter(cs[at].p):
+		// In turn sends each message the user sends to the next key, a
+		// move costing what the vendor cached. DeepSeek's own API keeps
+		// an unused cache for hours, so going round there sent the whole
+		// conversation again uncached at every turn while the last key
+		// still held it (danuonuo365 on X: the key changed after one
+		// turn, inside five minutes, and the cache was lost each time).
+		// With Stays on Auto, a DeepSeek conversation stays while its
+		// cache is warm and goes round once it is cold; every other
+		// vendor, and Within a turn, Session and Off, go round as before
+		a.Why = "cache"
 	case mode == provider.AffinityTurn, rotate:
 		a.Why = "new-turn"
 	case st.cacheRead+st.cacheWrite < cacheWorth:
@@ -1325,6 +1368,7 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, ready bool) ([]c
 		}
 		return member(who, model, effort)
 	}
+	behind := spentBehind(cs, now)
 	held := map[string]int{}
 	sticks.Lock()
 	defer sticks.Unlock()
@@ -1345,7 +1389,7 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, ready bool) ([]c
 	seat := func(c candidate) string { return seatOf(c.who(), c.model, c.effort) }
 	best := -1
 	for i, c := range cs {
-		if pl.order[i].Rest != nil || pl.order[i].Aside || standsIn(pl.order, i) || lastBehind(pl.order, i) || busyBehind(pl.order, i) || ready && i > 0 && !readyForNew(pl.order, i) {
+		if pl.order[i].Rest != nil || pl.order[i].Aside || standsIn(pl.order, i) || lastBehind(pl.order, i) || busyBehind(pl.order, i) || behind[i] || ready && i > 0 && !readyForNew(pl.order, i) {
 			continue
 		}
 		if best < 0 || held[seat(c)] < held[seat(cs[best])] {
@@ -1426,12 +1470,32 @@ func busyBehind(order []Weighed, i int) bool {
 	return i > 0 && i < len(order) && order[i].Busy > 0 && order[0].Busy == 0
 }
 
+// spentBehind says, of each of cs, whether it has a window used up
+// (candidate.full: any of them, the week as much as the five hours) while
+// cs[0] has room: behindOthers put it behind every one with room, and
+// spreading a conversation or taking a turn never brings it forward past
+// them (gaubeebangeel on X: In turn gave an Open Design account its turn
+// with its 7 days used up, and Open Design answered it on the wallet).
+// Read before a lock is taken: full reads the allowances and Claude's
+// limits file.
+func spentBehind(cs []candidate, now time.Time) []bool {
+	out := make([]bool, len(cs))
+	if len(cs) < 2 || cs[0].usedUp(now) {
+		return out
+	}
+	for i := 1; i < len(cs); i++ {
+		out[i] = cs[i].usedUp(now)
+	}
+	return out
+}
+
 // lastBehind says whether order[i] is a Codex account on its credits set
 // to spend them last (Weighed.CreditsLast) while one that isn't leads:
 // restLast put it behind every such one, and spreading a conversation or
 // taking a turn never brings it forward past them.
 func lastBehind(order []Weighed, i int) bool {
-	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast
+	// and one signed out, behind them all, the same (signedOutBehind)
+	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast || signedOutBehind(order, i)
 }
 
 // withLead puts first, for a subagent's conversation nobody has answered
@@ -1578,11 +1642,13 @@ func spreadsSessions(mode, routing string) bool {
 }
 
 // after puts first the one after cs[at], round from the end, that isn't
-// resting, nor a fallback while the provider's own leads (standsIn).
+// resting, nor a fallback while the provider's own leads (standsIn), nor
+// used up while cs[0] has room (spentBehind).
 func after(cs []candidate, pl planned, at int) ([]candidate, planned) {
+	behind := spentBehind(cs, time.Now())
 	for d := 1; d < len(cs); d++ {
 		i := (at + d) % len(cs)
-		if pl.order[i].Rest != nil || pl.order[i].Aside || standsIn(pl.order, i) || lastBehind(pl.order, i) || busyBehind(pl.order, i) {
+		if pl.order[i].Rest != nil || pl.order[i].Aside || standsIn(pl.order, i) || lastBehind(pl.order, i) || busyBehind(pl.order, i) || behind[i] {
 			continue // a turn goes round the keys routed over only
 		}
 		if i > 0 {
@@ -1690,8 +1756,11 @@ func unanswered(key string, c candidate) {
 // under a different Azure OpenAI resource; masking may replace Azure with ***.
 // OpenAI-compatible Responses relays also reject foreign reasoning with
 // "invalid encrypted reasoning" (#10206) or "encrypted reasoning was created
-// for a different account or provider" (#10212).
-var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|invalid[ _]encrypted[ _](summary|content|reasoning)|encrypted[ _]content.{0,80}could not be (verified|decrypted)|could not (decrypt|verify).{0,40}encrypted[ _]content|encrypted[ _]reasoning.{0,80}created[ _]for[ _]a[ _]different[ _](account|provider|organization)|could not (decode|decrypt).{0,20}compaction[ _]blob|requested[ _]item.{0,80}created[ _]under[ _]a[ _]different[ _](azure|\*\*\*)[ _]openai[ _]resource`)
+// for a different account or provider" (#10212). Mistral, which seals
+// none of its own, refuses every seal: "Reasoning items with
+// encrypted_content are not supported" (jtbbtnt54249 on X); its own API is
+// sent none (mistralPlainReasoning), a relay in front of it is asked again.
+var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|reasoning[ _]items[ _]with[ _]encrypted[ _]content[ _]are[ _]not[ _]supported|invalid[ _]encrypted[ _](summary|content|reasoning)|encrypted[ _]content.{0,80}could not be (verified|decrypted)|could not (decrypt|verify).{0,40}encrypted[ _]content|encrypted[ _]reasoning.{0,80}created[ _]for[ _]a[ _]different[ _](account|provider|organization)|could not (decode|decrypt).{0,20}compaction[ _]blob|requested[ _]item.{0,80}created[ _]under[ _]a[ _]different[ _](azure|\*\*\*)[ _]openai[ _]resource`)
 
 // refusedSeals remembers, per conversation and the key or account that
 // refused it, what another one sealed: its reasoning, and the sealed copy
@@ -2204,7 +2273,7 @@ func withoutKinds(body []byte, kinds ...string) ([]byte, bool) {
 // first sealed; a moment's wait costs far less. Strict needs none of it:
 // its one is the last left, asked again as the last one is.
 func keptAgain(aff *Affinity, c candidate, hw *holdWriter, asked bool) (time.Duration, bool) {
-	if asked || aff == nil || !aff.Kept || aff.Why == "strict" || c.rest != aff.Last || c.p.RetryInPlaceOff {
+	if asked || aff == nil || !aff.Kept || aff.Why == "strict" || c.rest != aff.Last || c.retryInPlaceOff() {
 		return 0, false
 	}
 	if !hw.failed() || hw.turnedAway || hw.refused || hw.code() == http.StatusTooManyRequests || !busy(hw.code(), hw.errBody()) {

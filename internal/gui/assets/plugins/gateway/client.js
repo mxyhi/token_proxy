@@ -23,7 +23,7 @@ if (gwParams.get("connect") === "1") connectFolded = false;
 const expandedCalls = new Set(); // recent-call ids whose wire bodies are open
 const callBodies = new Map(); // callRow → its bodies, read when it is opened (#1521)
 // Show request content as the bodies were read (llxth1 on X): switched
-// in Settings › Privacy, the bodies read before go; null, read before
+// in Settings › Privacy & Security, the bodies read before go; null, read before
 // the settings were, which go once they are (it was on in gateway mode)
 let hidRead = prefs ? !!prefs.requestTextHidden : null;
 const wireOpen = new Set(); // recent-call ids whose HTTP headers are open
@@ -282,6 +282,19 @@ function gatewaySkewLine(list) {
   box.replaceChildren(card);
 }
 
+// openChatPage opens the gateway's chat page in the browser of whoever
+// looks at this page. On a page another computer opened (remotePage: the
+// app's Browser access, magpie web, the Docker image), 127.0.0.1 is that
+// computer's own, which has no magpie (GeorgeGogoC on X). Shared, the page
+// opens at the address this one was opened at (gwShown: pageAt), whose
+// port hands the chat page to the gateway, which asks a gateway key there.
+// Not shared, no address of magpie's answers that computer's browser, so
+// nothing opens and the line says to share it, on the switch below.
+function openChatPage(g) {
+  if (remotePage && !g.lan) return status(t("Another computer opens the chat page only while magpie is shared: choose Local network below"), "err");
+  return api("open", { url: gwShown(g) + "/deepseek-chat/" }).catch(statusErr);
+}
+
 // The status card: the gateway's mark, its state and what it does, and the
 // button that fixes what stands in its way.
 const GW_GLYPH = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/></g><circle class="led" cx="6.2" cy="6.5" r="1.1"/><circle class="led" cx="6.2" cy="13.5" r="1.1"/></svg>';
@@ -326,8 +339,7 @@ function renderGateway() {
   const fix = gatewayFixButton(g, older);
   if (g.running && !older && !g.paused) {
     const chat = el("button", "text action gw-chat", t("Chat page"));
-    const url = gwShown(g) + "/deepseek-chat/";
-    chat.onclick = () => api("open", { url }).catch(statusErr);
+    chat.onclick = () => openChatPage(g);
     // the two together, so a narrow card wraps them as one
     const acts = el("span", "gw-acts");
     acts.append(chat);
@@ -340,6 +352,10 @@ function renderGateway() {
 // owner): the same setting as Settings › Network and sharing, and every
 // address the gateway answers on, each to copy.
 let gatewayLanBusy = false;
+// GW_URLS_SHOWN: how many local network addresses the list shows before
+// Show all; gatewayUrlsAll: it was opened, for the page's next draws
+const GW_URLS_SHOWN = 3;
+let gatewayUrlsAll = false;
 function renderGatewayLan() {
   const g = providers.gateway;
   const box = $("#gatewayLan");
@@ -384,8 +400,22 @@ function renderGatewayLan() {
     // ISP's static one); a name said once for the lines it heads
     const said = [addrWho(g, shown, others)], rest = urls.filter((u) => u !== shown);
     const order = [t("Local network"), t("Public address"), t("LazyCat client"), t("Other containers on this host"), t("On the internet")];
-    rest.map((u) => [addrWho(g, u, others), u]).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
-      .forEach(([who, u]) => { line(said.at(-1) === who ? "" : who, u); said.push(who); });
+    const lines = rest.map((u) => [addrWho(g, u, others), u]).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+    // a computer on many networks (a VPN's, a VM's) lists many local
+    // ones: past the first few they fold under Show all (rgb_cn on X: 25
+    // and the page couldn't fold them). Only those fold: one of any other
+    // kind, an internet address above all, is always in sight.
+    const near = lines.filter(([who]) => who === t("Local network")).length, fold = near > GW_URLS_SHOWN + 1;
+    lines.forEach(([who, u], i) => {
+      if (!fold || gatewayUrlsAll || who !== t("Local network") || i < GW_URLS_SHOWN) { line(said.at(-1) === who ? "" : who, u); said.push(who); }
+      if (fold && i === near - 1) {
+        const more = el("button", "text gw-urls-more", gatewayUrlsAll ? t("Show fewer") : t("Show all {n}", { n: near }));
+        more.type = "button";
+        more.setAttribute("aria-expanded", String(gatewayUrlsAll));
+        more.onclick = () => { gatewayUrlsAll = !gatewayUrlsAll; renderGatewayLan(); $("#gatewayLan .gw-urls-more")?.focus(); };
+        list.append(more);
+      }
+    });
     if (!urls.length) list.append(el("div", "gw-url-none", t("This computer has no local network address right now")));
     if (sub) list.append(el("div", "gw-url-none", sub));
   }
@@ -570,7 +600,7 @@ function gatewayModels() {
   // every model off the list
   const out = (providers.gateway.groups || []).filter((g) => g && typeof g.id === "string").map((g) => ({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true,
     provider: { name: [t("routing group"), (g.providers || []).join(", ")].filter(Boolean).join(" · ") },
-    efforts: g.efforts || [], images: !!g.images, inputs: g.inputs || [], context: g.context, follows: g.follows, output: g.output, members: g.members || [] }));
+    efforts: g.efforts || [], shared: g.shared || [], named: !!g.named, images: !!g.images, inputs: g.inputs || [], context: g.context, follows: g.follows, output: g.output, members: g.members || [] }));
   // then the groups of decision models, which only System One asks: no
   // agent is offered one, but the gateway serves it (KaCli on Discord)
   for (const g of providers.gateway.decisionGroups || []) if (g && typeof g.id === "string") out.push({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true, decides: true,
@@ -1001,6 +1031,7 @@ function capHeldSaid(h, who) {
   const lines = [who ? t("{who} is held: {why}.", { who, why: short }) : short];
   if (h.capSpends === "credits") lines.push(t("Its credits are spent only past 100%, so this cap holds it before any are used."));
   else if (h.capSpends === "extra usage") lines.push(t("Its extra usage is spent only past 100%, so this cap holds it before any is used."));
+  else if (h.capSpends === "wallet balance") lines.push(t("Its wallet balance is spent only past 100%, so this cap holds it before any is used."));
   lines.push(h.capOwn && h.capWindow
     ? t("To use it now, raise or lift the cap: Providers → the account → click its “{window}” meter", v)
     : t("To use it now, raise or lift the cap: Providers → the account's “{pill}”", { pill: t("Cap {n}%", { n: capNum(cap) }) }));
@@ -1122,7 +1153,7 @@ magpie.plugin("gateway", (ctx) => {
   <div id="gatewayLan"></div>
 </div>
 <section id="gatewayKeysBlock" hidden>
-  <div class="row-head"><span class="label" data-t>Gateway keys</span><span class="grow"></span><button class="text" id="accountGroups" data-t>Account groups</button><button class="text" id="addGatewayKey" data-t>Add gateway key</button></div>
+  <div class="row-head"><span class="label" data-t>Gateway keys</span><span class="grow"></span><button class="text" id="gatewayKeysUsage" hidden data-t>Hide usage</button><button class="text" id="accountGroups" data-t>Account groups</button><button class="text" id="addGatewayKey" data-t>Add gateway key</button></div>
   <p class="usage-note" data-t>Create a gateway key for each client. Usage is counted separately for each key.</p>
   <section id="gatewayKeys"></section>
 </section>
@@ -1425,9 +1456,9 @@ function sseReply(events) {
         }
       } else if (type === "response.output_text.delta" || type === "response.refusal.delta") {
         const b = block(key, { type: "message" }); b.text = (b.text || "") + d.delta;
-      } else if (type === "response.reasoning_summary_text.delta") {
+      } else if (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_summary.delta") {
         const b = block(key, { type: "reasoning" }); b.summary = (b.summary || "") + d.delta;
-      } else if (type === "response.reasoning_text.delta") {
+      } else if (type === "response.reasoning_text.delta" || type === "response.reasoning.delta") {
         const b = block(key, { type: "reasoning" }); b.text = (b.text || "") + d.delta;
       } else if (type === "response.function_call_arguments.delta") {
         const b = block(key, { type: "function_call" }); b.arguments = (b.arguments || "") + d.delta;
@@ -1562,8 +1593,8 @@ function sseBodyPanel(label, raw, truncated, id) {
 // but in gateway mode, where they are other people's (TuChuan9527 on X)
 function hiddenContentNote() {
   if (gatewayMode) return el("div", "none call-hidden", t("magpie keeps none of what requests said"));
-  const p = el("div", "none call-hidden", t("Show request content is off in Settings › Privacy: magpie keeps none of what requests said"));
-  const go = el("button", "text", t("Settings › Privacy"));
+  const p = el("div", "none call-hidden", t("Show request content is off in Settings › Privacy & Security: magpie keeps none of what requests said"));
+  const go = el("button", "text", t("Settings › Privacy & Security"));
   go.type = "button";
   go.onclick = (e) => { e.stopPropagation(); openSettingsAt(e, "privacy", "#hideRequestTextRow"); };
   p.append(" ", go);
@@ -1594,4 +1625,73 @@ function callBodyPanel(label, raw, truncated, id, key = id) {
   }
   panel.append(pre);
   return panel;
+}
+
+// modelInfo is the Gateway plugin's (out of the core script); the Routing
+// plugin's group members call it too, once both have loaded.
+// What agents are told of a model on the Gateway list (ARNO on Discord:
+// 支持显示模型或者模型组更多的信息) and on a routing group's members: its
+// reasoning levels, whether it takes images, video and audio, and the
+// context it holds, as small chips at the row's end, and in full in their
+// tooltip; a group's are what its members all have (its images, video and
+// audio any one of its models'), and the tooltip names its models. Video
+// and audio are said when its source listed them (`inputs`, pingqipai3 and
+// ZtqLoXBN9yuE on X).
+const IMAGE_GLYPH = "M2.5 3.5h11v9h-11zM2.5 10.5l3.25-3.25 3 3 2-2 2.75 2.75M10.25 6.75a.75.75 0 1 0 0-.01";
+const MEDIA_GLYPH = { video: "M2 4.5h8.5v7H2zM10.5 7l3.5-2v6l-3.5-2", audio: "M3 6.5v3M5.5 4.5v7M8 2.5v11M10.5 4.5v7M13 6.5v3" };
+function effortSpan(levels) {
+  const say = levels.map((l) => t(l));
+  return say.length > 2 ? `${say[0]}–${say[say.length - 1]}` : say.join(" / ");
+}
+function modelInfo(m) {
+  const box = el("span", "minfo");
+  const lines = [];
+  // a group left to its models' levels says the ones they share; Codex's
+  // Persistent and Ultra, offered beside them, are said apart (codex)
+  const all = m.efforts || [];
+  const levels = m.group && !m.named && m.shared?.length ? all.filter((l) => m.shared.includes(l)) : all;
+  const codex = all.filter((l) => !levels.includes(l));
+  // a decision model answers a routing group's questions, it doesn't reason
+  if (decideEntry(m)) lines.push(t(m.group ? "Decision group: System One and routing groups ask it, agents never see it" : "Decision model: routing groups ask it, agents never see it"));
+  else if (levels.length) {
+    box.append(el("span", "badge mi-effort", effortSpan(levels)));
+    // a group's levels are not its own: they are the ones every model in it
+    // has, as its images are whichever member's and its window the largest's,
+    // or the ones the user named on it. Codex's Persistent and Ultra, offered
+    // beside the shared ones, are said apart: a member without one is sent
+    // its strongest (zyh6036 on X read Persistent as one every model has)
+    const say = (ls) => ls.map((l) => t(l)).join(", ");
+    if (m.group && m.named) lines.push(t("Reasoning: {levels} (the levels named on the group)", { levels: say(levels) }));
+    else if (m.group) {
+      lines.push(t("Reasoning: {levels} (the levels every model in it has)", { levels: say(levels) }));
+      if (codex.length) lines.push(t("Codex also: {levels} (sent as each model's strongest)", { levels: say(codex) }));
+    } else lines.push(t("Reasoning: {levels}", { levels: say(levels) }));
+  } else lines.push(t("Reasoning levels: none known"));
+  // nothing read of its images either way: magpie counts it text-only for a
+  // describer (gateway.blindTo), which is not the same as its list saying so,
+  // so it is not called text-only here either. Only a model that carries the
+  // flag is unknown; one magpie has an answer for carries no such key at all.
+  const imgUnknown = m.imagesUnknown === true;
+  if (m.images) {
+    const c = el("span", "badge mi-img");
+    c.append(svg(IMAGE_GLYPH, 11, 1.4));
+    box.append(c);
+  }
+  lines.push(t(imgUnknown ? "Images: not known" : m.images ? (m.group ? "Accepts images (one of its models does)" : "Accepts images") : "Text only"));
+  for (const k of ["video", "audio"]) if (m.inputs?.includes(k)) {
+    const c = el("span", "badge mi-media mi-" + k);
+    c.append(svg(MEDIA_GLYPH[k], 11, 1.4));
+    box.append(c);
+    lines.push(t(k === "video" ? (m.group ? "Accepts video (one of its models does)" : "Accepts video") : m.group ? "Accepts audio (one of its models does)" : "Accepts audio"));
+  }
+  if (m.context) {
+    box.append(el("span", "badge mi-ctx", ctxShort(m.context)));
+    // a group's is its largest model's unless it follows its smallest
+    // (follows "smallest") or the user named one ("own")
+    lines.push(t(!m.group || m.follows === "own" ? "Context: {n} tokens" : m.follows === "smallest" ? "Context: {n} tokens (the smallest of its models')" : "Context: {n} tokens (the largest of its models')", { n: m.context.toLocaleString(intlLang()) }));
+  }
+  if (m.output) lines.push(t("Output: up to {n} tokens", { n: m.output.toLocaleString(intlLang()) }));
+  if (m.group && m.members?.length) lines.push(t("Models: {models}", { models: m.members.join(", ") }));
+  box.title = lines.join("\n");
+  return box;
 }

@@ -67,8 +67,8 @@ function server(lang, posts, { web = false, size = 100 } = {}) {
 
 const TABS = ["general", "usage", "network", "models", "privacy", "otel", "sync", "about"];
 const L = {
-  en: ["General", "Allowances", "Network and sharing", "Models", "Privacy", "Observability", "Sync and backup", "About"],
-  zh: ["常规", "额度", "网络与共享", "模型", "隐私", "可观测性", "同步与备份", "关于"],
+  en: ["General", "Allowances", "Network and sharing", "Models", "Privacy & Security", "Observability", "Sync and backup", "About"],
+  zh: ["常规", "额度", "网络与共享", "模型", "隐私与安全", "可观测性", "同步与备份", "关于"],
 };
 const LABEL = { en: "Settings", zh: "设置" };
 // what each part shows: an element of its own rows, drawn by the page
@@ -205,7 +205,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // another view leaves the tab out of the address; Settings again
         // brings it back
-        await page.locator('#nav [data-view="usage"]').click();
+        await page.locator('#nav button[data-view="usage"]').click();
         assert.equal(new URL(page.url()).searchParams.get("tab"), null);
         await page.locator("#prefs").click();
         assert.deepEqual((await shown(page)).url, "settings/sync");

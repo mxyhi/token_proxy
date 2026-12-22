@@ -5,8 +5,8 @@
 // the balance and shows each on the provider's card with its own curve and
 // alert (provider/quota_groups.go). Statistics only: shown and kept, never
 // stopping the key; without it, a used-up group stops the key for the
-// models it counts. What is rarely set (its own URL, reset, period, models,
-// alert) folds under each group's Advanced.
+// models it counts. What is rarely set (its own URL, reset, credits that
+// expire unspent and when, period, models, alert) folds under each group's Advanced.
 // app.js imports this as the editor is drawn, with Check balance, which
 // lives here too, so neither weighs on the core. The groups go into the
 // draft only once changed: a save that leaves them out keeps what was saved.
@@ -83,7 +83,7 @@ window.quotaGroupFields = function (p) {
     alert.oninput = () => { const n = parseInt(alert.value, 10); g.alert = n > 0 ? Math.min(n, 100) : 0; touch(); };
     const pct = el("div", "pair qg-alert");
     pct.append(alert, el("span", "qg-pct", "%"));
-    inner.append(...field(t("URL"), ask), ...text(g, "reset", "data.month.resets_at", t("Resets at")), ...field(t("Period"), period), ...field(t("Models"), models), ...field(t("Alert at"), pct));
+    inner.append(...field(t("URL"), ask), ...text(g, "reset", "data.month.resets_at", t("Resets at")), ...text(g, "runsOut", "sum(data.batches.*.left)", t("Expiring")), ...text(g, "runsOutAt", "data.batches.*.expires_at", t("Expires at")), ...field(t("Period"), period), ...field(t("Models"), models), ...field(t("Alert at"), pct));
     c.append(top, grid, el("div", "bal-res qg-res"), fold);
     return c;
   };
@@ -100,6 +100,35 @@ window.quotaGroupFields = function (p) {
   };
   draw();
   return field(t("Quota groups"), box, t("Allowances the vendor keeps apart under this key, each shown on the provider's card with its own history and alert; Used and Limit are read as the Balance field is, and a limit can be a number"));
+};
+
+// The Balance URL's GET or POST (provider.BalanceMethod), before it: POST
+// with no body for a vendor that answers only a POST. app.js imports this
+// with the editor, so it weighs nothing on the core.
+window.balanceMethodSeg = function (draft, bal) {
+  const method = segs([["", "GET"], ["POST", "POST"]], draft.balanceMethod === "POST" ? "POST" : "", (v) => { draft.balanceMethod = v; });
+  method.classList.add("bal-method");
+  method.setAttribute("role", "group");
+  method.setAttribute("aria-label", t("Balance request method"));
+  method.title = t("How the Balance URL is asked: GET, or POST with no body for a vendor that answers only a POST");
+  bal.before(method);
+};
+
+// Read balance every, under the Balance field: the least time between two
+// reads of a key's balance (provider.BalanceEvery), for a relay that
+// limits its balance query (cxzlw on Discord); magpie's own pace is a
+// minute. It goes before at. The draft holds it from here on, so a Save
+// sends it; one never drawn is left out, which keeps the saved one.
+window.balanceEveryRow = function (draft, p, at) {
+  const evs = [["", t("{n} min", { n: 1 })], ...[5, 15, 30].map((n) => [String(n), t("{n} min", { n })]), ["60", t("{n} h", { n: 1 })]];
+  // the draft has it only once picked: written on open, an editor left
+  // alone would ask to throw away a change on Cancel
+  const now = draft.balanceEvery ?? p?.balanceEvery ?? 0;
+  const ev = now > 0 ? String(now) : "";
+  if (ev && !evs.some(([id]) => id === ev)) evs.push([ev, t("{n} min", { n: ev })]); // set by hand
+  const seg = segs(evs, ev, (v) => { draft.balanceEvery = v ? Number(v) : 0; });
+  seg.classList.add("balance-every");
+  at.before(...field(t("Read balance every"), seg, t("After the site answers a 429, at least every 10 min for a day. Asking a card again reads it at once.")));
 };
 
 // Check balance, beside the Balance field: the Balance URL and the groups

@@ -19,7 +19,6 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/probelog"
-	"github.com/yetone/magpie/internal/settings"
 )
 
 // A plugin's provider (see internal/plugin) is a subscription like the
@@ -198,6 +197,13 @@ func PluginAtForTest(id, pluginID, api string) Provider {
 // Another plugin's provider is sent them declared (#7350).
 func (p Provider) PluginTakesDeferred() bool {
 	return p.IsPlugin() && p.Account.plugin.DeferredTools
+}
+
+// PluginSeals is whether p is a plugin's provider whose config hook says
+// its upstream seals a Codex lead's subagent tasks as the ChatGPT backend
+// does and opens them again (plugin.Provider.Seals, #10456).
+func (p Provider) PluginSeals() bool {
+	return p.IsPlugin() && p.Account.plugin.Seals
 }
 
 // PluginPassesThrough is whether p is a plugin's provider whose config
@@ -387,7 +393,7 @@ func pluginModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 			}
 		}
 	}
-	if len(settings.SharedModelIDs()) == 0 {
+	if len(sharedModelIDs()) == 0 {
 		return plugin.Model{}, false
 	}
 	if own := modelIDsOf(PluginID(pp.ID)).ownOf(id); own != id {
@@ -467,7 +473,8 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 			// serves a decision API (pp.Decide)
 			Decides: pp.Decide && m.Decides,
 			// the tiers it says its vendor serves the model at (#2514)
-			Tiers: m.ServiceTiers,
+			Tiers:    m.ServiceTiers,
+			AgentsV1: m.AgentsV1,
 		}
 		// a limit under catalog.LeastWindow (512, H20 on Discord) is none:
 		// the other one, or models.dev, answers (ListedWindow)
@@ -770,7 +777,9 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 	}
 	a.sign = func(ctx context.Context, req *http.Request, body []byte) error { return nil }
 	a.transport = func(req *http.Request) (*http.Response, error) { return pluginFetch(pp, acct.Key, req) }
-	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Website: pp.Website, Account: a}
+	// KeysURL: where the plugin says its API keys are made, which the
+	// page opens only after the user has seen its host (openKeysPage)
+	p := Provider{ID: id, Name: name, Icon: PluginIcon(pp), Website: pp.Website, KeysURL: pp.KeysURL, Account: a}
 	if c, ok := movedCards[pp.ID]; ok && PluginServes(pp.ID) {
 		p.Name, p.Icon, p.Website = c.name, c.icon, c.site // as the built-in was
 		m, _ := MigrationOf(pp.ID)
@@ -1139,8 +1148,20 @@ const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 // agy account lacks while another lists it, "agy bridge: model X is
 // unavailable to this agy account" (#9129): that account's model, not the
 // account or the request, so the next account is asked and only the model
-// rests there.
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
+// rests there. And Vercel AI Gateway's 403 for a key scoped to Token
+// Pass asked a model the pass doesn't feature, "This API key is scoped to
+// Vercel Token Pass and can only be used with Token Pass models."
+// (vercel.com/docs/ai-gateway/token-pass, Errors): the model, not the
+// key, which serves the pass's models as before (justacati on X).
+// "unsupported", "unknown" and "invalid" after "model" are whole words:
+// an OpenAI error's type and code ("invalid_request_error",
+// "unsupported_value") follow a message that ends in "this model." and
+// are not the model refused (a relay's "Model not exist." was read as
+// unserved only by that type, and is named now, as is "This model has
+// no zero-data-retention upstream"). Read so, ChatGPT's "Audio input is not
+// supported by this model." left three accounts a day as lacking
+// gpt-6.3-astra, and Codex was told every account was at its cap.
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed|exists?)|unsupported\b|does ?n[o']t exist|may not exist or you may not have access|unknown\b|invalid\b)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|can only be used with token pass models|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|model has no [a-z -]{1,40} upstream|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid

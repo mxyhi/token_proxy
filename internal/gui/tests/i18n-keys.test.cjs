@@ -45,8 +45,9 @@ test("a plugin's words are its own", () => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
-        // third_party is vendored code, which says nothing to the window
-        if (!["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party"].includes(e.name)) walk(p);
+        // third_party and assets/vendor are vendored code, which says
+        // nothing to the window (mermaid.min.js's YAML errors, b57882d10)
+        if (!["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party", "vendor"].includes(e.name)) walk(p);
       } else if (/\.(go|js|html|css)$/.test(e.name) && e.name !== "i18n.js" && !e.name.endsWith("_test.go")) {
         // a Go test says nothing to the window: claude_image_budget_test.go's
         // "turn i, with an image" turned this red for a day (#6877)
@@ -55,11 +56,18 @@ test("a plugin's words are its own", () => {
         // the …" and "Use the library's sets …" cite a plugin's words
         // (#5332, #5327, #5426, #5482)
         if (/\.(go|js)$/.test(e.name)) text = text.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+        // nor does a CSS comment: app.css's note on privacymodel.js's rows
+        // cited "Read images with a local model" and turned this red (#10688)
+        if (e.name.endsWith(".css")) text = text.replace(/\/\*[\s\S]*?\*\//g, "");
         texts.push([p, text]);
       }
     }
   };
   walk(repo);
+  // a vendor folder is left out by its name, not a substring of the path:
+  // vendorrows.js is magpie's own and says its words to the window
+  const read = (f) => texts.some(([p]) => p === path.join(repo, f));
+  assert.ok(read("internal/gui/assets/app.js") && read("internal/gui/assets/vendorrows.js") && !read("internal/gui/assets/vendor/mermaid/mermaid.min.js"), "the walk reads magpie's own scripts and no vendored one");
   // said as words, not inside longer ones: a comment's "fetchClaudeRuns
   // asks" doesn't say Library's "Runs as" (#3897)
   const letter = /[\p{L}\p{N}_]/u;
@@ -91,11 +99,14 @@ test("every word the window says has a key", () => {
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
+      // vendored code (mermaid.min.js) has its own t(), not the window's
+      if (e.isDirectory()) { if (e.name !== "vendor") walk(p); }
       else if (e.name.endsWith(".js") && e.name !== "i18n.js") files.push(p);
     }
   };
   walk(assets);
+  const read = (f) => files.includes(path.join(assets, f));
+  assert.ok(read("app.js") && read("vendorrows.js") && read("plugins/routing/client.js") && !read("vendor/mermaid/mermaid.min.js"), "the walk reads magpie's own scripts and no vendored one");
   const english = new Set(["magpie", "ID"]), missing = [];
   for (const f of files) {
     const src = fs.readFileSync(f, "utf8"), re = /\bt\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g;

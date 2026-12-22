@@ -94,10 +94,12 @@ type Filter struct {
 	Zone      *time.Location
 	CallerKey string
 	RouteID   int64
-	Model     string // exact model selected in the ranking
-	Agent     string
-	Provider  string // a provider's id, as the ledger's rows have it
-	Purpose   string // PurposeOf's key; empty keeps every purpose
+	// Model, Agent and Provider each keep one, or any of several PickSep
+	// apart
+	Model    string // exact model selected in the ranking
+	Agent    string
+	Provider string // a provider's id, as the ledger's rows have it
+	Purpose  string // PurposeOf's key; empty keeps every purpose
 	// Account narrows to the calls a subscription account answered, by its
 	// name as Record.Account gives it (#557)
 	Account string
@@ -195,6 +197,26 @@ func sameGroupModel(recorded, filtered string) bool {
 		provider.CanonicalRef(recorded) == filtered
 }
 
+// PickSep parts the picks of a filter that keeps several of one kind
+// (Model, Agent, Provider: yapechan on Discord), as "a\nb": the Filter stays
+// a value that compares and keys a cache, and no id has a line break.
+const PickSep = "\n"
+
+// anyPicked is whether one of picks, PickSep apart, is the one keep wants:
+// read in place, as it runs for every record a filter passes over.
+func anyPicked(picks string, keep func(string) bool) bool {
+	for {
+		one, rest, more := strings.Cut(picks, PickSep)
+		if one != "" && keep(one) {
+			return true
+		}
+		if !more {
+			return false
+		}
+		picks = rest
+	}
+}
+
 func (f Filter) keepsRecord(r *Record, codexIdentity bool, subagent, parentAgent string) bool {
 	if f.Day != "" {
 		var day [len(time.DateOnly)]byte
@@ -208,13 +230,13 @@ func (f Filter) keepsRecord(r *Record, codexIdentity bool, subagent, parentAgent
 	if f.RouteID != 0 && r.RouteID != f.RouteID {
 		return false
 	}
-	if f.Model != "" && !strings.EqualFold(r.Model, f.Model) && !sameGroupModel(r.Model, f.Model) {
+	if f.Model != "" && !anyPicked(f.Model, func(m string) bool { return strings.EqualFold(r.Model, m) || sameGroupModel(r.Model, m) }) {
 		return false
 	}
-	if f.Agent != "" && ReportedAs(r.Agent) != f.Agent {
+	if f.Agent != "" && !anyPicked(f.Agent, func(a string) bool { return ReportedAs(r.Agent) == a }) {
 		return false
 	}
-	if f.Provider != "" && r.Provider != f.Provider {
+	if f.Provider != "" && !anyPicked(f.Provider, func(p string) bool { return r.Provider == p }) {
 		return false
 	}
 	if f.Purpose != "" && PurposeOf(r.Kind) != f.Purpose {
@@ -1365,7 +1387,7 @@ func (p *Part) add(r Row) {
 		if n, w := r.Decode(); w > 0 {
 			p.DecodeMs += w
 			p.DecodeOut += n
-			p.speeds = p.speeds.plus(speedHist{{rateBin(n, w), 1}})
+			p.speeds.inc(rateBin(n, w), 1)
 		}
 	}
 }
@@ -1381,7 +1403,7 @@ func (p *Part) plus(d *Totals) {
 	p.DecodeMs += d.DecodeMs
 	p.DecodeOut += d.DecodeOut
 	if d.Rates != nil {
-		p.speeds = p.speeds.plus(d.Rates.Speed)
+		p.speeds.add(d.Rates.Speed) // its own: settle lets go of it
 	}
 	p.UpBytes += d.UpBytes
 	p.DownBytes += d.DownBytes

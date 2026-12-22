@@ -16,12 +16,12 @@ var (
 		"ID", "Name", "Was", "Gave", "Icon", "IconFrom", "Preset", "Catalog", "Website", "KeysURL", "IconURL",
 		"Hidden", "Quiet", "Tucked", "Forgot", "AccountNames",
 		"Key", "AccessKeyID", "SecretAccessKey", "SessionToken", "KeyAccessKeys", "KeyName", "Keys", "KeyProtocol", "KeyWeight", "KeyPlan",
-		"Chat", "Responses", "Anthropic", "Gemini", "GeminiFilled", "Decide", "BaseAPI", "ModelsURL", "MediaURL", "MediaAPI", "Addresses",
+		"Chat", "Responses", "Decisions", "Anthropic", "Gemini", "GeminiFilled", "Decide", "BaseAPI", "ModelsURL", "MediaURL", "MediaAPI", "Addresses",
 		"SyncLocal", // goes with the URLs: whether a loopback provider syncs at all
 		"AuthHeader", "ClientCert", "ClientKey", "ServerCA", "ServerPin", "ZhipuTeam", "Vertex",
 		"Edited", // when the user last changed it anywhere: what a sync conflict goes by
 	}
-	hereFields = []string{"KeepLogin", "KeepLoginAs", "SwitchOnly", "Isolated", "AutoSwitch", "AutoSwitchSet", "RestartApp", "KeepSelf", "ThisDevice", "Account", "CapsPassed"}
+	hereFields = []string{"KeepLogin", "KeepLoginAs", "SwitchOnly", "Isolated", "AutoSwitch", "AutoSwitchSet", "PiAutoSwitch", "PiPool", "CodexContinue", "RestartApp", "KeepSelf", "ThisDevice", "Account", "CapsPassed"}
 )
 
 // Every field of Provider is either a setting, kept on each computer when

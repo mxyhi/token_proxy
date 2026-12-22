@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -202,7 +202,9 @@ func sameModel(opts []Option, ref, agent string) Option {
 				continue
 			}
 			pid, m, _ := strings.Cut(o.Ref, "/")
-			if provider.AutoGroupOf(pid, m) != gid {
+			// or the group the model's own id made before it merged by
+			// another (provider.AutoGroupID: Qoder's gmodel, now GLM-5.3's)
+			if provider.AutoGroupOf(pid, m) != gid && provider.AutoGroupID(m) != gid {
 				continue
 			}
 			if provider.IsOwn(pid, agent) {
@@ -241,12 +243,10 @@ func sameModel(opts []Option, ref, agent string) Option {
 	return alike
 }
 
-var dated = lazyre.New(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
-
 // modelKey is a model id as providers agree on it: its last part, lower
 // case, with dots and underscores as dashes and no date.
 func modelKey(m string) string {
 	m = strings.ToLower(m[strings.LastIndex(m, "/")+1:])
 	m = strings.NewReplacer(".", "-", "_", "-").Replace(m)
-	return dated.ReplaceAllString(m, "")
+	return catalog.TrimDated(m)
 }

@@ -97,28 +97,28 @@ func magpieMadeReasoningRaw(raw json.RawMessage, id string) json.RawMessage {
 // their text in it into the items magpie makes, in a reply relayed as it
 // came, its events' sequence numbers and every other line kept as the
 // upstream wrote them. A reply that isn't a stream is gone through whole.
+// Lines with no reasoning item in them go on as a view of the stage: each
+// was copied out of it, the whole reply once more for every reply on
+// Responses, nearly none of which carry such an item.
 type reasoningTidy struct {
 	sse bool
-	buf []byte
+	buf stageBuf
 }
 
 func (t *reasoningTidy) write(b []byte) []byte {
-	t.buf = append(t.buf, b...)
+	held := t.buf.add(b)
 	if !t.sse {
 		return nil
 	}
-	i := bytes.LastIndexByte(t.buf, '\n')
+	i := bytes.LastIndexByte(held, '\n')
 	if i < 0 {
 		return nil
 	}
-	out := t.lines(t.buf[:i+1])
-	t.buf = append(t.buf[:0], t.buf[i+1:]...)
-	return out
+	return t.lines(t.buf.give(i + 1))
 }
 
 func (t *reasoningTidy) flush() []byte {
-	b := t.buf
-	t.buf = nil
+	b := t.buf.take()
 	if !t.sse {
 		if out, ok := t.event(b); ok {
 			return out
@@ -128,36 +128,59 @@ func (t *reasoningTidy) flush() []byte {
 	return t.lines(b)
 }
 
+// openResponsesReasoningEvent maps OpenResponses's reasoning event names
+// (Vercel AI Gateway, #10779) to OpenAI's Responses streaming event enum,
+// which typed Responses clients and responsesEnum recognize.
+func openResponsesReasoningEvent(name string) (string, bool) {
+	switch name {
+	case "response.reasoning.delta":
+		return "response.reasoning_text.delta", true
+	case "response.reasoning.done":
+		return "response.reasoning_text.done", true
+	case "response.reasoning_summary.delta":
+		return "response.reasoning_summary_text.delta", true
+	case "response.reasoning_summary.done":
+		return "response.reasoning_summary_text.done", true
+	}
+	return "", false
+}
+
+func hasReasoningRewrite(b []byte) bool {
+	return bodyHas(b, `"reasoning"`) || bodyHas(b, "response.reasoning.") || bodyHas(b, "response.reasoning_summary.")
+}
+
 func (t *reasoningTidy) lines(b []byte) []byte {
-	if !bodyHas(b, `"reasoning"`) {
-		return append([]byte(nil), b...)
+	if !hasReasoningRewrite(b) {
+		return b
 	}
-	var out []byte
-	for len(b) > 0 {
-		line := b
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			line, b = b[:i+1], b[i+1:]
-		} else {
-			b = nil
-		}
+	var out lineEdits
+	for at := 0; at < len(b); {
+		line := nextLine(b[at:])
 		body := bytes.TrimRight(line, "\r\n")
-		data, ok := bytes.CutPrefix(body, []byte("data:"))
-		if !ok || !bodyHas(data, `"reasoning"`) {
-			out = append(out, line...)
-			continue
+		if ev, ok := bytes.CutPrefix(body, []byte("event:")); ok {
+			if to, hit := openResponsesReasoningEvent(bytesStr(bytes.TrimSpace(ev))); hit {
+				out.event(b, at, to, line[len(body):])
+				at += len(line)
+				continue
+			}
 		}
-		nb, ok := t.event(data)
-		if !ok {
-			out = append(out, line...)
-			continue
+		if data, ok := bytes.CutPrefix(body, []byte("data:")); ok && hasReasoningRewrite(data) {
+			if nb, ok := t.event(data); ok {
+				out.data(b, at, nb, line[len(body):])
+				at += len(line)
+				continue
+			}
 		}
-		out = append(append(append(out, "data: "...), nb...), line[len(body):]...)
+		out.same(line)
+		at += len(line)
 	}
-	return out
+	return out.or(b)
 }
 
 // event is an SSE event's data, or a whole reply, with its reasoning items
-// that carry their text made into magpie's, and whether one was.
+// that carry their text made into magpie's (and OpenResponses reasoning
+// event names rewritten to OpenAI's enum, #10779), and whether anything
+// changed.
 func (t *reasoningTidy) event(data []byte) ([]byte, bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -165,7 +188,16 @@ func (t *reasoningTidy) event(data []byte) ([]byte, bool) {
 	if dec.Decode(&ev) != nil || ev == nil {
 		return nil, false
 	}
-	changed := madeOver(ev["item"])
+	changed := false
+	if typ, _ := ev["type"].(string); typ != "" {
+		if to, hit := openResponsesReasoningEvent(typ); hit {
+			ev["type"] = to
+			changed = true
+		}
+	}
+	if madeOver(ev["item"]) {
+		changed = true
+	}
 	res, _ := ev["response"].(map[string]any)
 	if res == nil && ev["object"] == "response" {
 		res = ev

@@ -764,3 +764,167 @@ func TestOllamaSearchAPI(t *testing.T) {
 		t.Errorf("vendor %+v", v)
 	}
 }
+
+func TestSearchPlainComparisons(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"Reject x < 3 or x > 8.", "Reject x < 3 or x > 8."},
+		{"a < b && c > d", "a < b && c > d"},
+		{"x &lt; 3 &amp;&amp; x &gt; 8", "x < 3 && x > 8"},
+		{"<strong>OK</strong>", "OK"},
+		{`<span class="hl">OK</span>`, "OK"},
+		{`<EM title="a > b">Go</EM><br/> &amp; <code>T</code>`, "Go & T"},
+		{"List<T> <span-id>", "List<T> <span-id>"},
+	} {
+		b, err := json.Marshal(map[string]any{"results": []any{map[string]string{
+			"url": "https://example.org", "title": tc.raw, "snippet": tc.raw,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages, err := readSearchAPI("deepseek", b)
+		if err != nil || len(pages) != 1 {
+			t.Fatalf("pages = %+v, err = %v", pages, err)
+		}
+		if p := pages[0]; p.Title != tc.want || p.Text != tc.want {
+			t.Errorf("%q: title = %q, text = %q, want both %q", tc.raw, p.Title, p.Text, tc.want)
+		}
+	}
+}
+
+func TestPageKeyEncodedSlash(t *testing.T) {
+	const encoded = "https://example.org/docs/a%2Fb"
+	const nested = "https://example.org/docs/a/b"
+	for raw, want := range map[string]string{
+		encoded:                              encoded,
+		nested:                               nested,
+		"http://EXAMPLE.org/docs/a%2Fb/#sec": encoded,
+		"https://example.org/docs/a%2fb":     encoded,
+		"https://example.org/docs/a%2F/":     "https://example.org/docs/a%2F",
+		"https://example.org/docs/a/":        "https://example.org/docs/a",
+	} {
+		if got := pageKey(raw); got != want {
+			t.Errorf("pageKey(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestMixedPagesEncodedSlash(t *testing.T) {
+	first := foundPage{URL: "https://example.org/docs/a%2Fb"}
+	second := foundPage{URL: "https://example.org/docs/a/b"}
+	got := mixedPages([][]foundPage{
+		{first, {URL: second.URL + "/"}},
+		{second, {URL: "http://EXAMPLE.org/docs/a%2Fb/#sec"}},
+	}, 4)
+	if len(got) != 2 || got[0].URL != first.URL || got[1].URL != second.URL {
+		t.Errorf("mixed pages = %+v, want both distinct URLs in order", got)
+	}
+}
+
+// Tavily's search depth mode (#10799): basic (default), advanced, fast and
+// ultra-fast send search_depth without auto_parameters; auto sends
+// auto_parameters: true without search_depth so Tavily's auto_parameters is
+// not overridden. Multi-key failover carries the configured depth to every key.
+func TestTavilySearchDepth(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// keys rested by an earlier test (tvly-bad, turned away) would be
+	// skipped, and the failover never tried
+	forgetSearchKeys()
+	t.Cleanup(forgetSearchKeys)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		bodies = append(bodies, m)
+		auths = append(auths, auth)
+		mu.Unlock()
+		if auth == "Bearer tvly-bad" {
+			http.Error(w, `{"detail":{"error":"rate limit"}}`, 429)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"query":"x","results":[{"title":"Go","url":"https://go.dev/","content":"Go docs"}]}`)
+	}))
+	defer srv.Close()
+
+	s := New()
+	cases := []struct {
+		depth     string
+		wantAuto  bool
+		wantDepth string
+	}{
+		{provider.SearchDepthBasic, false, "basic"},
+		{provider.SearchDepthAuto, true, ""},
+		{provider.SearchDepthAdvanced, false, "advanced"},
+		{provider.SearchDepthFast, false, "fast"},
+		{provider.SearchDepthUltraFast, false, "ultra-fast"},
+	}
+	for _, tc := range cases {
+		mu.Lock()
+		bodies = nil
+		mu.Unlock()
+		a := provider.SearchAPI{Vendor: "tavily", Key: "tvly-ok", URL: srv.URL, Depth: tc.depth}
+		pages, err := s.askSearchAPI(context.Background(), a, "latest go")
+		if err != nil || len(pages) != 1 {
+			t.Fatalf("depth %q: pages=%+v err=%v", tc.depth, pages, err)
+		}
+		mu.Lock()
+		got := bodies[0]
+		mu.Unlock()
+		if tc.wantAuto {
+			if v, ok := got["auto_parameters"]; !ok || v != true {
+				t.Errorf("depth=auto: want auto_parameters=true, got %+v", got)
+			}
+			if _, has := got["search_depth"]; has {
+				t.Errorf("depth=auto: must omit search_depth so auto_parameters takes full effect, got %+v", got)
+			}
+		} else {
+			if got["search_depth"] != tc.wantDepth {
+				t.Errorf("depth=%q: search_depth=%v, want %q", tc.depth, got["search_depth"], tc.wantDepth)
+			}
+			if _, has := got["auto_parameters"]; has {
+				t.Errorf("depth=%q: unexpected auto_parameters in %+v", tc.depth, got)
+			}
+		}
+	}
+
+	// multi-key failover preserves depth=auto across keys
+	mu.Lock()
+	bodies, auths = nil, nil
+	mu.Unlock()
+	a := provider.SearchAPI{
+		Vendor: "tavily",
+		Key:    "tvly-bad,tvly-ok",
+		Pick:   provider.SearchPickOrder,
+		URL:    srv.URL,
+		Depth:  provider.SearchDepthAuto,
+	}
+	pages, err := s.askSearchAPIKeys(context.Background(), a, "multi key auto")
+	if err != nil || len(pages) != 1 {
+		t.Fatalf("multi-key auto: pages=%+v err=%v", pages, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || !slices.Equal(auths, []string{"Bearer tvly-bad", "Bearer tvly-ok"}) {
+		t.Fatalf("failover calls: auths=%v bodies=%+v", auths, bodies)
+	}
+	for i, got := range bodies {
+		if got["auto_parameters"] != true {
+			t.Errorf("attempt %d: want auto_parameters=true, got %+v", i, got)
+		}
+		if _, has := got["search_depth"]; has {
+			t.Errorf("attempt %d: must omit search_depth, got %+v", i, got)
+		}
+	}
+}

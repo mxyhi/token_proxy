@@ -12,10 +12,11 @@
 //                          the same for the Daily channel: the newest release
 //                          with a green CI run and all its files, picked once
 //                          a day at 20:00 UTC ("The Daily channel" below)
-//   /api/notes?after=&upto=&limit=&tables= {releases: [{version, notes, url, published}]}, newest
+//   /api/notes?after=&upto=&limit=&tables=&areas= {releases: [{version, notes, url, published}]}, newest
 //                          first: what changed since the version an app last ran;
 //                          tables as bullets for an app from before it drew them
-//                          (TABLES_FROM), unless it says tables=1
+//                          (TABLES_FROM), unless it says tables=1; area headings
+//                          (### Routing, notes.mjs) taken out unless it says areas=1
 //                          Both take ?lang=zh for the notes in Chinese, where a
 //                          release has them (below its <!-- lang:zh --> marker);
 //                          any other lang, or none, is the English alone.
@@ -93,11 +94,13 @@ import { SPONSORS } from "./sponsors.js";
 import { serve as serveFile, held, onR2, mirror, githubFile } from "./files.js";
 import { handle as pluginStats, prune as prunePlugins } from "./pluginstats.js";
 import { page as pluginPage } from "./pluginpage.js";
+import { ICON_MAX, imageType, pictureHeaders } from "./picture.js";
 import { api as shareAPI, page as sharePage, content as shareContent, prune as pruneShares, CONTENT as SHARE_HOST } from "./shares.js";
 import { api as groupAPI, page as groupPage, prune as pruneGroups } from "./groups.js";
 import { api as libraryAPI, page as libraryPage, prune as pruneLibrary } from "./libshares.js";
 import { api as liveAPI, ShareLive } from "./live.js";
 import { page as cardPage, ogImage as cardPicture, deckPage } from "./cards.js";
+import { withoutAreas } from "./notes.mjs";
 
 // each shared page's data and room (live.js)
 export { ShareLive };
@@ -222,9 +225,12 @@ export default {
       const oldest = got.list.at(-1);
       const short = after ? !oldest || newer(oldest.version, after) : limit > 0 ? pick.length < limit : !pick.some((r) => r.version === upto);
       if (short && upto) pick = [...pick, ...(await fromLedger(env, oldest && oldest.version, after, upto, limit > 0 ? limit - pick.length : LEDGER_MOST))];
-      // an app from before tables gets each table's rows as bullets
-      const tables = drawsTables(after, upto, url.searchParams.has("tables"));
-      pick = pick.slice(0, limit > 0 ? limit : undefined).map((r) => ({ ...r, notes: tables ? inLang(r.notes, lang) : tablesAsLines(inLang(r.notes, lang)) }));
+      // an app from before tables gets each table's rows as bullets, and
+      // one that doesn't say areas=1 each entry under its kind with no
+      // area heading (notes.mjs withoutAreas)
+      const tables = drawsTables(after, upto, url.searchParams.has("tables")), areas = url.searchParams.has("areas");
+      const told = (md) => (areas ? md : withoutAreas(md));
+      pick = pick.slice(0, limit > 0 ? limit : undefined).map((r) => ({ ...r, notes: told(tables ? inLang(r.notes, lang) : tablesAsLines(inLang(r.notes, lang))) }));
       return json({ releases: pick }, 200, cacheFor(got));
     }
     if (url.pathname === "/api/icon") return icon(url.searchParams.get("url"));
@@ -1541,8 +1547,6 @@ async function signature(tag, env, direct, viaAPI) {
 // looks: a plugin author's https picture would otherwise see the IP of
 // everyone who opened Discover. Nothing of the asker's request is passed
 // on, only the picture comes back, and Cloudflare keeps it a day.
-export const ICON_MAX = 1 << 20; // the app's MaxIcon
-
 export async function icon(raw) {
   let u;
   try {
@@ -1573,14 +1577,7 @@ export async function icon(raw) {
   if (b.byteLength > ICON_MAX) return new Response("the picture is over 1 MB\n", { status: 413 });
   const type = imageType(new Uint8Array(b));
   if (!type) return new Response("not a picture\n", { status: 415 });
-  return new Response(b, {
-    headers: {
-      "Content-Type": type,
-      "Cache-Control": "public, max-age=86400",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-    },
-  });
+  return new Response(b, { headers: pictureHeaders(type, 86400) });
 }
 
 async function readUpTo(res, max) {
@@ -1603,19 +1600,6 @@ async function readUpTo(res, max) {
     if (at >= out.length) break;
   }
   return out.buffer;
-}
-
-// imageType is the picture's type by its bytes, as the app's StoreIcon
-// takes them: PNG, JPEG, GIF, WebP, ICO or SVG; "" for anything else.
-export function imageType(b) {
-  const at = (i, ...xs) => xs.every((x, k) => b[i + k] === x);
-  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return "image/png";
-  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
-  if (at(0, 0, 0, 1, 0)) return "image/x-icon";
-  if (new TextDecoder().decode(b.subarray(0, 1024)).toLowerCase().includes("<svg")) return "image/svg+xml";
-  return "";
 }
 
 function json(v, status = 200, headers = {}) {

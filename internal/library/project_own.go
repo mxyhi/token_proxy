@@ -2,9 +2,12 @@ package library
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -24,12 +27,18 @@ type OwnResource struct {
 	Event       string `json:"event,omitempty"`
 	Description string `json:"description,omitempty"`
 	Transport   string `json:"transport,omitempty"`
+	// Library is, for a skill, what the library has by its folder's name:
+	// "same" a skill with the very same files, "other" another, "" none.
+	// Take over offers the library's own for the first and refuses the
+	// second (ProjectSkillTakeOver)
+	Library string `json:"library,omitempty"`
 }
 
 // ownResources reads, by kind (skills, servers, hooks, subagents), what the
 // project's folder has that magpie didn't write. A file it can't read or a
 // link out of the folder is left out: unknown, never a wrong list.
 func (p *Project) ownResources() map[string][]OwnResource {
+	guard := p.guard()
 	out := map[string][]OwnResource{}
 	var dirs []string
 	for _, rel := range projectSkillsDirs {
@@ -39,7 +48,7 @@ func (p *Project) ownResources() map[string][]OwnResource {
 	}
 	sort.Strings(dirs)
 	for _, rel := range dirs {
-		out["skills"] = append(out["skills"], p.ownSkills(rel)...)
+		out["skills"] = append(out["skills"], p.ownSkillsWith(guard, rel)...)
 	}
 	ids := make([]string, 0, len(projectMCPFiles))
 	for id := range projectMCPFiles {
@@ -53,10 +62,10 @@ func (p *Project) ownResources() map[string][]OwnResource {
 			continue
 		}
 		seen[rel] = true
-		out["servers"] = append(out["servers"], p.ownServers(id, rel, format)...)
+		out["servers"] = append(out["servers"], p.ownServers(guard, id, rel, format)...)
 	}
 	for _, id := range []string{"agy", "claude", "codex"} {
-		out["hooks"] = append(out["hooks"], p.ownHooks(id)...)
+		out["hooks"] = append(out["hooks"], p.ownHooks(guard, id)...)
 	}
 	ids = ids[:0]
 	for id := range projectSubagentDirs {
@@ -64,9 +73,9 @@ func (p *Project) ownResources() map[string][]OwnResource {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		out["subagents"] = append(out["subagents"], p.ownSubagents(id)...)
+		out["subagents"] = append(out["subagents"], p.ownSubagents(guard, id)...)
 	}
-	out["pi"] = p.ownPi()
+	out["pi"] = p.ownPi(guard)
 	for k, rows := range out {
 		if len(rows) == 0 {
 			delete(out, k)
@@ -76,8 +85,12 @@ func (p *Project) ownResources() map[string][]OwnResource {
 }
 
 func (p *Project) ownSkills(rel string) []OwnResource {
+	return p.ownSkillsWith(p.guard(), rel)
+}
+
+func (p *Project) ownSkillsWith(guard *folderGuard, rel string) []OwnResource {
 	dir := filepath.Join(p.Dir, filepath.FromSlash(rel))
-	if p.inside(dir) != nil {
+	if !exists(dir) || guard.inside(dir) != nil {
 		return nil
 	}
 	var out []OwnResource
@@ -85,7 +98,7 @@ func (p *Project) ownSkills(rel string) []OwnResource {
 	for _, e := range entries {
 		path := rel + "/" + e.Name()
 		abs := filepath.Join(dir, e.Name())
-		if slices.Contains(p.Placed, path) || ours(abs, e.Name()) || p.inside(abs) != nil {
+		if slices.Contains(p.Placed, path) || ours(abs, e.Name()) || guard.insideUncached(abs) != nil {
 			continue
 		}
 		if m, ok := readMeta(abs); ok {
@@ -99,9 +112,9 @@ func (p *Project) ownSkills(rel string) []OwnResource {
 	return out
 }
 
-func (p *Project) ownServers(id, rel string, format mcpFormat) []OwnResource {
+func (p *Project) ownServers(guard *folderGuard, id, rel string, format mcpFormat) []OwnResource {
 	abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
-	if p.inside(abs) != nil || !exists(abs) {
+	if !exists(abs) || guard.insideUncached(abs) != nil {
 		return nil
 	}
 	f := &mcpFile{Path: abs, Format: format}
@@ -124,7 +137,7 @@ func (p *Project) ownServers(id, rel string, format mcpFormat) []OwnResource {
 	return out
 }
 
-func (p *Project) ownHooks(id string) []OwnResource {
+func (p *Project) ownHooks(guard *folderGuard, id string) []OwnResource {
 	rels := []string{projectHookFiles[id]}
 	if id == "claude" {
 		rels = []string{".claude/settings.json", projectHookFiles[id]}
@@ -132,7 +145,7 @@ func (p *Project) ownHooks(id string) []OwnResource {
 	var out []OwnResource
 	for _, rel := range rels {
 		abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
-		if p.inside(abs) != nil || !exists(abs) {
+		if !exists(abs) || guard.insideUncached(abs) != nil {
 			continue
 		}
 		doc, err := readHooksFile(abs)
@@ -236,9 +249,9 @@ func ownHookCommands(raw json.RawMessage) []string {
 	return out
 }
 
-func (p *Project) ownSubagents(id string) []OwnResource {
+func (p *Project) ownSubagents(guard *folderGuard, id string) []OwnResource {
 	sp := projectSubagentSpec(p, id)
-	if sp == nil || p.inside(sp.dir) != nil {
+	if sp == nil || !exists(sp.dir) || guard.inside(sp.dir) != nil {
 		return nil
 	}
 	var out []OwnResource
@@ -267,9 +280,9 @@ func (p *Project) ownSubagents(id string) []OwnResource {
 
 // ownPi are the packages the project's .pi/settings.json declares that magpie
 // didn't write: its own, which can be adopted (#7249).
-func (p *Project) ownPi() []OwnResource {
+func (p *Project) ownPi(guard *folderGuard) []OwnResource {
 	abs := filepath.Join(p.Dir, filepath.FromSlash(piSettingsRel))
-	if p.inside(abs) != nil {
+	if !exists(abs) || guard.insideUncached(abs) != nil {
 		return nil
 	}
 	list, err := projectPiList(abs)
@@ -292,4 +305,38 @@ func (p *Project) ownPi() []OwnResource {
 		out = append(out, row)
 	}
 	return out
+}
+
+// ProjectSkillEverywhere gives a skill of the project's own (ownSkills) to
+// the agents user-wide, which only the user does, on that one skill
+// (jasonidae on X): magpie never raises one by itself, nor one several
+// projects have. The library links the project's folder as it is, as an
+// install from a folder does, so its files stay the project's and an edit
+// made there is what every agent gets; the project keeps it as its own.
+// It goes to the agents here that read the folder it is in, in a project.
+func ProjectSkillEverywhere(ctx context.Context, dir, rel string) (*Result, error) {
+	l, err := load()
+	if err != nil {
+		return nil, err
+	}
+	p := l.project(dir)
+	if p == nil {
+		return nil, fmt.Errorf("no project %s", dir)
+	}
+	folder := pathpkg.Dir(rel)
+	if !slices.Contains(slices.Collect(maps.Values(projectSkillsDirs)), folder) ||
+		!slices.ContainsFunc(p.ownSkills(folder), func(o OwnResource) bool { return o.Path == rel }) {
+		return nil, fmt.Errorf("%s has no skill of its own at %s", p.Dir, rel)
+	}
+	var agents []string
+	for _, t := range Targets() {
+		if !t.Gone && t.Skills != "" && ProjectSkillsDir(t.Agent.ID) == folder && !slices.Contains(agents, t.Agent.ID) {
+			agents = append(agents, t.Agent.ID)
+		}
+	}
+	if len(agents) == 0 {
+		return nil, fmt.Errorf("no agent here reads a project's %s", folder)
+	}
+	abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
+	return InstallSkillsCtx(ctx, filepath.Dir(abs), []string{filepath.Base(abs)}, agents)
 }

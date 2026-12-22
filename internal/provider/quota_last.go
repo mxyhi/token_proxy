@@ -161,7 +161,7 @@ func hadReading(provider, user string) bool {
 // holdUnasked fails inside the vendor's HTTP call, so its error carries
 // errNotAsked wrapped: "Get \"https://…\": not read yet: …".
 func readDeferred(err string) bool {
-	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone, errAgyNotAsked, errAgyTUINotAsked} {
+	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone, errAgyNotAsked, errAgyTUINotAsked, errBalanceNotDue} {
 		if strings.Contains(err, e.Error()) {
 			return true
 		}
@@ -233,12 +233,20 @@ func (c *lastQuotasT) reported(key string) (SubscriptionQuota, bool) {
 // reading came back and put another first, taking conversations off the
 // account that had them cached (vincentzhang on Discord).
 func lastAllowances(agent string) map[string]Allowance {
+	now := time.Now()
+	out := map[string]Allowance{}
+	if kept := keptForRouting(agent); kept != nil {
+		for user, q := range kept {
+			if a, ok := routedAllowance(agent, user, q, now); ok {
+				out[user] = a
+			}
+		}
+		return out
+	}
 	logins, ok := usageLogins(agent)
 	if !ok {
 		return nil
 	}
-	now := time.Now()
-	out := map[string]Allowance{}
 	c := &lastQuotas
 	c.Lock()
 	defer c.Unlock()

@@ -39,6 +39,13 @@ import (
 // interactionsPath is the route Google's Interactions API is served at.
 const interactionsPath = "/v1beta/interactions"
 
+// interactionsQuotaPath is the same API at the path Pi's
+// google-interactions sends to (pi-ai 1.9.0 on:
+// `${baseUrl}/interactions:createPerUserQuota`, always streamed), with
+// the same body; it is served as interactionsPath is (wv4kvKSQAWfm4Nq
+// on X).
+const interactionsQuotaPath = interactionsPath + ":createPerUserQuota"
+
 // ixRequest is the part of an Interactions request magpie reads.
 type ixRequest struct {
 	Model                 string            `json:"model"`
@@ -76,7 +83,8 @@ type ixGenConfig struct {
 	} `json:"image_config"`
 }
 
-// interactions serves POST /v1beta/interactions.
+// interactions serves POST /v1beta/interactions, and Pi's
+// /v1beta/interactions:createPerUserQuota.
 func (s *Server) interactions(w http.ResponseWriter, r *http.Request) {
 	body, ok := s.requestBody(w, r, provider.Gemini)
 	if !ok {
@@ -96,6 +104,12 @@ func (s *Server) interactions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, provider.Gemini, http.StatusBadRequest, "invalid request: model is required")
 		return
 	}
+	// a Gemini Transcribe model goes to Google's own Interactions as
+	// sent: as a chat its transcription_config was lost (#10730)
+	if geminiTranscribeAsked(model) {
+		s.serveGeminiTranscribe(w, r, model, body, true, req.Stream != nil && *req.Stream)
+		return
+	}
 	gbody, err := ixGeminiBody(req)
 	if err != nil {
 		writeError(w, provider.Gemini, http.StatusBadRequest, "invalid request: "+err.Error())
@@ -107,6 +121,9 @@ func (s *Server) interactions(w http.ResponseWriter, r *http.Request) {
 		method = "streamGenerateContent"
 	}
 	in := withPath(r, "/v1beta/models/"+model+":"+method)
+	// a Copilot model that lists /interactions is asked there
+	// (copilot_interactions.go)
+	in = in.WithContext(withIxAsked(in.Context()))
 	in.SetPathValue("call", model+":"+method)
 	in.Body, in.ContentLength = io.NopCloser(bytes.NewReader(gbody)), int64(len(gbody))
 	in.Header.Set("Content-Type", "application/json")

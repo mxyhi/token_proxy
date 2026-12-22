@@ -120,19 +120,8 @@ func storeCodexVersion(root string) string {
 // A copy the editor marked obsolete (.obsolete) is not run any more.
 func extensionCodexReaders(home string) []CodexReader {
 	var out []CodexReader
-	es, err := os.ReadDir(home)
-	if err != nil {
-		return nil
-	}
-	for _, e := range es {
-		if !strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		root := filepath.Join(home, e.Name(), "extensions")
-		xs, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
+	for _, f := range extensionFolders(home) {
+		root, xs := f.root, f.entries
 		var obsolete map[string]bool
 		if b, err := os.ReadFile(filepath.Join(root, ".obsolete")); err == nil {
 			json.Unmarshal(b, &obsolete)
@@ -211,10 +200,12 @@ func codexAsyncBlocked(rs []CodexReader) []CodexReader {
 }
 
 // codexAsyncHeld is what kept the table out of this machine's config at
-// its last sync, for Settings' row to say; nil when nothing did.
+// its last sync, for Settings' row to say; nil when nothing did. app is
+// whether the Codex app was among the readers (CodexAsyncApp).
 var codexAsyncHeld struct {
 	sync.Mutex
-	rs []CodexReader
+	rs  []CodexReader
+	app bool
 }
 
 // CodexAsyncHeld is the Codexes here that kept the background
@@ -226,12 +217,34 @@ func CodexAsyncHeld() []CodexReader {
 	return codexAsyncHeld.rs
 }
 
+// CodexAsyncApp says whether the Codex app read this machine's config at
+// the last sync, which asks only while the setting is on. The app's own
+// threads may run without background compaction all the same: ChatGPT.app
+// (26.1215, app-server-host.js) sends features.<key> from its own Statsig
+// experiment in thread/start's config, and Codex takes that as a session
+// flag, as `codex -c` is, over config.toml (codex-rs app-server
+// config_manager.rs, rust-v0.179.0). Only system requirements, managed
+// config or an MDM profile come before it, none of which magpie writes, so
+// Settings' row says the app can turn it off again, where the CLI follows
+// it (LemonFish233 on X: on in config.toml, false in the app's log).
+func CodexAsyncApp() bool {
+	codexAsyncHeld.Lock()
+	defer codexAsyncHeld.Unlock()
+	return codexAsyncHeld.app
+}
+
+// codexAppAmong says whether the Codex app is one of rs.
+func codexAppAmong(rs []CodexReader) bool {
+	return slices.ContainsFunc(rs, func(r CodexReader) bool { return r.Kind == "app" })
+}
+
 // codexAsyncTableOK says whether the table may be written at at.
 func codexAsyncTableOK(at place) bool {
-	held := codexAsyncBlocked(codexReaders(at))
+	rs := codexReaders(at)
+	held := codexAsyncBlocked(rs)
 	if at.spell == nil {
 		codexAsyncHeld.Lock()
-		codexAsyncHeld.rs = held
+		codexAsyncHeld.rs, codexAsyncHeld.app = held, codexAppAmong(rs)
 		codexAsyncHeld.Unlock()
 	}
 	return len(held) == 0
@@ -442,6 +455,13 @@ func codexProviderCaps(path string) edit.Inline {
 // the last sync, which asks only while the setting is on.
 func CodexAsyncHeldHere(home string) []CodexReader {
 	return codexAsyncBlocked(codexReaders(here(tuneHome(home))))
+}
+
+// CodexAsyncAppHere says whether the Codex app reads this machine's config
+// now, which can turn background compaction off in its own threads
+// (CodexAsyncApp).
+func CodexAsyncAppHere(home string) bool {
+	return codexAppAmong(codexReaders(here(tuneHome(home))))
 }
 
 // codexAsyncOwn names what the user has in Codex's config.toml that

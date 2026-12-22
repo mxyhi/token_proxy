@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -63,10 +65,11 @@ type GatewayKeyLimit struct {
 // gateway's keyLimit sends it): Limit the one holding the key most,
 // Limits each of its limits (#2227), from a magpie that has them.
 type remoteKeyAnswer struct {
-	Limited *bool            `json:"limited"`
-	Key     string           `json:"key"`
-	Limit   *remoteKeyLimit  `json:"limit"`
-	Limits  []remoteKeyLimit `json:"limits"`
+	Limited      *bool            `json:"limited"`
+	Key          string           `json:"key"`
+	Limit        *remoteKeyLimit  `json:"limit"`
+	Limits       []remoteKeyLimit `json:"limits"`
+	IssuerLimits []remoteKeyLimit `json:"issuerLimits"`
 	// Full: the key may use all of that magpie, as its owner does (the
 	// gateway's fullCaller); false from a magpie too old to say.
 	Full bool `json:"full"`
@@ -87,6 +90,8 @@ type remoteKeyLimit struct {
 	TokensLeft int64     `json:"tokensLeft"`
 	CostLeft   float64   `json:"costLeft"`
 	Spent      bool      `json:"spent"`
+	// Issuer: the limit is the key's issuer's, not the key's own (#10948)
+	Issuer bool `json:"issuer"`
 	// Models are the models a limit counts, none for the whole key
 	Models []string `json:"models"`
 	// UsedPct is an "account" limit's stop at a share of the account's
@@ -187,29 +192,63 @@ func remoteKeyCardOf(ctx context.Context, p Provider, name, key string, fresh bo
 }
 
 // keyLimitCard is what a key's card shows of the remote's answer: a
-// window for each cap of each of its limits, named for its period, or one
-// window with no limit. What the card says of the key itself is of the
-// limit holding it most.
+// window for each cap of each of its limits, named for its period and,
+// when it counts some models only, those models ("Spend this week ·
+// codex/*"), or one window with no limit. What the card says of the key
+// itself is of the limit holding it most (budget.Binding): a whole-key
+// limit when it has one, never the spent state or what is left of a
+// model-scoped limit alone (#10867).
 func keyLimitCard(a *remoteKeyAnswer) (*GatewayKeyLimit, []QuotaWindow) {
 	l := a.Limit
-	if !*a.Limited || l == nil {
+	all := slices.Clone(a.Limits)
+	if len(all) == 0 && l != nil { // a magpie from before #2227 tells one
+		all = []remoteKeyLimit{*l}
+	}
+	// An older magpie reports an issued key's issuer limits only in
+	// issuerLimits (leaving them out of limits, and limited:false when the
+	// key has none of its own; #10948). Merge them unless limits already
+	// carries issuer entries from a newer magpie.
+	mergedIssuer := false
+	if len(a.IssuerLimits) > 0 && !slices.ContainsFunc(all, func(x remoteKeyLimit) bool { return x.Issuer }) {
+		for _, x := range a.IssuerLimits {
+			x.Issuer = true
+			all = append(all, x)
+		}
+		mergedIssuer = true
+	}
+	limited := (a.Limited != nil && *a.Limited) || mergedIssuer
+	if !limited || len(all) == 0 {
 		return &GatewayKeyLimit{}, []QuotaWindow{{Name: "Limit", Unlimited: true}}
 	}
-	g := &GatewayKeyLimit{Limited: true, Period: l.Period, Days: l.Days, Hours: l.Hours, Start: l.Start, Reset: l.Reset, Calls: l.Calls, Spent: l.Spent, Unpriced: l.Unpriced}
-	all := a.Limits
-	if len(all) == 0 { // a magpie from before #2227 tells one
-		all = []remoteKeyLimit{*l}
+	if l == nil || mergedIssuer { // pick the binding whole-key limit if there, else binding among scoped
+		if whole := bindingLimit(all, true); whole != nil {
+			l = whole
+		} else {
+			l = bindingLimit(all, false)
+		}
+	}
+	base, whole := l, l
+	if len(l.Models) > 0 {
+		whole = bindingLimit(all, true)
+		if whole != nil {
+			base = whole
+		}
+	}
+	g := &GatewayKeyLimit{Limited: true, Period: base.Period, Days: base.Days, Hours: base.Hours, Start: base.Start, Reset: base.Reset, Calls: base.Calls, Unpriced: base.Unpriced}
+	if whole != nil {
+		g.Spent = whole.Spent
+		if whole.TokenLimit > 0 {
+			left := whole.TokensLeft
+			g.TokensLeft = &left
+		}
+		if whole.CostLimit > 0 {
+			left := whole.CostLeft
+			g.CostLeft = &left
+		}
 	}
 	var ws []QuotaWindow
 	share := func(used, limit float64) float64 { return math.Min(100, math.Round(used/limit*1000)/10) }
 	for _, x := range all {
-		if len(x.Models) > 0 {
-			// a limit of some models: a request for one of them is
-			// refused with a 429 that rests that model here, and the
-			// key's others are served; as a window it would read as the
-			// key's
-			continue
-		}
 		resets := &x.Reset
 		if x.Period == "total" || x.Reset.IsZero() {
 			// it never ends by itself, or follows an account's window
@@ -217,11 +256,11 @@ func keyLimitCard(a *remoteKeyAnswer) (*GatewayKeyLimit, []QuotaWindow) {
 			resets = nil
 		}
 		if x.TokenLimit > 0 {
-			ws = append(ws, QuotaWindow{Name: keyWindowName("Tokens", x.Period), Used: share(float64(x.Tokens), float64(x.TokenLimit)), ResetsAt: resets,
+			ws = append(ws, QuotaWindow{Name: keyLimitWindowName("Tokens", x.Period, x.Models, x.Issuer), Used: share(float64(x.Tokens), float64(x.TokenLimit)), ResetsAt: resets,
 				Amount: float64(x.Tokens), Limit: float64(x.TokenLimit), Unit: "tokens"})
 		}
 		if x.CostLimit > 0 {
-			ws = append(ws, QuotaWindow{Name: keyWindowName("Spend", x.Period), Used: share(x.Cost, x.CostLimit), ResetsAt: resets,
+			ws = append(ws, QuotaWindow{Name: keyLimitWindowName("Spend", x.Period, x.Models, x.Issuer), Used: share(x.Cost, x.CostLimit), ResetsAt: resets,
 				Amount: math.Round(x.Cost*100) / 100, Limit: x.CostLimit, Unit: "USD"})
 		}
 		if x.UsedPct > 0 {
@@ -231,21 +270,70 @@ func keyLimitCard(a *remoteKeyAnswer) (*GatewayKeyLimit, []QuotaWindow) {
 			if !x.AccountUsedUnknown {
 				used = share(x.AccountUsed, float64(x.UsedPct))
 			}
-			ws = append(ws, QuotaWindow{Name: keyWindowName("Account use", x.Period), Used: used, ResetsAt: resets})
+			ws = append(ws, QuotaWindow{Name: keyLimitWindowName("Account use", x.Period, x.Models, x.Issuer), Used: used, ResetsAt: resets})
 		}
-	}
-	if l.TokenLimit > 0 {
-		left := l.TokensLeft
-		g.TokensLeft = &left
-	}
-	if l.CostLimit > 0 {
-		left := l.CostLeft
-		g.CostLeft = &left
 	}
 	if ws == nil { // limited, with no cap it tells: an answer we can't read
 		return &GatewayKeyLimit{}, []QuotaWindow{{Name: "Limit", Unlimited: true}}
 	}
 	return g, ws
+}
+
+// bindingLimit picks the limit holding the key most among all, matching
+// budget.Binding: a spent one (latest reset) before the fullest share. When
+// wholeOnly is true, model-scoped limits are skipped.
+func bindingLimit(all []remoteKeyLimit, wholeOnly bool) *remoteKeyLimit {
+	var b *remoteKeyLimit
+	shareOf := func(x *remoteKeyLimit) float64 {
+		var f float64
+		if x.TokenLimit > 0 {
+			f = float64(x.Tokens) / float64(x.TokenLimit)
+		}
+		if x.CostLimit > 0 {
+			f = max(f, x.Cost/x.CostLimit)
+		}
+		if x.UsedPct > 0 && !x.AccountUsedUnknown {
+			f = max(f, x.AccountUsed/float64(x.UsedPct))
+		}
+		return f
+	}
+	for i := range all {
+		x := &all[i]
+		if wholeOnly && len(x.Models) > 0 {
+			continue
+		}
+		switch {
+		case b == nil:
+			b = x
+		case x.Spent != b.Spent:
+			if x.Spent {
+				b = x
+			}
+		case x.Spent:
+			if b.Reset.IsZero() || (!x.Reset.IsZero() && x.Reset.After(b.Reset)) {
+				b = x
+			}
+		case shareOf(x) > shareOf(b):
+			b = x
+		}
+	}
+	return b
+}
+
+// keyLimitWindowName is a cap's window as the GUI translates it: "Tokens
+// today", "Spend this week", "Tokens this cycle"; an issuer limit adds
+// " · issuer" (#10948) and one of some models only says those after a " · "
+// ("Spend this week · codex/*"), so each tells apart from the key's own
+// whole-key limit (#10867).
+func keyLimitWindowName(what, period string, models []string, issuer bool) string {
+	name := keyWindowName(what, period)
+	if issuer {
+		name += " · issuer"
+	}
+	if len(models) > 0 {
+		name += " · " + strings.Join(models, ", ")
+	}
+	return name
 }
 
 // keyWindowName is a cap's window as the GUI translates it: "Tokens

@@ -33,7 +33,7 @@ var keyModelRoutes = map[string]bool{
 	mgmtAuthFilesPattern: true, mgmtAPICallPattern: true, mgmtPattern: true,
 	"GET " + provider.RemoteCardsPath: true, "POST " + provider.RemoteRefreshPath: true,
 	"POST " + provider.RemoteCodexResetPath: true, "GET " + provider.RemoteAgentModelsPath: true, "POST " + AgentConfigPath: true,
-	"GET /v1/magpie/route": true, "GET " + StatuslinePath: true, "POST " + StatuslinePath: true,
+	"GET /v1/magpie/route": true, "GET " + provider.RemotePlanPath: true, "GET " + StatuslinePath: true, "POST " + StatuslinePath: true,
 	"GET /v1/magpie/trace": true, "GET " + routeSnapshotPath: true, "GET " + routeEventsPath: true,
 	"GET " + ChatPagePath + "/models":                     true,
 	"POST " + ChatPagePath + "/anthropic/v1/messages":     true,
@@ -68,6 +68,7 @@ var keyModelRoutes = map[string]bool{
 	"PATCH " + NativePath + "{provider}/{path...}": true,
 	CodexPath + "/": true, "GET " + CodexCatalogPath: true,
 	"GET /v1beta/models": true, "POST /v1beta/models/{call...}": true, "POST " + interactionsPath: true,
+	"POST " + interactionsQuotaPath: true,
 }
 
 // keyMCPRoutes are the routes that reach an MCP server: the hub, the

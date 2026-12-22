@@ -158,7 +158,8 @@ type trayChoice struct {
 // shows unpicked (trayWindows) first, by how long they run, then the rest
 // the Usage card has (trayCounted), which it shows only when picked: money
 // aside, one model's window, Cursor's Grok Bot (CrazyJal on X, which the
-// picker never offered for being aside). Every choice has a kind of its
+// picker never offered for being aside), but not a model's window that
+// mirrors its pool's (trayPoolMirror). Every choice has a kind of its
 // own. One shown unpicked keeps its span's kind ("7d") where it is the
 // only one of that span; another of that span, and every extra one, is
 // named by its model or name as well ("7d:grok bot"), so a vendor adding a
@@ -178,7 +179,7 @@ func trayChoices(q provider.SubscriptionQuota) []trayChoice {
 		cs = append(cs, trayChoice{w: w, kind: k})
 	}
 	for _, w := range q.Windows {
-		if !trayCounted(w) || slices.ContainsFunc(base, func(x provider.QuotaWindow) bool { return sameTrayWindow(x, w) }) {
+		if !trayCounted(w) || slices.ContainsFunc(base, func(x provider.QuotaWindow) bool { return sameTrayWindow(x, w) }) || trayPoolMirror(q.Windows, w) {
 			continue
 		}
 		cs = append(cs, trayChoice{w: w, kind: trayNamedKind(trayWindowKind(w), w), extra: true})
@@ -190,6 +191,18 @@ func trayChoices(q provider.SubscriptionQuota) []trayChoice {
 		dup := seen[c.kind]
 		seen[c.kind] = true
 		return dup
+	})
+}
+
+// trayPoolMirror is whether w is one model's window in a pool whose own
+// windows the card has (the agy plugins' Antigravity cards): it reads the
+// pool's most used window, so picked alone it would say nothing the pool's
+// windows don't. Settings offers the pools, as Antigravity counts its
+// quota by them (Goodwu on Discord: two Claude and four Gemini models
+// were offered beside the pools' 7 days and 5 hours).
+func trayPoolMirror(all []provider.QuotaWindow, w provider.QuotaWindow) bool {
+	return w.Model != "" && w.Pool != "" && slices.ContainsFunc(all, func(x provider.QuotaWindow) bool {
+		return x.Model == "" && x.Pool == w.Pool && trayCounted(x)
 	})
 }
 
@@ -302,6 +315,9 @@ func trayUsageText(q provider.SubscriptionQuota, now time.Time, left, pace bool)
 func trayCardText(lang string, q provider.SubscriptionQuota, now time.Time, left, pace bool, kinds []string) (label, tip string) {
 	if strings.HasPrefix(q.Provider, trayTotal) {
 		return q.Balance, q.Name // trayTotalCard's: its rows, and its tooltip
+	}
+	if strings.HasPrefix(q.Provider, traySpend) {
+		return traySpendText(lang, q, now, left)
 	}
 	q.Name = trayName(q)
 	if q.Error != "" {
@@ -473,14 +489,60 @@ func until(lang string, d time.Duration) string {
 // Overview hides, as are the rows it hides (trayShown). The vendors aren't
 // asked when only totals are named.
 func trayUsageCards(ctx context.Context, lang string, ids []string) []provider.SubscriptionQuota {
+	return trayUsagePicked(lang, ids, trayReadCards(ctx, ids))
+}
+
+// trayAsk is the vendors' cards as the Usage page's Overview has them,
+// less the windows of models the account doesn't serve (Axel Burks on
+// Discord); a var for tests.
+var trayAsk = func(ctx context.Context) []provider.SubscriptionQuota {
+	return provider.ModelsShown(provider.Quotas(ctx))
+}
+
+// trayKept is what trayAsk gave last, so a card ticked or unticked in
+// Settings reaches the menu bar at once, drawn from it (trayPickedNow),
+// not once every vendor has answered again: that took seconds, up to
+// the read's 15, and waited for a read under way to end first.
+var trayKept struct {
+	sync.Mutex
+	all []provider.SubscriptionQuota
+	ok  bool
+}
+
+// trayReadCards asks the vendors when ids names a card of theirs, and
+// keeps what they said (trayKept); nil when it names only magpie's own
+// totals and spend caps (trayOwn), which ask nobody.
+func trayReadCards(ctx context.Context, ids []string) []provider.SubscriptionQuota {
+	if !slices.ContainsFunc(ids, func(id string) bool { return !trayOwn(id) }) {
+		return nil
+	}
+	all := slices.Clip(trayAsk(ctx)) // appended to below: never into the cache's array
+	trayKept.Lock()
+	trayKept.all, trayKept.ok = all, true
+	trayKept.Unlock()
+	return all
+}
+
+// trayPickedNow is the cards Settings ticks now, from what the vendors
+// said last, asking none of them; false when nothing was read yet and a
+// ticked card needs a reading.
+func trayPickedNow(lang string, ids []string) ([]provider.SubscriptionQuota, bool) {
+	trayKept.Lock()
+	all, ok := trayKept.all, trayKept.ok
+	trayKept.Unlock()
+	return trayUsagePicked(lang, ids, all), ok || !slices.ContainsFunc(ids, func(id string) bool { return !trayOwn(id) })
+}
+
+// trayUsagePicked is the cards ids names among all, the vendors' cards
+// (nil when none were asked for), with magpie's own totals and the spend
+// caps and budgets it names.
+func trayUsagePicked(lang string, ids []string, all []provider.SubscriptionQuota) []provider.SubscriptionQuota {
 	if len(ids) == 0 {
 		return nil
 	}
 	var cards []provider.SubscriptionQuota
-	if slices.ContainsFunc(ids, func(id string) bool { return !strings.HasPrefix(id, trayTotal) }) {
-		// less the windows of models the account doesn't serve, as the
-		// Overview leaves them out (Axel Burks on Discord)
-		cards = slices.Clip(provider.ModelsShown(provider.Quotas(ctx))) // appended to below: never into the cache's array
+	if slices.ContainsFunc(ids, func(id string) bool { return !trayOwn(id) }) {
+		cards = slices.Clip(all)
 	}
 	var currency string
 	var rate float64
@@ -496,6 +558,8 @@ func trayUsageCards(ctx context.Context, lang string, ids []string) []provider.S
 		}
 		cards = append(cards, trayTotalCard(lang, id, trayMoney(trayTotalSum(p), noCost), currency, rate))
 	}
+	// and the spend caps and budgets it names, by magpie's count
+	cards = append(cards, traySpendCards(lang, ids, time.Now())...)
 	shown := trayNotAsked(lang, trayShown(cards, ids, time.Now(), settings.Shared()))
 	return append(shown, trayWithheld(lang, ids, shown)...)
 }
@@ -536,7 +600,7 @@ var trayReadWhenAsked = provider.UsageReadWhenAsked
 func trayWithheld(lang string, ids []string, shown []provider.SubscriptionQuota) []provider.SubscriptionQuota {
 	var out []provider.SubscriptionQuota
 	for _, id := range ids {
-		if strings.HasPrefix(id, trayTotal) {
+		if trayOwn(id) {
 			continue
 		}
 		pid, _, _ := strings.Cut(id, "|")
@@ -1141,7 +1205,8 @@ func svgNumber(d string, i int) int {
 }
 
 // onTrayUsage brings the tray's text up to date at once, when the Settings
-// page changes which card it shows; set by the process that has the tray.
+// page changes which card it shows: drawn from the last reading at once
+// (trayPickedNow), then read again; set by the process that has the tray.
 var onTrayUsage func()
 
 // onTrayCellClick receives the stable card ID from the native image.

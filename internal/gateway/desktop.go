@@ -208,15 +208,20 @@ func DesktopNumber(e provider.Entry) string {
 // it keeps (claudeLooking), named as the agents' lists name models
 // (desktopNames: the Provider in model names setting, so its menu reads
 // like Codex's, #1746). Desktop shows the name, not the id, and its
-// description after it, so none is given but a 1M entry's (desktop1M) and
-// the provider of a row Desktop names after its catalog (desktopSaidBy); it
-// folds rows of one name into one entry, so no two of one name read the
-// same (desktopNames). A model of 1M or more is listed by its "[1m]" id
-// under settings.DesktopLongest, described as Desktop's own 1M entry is
-// (desktop1M). A build that has no mythos word (desktopKnowsMythos) is
+// description after it, so none is given but the note the user wrote for
+// the model (provider.ModelNote, lixiaoshuang15 on X; after a routing
+// group's note, Entry.Note), a 1M entry's
+// (desktop1M) and the provider of a row Desktop names after its catalog
+// (desktopSaidBy), in that order; it folds rows of one name into one entry,
+// so no two of one name read the same (desktopNames). The note is shown
+// only: this list is the one place it goes. A model of 1M or more is
+// listed by its "[1m]" id under settings.DesktopLongest, described as
+// Desktop's own 1M entry is (desktop1M). A build that has no mythos word (desktopKnowsMythos) is
 // shown a reasoning-level model by its plain alias instead of the picker
-// one, which such a build would drop whole (#2426).
-func desktopModels(entries []provider.Entry, knowsMythos bool) []map[string]any {
+// one, which such a build would drop whole (#2426). told is whether the
+// caller is told the owner's notes: a caller the gateway is shared with
+// (listTrimmed) is not, as it isn't told a group's (notesUntold).
+func desktopModels(entries []provider.Entry, knowsMythos, told bool) []map[string]any {
 	names := desktopNames("claude-desktop", entries)
 	// the tier each model stands in for: the user's pick only (a model
 	// picked for two is tagged with the first, desktopTierTurn sends the
@@ -227,7 +232,11 @@ func desktopModels(entries []provider.Entry, knowsMythos bool) []map[string]any 
 	// Untagged, Claude Code asks for its own id of the tier, which
 	// desktopTurn keeps on the chat's provider (servedBeside).
 	tierOf := desktopTierOf(DesktopTiers())
-	longest := settings.Shared().DesktopLongest
+	held := settings.Shared()
+	longest, notes := held.DesktopLongest, held.ModelNotes
+	if !told {
+		notes = nil
+	}
 	labels := provider.LabelsFor("claude-desktop", entries)
 	data := make([]map[string]any, 0, len(entries))
 	for i, e := range entries {
@@ -238,7 +247,18 @@ func desktopModels(entries []provider.Entry, knowsMythos bool) []map[string]any 
 			id = aliasFor(e.ID)
 		}
 		m["id"] = id
+		// a routing group's note on it first, the user's own word
+		// (asterwyx on X)
 		var said []string
+		if e.Note != "" {
+			said = append(said, e.Note)
+		}
+		// then a model's own note, the user's one line on it
+		// (lixiaoshuang15 on X); a group's id is its own, never a
+		// member's, so it has none
+		if n := notes[e.ID]; n != "" && e.Group == "" {
+			said = append(said, n)
+		}
 		if desktopListed1M(e, longest) {
 			m["id"] = m["id"].(string) + "[1m]"
 			said = append(said, desktopWindowSaid(e))
@@ -806,12 +826,13 @@ func desktopMoveTo(asked string, body []byte, byClaudeCode, bySubagent bool) (st
 		return asked, ""
 	}
 	tools := hasTools(body)
+	suggestion := byClaudeCode && desktopSuggestion(body)
 	desktopPicked.Lock()
 	defer desktopPicked.Unlock()
 	loadPicked()
 	picked := desktopPicked.model
 	if asked == picked {
-		if tools && !bySubagent {
+		if tools && !bySubagent && !suggestion {
 			// the session goes on on it: newer than a menu changed meanwhile
 			desktopPicked.at = time.Now()
 		}
@@ -825,7 +846,16 @@ func desktopMoveTo(asked string, body []byte, byClaudeCode, bySubagent bool) (st
 	// only a name Desktop or Claude Code gave on its own; one from the
 	// menu that magpie no longer serves is refused (desktopOwnName)
 	gone := unserved(asked) && desktopOwnName(asked)
-	if picked != "" && (gone || title || ((!tools || bySubagent) && claudeOwnID(asked))) && !desktopServes(picked) {
+	// A Prompt Suggestion forks the conversation with its tools intact for
+	// prompt-cache sharing (so tools is true and bySubagent is false), yet
+	// is still a background call of Claude Code's own (#10956).
+	if suggestion && claudeOwnID(asked) {
+		if m := DesktopTiers()[claudeTier(asked)]; m != "" {
+			return m, movedTier
+		}
+	}
+	suggestDrift := suggestion && !gone && !title && !desktopTierAsked(asked) && desktopAccepts(asked) && (claudeOwnID(asked) || !sameDesktopProvider(asked, picked))
+	if picked != "" && (gone || title || ((!tools || bySubagent) && claudeOwnID(asked)) || suggestDrift) && !desktopServes(picked) {
 		// the session's model is gone since, a routing group deleted or a
 		// model its provider no longer lists (#6719): no model of a
 		// session to put this on, as before any turn, rather than a 404
@@ -840,7 +870,7 @@ func desktopMoveTo(asked string, body []byte, byClaudeCode, bySubagent bool) (st
 	// AgentRouter chat (cybercaius on Discord). A tier the user picked a
 	// model for is tagged in /v1/models, so Claude Code asks for that
 	// model by its own id, which is a catalog id and stays as asked.
-	elsewhere := !gone && !title && picked != "" && (!tools || bySubagent) && claudeOwnID(asked)
+	elsewhere := !gone && !title && picked != "" && (((!tools || bySubagent) && claudeOwnID(asked)) || suggestDrift)
 	if elsewhere {
 		// a tier the user picked takes Claude Code's own id of it, though
 		// a provider lists a model by that name (desktopTierTurn takes
@@ -872,7 +902,7 @@ func desktopMoveTo(asked string, body []byte, byClaudeCode, bySubagent bool) (st
 	}
 	// a turn on a model magpie doesn't serve is refused: the session's
 	// model stays the one its turns last ran on
-	if tools && !bySubagent && !unserved(asked) {
+	if tools && !bySubagent && !suggestion && !unserved(asked) {
 		desktopPicked.model, desktopPicked.at = asked, time.Now()
 		if os.MkdirAll(settings.Dir(), 0o755) == nil {
 			os.WriteFile(desktopPickedPath(), []byte(asked+"\n"), 0o600)
@@ -1209,6 +1239,59 @@ const KindDesktopCheck = "connection_check"
 // session's title and branch name with starts (dcr in its app.asar), sent
 // by its own client or, when that fails, as Claude Code's --system-prompt.
 const desktopTitlePrompt = "You write short session titles."
+
+// desktopSuggestionPrompt starts the final user message of Claude Code's
+// forked prompt-suggestion request (#10956).
+const desktopSuggestionPrompt = "[SUGGESTION MODE:"
+
+// desktopSuggestion reports whether body is Claude Code's post-turn prompt
+// suggestion call (last user message starts with "[SUGGESTION MODE:").
+func desktopSuggestion(body []byte) bool {
+	if !bodyHas(body, desktopSuggestionPrompt) {
+		return false
+	}
+	var v struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &v) != nil || len(v.Messages) == 0 {
+		return false
+	}
+	last := v.Messages[len(v.Messages)-1]
+	if last.Role != "user" {
+		return false
+	}
+	var text string
+	if json.Unmarshal(last.Content, &text) == nil {
+		return strings.HasPrefix(strings.TrimSpace(text), desktopSuggestionPrompt)
+	}
+	var blocks []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(last.Content, &blocks) != nil {
+		return false
+	}
+	for _, b := range blocks {
+		if strings.HasPrefix(strings.TrimSpace(b.Text), desktopSuggestionPrompt) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameDesktopProvider reports whether asked and picked resolve to the same
+// non-group provider (used to tell an auto-picked Claude model on another
+// provider apart from the session's own Claude provider).
+func sameDesktopProvider(asked, picked string) bool {
+	if asked == "" || picked == "" {
+		return false
+	}
+	a, _, okA := provider.Resolve(strings.TrimSuffix(asked, "[1m]"))
+	b, _, okB := provider.Resolve(strings.TrimSuffix(picked, "[1m]"))
+	return okA && okB && a.ID != "" && a.ID == b.ID
+}
 
 // desktopTitle: the request's system prompt is Desktop's title prompt, as a
 // string (Desktop's client) or one of its text blocks (Claude Code's).

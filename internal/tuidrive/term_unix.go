@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/proc/bare"
 	"golang.org/x/sys/unix"
 )
 
@@ -33,7 +33,7 @@ func (t *Term) Start(path string, args, env []string) error {
 	}
 	// wide, so a line of the agent's screen is a line
 	_ = unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: Rows, Col: Cols})
-	cmd := proc.Command(path, args...)
+	cmd := bare.Command(path, args...)
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
 	// its own session, the terminal its controlling one: the driver ending
@@ -64,11 +64,41 @@ func (t *Term) Stop() {
 	default:
 	}
 	_ = t.cmd.Process.Signal(syscall.SIGTERM)
+	if t.paused.Swap(false) {
+		// a stopped agent takes the SIGTERM once it runs again
+		_ = t.cmd.Process.Signal(syscall.SIGCONT)
+	}
 	select {
 	case <-t.exited:
 	case <-time.After(3 * time.Second):
 		_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+// Pause holds the agent stopped (on) or lets it run again (off), and
+// says whether it changed. A stopped agent draws nothing, so neither it
+// nor its driver spends anything: agy waiting on a call's result redraws
+// a spinner, ~2% of a core for itself and ~0.6% for tui-helper, for as
+// long as the result takes (an hour at most). The terminal and the
+// agent's connections stay as they are; its timers fire when it runs.
+func (t *Term) Pause(on bool) bool {
+	if t.cmd == nil || t.cmd.Process == nil || t.paused.Load() == on {
+		return false
+	}
+	select {
+	case <-t.exited:
+		return false
+	default:
+	}
+	sig := syscall.SIGCONT
+	if on {
+		sig = syscall.SIGSTOP
+	}
+	if t.cmd.Process.Signal(sig) != nil {
+		return false
+	}
+	t.paused.Store(on)
+	return true
 }
 
 // OldConsole is whether the terminal is Windows' own pseudo console of a

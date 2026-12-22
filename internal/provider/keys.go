@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 )
 
 // KeyAccount is a saved key after the first. Off keeps it without using it.
@@ -90,6 +91,9 @@ type KeyInfo struct {
 	// Token Plan is read with, where it isn't the provider's
 	// (qianfan_plan.go); nil with none.
 	Qianfan *KeySignInInfo `json:"qianfan,omitempty"`
+	// Qianwen is the Qwen AI platform sign-in of its own account its
+	// plan is read with (qianwen_plan.go); nil with none.
+	Qianwen *KeySignInInfo `json:"qianwen,omitempty"`
 }
 
 // KeySpend is a key's spend cap as its row tells it: the cap, what magpie
@@ -264,9 +268,38 @@ func RestShown(id string) string {
 }
 
 func keyID(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:5])
+	// hashed where it is: []byte(key) copied a key longer than 32 bytes
+	// to the heap first (as pii's hash of a value does)
+	sum := sha256.Sum256(unsafe.Slice(unsafe.StringData(key), len(key)))
+	var h [5]byte
+	copy(h[:], sum[:5])
+	// the fingerprint written before, kept by its own bytes and never by
+	// the key: every list of keys (KeyList, TestPicks, AccountIDs, the
+	// key groups' rates) named each key again on every Providers refresh
+	keyIDs.RLock()
+	id, ok := keyIDs.of[h]
+	keyIDs.RUnlock()
+	if ok {
+		return id
+	}
+	id = hex.EncodeToString(h[:])
+	keyIDs.Lock()
+	if keyIDs.of == nil || len(keyIDs.of) >= keyIDsCap {
+		keyIDs.of = make(map[[5]byte]string)
+	}
+	keyIDs.of[h] = id
+	keyIDs.Unlock()
+	return id
 }
+
+// keyIDs holds the fingerprints keyID has written, by their bytes; at
+// most keyIDsCap, emptied when full, as keys are added and removed.
+var keyIDs struct {
+	sync.RWMutex
+	of map[[5]byte]string
+}
+
+const keyIDsCap = 4096
 
 // KeyID is the fingerprint a key is named by, in lists and in the gateway.
 func KeyID(key string) string { return keyID(key) }
@@ -275,10 +308,10 @@ func KeyID(key string) string { return keyID(key) }
 func (p Provider) KeyList() []KeyInfo {
 	var out []KeyInfo
 	if p.Key != "" {
-		out = append(out, KeyInfo{ID: keyID(p.Key), Name: p.KeyName, Masked: Mask(p.Key), Active: true, On: true, Protocol: p.KeyProtocol, Weight: p.KeyWeight, Plan: p.KeyPlan, BalanceAuth: p.keyBalanceAuthInfo(p.Key), AccessKey: p.keyAccessKeyInfo(p.Key), Qianfan: p.qianfanKeyInfo(p.Key)})
+		out = append(out, KeyInfo{ID: keyID(p.Key), Name: p.KeyName, Masked: Mask(p.Key), Active: true, On: true, Protocol: p.KeyProtocol, Weight: p.KeyWeight, Plan: p.KeyPlan, BalanceAuth: p.keyBalanceAuthInfo(p.Key), AccessKey: p.keyAccessKeyInfo(p.Key), Qianfan: p.qianfanKeyInfo(p.Key), Qianwen: p.qianwenKeyInfo(p.Key)})
 	}
 	for _, k := range p.Keys {
-		out = append(out, KeyInfo{ID: keyID(k.Key), Name: k.Name, Masked: Mask(k.Key), On: !k.Off, OffUntil: keyOffUntil(k), Protocol: k.Protocol, Weight: k.Weight, Plan: k.Plan, BalanceAuth: p.keyBalanceAuthInfo(k.Key), AccessKey: p.keyAccessKeyInfo(k.Key), Qianfan: p.qianfanKeyInfo(k.Key)})
+		out = append(out, KeyInfo{ID: keyID(k.Key), Name: k.Name, Masked: Mask(k.Key), On: !k.Off, OffUntil: keyOffUntil(k), Protocol: k.Protocol, Weight: k.Weight, Plan: k.Plan, BalanceAuth: p.keyBalanceAuthInfo(k.Key), AccessKey: p.keyAccessKeyInfo(k.Key), Qianfan: p.qianfanKeyInfo(k.Key), Qianwen: p.qianwenKeyInfo(k.Key)})
 	}
 	return out
 }
@@ -754,8 +787,9 @@ func RemoveKey(id, keyRef string) error {
 	if err := Save(*p); err != nil {
 		return err
 	}
-	// its own account's sign-in goes with it (qianfan_plan.go)
-	return forgetQianfanKeys(id, keyID(gone))
+	// its own account's sign-in goes with it (qianfan_plan.go,
+	// qianwen_plan.go)
+	return errors.Join(forgetQianfanKeys(id, keyID(gone)), forgetQianwenKeys(id, keyID(gone)))
 }
 
 // RemoveKeys forgets several keys at once (361 on Discord: hundreds of
@@ -799,8 +833,9 @@ func RemoveKeys(id string, refs []string) (removed int, err error) {
 	if err := Save(*p); err != nil {
 		return 0, err
 	}
-	// their own accounts' sign-ins go with them (qianfan_plan.go)
-	return removed, forgetQianfanKeys(id, goneIDs...)
+	// their own accounts' sign-ins go with them (qianfan_plan.go,
+	// qianwen_plan.go)
+	return removed, errors.Join(forgetQianfanKeys(id, goneIDs...), forgetQianwenKeys(id, goneIDs...))
 }
 
 // RenameKey names one of a provider's keys, "Personal", "Team".
@@ -878,8 +913,9 @@ func ReplaceKey(id, keyRef, key string) (was, now string, err error) {
 	if err := Save(*p); err != nil {
 		return "", "", err
 	}
-	// its own account's sign-in, kept apart, follows it (qianfan_plan.go)
-	return keyRef, now, moveQianfanKey(id, keyRef, now)
+	// its own account's sign-in, kept apart, follows it (qianfan_plan.go,
+	// qianwen_plan.go)
+	return keyRef, now, errors.Join(moveQianfanKey(id, keyRef, now), moveQianwenKey(id, keyRef, now))
 }
 
 // moveKeyed moves m's entry for the key was, if it has one, to now.

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
@@ -333,6 +335,9 @@ func listPlugins(ctx context.Context, asJSON bool) error {
 		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
 			fmt.Println("  " + muted.Render("local privacy models"))
 		}
+		if r, _ := plugin.PrivacyRules(plugin.Target(e.Spec)); r != nil {
+			fmt.Println("  " + muted.Render("privacy rules"))
+		}
 		for _, p := range ps {
 			if p.Spec != e.Spec {
 				continue
@@ -622,6 +627,46 @@ var pluginSignInCLI = struct {
 	install func(ctx context.Context, id string) error
 }{provider.PluginCLIMissing, provider.InstallPluginCLI}
 
+// installTicker prints how far a CLI's download is, a line each tenth
+// of it (each 10 MB when its size isn't known), so `magpie plugin login`
+// in a container's log shows it moving (tmr11235 on X).
+func installTicker(w io.Writer) func(done, total int64) {
+	var mu sync.Mutex
+	step := int64(-1)
+	return func(done, total int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		at := done / (10 * 1000 * 1000)
+		if total > 0 {
+			at = done * 10 / total
+		}
+		if at == step {
+			return
+		}
+		step = at
+		if total > 0 {
+			fmt.Fprintf(w, "  %s of %s\n", sizeText(done), sizeText(total))
+		} else {
+			fmt.Fprintf(w, "  %s\n", sizeText(done))
+		}
+	}
+}
+
+// sizeText is n bytes as the GUI writes them (fmtBytes in app.js).
+func sizeText(n int64) string {
+	units := []string{"B", "KB", "MB", "GB", "TB"}
+	f := float64(n)
+	i := 0
+	for f >= 1000 && i < len(units)-1 {
+		f /= 1000
+		i++
+	}
+	if i > 0 && f < 10 {
+		return fmt.Sprintf("%.1f %s", f, units[i])
+	}
+	return fmt.Sprintf("%.0f %s", f, units[i])
+}
+
 // pluginLogin signs in to a plugin's provider as OpenCode's `auth login`
 // does: the method, its questions, then a browser (and a code pasted
 // back) or a key.
@@ -708,7 +753,7 @@ func pluginLoginAs(ctx context.Context, name, method string, o loginOpts) error 
 		if name := pluginSignInCLI.missing(pp.ID); name != "" {
 			fmt.Println(amber.Render("!"), name, "isn't installed here: "+pp.Name+" signs in through it. Installing it, as its vendor's installer does…")
 			// through the proxy the sign-in and the provider's requests take
-			if err := pluginSignInCLI.install(provider.Via(ctx, provider.PluginID(pp.ID)), pp.ID); err != nil {
+			if err := pluginSignInCLI.install(provider.WithInstallProgress(provider.Via(ctx, provider.PluginID(pp.ID)), installTicker(os.Stdout)), pp.ID); err != nil {
 				return err
 			}
 			fmt.Println(green.Render("✓"), name, "installed")
@@ -1039,9 +1084,14 @@ func pluginAutoUpdate(name string, set []string) error {
 		return fmt.Errorf("no plugin %q", name)
 	}
 	e := l.Plugins[i]
+	// the choice, else magpie's default, on or off the plugin: a turned
+	// off one said off whatever was set (jjiabdhhdhjiann on X)
 	state, how := "off", "you update it"
-	if plugin.AutoUpdates(e) {
+	if plugin.AutoUpdateWanted(e) {
 		state, how = "on", "magpie updates it by itself within the hour"
+		if e.Off {
+			how = "magpie updates it by itself within the hour once it is turned on; it is off now"
+		}
 	}
 	if e.AutoUpdate == "" {
 		how += ", magpie's default"

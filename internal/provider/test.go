@@ -242,6 +242,9 @@ func (p Provider) test(ctx context.Context) []Result {
 		}
 		cur := model
 		ask := func(a Provider, m string) Result {
+			if proto == CodeAssist && translatedProbe != nil && a.IsPlugin() {
+				return a.testTranslated(p.askedAs(ctx, a), m)
+			}
 			sent := UpstreamName(p, m)
 			url, body := tiny(ctx, a, proto, sent)
 			actx, b := a.tested(p.askedAs(ctx, a), sent, url, body)
@@ -284,8 +287,62 @@ func (p Provider) test(ctx context.Context) []Result {
 		}
 	} else if p.Decides() {
 		out = append(out, p.testDecide(ctx)...)
+	} else if p.OpenAIDecisionModels() != nil {
+		out = append(out, p.testDecisions(ctx))
 	}
 	return out
+}
+
+// testDecisions asks an OpenAI key's Decisions API (POST /v1/decisions)
+// the smallest question, with the first Decisions model ticked in its
+// editor, as a routing rule's classifier asks it (OpenAIDecider): the
+// Endpoints test of its Decisions row (new_niu_ma on X). Only a Test the
+// user pressed asks it; with no model ticked nothing is sent.
+func (p Provider) testDecisions(ctx context.Context) Result {
+	r := Result{Protocol: "decisions"}
+	for _, id := range p.OpenAIDecisionModels() {
+		if p.OpenAIDecides(id) {
+			r.Model = id
+			break
+		}
+	}
+	if r.Model == "" {
+		r.Error = "no Decisions model is ticked"
+		return r
+	}
+	q, _ := p.OpenAIDecider(r.Model)
+	t0 := time.Now()
+	err := q.AskSystemOne(ctx, r.Model)
+	r.Millis = time.Since(t0).Milliseconds()
+	if err != nil {
+		r.Error = err.Error()
+		if de := (*DecideError)(nil); errors.As(err, &de) {
+			r.Status = de.Status
+		}
+		return r
+	}
+	r.OK, r.Status = true, http.StatusOK
+	return r
+}
+
+// OpenAIDecisionsURL is where p's Decisions models are asked (POST), as
+// its editor's Endpoints shows it; "" for a provider with no OpenAI
+// Decisions API or one that is a decision API itself (its own row).
+func (p Provider) OpenAIDecisionsURL() string {
+	if p.Decides() || p.OpenAIDecisionModels() == nil {
+		return ""
+	}
+	q, ok := p.OpenAIDecider(OpenAIDecision)
+	if !ok {
+		// gpt-6-luna unticked: the base is the same for every model
+		base, _ := p.openAIDecisionsAt()
+		q, q.Decide = p, base
+	}
+	u, err := q.DecideURL(context.Background())
+	if err != nil {
+		return ""
+	}
+	return u
 }
 
 // tiny is the smallest request for model on proto's endpoint, streamed as
@@ -308,7 +365,7 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		model = q.GeminiURLModel(q.modelOf(ctx), model) // its URL names it, nothing else
 	}
 	url, body = tinyBody(q, proto, model)
-	if q.Account != nil && q.Account.Stream && body != "" {
+	if q.Account != nil && q.Account.Stream && body != "" && proto != Gemini {
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
 	if q.OpenCodeShaped(model) && body != "" {
@@ -462,7 +519,9 @@ func (p Provider) ModelTest() string {
 	if p.isClaudeAccount() || p.testsTranslated() || p.IsVertex() {
 		return ""
 	}
-	for _, pr := range p.Speaks() {
+	// one protocol at a time: asked of each provider on every Providers
+	// poll, and the first that is one answers
+	for pr := range p.speaking {
 		if pr == Chat || pr == Responses || pr == Anthropic || pr == Gemini && p.Gemini != "" {
 			return ""
 		}
@@ -828,6 +887,17 @@ func (p Provider) testOneOn(ctx context.Context, client, model string, acct Prov
 		// Discord)
 		b, _ := json.Marshal(map[string]any{"model": model, "prompt": "a dot", "n": 1, "quality": "low"})
 		return probe(ctx, p, Chat, strings.TrimRight(p.Base(Responses), "/")+"/images/generations", b, model, drawWait)
+	}
+	if client == ClientClaudeCode {
+		// a model its vendor serves on no Messages API (DashScope's
+		// kimi/kimi-k3.1-pro, #10597) is what the gateway translates
+		// Claude Code's requests for, onto the API that serves it and
+		// without Claude Code's headers, which go on Messages alone: it is
+		// tested as the gateway asks it, not on Messages, where it is
+		// refused whatever its key
+		if apis := p.APIs(model); apis != nil && !slices.Contains(apis, Anthropic) {
+			client, ctx = "", TestAs(ctx, "")
+		}
 	}
 	if p.testsTranslated() || client == "" && p.pluginTranslated(model) {
 		return p.testTranslated(ctx, model)
@@ -1558,7 +1628,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 						t.status = r.Status
 					}
 					if r.Error != "" {
-						t.err = errors.New(r.Error)
+						t.err = errors.New(p.MaskError(r.Error))
 					}
 				}
 				probelog.Note(ctx, t.url, http.MethodPost, t.start, t.status, t.err)
@@ -1631,10 +1701,10 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		return r
 	}
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-	r.Error = APIError(b, res.Status)
-	if hint := p.RefusalHint(res.StatusCode, b); hint != "" {
-		r.Error += " — " + hint
-	}
+	// with what the user can do about it, as the gateway tells an agent
+	// (Provider.Explain): a ChatGPT API account OpenAI won't let share its
+	// plan said only OpenAI's words on every model's test (zyh6036 on X)
+	r.Error = p.Explain(APIError(b, res.Status), res.StatusCode, b)
 	if p.IsPlugin() && res.StatusCode == http.StatusServiceUnavailable && res.Header.Get("Retry-After") != "" && strings.Contains(strings.ToLower(r.Error), "queued") {
 		// asked not to wait (FallbackHeader), a plugin says its vendor's
 		// queue at once. A model in a queue is served, and an agent's
@@ -1774,8 +1844,16 @@ func restrictedHinted(b []byte) bool {
 // A firewall's block page is put in plain words (BlockedHint); Google's
 // "verify your account" refusal also says what to do about it, with the
 // link it gave.
+//
+// Those are read from what the vendor said, never the request a relay
+// echoes in its error (Unechoed): the session's own words are no block
+// page, verification or plan's refusal, and an echo of ~590KB read by
+// each of them took seconds a call under -race, long enough for the
+// gateway's keepalives to commit a 200 before the refusal was told
+// (#10873). The message itself is the body's, whole.
 func APIError(b []byte, fallback string) string {
-	if edgeBlocked.Match(b) && !restrictedHinted(b) {
+	said := Unechoed(b)
+	if edgeBlocked.Match(said) && !restrictedHinted(b) {
 		if said, ok := WebPage(b); ok && fallback != "" {
 			return fallback + ": " + said + " — " + BlockedHint
 		}
@@ -1784,13 +1862,13 @@ func APIError(b []byte, fallback string) string {
 		}
 		return fallback + " — " + BlockedHint
 	}
-	if link, ok := Verification(b); ok {
+	if link, ok := Verification(said); ok {
 		return VerifyMessage(apiError(b, fallback), link)
 	}
-	if cmdGoNoAPI.Match(b) {
+	if cmdGoNoAPI.Match(said) {
 		return apiError(b, fallback) + " — " + CommandCodeGoHint
 	}
-	if harnessOnly.Match(b) && !bytes.Contains(b, []byte(HarnessOnlyHint)) {
+	if harnessOnly.Match(said) && !bytes.Contains(b, []byte(HarnessOnlyHint)) {
 		return apiError(b, fallback) + " — " + HarnessOnlyHint
 	}
 	return apiError(b, fallback)

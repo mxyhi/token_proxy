@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
@@ -15,6 +14,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/groupshare"
+	"github.com/yetone/magpie/internal/lazy"
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -30,6 +30,13 @@ type groupsJSON struct {
 	// Deciders: the decision providers' models (Jev), which may only be a
 	// group's classifier
 	Deciders []modelRef `json:"deciders"`
+	// Decisions: the OpenAI keys' Decisions models ticked in their
+	// editors (provider.OpenAIDeciders; new_niu_ma on X), which a
+	// classifier picker offers under System One beside Deciders: asked
+	// at OpenAI's Decisions API there. Apart from Deciders, as these
+	// providers chat too: a member picker reads a Decider as one that
+	// doesn't
+	Decisions []modelRef `json:"decisions"`
 	// Drawers: the providers' image models (gateway.OfferedDrawers) not
 	// among Models, which a group may hold to draw with at the images API
 	// (jzw690 on X); agents are never offered them for a conversation
@@ -268,6 +275,9 @@ type memberJSON struct {
 	// model has one (provider.CanFast)
 	Fast    bool `json:"fast,omitempty"`
 	CanFast bool `json:"canFast,omitempty"`
+	// FastExtra: that fast mode is a Claude account's, billed by
+	// Anthropic as extra usage (provider.FastExtra, k0255947 on X)
+	FastExtra bool `json:"fastExtra,omitempty"`
 	// Ultra: it is sent in the faster mode still; UltraOK: an account
 	// offers one (provider.UltraOn, kdajenks on X)
 	Ultra   bool `json:"ultra,omitempty"`
@@ -320,8 +330,10 @@ type modelRef struct {
 	// member of it may be fixed at
 	Efforts []string `json:"efforts,omitempty"`
 	// CanFast: a group's member of it may be sent in its vendor's fast
-	// mode (provider.CanFast)
-	CanFast bool `json:"canFast,omitempty"`
+	// mode (provider.CanFast); FastExtra: a Claude account's, billed by
+	// Anthropic as extra usage (provider.FastExtra)
+	CanFast   bool `json:"canFast,omitempty"`
+	FastExtra bool `json:"fastExtra,omitempty"`
 	// UltraOK: an account serves it Ultrafast (provider.UltraOn), so a
 	// member of it may be sent so
 	UltraOK bool `json:"ultraOK,omitempty"`
@@ -376,7 +388,7 @@ func shownRefs(s settings.Settings, rs []modelRef) {
 
 // servedRef is a served model as the Routing page lists it
 func servedRef(e provider.Entry, s settings.Settings) modelRef {
-	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
+	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 }
 
 type poolJSON struct {
@@ -489,7 +501,7 @@ func groupAccount(p provider.Provider, a provider.AccountRef) keyModelJSON {
 
 func groupsState() groupsJSON {
 	_, offset := time.Now().Zone()
-	out := groupsJSON{Groups: []groupJSON{}, Models: []modelRef{}, Pools: []poolJSON{}, Deciders: []modelRef{}, Drawers: []modelRef{}, Found: provider.AutoGroupsOn(), OfOne: provider.AutoGroupsOfOneOn(), Templates: provider.Templates(),
+	out := groupsJSON{Groups: []groupJSON{}, Models: []modelRef{}, Pools: []poolJSON{}, Deciders: []modelRef{}, Decisions: []modelRef{}, Drawers: []modelRef{}, Found: provider.AutoGroupsOn(), OfOne: provider.AutoGroupsOfOneOn(), Templates: provider.Templates(),
 		Clock: clockJSON{Zone: provider.LocalZone(), Offset: offset}}
 	out.JSRoutings = middleware.Routings()
 	out.Names = provider.NamesListed("")
@@ -555,12 +567,13 @@ func groupsState() groupsJSON {
 		}
 	}
 	out.Deciders = deciderRefs(testWhyOf)
+	out.Decisions = decisionRefs()
 	out.Accounts = groupAccounts(all)
 	out.GatewayKeys = groupKeys()
 	served := provider.Served()
 	chat := map[string]bool{}
 	set := settings.Shared() // the prices the user set, for each model's free tag
-	ultra := sync.OnceValue(provider.UltraModels)
+	ultra := lazy.Value(provider.UltraModels)
 	for _, e := range served {
 		if e.Group == "" {
 			chat[e.ID] = true
@@ -600,6 +613,7 @@ func groupsState() groupsJSON {
 	}
 	shownRefs(set, out.Models)
 	shownRefs(set, out.Deciders)
+	shownRefs(set, out.Decisions)
 	shownRefs(set, out.Drawers)
 	// every provider's models read once for the groups, not once a group
 	// (#1762)
@@ -646,7 +660,7 @@ func groupsState() groupsJSON {
 				}
 			}
 		}
-		ultraModels := sync.OnceValue(provider.UltraModels)
+		ultraModels := lazy.Value(provider.UltraModels)
 		for _, id := range g.Members {
 			m := memberJSON{ID: id}
 			if gid, ok := strings.CutPrefix(id, provider.GroupPrefix); ok {
@@ -662,6 +676,18 @@ func groupsState() groupsJSON {
 						m.Efforts = e.Efforts
 						gj.Ready = gj.Ready || !g.IsOff(id)
 						break
+					}
+				}
+				// a group magpie found stays linked to its model when it
+				// finds the model under other ids since (a release told
+				// apart, a provider gone): those count here too
+				if strings.HasPrefix(gid, "auto-") {
+					if lg, on, ok := provider.LinkedGroup(gid); ok && on > 0 && (!m.Ready || on > m.On) {
+						if !m.Ready {
+							m.Ready, m.Name = true, lg.Name
+							gj.Ready = gj.Ready || !g.IsOff(id)
+						}
+						m.On = on
 					}
 				}
 				if m.Name == "" {
@@ -686,6 +712,7 @@ func groupsState() groupsJSON {
 				m.Cards = provider.RemoteCardOf(p, model)
 				m.CanFast = provider.CanFast(p, model)
 				m.OwnFast = m.CanFast && provider.OwnFast(p, model)
+				m.FastExtra = m.CanFast && provider.FastExtra(p, model)
 				m.Fast = m.CanFast && g.IsFast(id)
 				m.UltraOK = m.CanFast && provider.UltraOn(p, model, ultraModels())
 				m.Ultra = m.Fast && m.UltraOK && g.IsUltra(id)
@@ -913,6 +940,11 @@ func groupRoutes(mux *http.ServeMux) {
 			// a Manual group's member every request goes to, and nothing
 			// else of it (#2489: the tray panel switches it)
 			err = provider.PickGroup(in.ID, in.Pick)
+		case "first":
+			// the account a click on the Routing page put ahead of the
+			// group's own order, "" to let that order go first again
+			// (xiaoyumuxi on Discord), and nothing else of it
+			err = provider.FirstInGroup(in.ID, in.First)
 		default:
 			http.NotFound(rw, r)
 			return
@@ -925,6 +957,21 @@ func groupRoutes(mux *http.ServeMux) {
 		st.Moved, st.Shared = moved, shared
 		writeJSON(rw, st)
 	})
+}
+
+// decisionRefs are the OpenAI keys' Decisions models a classifier picker
+// offers under System One (provider.OpenAIDeciders), named as the
+// providers' lists name them.
+func decisionRefs() []modelRef {
+	out := []modelRef{}
+	for _, d := range provider.OpenAIDeciders() {
+		p, name := d.Provider, d.Model
+		if ms := catalog.LiveByIDShared(p.ID, d.Model); len(ms) > 0 && ms[0].Name != "" {
+			name = ms[0].Name
+		}
+		out = append(out, modelRef{ID: p.ID + "/" + d.Model, Name: name, Provider: p.ID, PName: p.Name, Icon: p.Icon, Released: catalog.ReleasedOf(d.Model)})
+	}
+	return out
 }
 
 // deciderRefs are the decision models a picker of one offers

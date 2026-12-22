@@ -255,7 +255,7 @@ var gptVersion = lazyre.New(`^gpt-(\d+)(?:\.(\d+))?-([a-z][a-z0-9-]*)$`)
 // later version or another generation. "" when there is none, or slug
 // isn't a GPT slug of that form.
 func sameGeneration(slug string, slugs func(func(string) bool)) string {
-	m := gptVersion.FindStringSubmatch(datedSuffix.ReplaceAllString(slug, ""))
+	m := gptVersion.FindStringSubmatch(catalog.TrimDated(slug))
 	if m == nil {
 		return ""
 	}
@@ -542,11 +542,8 @@ type model struct {
 	// a model with effort levels; a true the user put in for another stays
 	// (Keep).
 	Summaries bool `json:"supports_reasoning_summaries" keep:"true"`
-	// "v1" only with settings.CodexAgentsV1, on an OpenAI model's
-	// entry (see V1); "v2" on a model offering Ultra that no ChatGPT
-	// account answers for (catalog.Model.AgentsV2), as Codex's own
-	// entry for it says: Ultra hands work to Codex's agents in V2
-	// alone, and a magpie-served lead writes their tasks as text.
+	// A plugin model can request V1 directly. Otherwise the user's V1
+	// setting for OpenAI models and the model's defaults decide.
 	MultiAgent string `json:"multi_agent_version,omitempty"`
 	// the effort Codex's Ultra sends the model, as Codex's own entry
 	// for the same model says it (see agentsEffort); without it Codex
@@ -684,9 +681,21 @@ func entriesAt(ms []catalog.Model, after int, effort string, audio bool) []any {
 			// magpie last handed Codex (#674)
 			Window(e, m.Context, 0)
 			// and where the user has Codex compact it, at the percent
-			// picked for Codex, as the entries magpie makes say it
-			Compacts(e, settings.AtPercent(m.Compact, work.CompactPercent("codex")), true)
-			if v1 {
+			// picked for Codex, as the entries magpie makes say it: the
+			// threshold set on the model or its provider, else the Compact
+			// at picked for Codex, which holds on Codex's own models too;
+			// under magpie's default another magpie's model keeps the
+			// limit that magpie gave it, as listedEntry keeps it.
+			// hxy920830 on X: a Remote magpie's codex/gpt-6.2-astra, 872K
+			// window, took this branch from the local Codex's cache and
+			// lost both the remote's 272K and the local 272K picked, so
+			// Codex ran it toward 90% of 872K
+			at := cmp.Or(m.Compact, work.CompactTyped())
+			if at == 0 && !strings.HasPrefix(m.ID, "codex/") {
+				at = listedLimit(m.Codex)
+			}
+			Compacts(e, settings.AtPercent(at, work.CompactPercent("codex")), true)
+			if v1 || m.AgentsV1 {
 				Stamp(e)
 			}
 			AutoReview(e, autoReview)
@@ -709,8 +718,13 @@ func entriesAt(ms []catalog.Model, after int, effort string, audio bool) []any {
 // with every field Codex requires.
 func madeEntry(own map[string]map[string]any, m catalog.Model, priority int, work settings.Settings, autoReview string, v1 bool, effort string, audio bool) *model {
 	text, msgs := officialFor(own, m)
+	// a routing group's description is the user's note on it, where they
+	// wrote one (asterwyx on X: the group's description should say
+	// what Codex's catalog says of it), else its name; it still ends
+	// " via magpie", which is how its entry is told from Codex's own
+	// (catalog.MagpieAdded)
 	e := model{
-		Slug: m.ID, DisplayName: shownName(m), Description: m.Name + " via magpie",
+		Slug: m.ID, DisplayName: shownName(m), Description: cmp.Or(m.Note, m.Name) + " via magpie",
 		Instructions: text, Messages: msgs, Efforts: []level{},
 		Shell: "unified_exec", Visibility: "list", InAPI: true, Priority: priority,
 		ApplyPatch: "freeform", Tools: []string{}, Modalities: inputKinds(m, audio),
@@ -739,7 +753,7 @@ func madeEntry(own map[string]map[string]any, m catalog.Model, priority int, wor
 	// in (Fast, see provider.codexListed), or one a provider that seals
 	// a V2 lead's subagent tasks serves (Seals: a relay of the ChatGPT
 	// backend)
-	if v1 && (strings.HasPrefix(m.ID, "codex/") || m.Fast || m.Seals) {
+	if m.AgentsV1 || v1 && (strings.HasPrefix(m.ID, "codex/") || m.Fast || m.Seals) {
 		e.MultiAgent = "v1"
 	} else if m.AgentsV2 {
 		e.MultiAgent = "v2"
@@ -810,7 +824,7 @@ func madeEntry(own map[string]map[string]any, m catalog.Model, priority int, wor
 		e.DetailOriginal = m.Images && strings.HasPrefix(m.ID, "deepseek/")
 	}
 	levels := Levels(m)
-	if ultraHere(m) {
+	if e.MultiAgent == "" && ultraHere(m) {
 		// Codex's Ultra on a model of another vendor's (pingqipai3
 		// on X): Codex sends the model its own top level for it, max
 		// or the highest it lists below (ModelInfo::
@@ -888,8 +902,16 @@ func LevelsOf(ms []catalog.Model, id string) []string {
 // Nor a model whose lead seals its subagents' tasks, which V2 Ultra needs
 // to read (a ChatGPT account's, a group one is in, a relay of the ChatGPT
 // backend: Fast, Seals, #141).
+//
+// A routing group whose levels the user named (LevelsNamed) offers Ultra
+// only with max among them, as the group's list does (the gateway sends
+// Ultra as max with agents of its own): its levels are the user's, which
+// magpie's default doesn't add to (zyh6036 on X).
 func ultraHere(m catalog.Model) bool {
 	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "ultra") || m.Fast || m.Seals || strings.HasPrefix(m.ID, "codex/") {
+		return false
+	}
+	if m.LevelsNamed && !slices.Contains(m.Efforts, "max") {
 		return false
 	}
 	return !openAIModelAs(m.ID)
@@ -919,8 +941,12 @@ const persistentWindow = 128_000
 // list gives it (provider.OffersPersistent), never added here, as with
 // Ultra, by its id or by what models.dev or the user says it is (a relay's
 // rename the user said is gpt-6.1-sol); nor a ChatGPT account's own (codex/).
+// Nor a routing group whose levels the user named (LevelsNamed): the
+// gateway sends each of its models the nearest of those, so Persistent
+// there would be the group's top level under another name (zyh6036 on X:
+// a group with its own levels was offered 持续 in Codex all the same).
 func persistentHere(m catalog.Model) bool {
-	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.Provider == "openai" {
+	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.Provider == "openai" || m.LevelsNamed {
 		return false
 	}
 	return !openAIModelAs(m.ID)
@@ -1082,10 +1108,6 @@ func WithBareSlugs(b []byte) []byte {
 	return out
 }
 
-// datedSuffix is a snapshot's date after a model's id (-2026-09-14,
-// -20260914).
-var datedSuffix = lazyre.New(`-(\d{4}-\d{2}-\d{2}|\d{8})$`)
-
 // agentsEffort is the multi_agent_reasoning_effort of Codex's own entry for
 // the model a third-party one serves (s2a/gpt-6-astra, openai/gpt-6-astra on
 // a relay, a dated snapshot): Codex's Ultra sends that effort, and max when
@@ -1100,7 +1122,7 @@ func agentsEffort(own map[string]map[string]any, m catalog.Model) string {
 	if i := strings.LastIndex(slug, "/"); i >= 0 {
 		slug = slug[i+1:]
 	}
-	slug = datedSuffix.ReplaceAllString(slug, "")
+	slug = catalog.TrimDated(slug)
 	ef, _ := own[slug]["multi_agent_reasoning_effort"].(string)
 	if ef == "" || !slices.Contains(m.Efforts, ef) {
 		return ""
@@ -1115,7 +1137,7 @@ func ownSlug(id string) string {
 	if i := strings.LastIndex(slug, "/"); i >= 0 {
 		slug = slug[i+1:]
 	}
-	return datedSuffix.ReplaceAllString(slug, "")
+	return catalog.TrimDated(slug)
 }
 
 // OwnOffers reports whether Codex's own entry for the model a provider the
@@ -1862,7 +1884,7 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 	e := ownEntry(raw, m.ID, shownName(m), priority)
 	desc, _ := e["description"].(string)
 	// another magpie's entry ends so already: said once
-	e["description"] = cmp.Or(strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
+	e["description"] = cmp.Or(m.Note, strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
 	if c := m.Context; c > 0 {
 		// the window magpie resolves (the user's, else this entry's own),
 		// and where the user has Codex compact it, theirs alone: not
@@ -1916,14 +1938,34 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 	}
 	if !slices.Equal(had, m.Efforts) {
 		levels := []any{}
+		addedPersistent := false
 		for _, ef := range m.Efforts {
 			l, ok := byEffort[ef]
 			if !ok {
-				l = map[string]any{"effort": ef}
+				o := map[string]any{"effort": ef}
+				if ef == "persistent" {
+					o["description"] = persistentDescription
+					addedPersistent = true
+				}
+				l = o
 			}
 			levels = append(levels, l)
 		}
 		e["supported_reasoning_levels"] = levels
+		if len(had) == 0 && len(m.Efforts) > 0 {
+			// A relay entry that listed no levels (e.g. LiteLLM's
+			// supported_reasoning_levels: [], supports_reasoning_summaries:
+			// false, #10989) needs summaries enabled once magpie supplies
+			// levels so older Codex versions send reasoning parameters.
+			e["supports_reasoning_summaries"] = true
+		}
+		if addedPersistent {
+			if tools, ok := e["experimental_supported_tools"].([]any); ok && !slices.Contains(tools, any("clock")) {
+				e["experimental_supported_tools"] = append(slices.Clone(tools), "clock")
+			}
+			msgs, _ := e["model_messages"].(map[string]any)
+			e["model_messages"] = withPersistentTurnBudget(msgs)
+		}
 		if d, _ := e["default_reasoning_level"].(string); !slices.Contains(m.Efforts, d) {
 			if len(m.Efforts) == 0 {
 				e["default_reasoning_level"] = nil
@@ -1981,7 +2023,7 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			e["additional_speed_tiers"] = append(slices.Clone(sp), "fast")
 		}
 	}
-	if _, own := OwnSlug(m); v1 && (m.Fast || m.Seals || own) {
+	if _, own := OwnSlug(m); m.AgentsV1 || v1 && (m.Fast || m.Seals || own) {
 		Stamp(e)
 	} else if _, ok := e["multi_agent_version"]; !ok && m.AgentsV2 {
 		e["multi_agent_version"] = "v2"
@@ -2059,6 +2101,18 @@ func Window(e map[string]any, n, most int) {
 	} else if cur, ok := e["max_context_window"].(int); ok && cur < n {
 		e["max_context_window"] = n
 	}
+}
+
+// listedLimit is the auto_compact_token_limit in raw, another magpie's (or
+// a relay's) entry for a model as it lists it; 0 for none.
+func listedLimit(raw json.RawMessage) int {
+	var e struct {
+		Limit float64 `json:"auto_compact_token_limit"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &e) != nil || e.Limit <= 0 {
+		return 0
+	}
+	return int(e.Limit)
 }
 
 // Compacts has one of Codex's own entries compact at n tokens

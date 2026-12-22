@@ -37,9 +37,12 @@ type cindyEndpoint struct {
 }
 
 // CindyLink is the link that adds the gateway at url to Cindy as the
-// provider Magpie, keyed so that its requests are counted as Cindy's.
+// provider Magpie, keyed and at the address that names it (/agent/cindy,
+// keyedAgentURL, #10918) so that its /v1/models and chat requests are
+// identified and filtered as Cindy's.
 func CindyLink(url string) string {
-	v1 := url + "/v1"
+	base := keyedAgentURL(url, "cindy")
+	v1 := base + "/v1"
 	models := v1 + "/models"
 	payload := struct {
 		Kind      string          `json:"kind"`
@@ -51,7 +54,7 @@ func CindyLink(url string) string {
 		Kind: "custom", Name: "Magpie", ID: magpieID,
 		Auth: map[string]any{"method": "apiKey", "apiKey": agentKeyAt("cindy", url)},
 		Endpoints: []cindyEndpoint{
-			{"anthropic-messages", url, []string{"claude-code"}, models},
+			{"anthropic-messages", base, []string{"claude-code"}, models},
 			{"openai-responses", v1, []string{"codex"}, models},
 			{"openai-chat", v1, []string{"pi"}, models},
 		},
@@ -71,7 +74,8 @@ func cindyHas(path, gw string) (has, known bool) {
 	} else if err != nil {
 		return false, false
 	}
-	db, done, err := sessions.OpenUntouched(path)
+	db, done, err := sessions.OpenLiveReadOnly(path)
+
 	if err != nil {
 		return false, false
 	}
@@ -269,7 +273,9 @@ func cindy() *Agent {
 			}
 			return false
 		},
-		Import: func() string { return CindyLink(gateway.URL()) },
-		Added:  func() (bool, bool) { return cindyAdded(dirs, gateway.URL()) },
+		// its picker reads /v1/models filtered by settings.hiddenModels.cindy (#10918)
+		ListsModels: true,
+		Import:      func() string { return CindyLink(gateway.URL()) },
+		Added:       func() (bool, bool) { return cindyAdded(dirs, gateway.URL()) },
 	}
 }

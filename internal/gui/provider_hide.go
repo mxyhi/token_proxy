@@ -4,45 +4,121 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// Hide accounts (app.js) hides the addresses the user gave a provider
-// beside its accounts (canlee886 on X: a custom relay's base URL stayed in
-// sight). A preset's own addresses say nothing of the user and stay in
-// sight: api.deepseek.com. A provider's name is never hidden, the one the
-// user wrote included: without it a screenshot can't tell whose plan a
-// row is (chen in #help, v0.1.5692: Routing's group card blurred
-// "Opencode"); an address or an account written into it is still hidden
-// as one.
+// Hide accounts (app.js) hides a provider's own words beside its accounts:
+// the name the user wrote for it, and the id made from it, and the
+// addresses they gave it, which many write an account, a quota, a team or
+// an Azure resource into (canlee886 on X). What says only whose provider
+// it is stays in sight: a name made of vendors' words alone ("DeepSeek 2",
+// "Opencode" for an OpenCode Go key: chen in #help, v0.1.5692, couldn't
+// tell whose plan Routing's group card showed with it blurred), a
+// sign-in's name, and a preset's own addresses (api.deepseek.com).
 
-// presetHosts are every preset's hosts: a custom provider pointed at
-// api.openai.com doesn't hide it, lest every "api.openai.com" on the page
-// is hidden with it.
-var presetHosts = sync.OnceValue(func() map[string]bool {
-	m := map[string]bool{}
-	for _, pr := range provider.Presets() {
-		for _, u := range presetURLs(pr) {
-			if h := provider.HostOf(u); h != "" {
-				m[h] = true
-			}
-		}
-	}
-	return m
-})
+type vendorTables struct {
+	gen   uint64
+	hosts map[string]bool
+	words map[string]bool
+}
+
+var (
+	vendorMu    sync.RWMutex
+	vendorCache *vendorTables
+)
 
 func presetURLs(pr provider.PresetDef) []string {
-	out := []string{pr.Chat, pr.Responses, pr.Anthropic, pr.Decide, pr.Website, pr.KeysURL}
+	out := []string{pr.Chat, pr.Responses, pr.Anthropic, pr.Decide, pr.Website, pr.KeysURL, pr.SiteHost}
 	for _, r := range pr.Regions {
-		out = append(out, r.Chat, r.Responses, r.Anthropic)
+		out = append(out, r.Chat, r.Responses, r.Anthropic, r.Decide, r.Website, r.KeysURL, r.SiteHost)
 	}
 	return out
 }
 
-// hideWords are the words of p that Hide accounts hides: each address the
-// user gave it that is no preset's, whole and by its host, never its name.
-// A signed-in account's provider (a subscription, a plugin's) is
+func addPresetVendor(pr provider.PresetDef, hosts, words map[string]bool) {
+	ws := []string{pr.ID, pr.Name, pr.Short}
+	for _, u := range presetURLs(pr) {
+		if h := provider.HostOf(u); h != "" {
+			hosts[h] = true
+			ws = append(ws, h)
+		}
+	}
+	for _, w := range ws {
+		for _, t := range nameWords(w) {
+			words[t] = true
+		}
+	}
+}
+
+// vendors returns the hosts and vendor words of every built-in and partner
+// preset, rebuilt only when partner presets change (chen on Discord:
+// sponsored partners such as WandAPI were masked because sync.OnceValue
+// read only static built-in presets).
+func vendors() *vendorTables {
+	gen := provider.PartnerGen()
+	vendorMu.RLock()
+	if c := vendorCache; c != nil && c.gen == gen {
+		vendorMu.RUnlock()
+		return c
+	}
+	vendorMu.RUnlock()
+	vendorMu.Lock()
+	defer vendorMu.Unlock()
+	// PartnerPresets may trigger initial loadPartners() and bump PartnerGen.
+	partners := provider.PartnerPresets()
+	gen = provider.PartnerGen()
+	if c := vendorCache; c != nil && c.gen == gen {
+		return c
+	}
+	hosts := map[string]bool{}
+	words := map[string]bool{"custom": true}
+	for _, pr := range provider.Presets() {
+		addPresetVendor(pr, hosts, words)
+	}
+	for _, pr := range partners {
+		addPresetVendor(pr, hosts, words)
+	}
+	c := &vendorTables{gen: gen, hosts: hosts, words: words}
+	vendorCache = c
+	return c
+}
+
+// presetHosts are every preset's (and partner's) hosts: a custom provider
+// pointed at api.openai.com or a partner's host doesn't hide it, lest
+// every occurrence on the page is hidden with it.
+func presetHosts() map[string]bool { return vendors().hosts }
+
+// vendorWords are the words every preset (and partner) is called by, from
+// its id, its names and its hosts, in lower case: "opencode" and "go" of
+// OpenCode Go, "azure" of Azure OpenAI, "wandapi" of WandAPI.
+func vendorWords() map[string]bool { return vendors().words }
+
+// nameWords are a name's words in lower case: its runs of letters and of
+// digits, whatever stands between them ("azure-prod·eastus 2" is azure,
+// prod, eastus, 2).
+func nameWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// ownName says whether a name or id has a word of the user's own in it:
+// one that is no vendor's and no number. Such a name is hidden whole;
+// one of vendors' words and numbers alone ("DeepSeek 2", "Opencode",
+// "custom-2") says whose provider it is and nothing of the user.
+func ownName(s string) bool {
+	for _, w := range nameWords(s) {
+		if !vendorWords()[w] && strings.TrimFunc(w, unicode.IsDigit) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// hideWords are the words of p that Hide accounts hides: its name and the
+// id made from it when the name has a word of the user's own, and each
+// address the user gave it that is no preset's, whole and by its host. A
+// signed-in account's provider (a subscription, a plugin's) is named and
 // addressed by magpie or its plugin, so it has none; its accounts are
 // hidden as accounts.
 func hideWords(p provider.Provider) []string {
@@ -69,17 +145,33 @@ func hideWords(p provider.Provider) []string {
 		}
 	}
 	pr := provider.Preset(p.Preset)
+	vt := vendors()
+	var prWords map[string]bool
 	public := map[string]bool{}
 	if pr != nil {
-		for _, u := range presetURLs(*pr) {
-			public[provider.HostOf(u)] = true
+		prWords = map[string]bool{}
+		addPresetVendor(*pr, public, prWords)
+	}
+	isOwn := func(s string) bool {
+		for _, w := range nameWords(s) {
+			if !vt.words[w] && !prWords[w] && strings.TrimFunc(w, unicode.IsDigit) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if isOwn(p.Name) {
+		add(p.Name)
+		// the id is made from the name (provider.Slug), or from a host
+		if isOwn(p.ID) {
+			add(p.ID)
 		}
 	}
 	urls := []string{p.Chat, p.Responses, p.Anthropic, p.Gemini, p.Decide, p.Website, p.KeysURL, p.ModelsURL, p.BalanceURL, p.MediaURL}
 	urls = append(urls, p.Addresses...)
 	for _, u := range urls {
 		h := provider.HostOf(u)
-		if h == "" || public[h] || presetHosts()[h] || loopback(h) {
+		if h == "" || public[h] || vt.hosts[h] || loopback(h) {
 			continue
 		}
 		add(strings.TrimRight(strings.TrimSpace(u), "/"))
@@ -101,13 +193,37 @@ func hideWords(p provider.Provider) []string {
 // the user, and magpie's own address is on every Gateway page.
 func loopback(host string) bool {
 	h := host
-	if x, _, err := net.SplitHostPort(host); err == nil {
-		h = x
+	// a host with no colon has no port to take off, and SplitHostPort's
+	// error for it was allocations for each address of each provider
+	// of every Providers refresh
+	if strings.IndexByte(host, ':') >= 0 {
+		if x, _, err := net.SplitHostPort(host); err == nil {
+			h = x
+		}
 	}
 	h = strings.Trim(h, "[]")
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
+	if !mayBeIP(h) {
+		return false
+	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// mayBeIP says h could be an IP address as ParseIP reads one: an IPv6
+// one has a colon, an IPv4 one is digits and dots alone. A name
+// ("relay.example") is neither, and ParseIP's error for it was four
+// allocations.
+func mayBeIP(h string) bool {
+	if strings.IndexByte(h, ':') >= 0 {
+		return true
+	}
+	for i := 0; i < len(h); i++ {
+		if c := h[i]; c != '.' && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return h != ""
 }

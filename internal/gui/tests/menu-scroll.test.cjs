@@ -45,6 +45,8 @@ async function serve(route) {
   if (url.pathname === "/api/gateway/trace") return json({ mine: false, now: date, totals: { requests: 0, rerouted: 0, errors: 0 } });
   if (url.pathname === "/api/plugins/updates") return json({ waiting: [] });
   if (url.pathname === "/api/agents/install") return json({ agents: [], packageManager: "npm" });
+  // the Agents page's other computers (remoteagents.js): none
+  if (url.pathname === "/api/agents/remote") return json({ agents: [], devices: [] });
   if (url.pathname === "/api/usage/quotas" || url.pathname === "/api/usage/quotas/history" || url.pathname === "/api/plugins/agents") return json([]);
   if (url.pathname === "/api/whatsnew" || url.pathname === "/api/model-speeds" || url.pathname === "/api/model-loads") return json({});
   if (url.pathname === "/api/upstream") return json({ vendors: [], providers: {} });
@@ -175,7 +177,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
     await t.test("main model picker keeps scrolling", async () => {
       await reset();
-      await page.locator('#nav [data-view="agents"]').click();
+      await page.locator('#nav button[data-view="agents"]').click();
       for (const gesture of ["wheel", "track", "drag"]) {
         await page.locator('#agents [data-key="model"]').click();
         await scrollMenu(page, "#list", gesture);

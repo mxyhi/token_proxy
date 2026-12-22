@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,11 +51,12 @@ const libraryUsage = `magpie library                     what the library gives 
   magpie library skill router <name> routed|direct   with the router on, list the skill there (the default) or keep it each agent's own
   magpie library skill off-here <name>   turn it off on this computer only: a sync neither carries that nor turns it back on
   magpie library skill on-here <name>    …and on again here
+  magpie library skill add-calls <name>  add the skills of its repository it calls that the library hasn't, for its agents
   magpie library skill hand-over <name…>|--all   move skills kept in ~/.agents/skills into the library's folder: the agents that read them
                                      there keep them, ticked, and you can turn each off
   magpie library skill hand-back <name>  …and back into ~/.agents/skills, where those agents read it whatever is ticked
   magpie library skill take-over <name…>|--new   bring skills found in the agents into the library, out of ~/.agents/skills too:
-                                     each goes to the agents that had it and the agents most skills are ticked for
+                                     each stays with the agents that had it
   magpie library skill rm <name> [--no-backup]   (skills are installed from the app's Library page)
                                      its folder goes to magpie's backups; --no-backup deletes it (a folder of yours it links to stays)
   magpie library skill rm --all [--yes] [--no-backup]   every skill out of the library and the agents (asks first; --yes doesn't)
@@ -269,6 +271,9 @@ func libraryCmd(args []string) error {
 			res, err = library.SkillRouterHow(rest[1], rest[2] == "direct")
 		case len(rest) == 2 && (rest[0] == "off-here" || rest[0] == "on-here") && !strings.HasPrefix(rest[1], "-"):
 			res, err = library.SkillHere(rest[1], rest[0] == "on-here")
+		case len(rest) == 2 && rest[0] == "add-calls" && !strings.HasPrefix(rest[1], "-"):
+			// the skills of its repository it calls (seeridia on X)
+			res, err = library.AddSkillCalls(context.Background(), rest[1])
 		case len(rest) >= 2 && rest[0] == "hand-over":
 			if res, err = handOverSkills(rest[1:]); res == nil && err == nil {
 				return nil
@@ -539,7 +544,7 @@ func libraryAgents(s, kind string) ([]string, error) {
 }
 
 func printLibraryResult(res *library.Result, assigned bool) {
-	if assigned && len(res.Changed) == 0 && len(res.Problems) == 0 {
+	if assigned && len(res.Changed) == 0 && len(library.Failed(res.Problems)) == 0 {
 		fmt.Println(green.Render("✓"), "agent selection saved in the library")
 	} else if len(res.Changed) == 0 {
 		fmt.Println(green.Render("✓"), "every agent already has it")
@@ -547,7 +552,7 @@ func printLibraryResult(res *library.Result, assigned bool) {
 		fmt.Println(green.Render("✓"), "written into", strings.Join(res.Changed, ", "))
 	}
 	for _, p := range res.Problems {
-		fmt.Println(amber.Render("!"), p.Agent, muted.Render(p.What+":"), p.Error)
+		printProblem(p)
 		if n, ok := strings.CutPrefix(p.What, "skill:"); ok && p.Own {
 			fmt.Println(muted.Render("  use the library's (the agent's kept aside): magpie library skill use-library " + n + " " + p.Agent))
 			fmt.Println(muted.Render("  or keep the agent's:                       magpie library skill keep-own " + n + " " + p.Agent))
@@ -703,6 +708,13 @@ func libraryStatus() error {
 		}
 		if s.OffHere {
 			fmt.Println("   ", muted.Render("off on this computer · magpie library skill on-here "+s.Name))
+		}
+		missing, ungiven, agents := library.CallsApart(s.Calls)
+		if len(missing) > 0 {
+			fmt.Println("   ", muted.Render("calls "+strings.Join(missing, ", ")+", not in the library yet · magpie library skill add-calls "+s.Name))
+		}
+		if len(ungiven) > 0 {
+			fmt.Println("   ", muted.Render("calls "+strings.Join(ungiven, ", ")+", not given to "+strings.Join(agents, ", ")))
 		}
 	}
 	fmt.Println(muted.Render("  kept in " + v.Dir + " · magpie library help"))
@@ -1100,6 +1112,18 @@ func instrTextArg(rest []string, allowNone bool, usage func() error) (string, er
 	}
 }
 
+// printProblem prints one thing a change couldn't give an agent: a write
+// that failed with a !, and one the agent can't take by what it is
+// (library.Problem.Unfit, as Claude Desktop off magpie's gateway and a
+// remote server) muted, as a note and not a failure (WaiooT on X)
+func printProblem(p library.Problem) {
+	if p.Unfit {
+		fmt.Println(muted.Render("·"), p.Agent, muted.Render(p.What+": "+p.Error))
+		return
+	}
+	fmt.Println(amber.Render("!"), p.Agent, muted.Render(p.What+":"), p.Error)
+}
+
 // printInstrResult prints what was written and what wasn't, and is an
 // error when anything wasn't: a project or agent left as it was is not
 // done, and a script told it succeeded would go on as if it were.
@@ -1110,15 +1134,15 @@ func printInstrResult(res *library.Result) error {
 	if len(res.Changed) > 0 {
 		fmt.Println(green.Render("✓"), "written into", strings.Join(res.Changed, ", "))
 	}
-	if len(res.Problems) == 0 {
-		return nil
-	}
 	var names []string
 	for _, p := range res.Problems {
-		fmt.Println(amber.Render("!"), p.Agent, muted.Render(p.What+":"), p.Error)
-		if !slices.Contains(names, p.Agent) {
+		printProblem(p)
+		if !p.Unfit && !slices.Contains(names, p.Agent) {
 			names = append(names, p.Agent)
 		}
+	}
+	if len(names) == 0 {
+		return nil
 	}
 	return fmt.Errorf("not written everywhere: %s left as they were (see above)", strings.Join(names, ", "))
 }

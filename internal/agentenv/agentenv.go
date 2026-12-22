@@ -65,6 +65,10 @@ var Vars = []string{
 	"MOTHX_DIR",
 	// Kiro Crew's CLI search path adds $BUN_INSTALL/bin
 	"BUN_INSTALL",
+	// pnpm's global bin, where `pnpm add -g` puts an agent's CLI and which
+	// its update needs (cliupdate.go); proc searches both it and its bin for
+	// installed agent CLIs
+	"PNPM_HOME",
 	// the package caches the MCP check reads a runner's server from
 	// (library/mcp_scan.go): npm's (npx), bun's and uv's
 	"NPM_CONFIG_CACHE", "BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR",
@@ -126,7 +130,8 @@ var Vars = []string{
 	// named profile's folder (~/.openclaw-<profile>) and its own ~
 	"OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_PROFILE", "OPENCLAW_HOME",
 	// MiMo Code, MiniMax Code, OpenHanako, Hermes, dsh, WorkBuddy, CodeBuddy Code
-	"MIMOCODE_HOME", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR", "HANA_HOME", "PASEO_HOME", "HERMES_HOME", "DSH_HOME",
+	"MIMOCODE_HOME", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR", "HANA_HOME", "PASEO_HOME", "HERMES_HOME", "DSH_HOME", "DSH_DESKTOP_NEXT_HOME",
+
 	// dsh-web's search provider, which magpie leaves to the user when set
 	"DSH_WEB_SEARCH_PROVIDER",
 	"WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR",
@@ -184,8 +189,6 @@ var Vars = []string{
 	// nvm's and fnm's folders, which hold the Node versions an agent's CLI
 	// is installed under, and which of them a terminal uses
 	"NVM_DIR", "FNM_DIR",
-	// proc searches both PNPM_HOME and its bin for installed agent CLIs.
-	"PNPM_HOME",
 	// mise's and asdf's folders, whose shims stand for an agent's CLI and
 	// whose installs hold the Node versions it is under
 	"MISE_DATA_DIR", "ASDF_DIR",

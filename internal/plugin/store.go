@@ -36,6 +36,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/beat"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
@@ -67,6 +68,10 @@ type Entry struct {
 	// Preserved across updates/re-adds; empty for plugins installed before
 	// this field was recorded (see InstalledAt).
 	AddedAt time.Time `json:"addedAt,omitzero"`
+	// Kept is set on a plugin the user keeps though it goes unused: the
+	// Plugins page no longer offers to switch it off or remove it as
+	// unused (Freedom on Discord, #11126).
+	Kept bool `json:"kept,omitempty"`
 }
 
 // List is plugins.json.
@@ -83,6 +88,75 @@ type List struct {
 	// party's package never takes one from a community plugin (auths in
 	// host.js).
 	Prefer map[string]string `json:"prefer,omitempty"`
+	// Left is what the plugins the user removed had of theirs, set aside
+	// by package (Remove) and put back when that package is installed
+	// again (add), so a plugin removed by mistake costs nothing (chen on
+	// Discord). The leftKeep removed last are kept.
+	Left []Left `json:"left,omitempty"`
+}
+
+// Left is a removed plugin's entry, as the user had it: its options (a
+// page's own among them), on or off, its automatic updates, the provider
+// ids picked for it (Prefer) and its place in the list, which is the
+// sidebar's order of the plugins' pages before any drag. Package is its
+// PackageName, as providers.json's pluginLeft keeps its picks.
+type Left struct {
+	Package    string         `json:"package"`
+	Options    map[string]any `json:"options,omitempty"`
+	Off        bool           `json:"off,omitempty"`
+	AutoUpdate string         `json:"autoUpdate,omitempty"`
+	Kept       bool           `json:"kept,omitempty"`
+	Prefer     []string       `json:"prefer,omitempty"`
+	At         int            `json:"at"`
+}
+
+// leftKeep is how many removed plugins' entries are kept: each holds a
+// plugin's options, up to MaxOptions.
+const leftKeep = 20
+
+// setLeft sets aside e, at i in l.Plugins, as Left: one set aside before
+// for its package gives way to it.
+func setLeft(l *List, e Entry, i int) {
+	key := PackageName(e.Spec)
+	var ids []string
+	for id, s := range l.Prefer {
+		if s == e.Spec {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	l.Left = slices.DeleteFunc(l.Left, func(x Left) bool { return x.Package == key })
+	l.Left = append(l.Left, Left{Package: key, Options: cloneMap(e.Options), Off: e.Off, AutoUpdate: e.AutoUpdate, Kept: e.Kept, Prefer: ids, At: i})
+	if n := len(l.Left) - leftKeep; n > 0 {
+		l.Left = slices.Delete(l.Left, 0, n)
+	}
+}
+
+// takeLeft puts back what was set aside of the package pkg into e, a new
+// entry of spec, and gives the place it had in l.Plugins (len, the end,
+// for none). A provider id picked for another plugin since stays that
+// plugin's. The record is used up: what the user sets after is theirs.
+func takeLeft(l *List, e *Entry, spec, pkg string) int {
+	j := slices.IndexFunc(l.Left, func(x Left) bool { return x.Package == pkg })
+	if j < 0 {
+		return len(l.Plugins)
+	}
+	x := l.Left[j]
+	l.Left = slices.Delete(l.Left, j, j+1)
+	if len(l.Left) == 0 {
+		l.Left = nil
+	}
+	e.Options, e.Off, e.AutoUpdate, e.Kept = x.Options, x.Off, x.AutoUpdate, x.Kept
+	for _, id := range x.Prefer {
+		if _, taken := l.Prefer[id]; taken {
+			continue
+		}
+		if l.Prefer == nil {
+			l.Prefer = map[string]string{}
+		}
+		l.Prefer[id] = spec
+	}
+	return min(max(x.At, 0), len(l.Plugins))
 }
 
 var listMu sync.Mutex
@@ -194,7 +268,7 @@ func lockAuth() func() {
 	}
 }
 
-func listPath() string { return filepath.Join(settings.Dir(), "plugins.json") }
+func listPath() string { return appdir.Join(settings.Dir(), "plugins.json") }
 
 // ListPath is plugins.json's path.
 func ListPath() string { return listPath() }
@@ -282,8 +356,79 @@ func LoadNow() (List, error) {
 	return cloneList(l), nil
 }
 
+// LoadChecked is LoadNow for a safety decision that must not mistake a
+// list it couldn't fully decode for no plugins: a JSON value of the wrong
+// type is ErrListUnreadable rather than an empty or partial list.
+func LoadChecked() (List, error) {
+	path := listPath()
+	if runtime.GOOS == "windows" {
+		listIOMu.RLock()
+	}
+	b, err := readListFile(path, lastgood.JSON)
+	if runtime.GOOS == "windows" {
+		listIOMu.RUnlock()
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return List{}, nil
+	}
+	if err != nil {
+		return List{}, fmt.Errorf("%w (%w); nothing on it was changed", ErrListUnreadable, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil || fields == nil {
+		return List{}, fmt.Errorf("%w (the list isn't a JSON object); nothing on it was changed", ErrListUnreadable)
+	}
+	rawPlugins, ok := fields["plugins"]
+	if !ok {
+		return List{}, fmt.Errorf("%w (it has no plugins field); nothing on it was changed", ErrListUnreadable)
+	}
+	trimmed := bytes.TrimSpace(rawPlugins)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return List{}, fmt.Errorf("%w (its plugins field isn't a list); nothing on it was changed", ErrListUnreadable)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return List{}, fmt.Errorf("%w (its plugins field isn't a list); nothing on it was changed", ErrListUnreadable)
+	}
+	for i, rawEntry := range entries {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
+			return List{}, fmt.Errorf("%w (plugin entry %d isn't an object); nothing on it was changed", ErrListUnreadable, i)
+		}
+		rawSpec, ok := entry["spec"]
+		var spec string
+		if !ok || json.Unmarshal(rawSpec, &spec) != nil || strings.TrimSpace(spec) == "" {
+			return List{}, fmt.Errorf("%w (plugin entry %d has no valid spec); nothing on it was changed", ErrListUnreadable, i)
+		}
+		if rawOff, ok := entry["off"]; ok && bytes.Equal(bytes.TrimSpace(rawOff), []byte("null")) {
+			return List{}, fmt.Errorf("%w (plugin entry %d has no valid off value); nothing on it was changed", ErrListUnreadable, i)
+		}
+	}
+	var l List
+	if err := json.Unmarshal(b, &l); err != nil {
+		return List{}, fmt.Errorf("%w (%w); nothing on it was changed", ErrListUnreadable, err)
+	}
+	leaveUsersOut(&l)
+	return cloneList(l), nil
+}
+
 func cloneList(l List) List {
-	return List{Plugins: clonePlugins(l.Plugins), Config: cloneMap(l.Config), Prefer: maps.Clone(l.Prefer)}
+	return List{Plugins: clonePlugins(l.Plugins), Config: cloneMap(l.Config), Prefer: maps.Clone(l.Prefer), Left: cloneLeft(l.Left)}
+}
+
+// cloneLeft copies the entries set aside, their options and picks with
+// them.
+func cloneLeft(ls []Left) []Left {
+	if ls == nil {
+		return nil
+	}
+	out := make([]Left, len(ls))
+	for i, x := range ls {
+		out[i] = x
+		out[i].Options = cloneMap(x.Options)
+		out[i].Prefer = slices.Clone(x.Prefer)
+	}
+	return out
 }
 
 // clonePlugins copies the entries, their options with them.
@@ -349,6 +494,9 @@ func save(l List) error {
 // A middleware-only write must compare them against the host's old view
 func saveUnseen(l List) error {
 	leaveUsersOut(&l) // never written with a token (#8194)
+	if l.Plugins == nil {
+		l.Plugins = []Entry{}
+	}
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
@@ -426,7 +574,7 @@ func listStamp() string {
 	dir := Dir()
 	var buf [128]byte
 	b := buf[:0]
-	for _, p := range [...]string{listPath(), filepath.Join(dir, "package.json"), filepath.Join(dir, "bun.lock"), filepath.Join(dir, "bun.lockb")} {
+	for _, p := range [...]string{listPath(), appdir.Join(dir, "package.json"), appdir.Join(dir, "bun.lock"), appdir.Join(dir, "bun.lockb")} {
 		if fi, err := os.Stat(p); err == nil {
 			b = strconv.AppendInt(b, fi.ModTime().UnixNano(), 10)
 			b = append(b, ' ')
@@ -768,6 +916,7 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 		e.Off = l.Plugins[i].Off
 		e.AutoUpdate = l.Plugins[i].AutoUpdate
 		e.AddedAt = l.Plugins[i].AddedAt
+		e.Kept = l.Plugins[i].Kept
 		// a provider id the user picked it for stays its (another version,
 		// or its package from a git repository in place of npm's)
 		for id, s := range l.Prefer {
@@ -780,8 +929,11 @@ func add(ctx context.Context, spec, version string) (Entry, error) {
 		}
 		l.Plugins[i] = e
 	} else {
+		// installed again: what the user had of it when it was removed,
+		// in its old place; the date is this install's
+		at := takeLeft(&l, &e, spec, PackageName(spec))
 		e.AddedAt = time.Now().UTC()
-		l.Plugins = append(l.Plugins, e)
+		l.Plugins = slices.Insert(l.Plugins, at, e)
 	}
 	if err := save(l); err != nil {
 		return Entry{}, err
@@ -817,7 +969,7 @@ func notPlugin(target string) error {
 	if w, _ := Window(target); w != nil {
 		return nil
 	}
-	if p, _ := PrivacyModels(target); p != nil {
+	if declared, _ := PrivacyDeclared(target); declared {
 		return nil
 	}
 	var pkg struct {
@@ -830,7 +982,7 @@ func notPlugin(target string) error {
 	if err != nil || json.Unmarshal(b, &pkg) != nil {
 		return nil
 	}
-	if strings.TrimSpace(pkg.Main) != "" || len(pkg.Exports) > 0 && string(pkg.Exports) != "null" {
+	if hasHostEntry(pkg.Main, pkg.Exports) {
 		return nil
 	}
 	for _, f := range indexFiles {
@@ -952,6 +1104,7 @@ func Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("no plugin %q", name)
 	}
 	e := l.Plugins[i]
+	setLeft(&l, e, i)
 	l.Plugins = slices.Delete(l.Plugins, i, i+1)
 	maps.DeleteFunc(l.Prefer, func(_, s string) bool { return s == e.Spec })
 	err = save(l)
@@ -984,6 +1137,13 @@ func SetOff(name string, off bool) error {
 	i := indexOf(l, name)
 	if i < 0 {
 		return fmt.Errorf("no plugin %q", name)
+	}
+	// a version flagged as malware stays off (CheckInstalled): it runs
+	// again only once another version is installed
+	if e := l.Plugins[i]; !off && !IsPath(e.Spec) && !IsGit(e.Spec) {
+		if m, ok := flaggedInstalled(Name(e.Spec), Installed(e.Spec)); ok {
+			return &MalwareError{m}
+		}
 	}
 	l.Plugins[i].Off = off
 	if err := save(l); err != nil {
@@ -1207,8 +1367,17 @@ func downloadCut(err error) bool {
 
 var bunDownloadCut = lazyre.New(`(?m)^\s*error: [A-Za-z][A-Za-z0-9_]* downloading (?:package manifest|tarball) `)
 
-// installOnce is one try of install.
+// installOnce is one try of install. An npm version flagged as malware,
+// or one the advisories can't be asked of now, is never installed:
+// refused before Bun runs when the version is known, and taken out again
+// when Bun picked it (afterInstall). Every install of an npm plugin comes
+// here: the Plugins page's, an update (by hand or by itself), a moved
+// subscription's, a preset's, a plugin installed again for being missing,
+// pi for a pi plugin.
 func installOnce(ctx context.Context, spec string) error {
+	if err := refuseMalware(ctx, spec); err != nil {
+		return err
+	}
 	bun, err := Bun(ctx)
 	if err != nil {
 		return err
@@ -1285,6 +1454,9 @@ func installOnce(ctx context.Context, spec string) error {
 		// nothing of a failed add stays: a dependency left in package.json
 		// is installed again at every bun command, and no plugin lists it
 		before.undo()
+		return err
+	}
+	if err := afterInstall(ctx, bun, spec, before); err != nil {
 		return err
 	}
 	pruneDist()

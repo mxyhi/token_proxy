@@ -1,5 +1,5 @@
 // Package maskrec keeps the record of what masking swapped for
-// placeholders before a request went to a vendor, for Settings → Privacy
+// placeholders before a request went to a vendor, for Settings → Privacy & Security
 // to show: which kinds, found by which finder, going to whom.
 //
 // A value itself is never written down. A record holds each value's
@@ -679,6 +679,22 @@ func Held(key int64) bool {
 	defer store.mu.Unlock()
 	return at(key) >= 0
 }
+
+// started is when this magpie began keeping records.
+var started = time.Now()
+
+// Started is when this magpie began keeping records. Memory has the text
+// and the values of a record made since only while it is among the latest
+// kept (keepSnips, keepSent, and the masker's own bound), so one made
+// since can lose them with magpie still running; one made before lost
+// them with the magpie that made it.
+func Started() time.Time { return started }
+
+// Before says r was made before this magpie started: what memory had of
+// it, its text and what its values stood for, went with the magpie that
+// made it, a restart's, an update's handover included. A record made
+// since that memory lacks was let go for newer ones instead.
+func Before(r Record) bool { return !r.Time.IsZero() && r.Time.Before(started) }
 
 // OfRoute is the record of the trace's route id, while memory has it.
 func OfRoute(id int64) (Record, bool) {

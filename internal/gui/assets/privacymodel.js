@@ -1,6 +1,6 @@
-// Settings › Privacy's local masking model (internal/pii): its state read on
+// Settings › Privacy & Security's local masking model (internal/pii): its state read on
 // drawing, each second while it downloads or starts; then pmScore. Imported
-// by privacyModelRow when Settings › Privacy draws, so it weighs nothing on
+// by privacyModelRow when Settings › Privacy & Security draws, so it weighs nothing on
 // the core.
 // pmfolder.js loads with this module, not per draw: two draws' own
 // imports could settle out of order (WebKit), and the first draw's, with
@@ -45,7 +45,7 @@ window.pmFill = function (r, name) {
 // On. act(do, model) is the row's own route's; o.option is a model in
 // the menu (pmModelOption, the masking models').
 const pmVal = window.pmVal = function (m, act, o = {}) {
-  const val = el("div", "val");
+  const val = el("div", "val pm-val");
   if (o.pick || m.models?.length > 1) val.append(pmPick(m, (id) => act("pick", id), o.option));
   if (pmBusy(m)) {
     const c = el("button", "text", t("Cancel"));

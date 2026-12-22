@@ -13,8 +13,12 @@ func Forget() {
 	used = map[string]uint64{}
 	shapes = map[string]string{}
 	scores = map[string]float64{}
+	sources = map[string][]knownSource{}
 	reindexKnown()
 	reindexLooks()
 	mu.Unlock()
+	warnedMu.Lock()
+	warned = map[string]warnedValue{}
+	warnedMu.Unlock()
 	resetSent()
 }

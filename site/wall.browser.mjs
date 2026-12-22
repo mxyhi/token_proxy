@@ -78,7 +78,8 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     for (const [lang, [dir, one, ph]] of Object.entries(langs)) {
       const name = `${ename} ${width} ${lang}`;
       runs++;
-      const ctx = await browser.newContext({ viewport: { width, height: 800 } });
+      // zh in dark, ja with reduced motion (the found face's glow is steady)
+      const ctx = await browser.newContext({ viewport: { width, height: 800 }, colorScheme: lang === "zh" ? "dark" : "light", reducedMotion: lang === "ja" ? "reduce" : "no-preference" });
       const page = await ctx.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(String(e)));
@@ -142,6 +143,28 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         await page.waitForFunction(() => !!document.querySelector(".cw-list tr.cw-last"));
         assert.equal(await page.$eval(".cw-list tr.cw-last > td", (td) => getComputedStyle(td).borderBottomWidth), "0px");
 
+        // scrollbar-thumb style upward scroll (no wheel/touch/key gesture) is
+        // never fought by window.scrollBy and keeps visible rows mounted
+        const dragCheck = await page.evaluate(async () => {
+          const sh = document.documentElement.scrollHeight;
+          scrollTo({ top: Math.round(sh * 0.65), behavior: "instant" });
+          await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+          let maxFight = 0;
+          for (let i = 0; i < 4; i++) {
+            const want = Math.max(0, scrollY - 350);
+            scrollTo({ top: want, behavior: "instant" });
+            await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+            maxFight = Math.max(maxFight, Math.abs(scrollY - want));
+          }
+          const vis = [...document.querySelectorAll(".cw-list tbody tr")].some((tr) => {
+            const r = tr.getBoundingClientRect();
+            return r.bottom > 0 && r.top < innerHeight;
+          });
+          return { maxFight, vis };
+        });
+        assert.equal(dragCheck.maxFight, 0, `scrollbar drag fought by ${dragCheck.maxFight}px`);
+        assert.equal(dragCheck.vis, true, "no rows mounted in viewport after scrollbar drag");
+
         // a link to a row the filter hid brings the list back and lands on it
         await input.fill("zzqqxx-nobody");
         await page.evaluate(() => { location.hash = ""; });
@@ -173,6 +196,65 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
           const back = await page.evaluate(() => ({ y: scrollY, h: document.getElementById("replay").getBoundingClientRect().height, big: document.getElementById("replay").classList.contains("rp-big"), focus: document.activeElement.className, top: document.getElementById("list").getBoundingClientRect().top }));
           assert.ok(!back.big && Math.abs(back.h - before.h) < 1 && Math.abs(back.y - before.y) < 1 && Math.abs(back.top - before.top) < 1, `not given back as it was: ${JSON.stringify([before, back])}`);
           assert.match(back.focus, /rp-full/);
+        }
+
+        // a row the search narrowed to has "In the bird": the replay jumps to
+        // the bird and that face glows blue, with its name beside it
+        if (replay) {
+          const who = replayObj.p.find((p) => p[2] === ROW);
+          // pixels of the find colour (docs.css --find) on the stage, near a
+          // place on it and away from it: read from a screenshot, since the
+          // pictures make the canvases unreadable
+          const blue = async (at) => {
+            const box = await page.locator("#replay .rp-stage").boundingBox();
+            const png = (await page.screenshot({ clip: box })).toString("base64");
+            return page.evaluate(async ([png, at]) => {
+              const im = new Image();
+              im.src = "data:image/png;base64," + png;
+              await im.decode();
+              const cv = document.createElement("canvas");
+              cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+              const g = cv.getContext("2d");
+              g.drawImage(im, 0, 0);
+              const k = cv.width / document.querySelector("#replay .rp-stage").clientWidth;
+              const want = getComputedStyle(document.documentElement).getPropertyValue("--find").trim().match(/[0-9a-f]{2}/gi).map((h) => parseInt(h, 16));
+              const { data } = g.getImageData(0, 0, cv.width, cv.height);
+              let near = 0, far = 0;
+              for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+                const i = (y * cv.width + x) * 4;
+                if (Math.abs(data[i] - want[0]) + Math.abs(data[i + 1] - want[1]) + Math.abs(data[i + 2] - want[2]) > 60) continue;
+                if (at && Math.hypot(x / k - at.x, y / k - at.y) < 40) near++; else far++;
+              }
+              return { near, far };
+            }, [png, at]);
+          };
+          await page.evaluate(() => scrollTo({ top: document.querySelector("#list").offsetTop - 84, behavior: "instant" }));
+          await input.fill(ROW_ALIAS);
+          await page.waitForSelector(`[id="${ROW}"] .cw-bird`);
+          await page.click(`[id="${ROW}"] .cw-bird`);
+          await page.waitForFunction(() => { const w = window.magpieBird.where(); return w && w.at > 0; });
+          await page.waitForTimeout(lang === "ja" ? 300 : 2500);
+          const stage = await page.$eval("#replay .rp-stage", (el) => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, bottom: b.bottom, h: innerHeight }; });
+          assert.ok(stage.top >= -1 && stage.bottom <= stage.h + 1, `the bird isn't in view: ${JSON.stringify(stage)}`);
+          const at = await page.evaluate(() => window.magpieBird.where());
+          if (shots) await page.screenshot({ path: `${shots}/${ename}-${width}-${lang}-bird.png` });
+          let g = await blue(at);
+          assert.ok(g.near > 20 && g.near > 5 * g.far, `the face doesn't glow where it is: ${JSON.stringify([at, g])}`);
+          assert.equal(await page.locator("#replay .rp-tip.on b").textContent(), who[0]);
+          // a click on the stage's empty space lets it go
+          await page.mouse.click(stage.left + 6, stage.top + 6);
+          await page.waitForTimeout(100);
+          g = await blue(at);
+          assert.ok(g.near < 5 && !(await page.evaluate(() => window.magpieBird.where())), `still glowing: ${JSON.stringify(g)}`);
+          // a click on the found row's empty space shows it again
+          await page.evaluate((id) => document.getElementById(id).scrollIntoView({ block: "center", behavior: "instant" }), ROW);
+          const tb = await page.locator(`[id="${ROW}"] > td`).first().boundingBox();
+          await page.mouse.click(tb.x + tb.width - 4, tb.y + tb.height - 4);
+          await page.waitForFunction(() => { const w = window.magpieBird.where(); return w && w.at > 0; });
+          await page.waitForTimeout(300);
+          g = await blue(await page.evaluate(() => window.magpieBird.where()));
+          assert.ok(g.near > 20, `a click on the row's empty space didn't show it: ${JSON.stringify(g)}`);
+          await input.fill("");
         }
 
         // another case lands on the row's own id

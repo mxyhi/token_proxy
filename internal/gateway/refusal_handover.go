@@ -43,6 +43,12 @@ type refusalHandover struct {
 	open   map[int]bool // Anthropic: begun, not yet stopped
 	items  int          // Responses: output items added
 	seq    int          // Responses: the last sequence_number sent, -1 for none
+
+	// canned reads the answer's first text for a filter's canned line
+	// said as all of it (cannedRefusals, #10389); cannedHeld is what of
+	// it is held meanwhile, sent once it is read as none
+	canned     cannedRead
+	cannedHeld []byte
 }
 
 // errHandedOver is what a try's writes get once its refusal was handed to
@@ -107,13 +113,40 @@ func (h *holdWriter) passOver(b []byte) {
 		}
 		ev := p[:end]
 		kind, status, msg := streamEvent(ev)
-		if !o.overloadOnly && kind == eventContent && o.proto == provider.Responses && responseSearch(ev) {
+		searchEvent := !o.overloadOnly && kind == eventContent && o.proto == provider.Responses && responseSearch(ev)
+		if searchEvent {
 			// A hosted search runs upstream, not in the client. Hold it
 			// and the events after it so an overload can still hand over
 			// without leaving an unfinished search or holes in numbering.
 			kind = eventLead
 			if o.search == nil {
 				o.search = make([]byte, 0, len(ev))
+			}
+		}
+		if searchEvent && len(o.cannedHeld) > 0 {
+			// A tool call after held text means the text was not the
+			// complete canned answer. Keep the event in pending for output.
+			o.canned.off = true
+			o.spoke = true
+			break
+		}
+		if kind == eventContent || len(o.cannedHeld) > 0 && kind != eventRefusal && kind != eventRefusalError && kind != eventError {
+			// the answer's text begins: a canned line said as all of it
+			// is handed over as the filter's refusal is (#10389), and
+			// what isn't one goes as it came
+			switch o.canned.read(ev, kind == eventEmptyEnd) {
+			case cannedSoFar:
+				o.cannedHeld = append(o.cannedHeld, ev...)
+				o.pending = p[end:]
+				continue
+			case cannedWhole:
+				o.pending, o.cannedHeld = nil, nil
+				h.handOver(refusedStatus, cannedNote(o.canned.said()), true)
+				return
+			}
+			if len(o.cannedHeld) > 0 {
+				o.spoke = true // its text said: the rest goes as it comes
+				break
 			}
 		}
 		switch kind {
@@ -172,6 +205,10 @@ func (h *holdWriter) passOver(b []byte) {
 	if o.spoke {
 		h.out(o.search)
 		o.search = nil
+		if len(o.cannedHeld) > 0 {
+			h.out(o.cannedHeld)
+			o.cannedHeld = nil
+		}
 		if len(o.pending) > 0 {
 			rest := o.pending
 			o.pending = nil

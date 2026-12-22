@@ -29,6 +29,13 @@ func errorf(format string, a ...any) error { return fmt.Errorf(format, a...) }
 // manyModels is where "expose everything" stops being helpful.
 const manyModels = 24
 
+// bestMany is where Best in family stops. Its list is one model a family,
+// so it runs past manyModels on a vendor with many families: OpenCode Go
+// listed 30 on 12-22, its newest last, and deepseek-v4.1-flash-fast, 36th
+// of 40, was cut at the 24th family (Clay on Discord). Only a list of
+// more than bestMany families is cut, at its first bestMany.
+const bestMany = 48
+
 // Available lists every model the vendor is known to serve: the list fetched
 // from the vendor itself when there is one, over the models.dev catalog (or,
 // for an account, whatever the agent's own sign-in can see).
@@ -311,7 +318,7 @@ func (p Provider) live() ([]catalog.Model, time.Time, bool) {
 	}
 	// the list read, not a copy: every caller only reads it, as one held
 	// is shared by a request's callers anyway
-	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
+	l := heldOf(heldKey("fetched:", p.ID), func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
 	return l.ms, l.at, l.ok
 }
 
@@ -382,7 +389,7 @@ func (p Provider) liveAll() ([]catalog.Model, bool) {
 		ms []catalog.Model
 		ok bool
 	}
-	l := heldOf("fetched-all:"+p.ID, func() live { ms, ok := catalog.LiveAll(p.ID); return live{ms, ok} })
+	l := heldOf(heldKey("fetched-all:", p.ID), func() live { ms, ok := catalog.LiveAll(p.ID); return live{ms, ok} })
 	return l.ms, l.ok
 }
 
@@ -1233,6 +1240,9 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 			// this side is found again by the fetch after this one
 			sideBase = base
 		}
+		if proto == Chat {
+			p.llamaCppEfforts(ctx, u, ms)
+		}
 		sides = append(sides, side{sideBase, ms})
 		answered[sideBase] = true
 		got[u] = true
@@ -1847,7 +1857,9 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 			// Plan beside its pay as you go): the plan's models, unasked
 			l = fetched{models: ms, base: cmp.Or(q.Base(Chat), q.Base(Anthropic))}
 		} else {
-			l, err = q.fetchOne(ctx)
+			// through the key's own proxy (AccountProxies), not the
+			// first key's that ctx came with
+			l, err = q.fetchOne(q.Via(ctx))
 		}
 		if err != nil {
 			lastErr = err
@@ -2240,9 +2252,22 @@ func (p Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 	// Free only: every model the list marks free, none of them cut at
 	// manyModels, as the picks the editor's Free only button made weren't
 	if p.FreeOnly {
-		return p.FreeOf(settings.Shared(), avail)
+		return p.FreeOf(heldSettings(), avail)
+	}
+	if p.BestInFamily {
+		return p.firstBest(avail)
 	}
 	return p.firstMany(avail)
+}
+
+// firstBest is Best in family's cut of best (catalog.BestInFamily): the
+// first bestMany of it, or all of it for another magpie, as firstMany has
+// it.
+func (p Provider) firstBest(best []catalog.Model) []catalog.Model {
+	if len(best) <= bestMany || p.IsRemoteMagpie() {
+		return best
+	}
+	return best[:bestMany]
 }
 
 // firstMany is the first manyModels of avail: more than an agent's picker
@@ -2266,12 +2291,13 @@ func (p Provider) servable(avail []catalog.Model) []catalog.Model {
 // NewestInFamily is the models Best in family serves of avail, the
 // vendor's list (Available): the newest of each family among those it can
 // be asked for (catalog.BestInFamily), each in its family's place, then
-// the first 24 of them, whichever mode is on, so the editor draws what it
-// will serve before it is saved. The cut is the one ExposedOf makes, so a
-// model the editor marks best is one an agent is given (#9871: a newer
-// GLM the vendor listed last was marked and not served).
+// the first 48 of them (firstBest), whichever mode is on, so the editor
+// draws what it will serve before it is saved. The cut is the one
+// ExposedOf makes, so a model the editor marks best is one an agent is
+// given (#9871: a newer GLM the vendor listed last was marked and not
+// served).
 func (p Provider) NewestInFamily(avail []catalog.Model) []catalog.Model {
-	return p.firstMany(catalog.BestInFamily(p.servable(avail)))
+	return p.firstBest(catalog.BestInFamily(p.servable(avail)))
 }
 
 // FreeOf is the models of avail p marks free (ListsFree): what Free only
@@ -2348,9 +2374,145 @@ func (p Provider) NoAPI() func(model string) bool {
 	if len(speaks) == 0 {
 		return func(string) bool { return false }
 	}
-	return func(model string) bool {
-		apis := p.apisAmong(speaks, model)
+	// Read the provider's live list, effort families and model API overrides
+	// once for the whole provider rather than once per model in exposedOf.
+	isPlugin := p.IsPlugin()
+	isVertex := p.IsVertex()
+	isBedrock := p.IsBedrock()
+	isOpenCode := p.IsOpenCode()
+	isCopilot := p.ID == "copilot"
+	dashScope := p.Chat != "" && p.DashScope()
+	var modelAPIs map[string]string
+	if len(speaks) >= 2 && !isVertex && len(p.modelAPIs) == 0 {
+		modelAPIs = heldSettings().ModelAPIs
+	}
+	hasAPIOverride := len(speaks) >= 2 && !isVertex && (len(p.modelAPIs) > 0 || len(modelAPIs) > 0)
+	var byID map[string][]catalog.Model
+	var fams *relayFamilies
+	var modelIDs localIDs
+	hasLiveAPIs := false
+	if !isPlugin && p.lists() {
+		byID = catalog.LiveByIDs(p.ID)
+		for _, ms := range byID {
+			for _, m := range ms {
+				if len(m.APIs) > 0 {
+					hasLiveAPIs = true
+					break
+				}
+			}
+			if hasLiveAPIs {
+				break
+			}
+		}
+		if hasLiveAPIs && p.foldsEfforts() {
+			if fams = p.relayFamilies(); fams != nil {
+				modelIDs = modelIDsOf(p.ID)
+			}
+		}
+	}
+	if !hasAPIOverride && !isPlugin && !hasLiveAPIs && !dashScope && !isCopilot && !isVertex && !isBedrock && !isOpenCode {
+		return func(string) bool { return false }
+	}
+	prefix := p.ID + "/"
+	speaksAny := func(apis []Protocol) bool {
 		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) })
+	}
+	return func(model string) bool {
+		if hasAPIOverride {
+			var proto Protocol
+			if len(p.modelAPIs) > 0 {
+				proto = p.modelAPIs[model]
+			} else {
+				proto = Protocol(modelAPIs[prefix+model])
+			}
+			if proto != "" {
+				if resolved, ok := p.modelAPIAmong(len(speaks), proto); ok {
+					return !slices.Contains(speaks, resolved)
+				}
+			}
+		}
+		if isPlugin {
+			return speaksAny(p.pluginAPIs(model))
+		}
+		if hasLiveAPIs {
+			own := p.OwnModelID(model)
+			ms := byID[own]
+			if len(ms) == 0 && own == model && fams != nil {
+				if f := fams.by[model]; f != nil && !f.bare && familyFolds(f, modelIDs) {
+					ms = byID[f.def()]
+				}
+			}
+			for _, m := range ms {
+				if len(m.APIs) > 0 {
+					for _, a := range m.APIs {
+						if slices.Contains(speaks, Protocol(a)) {
+							return false
+						}
+					}
+					return true
+				}
+			}
+		}
+		if dashScope && strings.Contains(model, "/") {
+			return !slices.Contains(speaks, Chat)
+		}
+		if isCopilot {
+			if apis := copilotSeenAPIs(model); len(apis) > 0 {
+				return speaksAny(apis)
+			}
+		}
+		if isVertex {
+			if VertexPartner(model) {
+				return !slices.Contains(speaks, Chat)
+			}
+			if VertexClaude(model) {
+				return !slices.Contains(speaks, Anthropic)
+			}
+			return !slices.Contains(speaks, Gemini)
+		}
+		if isBedrock {
+			if bedrockClaude(model) {
+				return !slices.Contains(speaks, Anthropic)
+			}
+			if bedrockGPT(model) && p.Responses != "" {
+				return !slices.Contains(speaks, Responses) && !slices.Contains(speaks, Chat)
+			}
+			return !slices.Contains(speaks, Chat)
+		}
+		if isOpenCode {
+			cats := p.openCodeCatalogs()
+			if p.ZenFreeOnGo(model) {
+				cats = []string{"opencode"}
+			}
+			for _, c := range cats {
+				if a := catalog.APIOf(c, model); a != "" {
+					return !slices.Contains(speaks, Protocol(a))
+				}
+			}
+		}
+		return false
+	}
+}
+
+// NoAPIListed is NoAPI for a caller that has read ListedAPIs(model)
+// already and passes it in: the Providers page shows both for each model,
+// and NoAPI looked the model up in the list a second time.
+func (p Provider) NoAPIListed() func(model string, listed []Protocol) bool {
+	if p.Account != nil {
+		return func(string, []Protocol) bool { return false }
+	}
+	speaks := p.Speaks()
+	if len(speaks) == 0 {
+		return func(string, []Protocol) bool { return false }
+	}
+	return func(model string, listed []Protocol) bool {
+		// the one the user said it is asked on, as apisAmong
+		if proto, ok := p.apiSet(model); ok {
+			if proto, ok := p.modelAPIAmong(len(speaks), proto); ok {
+				return !slices.Contains(speaks, proto)
+			}
+		}
+		return len(listed) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(listed, s) })
 	}
 }
 
@@ -2392,6 +2554,12 @@ func (p Provider) PicksOf(avail []catalog.Model) []string {
 // agents' picker). A group listed at Save and left unpicked stays out.
 func (p Provider) withNewlyListed(picks []string, avail []catalog.Model) []string {
 	if len(avail) == 0 {
+		return picks
+	}
+	if p.PickedFrom == nil && p.Account == nil {
+		// a provider of keys without PickedFrom is served its picks as they
+		// are (below): asked before the set of them is built, not after,
+		// for every look of every such provider of the Providers page
 		return picks
 	}
 	remote := p.IsRemoteMagpie()
@@ -2475,7 +2643,7 @@ func (p Provider) Efforts(model string) []string {
 	if all := p.Known(model); len(all) > 0 {
 		return all
 	}
-	return effortsKept(nil, settings.Shared().ModelEfforts[p.ID+"/"+model])
+	return effortsKept(nil, heldSettings().ModelEfforts[p.ID+"/"+model])
 }
 
 // Thinks reports whether the model reasons: it has levels, its list says
@@ -2864,6 +3032,33 @@ func effortsOf(m catalog.Model) []string {
 // else, for one newer than the catalog, its maker's line's
 // (catalog.KinEfforts).
 func borrowedEfforts(id string) []string {
+	memo := heldOf("borrowed efforts", newEffortsMemo)
+	memo.Lock()
+	e, ok := memo.of[id]
+	memo.Unlock()
+	if !ok {
+		e = borrowedEffortsNow(id)
+		memo.Lock()
+		memo.of[id] = e
+		memo.Unlock()
+	}
+	return slices.Clone(e)
+}
+
+// effortsMemo is borrowedEfforts' answer for each id while what it is
+// worked out from is held (heldOf: the catalog, the settings' same-as):
+// the relays a user adds list the same models, and the Providers page
+// asked each again for each relay (12 relays of 30 models: a twentieth
+// of /api/providers' CPU). Outside a request it is new for every ask.
+type effortsMemo struct {
+	sync.Mutex
+	of map[string][]string
+}
+
+func newEffortsMemo() *effortsMemo { return &effortsMemo{of: map[string][]string{}} }
+
+// borrowedEffortsNow is borrowedEfforts worked out.
+func borrowedEffortsNow(id string) []string {
 	if e, ok := catalog.ListedByBorrowed(makerCatalogs(), id); ok {
 		return e
 	}
@@ -2880,14 +3075,14 @@ func borrowedEfforts(id string) []string {
 	// claude-opus-5-5-high, grok-3-mini-fast; nianshou5 on Discord): the
 	// model's own levels, which the proxy fits a request's effort to
 	if base, ok := catalog.Unsuffixed(id); ok {
-		return borrowedEfforts(base)
+		return borrowedEffortsNow(base)
 	}
 	// a dated snapshot of a known model, as OpenAI's own list names them
 	// and a relay passing it on does (gpt-6.1-sol-2026-09-29): the model's
 	// levels. Codex offered it low, medium and high alone, no xhigh, max
 	// or Ultra (maomao_00001 on Discord)
-	if base := datedSuffix.ReplaceAllString(id, ""); base != id && base != "" {
-		return borrowedEfforts(base)
+	if base := catalog.TrimDated(id); base != id && base != "" {
+		return borrowedEffortsNow(base)
 	}
 	return nil
 }
@@ -2962,15 +3157,17 @@ func (r Pricer) Prices(s settings.Settings, model string) (list catalog.Price, l
 
 // priceCats are the catalogs listPrice prices p's models from
 // (priceCatalogsOf), and the same without the membership catalogs.
-// kimi is p.kimiCodeMember().
+// kimi is p.kimiCodeMember(); cline and kilo are p.IsCline() and
+// p.IsKilo(), asked once for the provider rather than for each model
+// priced (each walks the provider's bases for its host).
 type priceCats struct {
-	raw, priced []string
-	kimi        bool
+	raw, priced       []string
+	kimi, cline, kilo bool
 }
 
 func (p Provider) priceCatsOf() priceCats {
 	raw := p.priceCatalogsOf()
-	return priceCats{raw, priceCatalogs(raw), p.kimiCodeMember()}
+	return priceCats{raw, priceCatalogs(raw), p.kimiCodeMember(), p.IsCline(), p.IsKilo()}
 }
 
 // listPrice is ListPrice, and where it found the price.
@@ -3008,7 +3205,7 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 	if pr, ok := p.copilotListPrice(model); ok {
 		return pr, true, pricedOwn
 	}
-	if p.clineFreeModel(model) || p.kiloFreeModel(model) || p.codexReviewFree(model) {
+	if c.cline && p.clineFree(model) || c.kilo && p.kiloFree(model) || p.codexReviewFree(model) {
 		// served at no cost: not at the price of the model it is free of
 		return catalog.Price{}, true, pricedOwn
 	}
@@ -3069,7 +3266,7 @@ func (c priceCats) priceNames(dst []string, model string) []string {
 	}
 	names := pricedNamesTo(dst, model)
 	if c.kimi {
-		if id, ok := kimiCodeAPI[strings.ToLower(strings.TrimSpace(model))]; ok {
+		if id, ok := kimiCodeAPIOf(strings.ToLower(strings.TrimSpace(model))); ok {
 			names = append(names, id)
 		}
 	}
@@ -3202,7 +3399,8 @@ func (p Provider) servedByCursor() bool {
 // cursorFastPrice is Cursor's price for its fast id of a Grok model
 // (cursorFastPrices), on a Cursor account only: elsewhere a "-fast" Grok
 // id is a model of its own (xAI's grok-4-fast is $0.2 / $0.5), not this
-// mode, and Grok Build's grok-4.7-build-fast has no published price.
+// mode, and Grok Build's grok-4.7-build-fast is priced as Grok's
+// (grokFastPrice, MakerPrice).
 func (p Provider) cursorFastPrice(model string) (catalog.Price, bool) {
 	if !p.servedByCursor() {
 		return catalog.Price{}, false
@@ -3277,14 +3475,22 @@ func (p Provider) openDesignSamePrice(model string) (catalog.Price, bool) {
 }
 
 // GrokFastTimes is how many times its model's price xAI sells a Grok
-// model's fast variant at (grokFastPrice).
+// model's fast variant at (grokFastPrice, MakerPrice): xAI's "twice the
+// price" (above), and Grok Build 1.0.112's own model list, which describes
+// grok-4.7-build-fast as "Fast variant. 2x the price." (its
+// models_cache.json, read 2026-12-19). Grok Build doesn't price a call
+// itself: its usage.json's costUsdTicks is what xAI's reply says
+// (cost_in_usd_ticks).
 const GrokFastTimes = 2
 
 // GrokBuildFast is the Grok model id is Grok Build's fast variant of
-// (grok-4.7-build-fast is grok-4.7's), and whether it is one: for a Grok
-// CLI session, which names it bare, priced as grokFastPrice prices it.
+// (grok-4.7-build-fast is grok-4.7's, for any version, at a window and
+// under a vendor's path too), and whether it is one: for a Grok CLI
+// session, which names it bare, priced as grokFastPrice prices it. Only
+// -fast: no other -build suffix has a price xAI or Grok Build gives.
 func GrokBuildFast(id string) (string, bool) {
-	m := grokBuildFast.FindStringSubmatch(strings.ToLower(strings.TrimSpace(id)))
+	id = strings.ToLower(strings.TrimSpace(id))
+	m := grokBuildFast.FindStringSubmatch(id[strings.LastIndexByte(id, '/')+1:])
 	if m == nil {
 		return "", false
 	}
@@ -3379,13 +3585,35 @@ func (p Provider) kimiCodeMember() bool {
 // $0.30 cached; kimi-k3.1-pro $2, $10, $0.20; kimi-k3.1-pro-highspeed
 // $4, $20, $0.20; kimi-k2.7-code-highspeed $1.90, $8, $0.38).
 // kimi-for-coding is "K2.8 Preview", which the API doesn't sell, so it has
-// no API price and stays unpriced.
+// no API price and stays unpriced. These are the ids the API names
+// otherwise than "kimi-" and the plan's id; every other k<version> id is
+// that (kimiCodeAPIOf).
 var kimiCodeAPI = map[string]string{
 	"k3":                        "kimi-k3",
 	"k3-256k":                   "kimi-k3",
 	"k3.1-pro":                  "kimi-k3.1-pro",
 	"k3.1-pro-highspeed":        "kimi-k3.1-pro-highspeed",
 	"kimi-for-coding-highspeed": "kimi-k2.7-code-highspeed",
+}
+
+// kimiCodeAPIOf is the Kimi API model a Kimi Code model id is: the one
+// kimiCodeAPI names, else, for a k<version> id, "kimi-" and the id, as
+// Kimi names each of its plan's models on the API (k3.2-flash, added
+// 2026-12-22, is the API's kimi-k3.2-flash: Kimi Code's model list
+// https://www.kimi.com/code/docs/en/kimi-code/models.html and the API's
+// pricing page https://platform.kimi.ai/docs/pricing/chat-k3 both list it
+// as K3.2 Flash), so a model Kimi Code adds is priced as the API's of
+// that name the day it is listed (WestLinkin on X: K3.2 Flash had no
+// price). id is lower case. kimi-for-coding is no k<version> id, and the
+// API sells no K2.8 Preview: false.
+func kimiCodeAPIOf(id string) (string, bool) {
+	if api, ok := kimiCodeAPI[id]; ok {
+		return api, true
+	}
+	if len(id) > 1 && id[0] == 'k' && id[1] >= '0' && id[1] <= '9' && !strings.Contains(id, "/") {
+		return "kimi-" + id, true
+	}
+	return "", false
 }
 
 // MakerPrice is a model's list price as the first vendor among the presets
@@ -3396,7 +3624,10 @@ var kimiCodeAPI = map[string]string{
 // provider: Anthropic makes it, so that is its maker's price, and a call
 // made from Claude Code itself is not left unpriced (hagimix on X).
 func MakerPrice(model string) (catalog.Price, bool) {
-	names := pricedNames(model)
+	// on the stack: every listed model of every provider is priced on each
+	// Providers poll, and most have one or two names
+	var buf [4]string
+	names := pricedNamesTo(buf[:0], model)
 	for _, m := range names {
 		if pr, ok := makerListPrice(m); ok {
 			return agyScoped(model, pr), true
@@ -3414,7 +3645,71 @@ func MakerPrice(model string) (catalog.Price, bool) {
 	if f, ok := mythosFable(model); ok {
 		return MakerPrice(f)
 	}
+	// Grok Build's fast variant at twice its model's price, as its own
+	// model list says ("Fast variant. 2x the price.") and a Grok account's
+	// call on it is priced (grokFastPrice): a call read from Grok Build's
+	// session file came to Usage with tokens and no cost (lingran7031 on X).
+	// Every name it is priced by, so at an effort too.
+	for _, m := range names {
+		if base, ok := GrokBuildFast(m); ok {
+			if pr, ok := MakerPrice(base); ok {
+				return pr.Times(GrokFastTimes), true
+			}
+		}
+	}
+	// Tencent Hy's free models at no cost: a call on one came to Usage
+	// with tokens and no cost (lingran7031 on X), as no maker's catalog
+	// lists them (hyFree)
+	for _, m := range names {
+		if hyFree(strings.ToLower(strings.TrimSpace(m))) {
+			return catalog.Price{}, true
+		}
+	}
 	return catalog.Price{}, false
+}
+
+// hyFree is whether the lower-cased id l is one of Tencent Hy's free
+// models: a hy<version> id that ends in free, with a path too
+// (opencode/hy4-flash-free). OpenCode Zen serves hy4-flash-free, hy3-free
+// and hy3-preview-free at $0 (models.dev's opencode, its /zen/v1/models,
+// read 2026-12-21), and WorkBuddy lists hy4flash-free as "Hy4 flash
+// (FREE)" at x0.00 credits; Tencent's own catalogs (tencent-tokenhub,
+// tencent-token-plan) sell none of them, so a call read from a session
+// file, which names no provider, was unpriced. Only a hy<version> id:
+// another vendor's -free model no catalog prices stays unpriced, as a
+// free tier at one provider says nothing of the model's price elsewhere.
+// Not WorkBuddy's dated trials (hy4-free-trial-202609), whose price
+// nothing lists.
+func hyFree(l string) bool {
+	return strings.HasSuffix(l, "free") && hyID(l[strings.LastIndexByte(l, '/')+1:])
+}
+
+// hyID is whether the lower-cased id's last part, last, is one of
+// Tencent Hy's: hy and a version, as hy4, hy4-flash and hy3-preview.
+// hy-mt3-pro, a translation model priced of its own, is not.
+func hyID(last string) bool {
+	return len(last) > len("hy") && strings.HasPrefix(last, "hy") && last[len("hy")] >= '0' && last[len("hy")] <= '9'
+}
+
+// hyPreviewBase is the Tencent Hy model the lower-cased id l is the
+// preview of, and whether it is one: hy4-preview is hy4, with a path too
+// (aihubmix/hy4-preview). Tencent retired hy4-preview on 2026-12-07 and
+// models.dev took it out of its own catalogs on 12-12 (its 9e0daa58d2), so
+// no maker priced it and its calls had tokens and no cost (lingran7031 on
+// X). While Tencent sold it, it priced it as its release: tencent-tokenhub
+// had hy4-preview at hy4's $0.834 in, $2.501 out and $0.042 cached
+// (intl.cloud.tencent.com/document/product/1300/78937, read 2026-11-24),
+// and hy3-preview at hy3's price until both were taken out or repriced
+// (models.dev be1bc709b1). A catalog that lists the preview itself keeps
+// its own price, as the id is looked up first. Only a hy<version> id:
+// another vendor's preview (glm-5-preview) can be priced apart from its
+// release.
+func hyPreviewBase(l string) (string, bool) {
+	base, ok := strings.CutSuffix(l, "-preview")
+	if !ok || !hyID(base[strings.LastIndexByte(base, '/')+1:]) {
+		return "", false
+	}
+	return base, true
 }
 
 // KimiCodeSessionModel is the Kimi Code model a call in Kimi Code's own
@@ -3472,7 +3767,7 @@ func KimiCodeSessionPrice(s settings.Settings, model string) (catalog.Price, boo
 			return pr, true, p.RateWindowsForModel(id)
 		}
 	}
-	if api, ok := kimiCodeAPI[strings.ToLower(id)]; ok {
+	if api, ok := kimiCodeAPIOf(strings.ToLower(id)); ok {
 		if pr, ok := makerListPrice(api); ok {
 			return pr, true, nil
 		}
@@ -3488,7 +3783,8 @@ func KimiCodeSessionPrice(s settings.Settings, model string) (catalog.Price, boo
 // of a call read from a session file (tariffOf), and the Sessions page of
 // a model a session names bare, which it prices at its maker's.
 func MakerPeak(model string, pr catalog.Price) catalog.Peak {
-	for _, m := range pricedNames(model) {
+	var buf [4]string
+	for _, m := range pricedNamesTo(buf[:0], model) {
 		if ds, ok := catalog.PricedBy([]string{deepSeekCatalog}, m); ok {
 			if ds.Same(pr) {
 				return catalog.PeakDeepSeek
@@ -3520,7 +3816,93 @@ func makerListPrice(m string) (catalog.Price, bool) {
 	if pr, ok := catalog.MakerPriced(makerPriceCatalogs(), m); ok {
 		return pr, true
 	}
-	return catalog.PricedBy(makerPriceCatalogs(), m)
+	if pr, ok := catalog.PricedBy(makerPriceCatalogs(), m); ok {
+		return pr, true
+	}
+	if pr, ok := publishedPrice(m); ok {
+		return pr, true
+	}
+	return subqListPrice(m)
+}
+
+// subqFamily is a SubQ model id, after any host's prefix and lower-cased:
+// its family (savant or snap) and a version, latest or preview, as SubQ's
+// own API names them (GET https://api.subq.ai/v1/models, read 2026-12-23:
+// subq-savant-1.4, -1.5, -latest; subq-snap-1.1, -1.2, -1.3, -latest,
+// -preview). OpenCode Zen's subq-savant-1.4-free, which it serves at $0,
+// is not one.
+var subqFamily = lazyre.New(`^subq-(savant|snap)-(?:latest|preview|[0-9]+(?:\.[0-9]+)*)$`)
+
+// subqPrices are SubQ's list prices per 1M tokens, by family: SubQ prices
+// a family, not a version, "at the same price for any prompt length"
+// (https://subq.ai/pricing, read 2026-12-23; the models page,
+// https://docs.subq.ai/using-the-api/models/, gives each model its
+// family's): SubQ Savant $0.10 input, $0.50 output, $0.01 cached input;
+// SubQ Snap $0.04 text input ($0.08 image input, which a price here has
+// no part for), output free; the page gives Snap no cached-input price, so
+// a cached token is counted as the input it is, not as free. The page's "50% off through December 27th"
+// is a promotion and not the list price, as models.dev's subq catalog
+// lists subq-savant-1.4 at the list price too. SubQ's models API gives no
+// price, so a version SubQ adds is priced at its family's with no change
+// here (jimlee0824v2 on X: subq-savant-1.5 and subq-snap-1.3 had none).
+var subqPrices = map[string]catalog.Price{
+	"savant": {Input: 0.10, Output: 0.50, CacheRead: 0.01},
+	"snap":   {Input: 0.04, CacheRead: 0.04},
+}
+
+// subqListPrice is a SubQ model's price: models.dev's subq catalog's when
+// it lists the model, else SubQ's list price for its family (subqPrices),
+// by any spelling (subquadratic/subq-savant-1.5, SUBQ-SNAP-1.3). A
+// reseller's price for it (models.dev's kilo, openrouter, vercel at the
+// promotion's half) is never taken for SubQ's.
+func subqListPrice(m string) (catalog.Price, bool) {
+	id := strings.TrimSpace(m)
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
+	// asked for every model no catalog prices, on each Providers poll: the
+	// match and the lower-casing only for what starts as SubQ's ids do
+	if len(id) < 5 || !strings.EqualFold(id[:5], "subq-") {
+		return catalog.Price{}, false
+	}
+	id = strings.ToLower(id)
+	f := subqFamily.FindStringSubmatch(id)
+	if f == nil {
+		return catalog.Price{}, false
+	}
+	if pr, ok := catalog.PricedBy([]string{"subq"}, id); ok {
+		return pr, true
+	}
+	return subqPrices[f[1]], true
+}
+
+// publishedPrices are list prices a maker publishes for a model models.dev
+// doesn't list yet, by its SameModel key: what a call on it costs until
+// models.dev lists it, whose price then stands (makerListPrice asks the
+// catalogs first). Each is the vendor's own page, read on the day given;
+// one goes when models.dev's maker catalog prices the model.
+var publishedPrices = map[string]catalog.Price{
+	// Kimi K3.2 Flash (WestLinkin on X, 2026-12-22): Kimi Code's plans
+	// list k3.2-flash (models.dev's kimi-code-plan-global and -cn, at the
+	// plan's $0), its API's moonshotai catalogs don't list it yet. Kimi's
+	// pricing page lists kimi-k3.2-flash (read 2026-12-22), per 1M tokens:
+	//   https://platform.kimi.ai/docs/pricing/chat-k3: $0.30 input,
+	//     $1.20 output, $0.006 cached input, $0.30 5-minute cache write,
+	//     $0.60 1-hour cache write;
+	//   https://platform.kimi.com/docs/pricing/chat-k3: ¥2.00 input,
+	//     ¥8.00 output, ¥0.04 cached input, ¥2.00 and ¥4.00 cache writes.
+	// The page says the API doesn't sell it yet ("isn't available on the
+	// Kimi API Platform yet", sales only); a Kimi Code membership's call is
+	// priced at it all the same, as the plan's other models are at theirs
+	// (kimiCodeAPIOf). Dollars, as magpie prices Kimi (China) too.
+	catalog.SameModel("kimi-k3.2-flash"): {Input: 0.30, Output: 1.20, CacheRead: 0.006, CacheWrite: 0.30, CacheWrite1h: 0.60},
+}
+
+// publishedPrice is m's price in publishedPrices, by any spelling
+// (SameModel: kimi-k3-2-flash, moonshotai/kimi-k3.2-flash).
+func publishedPrice(m string) (catalog.Price, bool) {
+	pr, ok := publishedPrices[catalog.SameModel(m)]
+	return pr, ok
 }
 
 // SamePriceIn is the maker's list price of the model the user said
@@ -3721,9 +4103,11 @@ func (p Provider) PriceAtFree(s settings.Settings, model string, at time.Time, f
 }
 
 // tariffOf is a price without a rate window's rate: what the user set
-// for the model as they set it, else the provider's list price, else its
-// maker's, each at the price rate. Either is doubled in the peak hours of
-// a vendor that bills by the hour (PeakOf).
+// for the model as they set it, else, for a key of a new-api relay whose
+// prices were read, the relay's own price at the key's group and top-up
+// rate (relayPriced), else the provider's list price, else its maker's,
+// each at the price rate. Either of those two is doubled in the peak
+// hours of a vendor that bills by the hour (PeakOf).
 func tariffOf(s settings.Settings, p Provider, known bool, model string) (catalog.Price, bool) {
 	id := p.ID
 	if pr, ok := userPrice(s, p, model); ok {
@@ -3731,6 +4115,13 @@ func tariffOf(s settings.Settings, p Provider, known bool, model string) (catalo
 		// hours: the user's is the off-peak one, as its list price is, so
 		// setting one keeps the split (treeman on Discord)
 		pr.Peak = p.PeakOf(model)
+		// a key's own rate (KeyPriceRates) bills against it too: one
+		// price for the model can't be what two keys at 0.08 and 0.15
+		// both pay (cxzlw on Discord); the provider's rate leaves it as
+		// set
+		if p.ownKeyRate > 0 {
+			pr = pr.Times(p.ownKeyRate)
+		}
 		return pr, true
 	}
 	if !known {
@@ -3764,6 +4155,15 @@ func tariffOf(s settings.Settings, p Provider, known bool, model string) (catalo
 			pr = withoutOneHour(pr)
 		}
 		return pr, ok
+	}
+	if p.relayPriced {
+		// a new-api relay's own price for the model, read from it, times
+		// the key's group ratio and top-up rate: what the relay bills,
+		// which its list's or maker's price times a rate is not (cheez_ai
+		// on X)
+		if pr, ok := relayPriceOf(p.ID, model); ok {
+			return pr.Times(p.relayRate), true
+		}
 	}
 	pr, ok := p.ListPrice(model)
 	if !ok {
@@ -4039,10 +4439,13 @@ var modelWindow = lazyre.New(`^([^@]+)@[0-9]+[km]$`)
 // according to OpenAI's rate card (2026-09-30):
 // https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing
 // This is a list-price estimate, not evidence of a response's served model.
-// Other names without catalog prices stay unpriced here (grok-4.7-build,
-// grok-4.7-mini, grok-4.7-fast); a Cursor account's fast ids are priced at
-// Cursor's own fast rate (Provider.cursorFastPrice), and a Grok account's
-// grok-4.7-build-fast at twice grok-4.7's (Provider.grokFastPrice).
+// For a Grok id xAI serves a model under (grok-4.7-build, at a window or
+// an effort too), the model it is (grokBuildBase).
+// Other names without catalog prices stay unpriced here (grok-4.7-mini,
+// grok-4.7-fast); a Cursor account's fast ids are priced at
+// Cursor's own fast rate (Provider.cursorFastPrice), and
+// grok-4.7-build-fast at twice grok-4.7's (Provider.grokFastPrice on a
+// Grok account, MakerPrice anywhere else).
 // Antigravity's Orchestrator ids are priced as the Gemini model each one
 // is (antigravityRoles).
 func pricedNames(model string) []string { return pricedNamesTo(nil, model) }
@@ -4080,7 +4483,94 @@ func pricedNamesTo(dst []string, model string) []string {
 	if m, ok := antigravityRole(l); ok {
 		out = append(out, m)
 	}
+	// Antigravity's name of a Gemini model the Gemini API names without
+	// a generation, after each name above (gemini-4-helium-tiered-high →
+	// gemini-4-helium → gemini-helium); the check first, as above
+	if strings.Contains(l, "helium") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if m, ok := agyGeminiName(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+		}
+	}
+	// a Grok id's serving name, the model's own id after each name above
+	// that is one (grok-4.7-build, grok-4.7-build@500k → grok-4.7); the
+	// check first, as every model of every provider's list is priced on
+	// each poll
+	if strings.Contains(l, "-build") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if base, ok := grokBuildBase(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, base) {
+				out = append(out, base)
+			}
+		}
+	}
+	// a Tencent Hy preview's release, after each name above
+	// (hyPreviewBase: hy4-preview → hy4); the check first, as above
+	if strings.Contains(l, "-preview") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if base, ok := hyPreviewBase(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, base) {
+				out = append(out, base)
+			}
+		}
+	}
 	return out
+}
+
+// grokBuildBase is the Grok model the lower-cased id l is xAI's serving
+// name of, and whether it is one: grok-4.7-build is grok-4.7, with a path
+// too (x-ai/grok-4.7-build). xAI answers a request for grok-4.7 as
+// grok-4.7-build (#1455), and Grok Build names its calls by that name in
+// its session files (usage.json's modelUsage, read by the Sessions page
+// and Usage), so they had tokens and no cost (lingran7031 on X). xAI's
+// price list (https://docs.grok.com/docs/models, read 2026-12-18) has no
+// -build id, and Grok Build itself prices the calls at the model's: its
+// own usage.json gives grok-4.7-build calls a costUsdTicks of exactly
+// grok-4.7's $2 input, $0.5 cache read and $6 output per million, and
+// grok-4.5-build's grok-4.5's. Only a grok-<version> id: another
+// vendor's -build, or xAI's grok-build-0.1, a model priced of its own,
+// is not read this way; Grok Build's fast variant, grok-4.7-build-fast,
+// is priced as a fast one (GrokBuildFast).
+func grokBuildBase(l string) (string, bool) {
+	base, ok := strings.CutSuffix(l, "-build")
+	if !ok {
+		return "", false
+	}
+	last := base[strings.LastIndexByte(base, '/')+1:]
+	if len(last) <= len("grok-") || !strings.HasPrefix(last, "grok-") || last[len("grok-")] < '0' || last[len("grok-")] > '9' {
+		return "", false
+	}
+	return base, true
+}
+
+// agyGeminiNames are Antigravity's ids of Gemini models whose Gemini API
+// id names no generation, by that id. yapechan on Discord: Usage showed
+// gemini-4-helium with tokens and no cost. Antigravity lists it beside
+// gemini-4-hydrogen and gemini-4-neon; Google's Gemini API and Vertex AI,
+// and models.dev's google entry, name it gemini-helium (released
+// 2026-12-18, $1.50 in, $7.50 out, $0.075 cached, as Gemini 4 Hydrogen;
+// models.dev's google-vertex entry had no Helium on 12-22).
+var agyGeminiNames = map[string]string{
+	"gemini-4-helium": "gemini-helium",
+}
+
+// AntigravityGeminiName is the Gemini API's id of the Gemini model id is
+// Antigravity's name of (gemini-4-helium is gemini-helium), and whether it
+// is one: usage reads a reply naming one for a request of the other as the
+// model asked for, not another swapped in (NT51014991 on X, 12-21).
+func AntigravityGeminiName(id string) (string, bool) {
+	return agyGeminiName(strings.ToLower(strings.TrimSpace(id)))
+}
+
+// agyGeminiName is the Gemini API's id of the Gemini model the
+// lower-cased id l is Antigravity's name of, under l's route prefix, and
+// whether it is one.
+func agyGeminiName(l string) (string, bool) {
+	i := strings.LastIndexByte(l, '/') + 1
+	m, ok := agyGeminiNames[l[i:]]
+	if !ok {
+		return "", false
+	}
+	return l[:i] + m, true
 }
 
 // geminiTrialBase is the Gemini model the lower-cased id l is the trial
@@ -4195,7 +4685,8 @@ func mythosFable(model string) (string, bool) {
 // PricedName is the catalog ID used for a list-price estimate. Prefer a
 // directly listed model before falling back to a documented alias.
 func PricedName(model string) string {
-	n := pricedNames(model)
+	var buf [4]string
+	n := pricedNamesTo(buf[:0], model)
 	for _, name := range n {
 		if _, ok := makerListPrice(name); ok {
 			return name
@@ -4225,7 +4716,7 @@ func PricedNameFor(providerID, model string) string {
 		return model // free, not priced as another model (codexReviewFree)
 	}
 	if ok && p.kimiCodeMember() {
-		if id, ok := kimiCodeAPI[strings.ToLower(strings.TrimSpace(model))]; ok {
+		if id, ok := kimiCodeAPIOf(strings.ToLower(strings.TrimSpace(model))); ok {
 			return id
 		}
 	}
@@ -4311,9 +4802,17 @@ type Entry struct {
 	RateWas float64 `json:"rateWas,omitempty"`
 	// Tag is its plugin's own few words on it (catalog.Model's).
 	Tag string `json:"tag,omitempty"`
+	// Note, on a routing group, is the user's own word on it (Group.Note),
+	// its description in the models lists agents read; "" is none.
+	Note string `json:"-"`
 	// Shared are a group's levels its members have in common: its Efforts,
 	// unless the group names its own (Group.Levels).
 	Shared []string `json:"-"`
+	// LevelsNamed is set on a routing group whose levels the user named
+	// (Group.Levels): its Efforts are theirs, which Codex isn't offered
+	// Persistent beside, nor Ultra unless max is among them (codexcat's
+	// ultraHere and persistentHere), as the group's own list isn't
+	LevelsNamed bool `json:"-"`
 	// Reasoning is set on a model that thinks, levels or not: one with a
 	// thinking switch alone has it and no Efforts (a group's: a member
 	// thinks).
@@ -4322,6 +4821,8 @@ type Entry struct {
 	// (SetModelReasonless): it is sent none, and as a group's member it
 	// leaves the group the levels the others have
 	Reasonless bool `json:"-"`
+	// AgentsV1 carries a provider plugin's choice for this model.
+	AgentsV1 bool `json:"-"`
 	// AgentsV2 is set on a model offering Codex's Ultra that no ChatGPT
 	// account answers for (a group's: none of its members): Codex is told
 	// multi-agent V2 for it, so Ultra hands work to its agents, whose
@@ -4656,7 +5157,7 @@ func heldOffEntries() []Entry {
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
-	s := settings.Shared()
+	s := heldSettings()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
 		if !of(p) || p.DecideOnly() { // a dedicated decision API only routes
@@ -4735,9 +5236,16 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 	name := cmp.Or(m.Name, m.ID)
 	e := Entry{ID: p.ID + "/" + m.ID, Model: m.ID, Family: p.Family, Name: name, Efforts: effortsOf(m), Provider: p,
 		Images: images, ImageInput: imageInput, Context: ctx, WindowSet: p.ContextOf(m.ID) > 0, MaxContext: m.MaxContext, Output: output, OutputSet: outputOf(s, p.ID, m.ID) > 0, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Tiers: m.Tiers, Released: m.Released,
-		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex,
+		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex, AgentsV1: m.AgentsV1,
 		AlwaysThinks: m.AlwaysThinks, DynamicTools: m.DynamicTools, DefaultEffort: m.DefaultEffort}
-	if lv, ok := catalog.CodexLevels(m.Codex); ok {
+	lv, ok := catalog.CodexLevels(m.Codex)
+	// A relay's Codex entry with empty supported_reasoning_levels (e.g.
+	// LiteLLM's minimal Codex response for DeepSeek/GLM/Gemini models,
+	// #10989, #8230) leaves reasoning levels unspecified rather than saying
+	// the model has none: keep effortsOf(m). A non-empty list, or another
+	// magpie's own empty list, still wins over models.dev.
+	codexLevels := ok && (len(lv) > 0 || p.IsRemoteMagpie())
+	if codexLevels {
 		// the levels the vendor lists the model at in Codex's shape are
 		// its word, over models.dev's for the same id (Decorate)
 		e.Efforts = lv
@@ -4775,7 +5283,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 	// already. Its subagents take their tasks as text from a magpie-served
 	// lead, so Codex is told V2 for it, where Ultra hands work to them
 	// (codexcat.Entries).
-	if len(override) == 0 && (p.Account == nil || p.Account.Agent != "codex") && len(m.Codex) == 0 {
+	if len(override) == 0 && (p.Account == nil || p.Account.Agent != "codex") && !codexLevels {
 		e.Efforts = withUltra(m.ID, e.Efforts)
 		e.AgentsV2 = slices.Contains(e.Efforts, "ultra")
 	}
@@ -5121,7 +5629,7 @@ func ListedWindow(m catalog.Model) int {
 // is the user's word on it, larger or not. The catalog's entries and the
 // Providers page's model lists both read it, so the page shows the window
 // agents are told.
-func (p Provider) WindowOf(m catalog.Model) int { return p.windowIn(m, settings.Shared()) }
+func (p Provider) WindowOf(m catalog.Model) int { return p.windowIn(m, heldSettings()) }
 
 // WindowIn is WindowOf with the settings s already read.
 func (p Provider) WindowIn(m catalog.Model, s settings.Settings) int { return p.windowIn(m, s) }
@@ -5132,6 +5640,18 @@ func (p Provider) WindowIn(m catalog.Model, s settings.Settings) int { return p.
 // when the user chose that (settings.ContextCapAll); any other is held to
 // the longest context the user set for every model (settings.ContextCap).
 func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
+	return p.windowListed(m, s, -1)
+}
+
+// WindowsIn is WindowIn under s and ListedWindow, the catalog asked once
+// for both: the Providers page shows the pair for each model.
+func (p Provider) WindowsIn(m catalog.Model, s settings.Settings) (window, listed int) {
+	listed = ListedWindow(m)
+	return p.windowListed(m, s, listed), listed
+}
+
+// windowListed is windowIn with ListedWindow(m) given, or -1 to ask.
+func (p Provider) windowListed(m catalog.Model, s settings.Settings, listed int) int {
 	if n := p.Contexts[m.ID]; n > 0 {
 		return s.CappedOwn(n)
 	}
@@ -5141,7 +5661,10 @@ func (p Provider) windowIn(m catalog.Model, s settings.Settings) int {
 		}
 		return s.CappedOwn(n)
 	}
-	return s.Capped(ListedWindow(m))
+	if listed < 0 {
+		listed = ListedWindow(m)
+	}
+	return s.Capped(listed)
 }
 
 // ContextOf is the context the user set for the provider's model: its own,
@@ -5175,10 +5698,29 @@ func (p Provider) replyLimit(m catalog.Model, s settings.Settings) int {
 	if n := outputOf(s, p.ID, m.ID); n > 0 {
 		output = n
 	}
-	// an agent asks for the reply limit it is told, and Command Code
-	// refuses one above its own
+	return p.heldReply(output)
+}
+
+// ReplyLimitsIn is ReplyLimitIn under s and under no settings (the
+// model's listed limit, before the user's Max output), the catalog asked
+// once for both: the Providers page shows the pair for each model.
+func (p Provider) ReplyLimitsIn(m catalog.Model, s settings.Settings) (set, listed int) {
+	output := m.Output
+	if output == 0 {
+		output = catalog.OutputOf(m.ID)
+	}
+	set = output
+	if n := outputOf(s, p.ID, m.ID); n > 0 {
+		set = n
+	}
+	return p.heldReply(set), p.heldReply(output)
+}
+
+// heldReply is a reply limit as the provider takes it: an agent asks for
+// the reply limit it is told, and Command Code refuses one above its own.
+func (p Provider) heldReply(output int) int {
 	if p.ID == CommandCodePlanID && output > CommandCodeMaxOutput {
-		output = CommandCodeMaxOutput
+		return CommandCodeMaxOutput
 	}
 	return output
 }

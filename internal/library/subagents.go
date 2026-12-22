@@ -460,7 +460,7 @@ func (l *Library) syncSubagents(t *Target, b *backups, res *Result) {
 	sp, why := subagentSpecOf(t)
 	if sp == nil {
 		for _, s := range want {
-			res.fail(id, "subagent:"+s.Name, errors.New(why))
+			res.unfit(id, "subagent:"+s.Name, errors.New(why))
 		}
 		return
 	}
@@ -582,7 +582,7 @@ func syncOwnFiles(t *Target, noun string, had []SubagentFile, want []ownFile, b 
 }
 
 // ownNoun is how a problem names what is in the agent's way.
-var ownNoun = map[string]string{"subagent": "subagent", "command": "slash command", "rule": "rule"}
+var ownNoun = map[string]string{"subagent": "subagent", "command": "slash command", "rule": "rule", "subrule": "sub-rule"}
 
 // ---- changes ---------------------------------------------------------------
 

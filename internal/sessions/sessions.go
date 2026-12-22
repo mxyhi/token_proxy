@@ -326,8 +326,10 @@ type StateMore struct {
 	// Cline: the messages file its counts were read from
 	Cline *clineCarry `json:"cline,omitempty"`
 	// WorkBuddy: the time of the reply Msg counted, to take back its
-	// share in peak hours with it (useAt)
-	MsgAt time.Time `json:"msg_at,omitzero"`
+	// share in peak hours with it (useAt), and the last messageId already
+	// counted as a Reply across lines and incremental reads (#10987)
+	MsgAt    time.Time `json:"msg_at,omitzero"`
+	ReplyMsg string    `json:"reply_msg,omitempty"`
 	// Antigravity: the response ids and usage that other databases may copy.
 	AntigravityCalls []agAppUsage `json:"antigravity_calls,omitempty"`
 }
@@ -447,7 +449,7 @@ func (m *StateMore) zero() bool {
 		len(m.Convs) == 0 && len(m.ResponseIDs) == 0 && len(m.SeedConvs) == 0 && len(m.TurnConvs) == 0 &&
 		m.Root == "" && m.Leaf == "" && len(m.Compacts) == 0 && m.Since.IsZero() &&
 		m.Grok == nil && m.Droid == nil && m.Kimi == nil && m.Agy == nil && m.Dsh == nil && m.Cline == nil && m.MsgAt.IsZero() &&
-		len(m.AntigravityCalls) == 0
+		m.ReplyMsg == "" && len(m.AntigravityCalls) == 0
 }
 
 // day is one local date's share of a file: tokens by model, and the time
@@ -1741,11 +1743,13 @@ func readsVersion(v int) bool { return v == cacheVersion || v == cacheBeforePeak
 // workbuddy 1, workbuddy-ai 1, codebuddy 1: a session's first prompt is
 // its <user_query> when WorkBuddy wrote it in one block with its context
 // (wbTyped).
+// workbuddy 2, workbuddy-ai 2, codebuddy 2: Prompts, Replies (deduped by
+// providerData.messageId), tool calls and Skills (#10987).
 // claude 1: a fork subagent's copy of its parent's reply (ForkHead).
 // dim 1: the id the gateway keys its requests by, from its first prompt
 // (Convs, DimConv).
 // antigravity 4: the calls named by a response id, for listing-wide de-duplication.
-var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 1, "workbuddy-ai": 1, "codebuddy": 1, "claude": 1, "dim": 1}
+var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 2, "workbuddy-ai": 2, "codebuddy": 2, "claude": 1, "dim": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -3339,19 +3343,12 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	// provider.MakerPrice, the same unified maker catalog Usage and
 	// /api/model-price use (Kelen_Yc on X: Sessions marked hy4 unpriced
 	// while /api/model-price returned its maker price and hid the price
-	// link controls).
+	// link controls). Grok Build's fast variant (grok-4.7-build-fast) is
+	// at twice its model's price there too (TradingLife on Discord).
 	for _, id := range []string{bare, dated.ReplaceAllString(bare, ""), provider.PricedName(bare)} {
 		if pr, ok := provider.MakerPrice(id); ok {
 			pr.Peak = provider.MakerPeak(id, pr)
 			return provider.AgyScoped(m, pr), true
-		}
-	}
-	// Grok Build's fast variant (grok-4.7-build-fast), which only the Grok
-	// CLI names, at twice its model's price, as a Grok account's call on it
-	// is (TradingLife on Discord)
-	if base, ok := provider.GrokBuildFast(bare); ok {
-		if pr, ok := catalog.PricedBy(makers(base), base); ok {
-			return pr.Times(provider.GrokFastTimes), true
 		}
 	}
 	// the model the user said it is priced like from any provider (Usage's

@@ -31,7 +31,7 @@ var Keys = []string{
 	// Appearance
 	"theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "noSavings", "lang", "uiFont", "codeFont", "fallbackFont",
 	// the tray, the Dock and this computer
-	"tray", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
+	"tray", "trayNoActivity", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
 	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk", "restoreOnQuit", "name",
 	// the menu bar's allowance cards
 	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
@@ -40,14 +40,14 @@ var Keys = []string{
 	// network
 	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
-	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
-	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB",
+	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
+	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB", "skillCheckOff",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
 	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter", "retryCount", "retryCodes", "passCodes",
-	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
+	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft", "groupDraftEffort",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
 	"groupSink", "groupFirstToken", "groupPatience", "foundRouting", "foundAffinity", "fallback",
@@ -250,6 +250,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["updateChannel"]; !sent {
 		in.UpdateChannel = cur.UpdateChannel
 	}
+	// nor whether masking is turned off as a whole
+	if _, sent := fields["maskingOff"]; !sent {
+		in.MaskingOff = cur.MaskingOff
+	}
 	// nor whether the masked words match in any case
 	if _, sent := fields["redactWordsAnyCase"]; !sent {
 		in.RedactWordsAnyCase = cur.RedactWordsAnyCase
@@ -302,6 +306,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// row and in Smart create's preview
 	if _, sent := fields["groupDraft"]; !sent {
 		in.GroupDraft = cur.GroupDraft
+	}
+	// nor how hard it thinks, picked beside it
+	if _, sent := fields["groupDraftEffort"]; !sent {
+		in.GroupDraftEffort = cur.GroupDraftEffort
 	}
 	// nor how long a routing group's classifier is given (#2934)
 	if _, sent := fields["classifyTimeout"]; !sent {
@@ -418,6 +426,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 		}
 		in.MemberModel = false
 	}
+	// nor whether plugins and skills are checked (gandli on X): a page
+	// from before the switch leaves the user's choice as it is
+	if _, sent := fields["skillCheckOff"]; !sent {
+		in.SkillCheckOff = cur.SkillCheckOff
+	}
 	// nor whether a value masked for the first time is told (Must2333)
 	if _, sent := fields["maskAlert"]; !sent {
 		in.MaskAlert = cur.MaskAlert
@@ -460,6 +473,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CheckinAllOff, in.CheckinAllOffBy = cur.CheckinAllOff, cur.CheckinAllOffBy
 	settings.CarryPerModel(&in, &cur)
 	in.Wallpaper, in.WallpaperShow = cur.Wallpaper, cur.WallpaperShow // set on their own (appearance/wallpaper)
+	in.WallpaperDir, in.WallpaperFile, in.WallpaperOff = cur.WallpaperDir, cur.WallpaperFile, cur.WallpaperOff
 	in.LAN, in.LANKey = cur.LAN, cur.LANKey
 	in.LANKeyID = cur.LANKeyID
 	// A generic preferences save must never disable migrated authentication.
@@ -531,6 +545,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ProviderGroups = cur.ProviderGroups       // the Providers page's own groups (providers/groups)
 	// and where its Ungrouped goes among them, folded or not (the same route)
 	in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
+	// and the Gateway page's keys' usage lines hidden, set there (gateway-key-usage)
+	in.GatewayKeysUsageHidden = cur.GatewayKeysUsageHidden
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden
 	// and the clients the Usage page's Agents list leaves out, set there
@@ -552,6 +568,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// how agents' lists name models, set on its own for the agents to be told
 	in.PlainNames, in.PlainOwnNames, in.IDNames, in.ProviderFirst = cur.PlainNames, cur.PlainOwnNames, cur.IDNames, cur.ProviderFirst
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
+	in.AgentRedact = cur.AgentRedact   // each agent's own masking (agent-redact)
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
 	in.BareModelIDsOnly = cur.BareModelIDsOnly
 	in.BusyLoad = cur.BusyLoad // and so is this (busy-load)
@@ -597,6 +614,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.DesktopGateway = cur.DesktopGateway     // Desktop's address, set in its row
 	in.CodexServiceTier = cur.CodexServiceTier // codex-service-tier
 	in.CodexClient = cur.CodexClient           // codex-client
+	in.CodexDaybreak = cur.CodexDaybreak       // codex-daybreak, the codex provider's editor
 	in.OrcaCodexAsTUI = cur.OrcaCodexAsTUI     // set in Orca's row
 	// and the model DeepSeek Harness compacts on, set in its row
 	in.DshCompactModel = cur.DshCompactModel
@@ -618,6 +636,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CodexNoCredits = cur.CodexNoCredits
 	in.CodexCreditsLast = cur.CodexCreditsLast   // and which only after everything else
 	in.CodexCreditsFirst = cur.CodexCreditsFirst // and which before another account
+	// and which plugin accounts spend their wallet past the plan, set there too
+	in.PluginSpendsWallet = cur.PluginSpendsWallet
 	// and each Codex and Claude account's own daily warm-up (codex-warm-at,
 	// claude-warm-at)
 	in.CodexWarmAtOf, in.ClaudeWarmAtOf = cur.CodexWarmAtOf, cur.ClaudeWarmAtOf

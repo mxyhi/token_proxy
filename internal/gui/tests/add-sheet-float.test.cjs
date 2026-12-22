@@ -1,22 +1,19 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// The add sheet's tools follow the reader down (the owner, 11-12: 向上滑动，
-// 然后这些区域不在可视区域的时候，这些区域应该自动浮现在Header处). Beside
-// the sidebar, the sheet's search, Custom provider and Import… scrolled out
-// of sight show in the title bar's empty right, left of its buttons, where
-// Settings' search is; scrolled back they are in their row again. They are
-// the same nodes, so there is one search: what was typed and the focus go
-// with it. A narrow window has no room in its bar, so the sheet's head is
-// held at the top of the page while the sheet is under it. The page is
-// scrolled with the wheel, as a reader does (the app puts back any other
-// scroll), and nothing scrolls on a click. Every language, both engines,
-// wide and narrow; no backend, the API is faked here.
+// The add sheet's head (Back to added, the single search, Custom provider and
+// Import…) stays pinned at the top of #view-providers on every width (wide and
+// narrow) while browsing the catalog so Back to added and search never scroll
+// away. Scrolling down turns on .stuck (its frosted backdrop), typing filters
+// the catalog in place without moving the scroll, scrolling back up clears
+// .stuck while keeping focus and words, and clicking Back to added while
+// scrolled down closes the sheet. Only one search box is ever visible on the
+// Providers page. Every language, both engines, wide and narrow; no backend.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 
 const preset = (id, name, kind) => ({ id, name, icon: "openai", kind, chat: `https://api.${id}.example.com/v1`, added: false });
 // enough rows that the sheet runs far past the window
@@ -43,35 +40,45 @@ function server(lang) {
   };
 }
 
-// a wheel step over the view, landed before the next look
+// a wheel step over the view, landed before the next look; a loaded WebKit
+// can take seconds to land one, so a step is given 5s before it counts as
+// the end (#10643)
 async function wheel(page, dy) {
   const was = await page.evaluate(() => document.getElementById("view-providers").scrollTop);
   const v = await page.locator("#view-providers").boundingBox();
   await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2);
   await page.mouse.wheel(0, dy);
-  return page.waitForFunction((was) => document.getElementById("view-providers").scrollTop !== was, was, { timeout: 1000 }).then(() => true, () => false);
+  return page.waitForFunction((was) => document.getElementById("view-providers").scrollTop !== was, was, { timeout: 5000 }).then(() => true, () => false);
 }
 
-// where the tools are: in the title bar, or in the sheet's head
 const where = (page) => page.evaluate(() => {
   const r = (e) => e.getBoundingClientRect();
   const head = document.querySelector("#addSheet > .row-head"), find = document.querySelector("#addSheet .find");
-  const g = find?.parentElement, view = document.getElementById("view-providers"), bar = r(document.querySelector(".top"));
+  const back = document.querySelector("#pvBack"), view = document.getElementById("view-providers");
   const f = find && r(find), hit = f && document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2);
+  const b = back && r(back), bHit = b && document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
   return {
-    // in the bar: drawn over the title bar, wholly
-    afloat: !!f && f.top >= bar.top - 1 && f.bottom <= bar.bottom + 1, finds: document.querySelectorAll("#addSheet .find").length,
-    tools: g && r(g), find: f, head: head && r(head), view: r(view), top: r(document.querySelector(".top")),
-    actions: r(document.querySelector(".actions")), crumb: r(document.getElementById("crumb")),
-    clear: !!hit && (hit === find || find.contains(hit)), scroll: view.scrollTop,
-    focused: document.activeElement === find, value: find?.value,
+    stuck: !!head?.classList.contains("stuck"),
+    visibleSearches: [...document.querySelectorAll("#view-providers input[type=search], #view-providers .find")].filter((e) => e.getClientRects().length).length,
+    find: f, back: b, head: head && r(head), view: r(view),
+    clear: !!hit && (hit === find || find.contains(hit)),
+    backClear: !!bHit && (bHit === back || back.contains(bHit)),
+    scroll: view.scrollTop,
+    focused: document.activeElement === find,
+    value: find?.value,
   };
 });
+
+// the head's stuck state settled, plus two frames for any scroll a change sets off
+const settled = async (page, stuck) => {
+  await page.waitForFunction((stuck) => !!document.querySelector("#addSheet > .row-head.stuck") === stuck, stuck, { timeout: 15000 });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+};
 
 const shown = (page) => page.locator("#addSheet .tile .n").evaluateAll((ns) => ns.filter((n) => n.getClientRects().length).map((n) => n.textContent));
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  test(engine + ": the add sheet's tools follow the reader down", async (t) => {
+  test(engine + ": the add sheet's head stays pinned with Back to added and one search", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
@@ -80,7 +87,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await t.test(`${lang} ${width}px`, async () => {
           const context = await browser.newContext({ viewport: { width, height: 700 } });
           const page = await context.newPage();
-          page.setDefaultTimeout(8000);
+          page.setDefaultTimeout(15000); // room for the boot on a loaded machine (#9917)
           page.setDefaultNavigationTimeout(60000);
           const errors = [];
           page.on("pageerror", (e) => errors.push(e.message));
@@ -90,71 +97,61 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const sheet = page.locator("#addSheet");
           await sheet.locator(".tile").first().waitFor();
           await sheet.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
-          const side = await page.evaluate(() => document.body.classList.contains("side-nav"));
-          assert.equal(side, width >= 1024, "the layout");
 
-          // in sight: in their row, not in the bar
+          // at top: not stuck yet, Back to added + single search in the sheet's head
+          await settled(page, false);
           let w = await where(page);
-          assert(!w.afloat, "in their row while in sight");
-          assert(w.find.top >= w.head.top - 1 && w.find.bottom <= w.head.bottom + 1, "in the sheet's head: " + JSON.stringify([w.find, w.head]));
+          assert.equal(w.stuck, false, "not stuck at scrollTop 0");
+          assert.equal(w.visibleSearches, 1, "one search box on the page");
+          assert(w.find.top >= w.head.top - 1 && w.find.bottom <= w.head.bottom + 1, "search in the sheet's head");
+          assert(w.back && w.back.top >= w.head.top - 1 && w.back.bottom <= w.head.bottom + 1, "Back to added in the sheet's head");
 
-          // a little down, the head still in sight: still in their row
-          await wheel(page, 40);
+          // scroll down far into the catalog: head stays pinned at the view's top with .stuck
+          for (let i = 0; i < 8 && (await page.evaluate(() => { const v = document.getElementById("view-providers"); return v.scrollTop < 360 && v.scrollTop < v.scrollHeight - v.clientHeight - 2; })); i++) if (!(await wheel(page, 180))) break;
+          await settled(page, true);
           w = await where(page);
-          if (w.head.bottom > w.view.top + 2) assert(!w.afloat, "not in the bar while the row shows");
+          assert(w.scroll > 200, "scrolled down: " + w.scroll);
+          assert.equal(w.stuck, true, "head marks .stuck once scrolled");
+          assert.equal(w.visibleSearches, 1, "still one search box while scrolled");
+          assert(Math.abs(w.head.top - w.view.top) <= 4, "head pinned at view top: " + JSON.stringify([w.head, w.view]));
+          assert(w.clear, "search box is clear to press");
+          assert(w.backClear, "Back to added is clear to press while scrolled");
 
-          // down with the wheel till the head's row is out of sight
-          for (let i = 0; i < 60; i++) {
-            const h = await page.evaluate(() => {
-              const s = document.querySelector("#addSheet"), v = document.getElementById("view-providers");
-              return s.getBoundingClientRect().top + 60 - v.getBoundingClientRect().top;
-            });
-            if (h < 0) break;
-            if (!(await wheel(page, 100))) break;
-          }
-          await page.waitForTimeout(250);
-          w = await where(page);
-          assert.equal(w.finds, 1, "one search");
-          if (side) {
-            assert(w.afloat, "in the bar once out of sight");
-            assert(w.find.top >= w.top.top - 1 && w.find.bottom <= w.top.bottom + 1, "in the title bar: " + JSON.stringify([w.find, w.top]));
-            assert(w.tools.right <= w.actions.left + 0.5, "left of the bar's buttons: " + JSON.stringify([w.tools, w.actions]));
-            assert(w.tools.left >= w.crumb.left, "right of where the reader is");
-            // Custom provider and Import… with it (the two with a title);
-            // Close stays in the sheet
-            const bs = await page.locator("#addSheet .row-head button[title]").evaluateAll((es) => es.map((e) => e.getBoundingClientRect().toJSON()));
-            assert.equal(bs.length, 2);
-            for (const b of bs) assert(b.top >= w.top.top - 1 && b.bottom <= w.top.bottom + 1, "Custom provider and Import… in the bar too: " + JSON.stringify(b));
-          } else {
-            assert(!w.afloat, "no room in a narrow bar");
-            assert(Math.abs(w.head.top - w.view.top) <= 4, "the head held at the page's top: " + JSON.stringify([w.head, w.view]));
-          }
-          assert(w.clear, "the search is clear to press");
-
-          // a click on it moves nothing, and typing there finds
+          // clicking the search moves nothing, and typing filters the catalog in place
           const before = w.scroll;
           await sheet.locator(".find").click();
-          await page.waitForTimeout(150);
+          await page.waitForFunction(() => document.activeElement === document.querySelector("#addSheet .find"), null, { timeout: 15000 });
+          await settled(page, true);
           w = await where(page);
-          assert.equal(w.scroll, before, "nothing scrolled on the click");
-          assert(w.focused, "the search has the focus");
+          assert.equal(w.scroll, before, "nothing scrolled on search click");
+          assert(w.focused, "search keeps focus");
           await page.keyboard.type("Relay 2");
-          await page.waitForTimeout(250);
+          await page.waitForFunction(() => {
+            const ns = [...document.querySelectorAll("#addSheet .tile .n")].filter((n) => n.getClientRects().length);
+            return ns.length > 0 && ns.every((n) => n.textContent.includes("Relay 2"));
+          }, null, { timeout: 15000 }).catch(() => {});
           const names = await shown(page);
-          assert(names.length > 0 && names.every((n) => n.includes("Relay 2")), "the list found: " + names.join(", "));
+          assert(names.length > 0 && names.every((n) => n.includes("Relay 2")), "filtered: " + names.join(", "));
           w = await where(page);
-          assert.equal(w.finds, 1, "still one search");
-          assert(w.focused && w.value === "Relay 2", "the focus and the words kept: " + JSON.stringify([w.focused, w.value]));
+          assert.equal(w.visibleSearches, 1, "still one search after filtering");
+          assert(w.focused && w.value === "Relay 2", "focus and query kept");
 
-          // back up: in their row again, the words and the focus with them
+          // scroll back to top: .stuck clears, focus and words kept
           for (let i = 0; i < 80 && (await page.evaluate(() => document.getElementById("view-providers").scrollTop)) > 0; i++) {
             if (!(await wheel(page, -200))) break;
           }
-          await page.waitForTimeout(250);
+          await settled(page, false);
           w = await where(page);
-          assert(!w.afloat, "in their row once scrolled back");
-          assert(w.find.top >= w.head.top - 1 && w.find.bottom <= w.head.bottom + 1, "back in the sheet's head");
-          assert(w.focused && w.value === "Relay 2", "the words and focus kept going back");
+          assert.equal(w.stuck, false, ".stuck clears back at top");
+          assert(w.focused && w.value === "Relay 2", "focus and query kept scrolling back");
+
+          // down again with the full catalog back: Back to added closes the sheet from the pinned head
+          await sheet.locator(".find").fill("");
+          await page.waitForFunction(() => document.querySelectorAll("#addSheet .tile").length >= 60, null, { timeout: 15000 });
+          for (let i = 0; i < 8 && (await page.evaluate(() => { const v = document.getElementById("view-providers"); return v.scrollTop < 360 && v.scrollTop < v.scrollHeight - v.clientHeight - 2; })); i++) if (!(await wheel(page, 180))) break;
+          await settled(page, true);
+          await page.locator("#addSheet [data-back]").click({ timeout: 15000 });
+          await page.waitForFunction(() => document.getElementById("addSheet").hidden, null, { timeout: 15000 });
           assert.deepEqual(errors, []);
           await context.close();
         });

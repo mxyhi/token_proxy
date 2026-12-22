@@ -71,47 +71,162 @@ async function wnTies() {
 
 // wnFocus puts box's lines in that order: in each list a line of yours
 // first, a line about only what you don't use moved under Other changes
-// (closed), under its heading, a heading left with nothing dropped.
+// (closed), under its heading and its area's, a heading left with nothing
+// dropped.
 function wnFocus(box, tie) {
   if (!tie) return box;
-  const out = new Map(); // heading (or null) → its lines that go
+  const isArea = (h) => h.classList.contains("wn-area");
+  const above = (n, area) => {
+    while (n && !(n.classList.contains("wn-h") && (area || !isArea(n)))) n = n.previousElementSibling;
+    return n;
+  };
+  const out = new Map(); // heading (or null) → area heading (or null) → its lines that go
   const left = new Set();
   for (const ul of box.querySelectorAll(":scope > ul")) {
     const lis = [...ul.children], kind = new Map(lis.map((li) => [li, tie(li.textContent)]));
     const go = lis.filter((li) => kind.get(li) === "other");
     ul.append(...lis.filter((li) => kind.get(li) === "mine"), ...lis.filter((li) => !kind.get(li)));
     if (!go.length) continue;
-    let h = ul.previousElementSibling;
-    while (h && !h.classList.contains("wn-h")) h = h.previousElementSibling;
-    if (!out.has(h)) out.set(h, []);
-    out.get(h).push(...go);
+    let h = above(ul.previousElementSibling, true), area = null;
+    if (h && isArea(h)) area = h, h = above(h.previousElementSibling, false);
+    if (!out.has(h)) out.set(h, new Map());
+    const of = out.get(h);
+    if (!of.has(area)) of.set(area, []);
+    of.get(area).push(...go);
     go.forEach((li) => li.remove());
     if (!ul.children.length) ul.remove();
-    if (h) left.add(h);
+    for (const x of [h, area]) if (x) left.add(x);
   }
   if (!out.size) return box;
-  for (const h of left) {
-    let n = h.nextElementSibling, kept = 0;
-    for (; n && !n.classList.contains("wn-h"); n = n.nextElementSibling) kept += n.tagName === "UL" ? n.children.length : 1;
-    if (!kept) h.remove();
-    else if (h.querySelector(".wn-n")) h.querySelector(".wn-n").textContent = String(kept);
+  // what is left under a heading: up to the next heading, or for a kind's
+  // up to the next that isn't an area's, the area headings not counted
+  const kept = (h) => {
+    let k = 0;
+    for (let n = h.nextElementSibling; n && !(n.classList.contains("wn-h") && (isArea(h) || !isArea(n))); n = n.nextElementSibling) {
+      if (!n.classList.contains("wn-h")) k += n.tagName === "UL" ? n.children.length : 1;
+    }
+    return k;
+  };
+  for (const [h, k] of [...left].map((h) => [h, kept(h)])) {
+    if (!k) h.remove();
+    else if (h.querySelector(".wn-n")) h.querySelector(".wn-n").textContent = String(k);
   }
   const [d, body] = advFold({ cls: "wn-other", label: t("Other changes"), inner: box.className });
   let all = 0;
-  for (const [h, lis] of out) {
+  for (const [h, areas] of out) {
+    const n = [...areas.values()].reduce((a, lis) => a + lis.length, 0);
     if (h) {
       const c = h.cloneNode(true);
-      c.querySelector(".wn-n")?.replaceChildren(String(lis.length));
+      c.querySelector(".wn-n")?.replaceChildren(String(n));
       body.append(c);
     }
-    const ul = el("ul");
-    ul.append(...lis);
-    body.append(ul);
-    all += lis.length;
+    for (const [area, lis] of areas) {
+      if (area) body.append(area.cloneNode(true));
+      const ul = el("ul");
+      ul.append(...lis);
+      body.append(ul);
+    }
+    all += n;
   }
   d.querySelector("summary").append(el("span", "wn-n", String(all)));
   box.append(d);
   return box;
+}
+
+// wnOutline: long notes get an outline beside them (tw2k on X: 153
+// releases' notes, and nothing said which group was being read). Each
+// kind (New features, Improvements, …) and, indented under it, its areas;
+// a click scrolls the notes to that group, and the group being read is
+// marked as they scroll. A sheet too narrow for it (app.css, 640px) has
+// no outline: the group being read is pinned at the notes' top instead
+// (.wn-pin). Notes with fewer groups or lines than WN_LONG get neither.
+// Called before openModal, whose dialog grows by the class it sets; what
+// it gives back puts the outline beside the notes once they are framed.
+// The headings in the Other changes fold are left out: it is closed.
+const WN_LONG = { groups: 6, lines: 15 };
+function wnOutline(ed) {
+  const hs = [...ed.querySelectorAll(".wn-rel > .wn-notes > .wn-h")];
+  if (hs.length < WN_LONG.groups || ed.querySelectorAll(".wn-rel > .wn-notes > ul > li, .wn-rel > .wn-notes > p").length < WN_LONG.lines) return () => {};
+  ed.classList.add("wn-outlined");
+  const name = (h) => [...h.childNodes].filter((c) => !c.classList?.contains("wn-n")).map((c) => c.textContent).join("").trim();
+  // an area (or a ### heading of one release) is under the kind before it
+  let kind = null;
+  const groups = hs.map((h) => {
+    const under = (h.classList.contains("wn-area") || /\bwn-h[34]\b/.test(h.className)) && kind;
+    const g = { h, kind: under || null, name: name(h) };
+    if (!under) kind = g;
+    return g;
+  });
+  let body = null, aim = null, at, raf = 0;
+  const nav = el("nav", "wn-toc");
+  for (const g of groups) {
+    const b = g.b = el("button", "wn-toc-i" + (g.kind ? " wn-toc-sub" : ""));
+    b.type = "button";
+    b.append(el("span", "wn-toc-t", g.name));
+    const n = g.h.querySelector(".wn-n");
+    if (n) b.append(el("span", "wn-n", n.textContent));
+    // the reader's click scrolls the notes, on purpose (scrollOnPurpose);
+    // the group clicked stays marked while they glide there, and after if
+    // the notes end before it reaches the top, until the reader scrolls
+    b.onclick = (e) => {
+      if (!body || !scrollOnPurpose(e)) return;
+      aim = g;
+      mark(g);
+      body.scrollTo({ top: body.scrollTop + g.h.getBoundingClientRect().top - body.getBoundingClientRect().top - 8, behavior: calm() ? "auto" : "smooth" });
+    };
+    nav.append(b);
+  }
+  const pin = el("div", "wn-pin"), pinIn = el("div");
+  pin.setAttribute("aria-hidden", "true");
+  pin.append(pinIn);
+  ed.querySelector(":scope > .ehead")?.after(pin);
+  const mark = (g) => {
+    if (g === at) return;
+    at = g;
+    for (const x of groups) {
+      x.b.classList.toggle("on", x === g);
+      x.b.classList.toggle("wn-in", x === g.kind);
+      if (x === g) x.b.setAttribute("aria-current", "location");
+      else x.b.removeAttribute("aria-current");
+    }
+    pinIn.replaceChildren(el("span", "wn-pin-k", (g.kind || g).name), ...(g.kind ? [el("span", "wn-pin-a", g.name)] : []));
+    // the item marked kept in the outline's sight, when it scrolls
+    const b = g.b;
+    if (b.offsetTop < nav.scrollTop) nav.scrollTop = b.offsetTop - 8;
+    else if (b.offsetTop + b.offsetHeight > nav.scrollTop + nav.clientHeight) nav.scrollTop = b.offsetTop + b.offsetHeight - nav.clientHeight + 8;
+  };
+  // the group being read: the last whose heading is at the top (under the
+  // pin), the first before any is; scrolled to the end, the last heading
+  // in sight, since the last groups may never reach the top
+  const read = () => {
+    raf = 0;
+    if (!body.isConnected) return;
+    const r = body.getBoundingClientRect(), line = r.top + 32;
+    const end = body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
+    let cur = groups[0];
+    for (const g of groups) {
+      const y = g.h.getBoundingClientRect().top;
+      if (y <= line || end && y < r.bottom) cur = g;
+      else if (!end) break;
+    }
+    const k = (cur.kind || cur).h.getBoundingClientRect(), on = k.bottom <= r.top + 1;
+    // the pin sticks at the notes' padding; its bar reaches out over it to
+    // their edges, by the padding this platform and width give them
+    if (on && !pin.classList.contains("on")) {
+      const cs = getComputedStyle(body);
+      Object.assign(pinIn.style, { top: "-" + cs.paddingTop, left: "-" + cs.paddingLeft, right: "-" + cs.paddingRight, paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight });
+    }
+    pin.classList.toggle("on", on);
+    mark(aim || cur);
+  };
+  return () => {
+    body = ed.querySelector(":scope > .ebody");
+    if (!body) return;
+    body.before(nav);
+    body.addEventListener("scroll", () => { raf ||= requestAnimationFrame(read); }, { passive: true });
+    for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) body.addEventListener(ev, () => { aim = null; }, { passive: true });
+    read();
+  };
 }
 
 // auto: shown by itself after an update, with "Don't show again today"
@@ -177,8 +292,10 @@ async function showWhatsNew(releases, auto, more = {}) {
   }
   bar.append(el("span", "grow"), ok);
   ed.append(bar);
+  const outline = wnOutline(ed);
   confirmAsk = ed;
   openModal(ed);
+  outline();
   $("#modal").classList.add("lib");
   ok.focus(NO_SCROLL);
 }
@@ -197,7 +314,8 @@ function noteBlocks(md) {
     let tb;
     if (h) {
       list = null;
-      box.append(inlineMD(el("div", "wn-h wn-h" + Math.min(h[1].length, 4)), tHeading(h[2])));
+      const area = h[1].length >= 3 && noteArea(h[2]);
+      box.append(area ? el("div", "wn-h wn-h3 wn-area", t(area)) : inlineMD(el("div", "wn-h wn-h" + Math.min(h[1].length, 4)), tHeading(h[2])));
     } else if (li) {
       if (!list) box.append(list = el("ul"));
       list.append(inlineMD(el("li"), li[1]));
@@ -281,6 +399,20 @@ function noteTable(tb) {
 // NOTE_ORDER: the merged notes' sections, what's new first
 const NOTE_ORDER = ["Features", "Improvements", "Performance Improvements", "Bug Fixes", "Security", "Provider Changes", "Changes", "Documentation"];
 
+// NOTE_AREAS: the areas a section's lines are grouped by (tw2k on X:
+// under New features the lines were one heap), magpie's main parts first.
+// The release notes name them with ### headings, in English or in the
+// GUI's own words (site/notes.mjs AREAS, which has the same keys in the
+// same order); a line with none goes under Other, last.
+const NOTE_AREAS = ["Routing", "Agents", "Providers", "Plugins", "Usage", "Sessions", "Library", "Masking", "Artifacts", "Settings", "Interface", "Other"];
+let noteAreaKeys;
+// noteArea is the area key a heading's text names, in any language the GUI
+// has, or ""
+function noteArea(s) {
+  noteAreaKeys ??= new Map(NOTE_AREAS.flatMap((k) => [k, ...Object.values(I18N).map((d) => d[k])].filter(Boolean).map((w) => [w.toLowerCase(), k])));
+  return noteAreaKeys.get(String(s).trim().replace(/[:：]$/, "").replace(/\s+/g, " ").toLowerCase()) || "";
+}
+
 // mergedNotes draws many releases' notes as one (the owner: nine releases
 // of a line each read as a scattered list): their bullets gathered under
 // one heading per kind, New features first, each with the version it came
@@ -294,20 +426,23 @@ function mergedNotes(releases, total = 0) {
   for (const r of releases) {
     const of = (k) => secs.get(k) || secs.set(k, []).get(k);
     // lead: the paragraph a table may follow, with only blank lines between
-    let sec = null, li = null, lead = null;
+    let sec = null, li = null, lead = null, area = "";
     const put = (text) => {
       sec ??= of(t("Changes"));
-      li = sec.some((b) => b.text === text) ? null : { text, v: r.version };
+      li = sec.some((b) => b.text === text) ? null : { text, v: r.version, area };
       if (li) sec.push(li);
     };
     const lines = String(r.notes || "").split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const h = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+      const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
       const b = /^\s*[-*+]\s+(.*)$/.exec(line);
       let tb;
       if (h) {
-        sec = of(tHeading(h[1]));
+        // an area's heading groups the lines of the section it is in
+        const a = h[1].length >= 3 && noteArea(h[2]);
+        if (a) area = a;
+        else sec = of(tHeading(h[2])), area = "";
         li = lead = null;
       } else if (b) {
         put(b[1]);
@@ -341,17 +476,26 @@ function mergedNotes(releases, total = 0) {
   for (const [k, items] of [...secs].filter(([, x]) => x.length).sort((a, b) => rank(a[0]) - rank(b[0]))) {
     const h = el("div", "wn-h wn-h2");
     h.append(k, el("span", "wn-n", String(items.length)));
-    const list = el("ul");
-    for (const it of items) {
-      const e = it.alone ? el("li", "wn-tli") : inlineMD(el("li"), it.text);
-      // the version after the paragraph, as on every other line; a table
-      // alone has it under the table
-      if (!it.alone) e.append(el("span", "wn-v", "v" + it.v));
-      if (it.table) e.append(noteTable(it.table));
-      if (it.alone) e.append(el("span", "wn-v", "v" + it.v));
-      list.append(e);
+    box.append(h);
+    // by area when a release named them, in NOTE_AREAS' order, a line
+    // with none under Other; as one list when none did (an older release)
+    const grouped = items.some((it) => it.area);
+    for (const a of grouped ? NOTE_AREAS : [""]) {
+      const here = grouped ? items.filter((it) => (it.area || "Other") === a) : items;
+      if (!here.length) continue;
+      if (a) box.append(el("div", "wn-h wn-h3 wn-area", t(a)));
+      const list = el("ul");
+      for (const it of here) {
+        const e = it.alone ? el("li", "wn-tli") : inlineMD(el("li"), it.text);
+        // the version after the paragraph, as on every other line; a table
+        // alone has it under the table
+        if (!it.alone) e.append(el("span", "wn-v", "v" + it.v));
+        if (it.table) e.append(noteTable(it.table));
+        if (it.alone) e.append(el("span", "wn-v", "v" + it.v));
+        list.append(e);
+      }
+      box.append(list);
     }
-    box.append(h, list);
   }
   return box;
 }
@@ -387,7 +531,9 @@ function noteLink(text, url) {
 // confirmUpdate shows what changed before an update downloaded is put in
 // (Hu9956, #844: every update came unseen, its notes three clicks away in
 // Settings › About): every release's notes after this one up to it, newest
-// first, with Restart to update and Later. go restarts. The tray's panel,
+// first, with Restart to update and Later. go restarts; for one only
+// found, it downloads it and then restarts, so nothing is downloaded
+// before the ask (噜噜噜~ on Discord). The tray's panel,
 // with no room for a dialog, restarts as before.
 // The sheet opens once, with the whole list. It used to open on the
 // update's own notes and swap in the releases between seconds later, which
@@ -477,8 +623,10 @@ async function confirmUpdate(u, go, b) {
   ok.onclick = (e) => { e.stopPropagation(); closeConfirmAsk(); go(); };
   bar.append(el("span", "grow"), later, ok);
   ed.append(head, box, bar);
+  const outline = wnOutline(ed);
   confirmAsk = ed;
   openModal(ed);
+  outline();
   $("#modal").classList.add("lib");
   ok.focus(NO_SCROLL);
 }

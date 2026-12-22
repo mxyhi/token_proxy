@@ -1,6 +1,7 @@
 // The ticks under an agent's accounts that only a Claude, Codex or
 // Antigravity CLI editor shows: Only switch {agent}'s sign-in, agy's
-// Switch automatically under it (#1908), and Restart the Codex app.
+// Switch automatically under it (#1908), Restart the Codex app and
+// Continue the task after switching.
 // renderAccounts imports this when one of them applies, so it weighs
 // nothing on the core for everyone else; so does agy's switch with Only
 // switch off (switchEntry), for switchTurningOn, and any pick of another
@@ -34,8 +35,57 @@ window.switchTicks = function (a, p, several) {
     cb.onchange = () => accountAction("provider/restartapp", { id: p.id, restartApp: cb.checked }, t(cb.checked ? "magpie restarts the {agent} app when it switches accounts back" : "magpie leaves the {agent} app running when it switches accounts back", ag));
     rows.push(el("div", "restart-app", re));
   }
+  // a Codex task the used-up account stopped, gone on with once magpie has
+  // switched (AAAblwzw on X): the word sent is "Continue" in the user's
+  // language; off sends none (provider/codex_continue.go)
+  if (cx && several && p.switchOnly && p.autoSwitch !== false) {
+    const [go, cb] = tick(t("Continue the task after switching"), !!p.codexContinue);
+    cb.onchange = () => accountAction("provider/codexcontinue", { id: p.id, codexContinue: cb.checked ? t("Continue") : "" }, t("Saved"));
+    rows.push(el("div", "codex-continue", go));
+  }
+  if (cx && several && state.agents?.some((x) => x.id === "pi")) rows.push(piAutoSwitch(a, p));
   return rows;
 };
+
+// piAutoSwitch: rotates Pi's own ChatGPT login (~/.pi/agent/auth.json) across
+// eligible saved ChatGPT accounts when the one Pi uses runs low (ErEbus on
+// Discord). Empty pool means all enabled accounts not held by Codex.
+function piAutoSwitch(a, p) {
+  const box = el("div", "auto-switch pi-auto-switch"), head = el("label", "as-head"), on = !!p.piAutoSwitch;
+  const name = el("span", "as-name", t("Switch {agent}'s account automatically", { agent: "Pi" }));
+  const sw = libSwitch("use-credits", on, name.textContent);
+  head.title = t("When Pi's ChatGPT account runs low, magpie signs Pi in to the next eligible account with room (skipping the one Codex holds). Takes effect on Pi's next turn.");
+  head.append(name, sw);
+  box.append(head);
+  sw.onclick = () => { sw.disabled = true; accountAction("provider/piautoswitch", { id: p.id, piAutoSwitch: !on }, t("Saved")); };
+  if (on) {
+    box.append(el("div", "sign-in-moves", head.title));
+    const pool = Array.isArray(p.piPool) ? p.piPool : [];
+    const has = (u) => pool.some((x) => x.toLowerCase() === u.toLowerCase());
+    const row = el("div", "as-keep pi-pool"), chips = el("div", "chips");
+    row.append(el("span", "", t("Pi candidate pool")));
+    const allBtn = Object.assign(el("button", "chip" + (pool.length ? "" : " on"), t("All available")), { type: "button" });
+    allBtn.setAttribute("aria-pressed", String(!pool.length));
+    allBtn.onclick = () => { if (pool.length) accountAction("provider/pipool", { id: p.id, piPool: [] }, t("Saved")); };
+    chips.append(allBtn);
+    for (const l of (a.logins || [])) {
+      if (l.lapsed || l.accessOnly) continue;
+      const picked = has(l.user);
+      const b = Object.assign(el("button", "chip" + (picked ? " on" : ""), shownText(p, l.user)), { type: "button" });
+      b.dataset.user = l.user;
+      b.setAttribute("aria-pressed", String(picked));
+      b.onclick = () => {
+        const next = picked ? pool.filter((x) => x.toLowerCase() !== l.user.toLowerCase()) : [...pool, l.user];
+        accountAction("provider/pipool", { id: p.id, piPool: next }, t("Saved"));
+      };
+      chips.append(b);
+    }
+    row.append(chips);
+    box.append(row);
+  }
+  return box;
+}
+
 
 // agyAutoSwitch: off by default, so agy stays on the account the user
 // picked. On, when that account runs low, magpie signs agy in to the

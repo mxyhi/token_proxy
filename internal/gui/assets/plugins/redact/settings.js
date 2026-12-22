@@ -1,4 +1,4 @@
-// Settings › Privacy's Instead of masking, send to, and Masked words and
+// Settings › Privacy & Security's Instead of masking, send to, and Masked words and
 // Never mask as lists, Masked words as dots until Show (the redact
 // plugin's part of Settings). Run after app.js, whose helpers it shares
 // (el, icon, openPicker, modelOpt, prefWrite, api), and before start.js
@@ -241,6 +241,7 @@ function wordList(key, list, ph, label, save, savedNow) {
     }, "Export", "word-export-menu", "right");
   };
   box.tools = [open, out];
+  box.count = cur.length;
   return box;
 }
 // WORDS_FILE_MAX: the most of a file Import… reads, far past any list
@@ -268,13 +269,32 @@ async function saveWords(key, text, b) {
     b.disabled = false;
   }
 }
+// wordFolded: remember each word list's collapse/expand choice across redraws (#10919).
+// Short lists (<= WORD_FOLD_AUTO) open by default; long lists fold to a compact summary row.
+const WORD_FOLD_AUTO = 8;
+const wordFolded = {};
 // wordRow: the row a wordList sits under, its words above and the list
-// across the row's width
+// across the row's width, with a Collapse/Expand toggle and count summary (#10919)
 function wordRow(name, sub, list, ...tools) {
   const r = el("div", "row pref word-rows"), who = el("div", "who"), val = el("div", "val");
   who.append(el("div", "name", name), el("div", "sub", sub));
-  val.append(...tools);
+  const key = list.dataset.list || "";
+  const n = list.count || 0;
+  const count = el("span", "hint word-count", n === 1 ? t("1 word") : t("{n} words", { n }));
+  const fold = el("button", "text word-fold");
+  fold.type = "button";
+  const apply = (folded) => {
+    r.classList.toggle("folded", folded);
+    list.hidden = folded;
+    count.hidden = !folded && n === 0;
+    fold.replaceChildren(el("span", "", t(folded ? "Expand" : "Collapse")), svg(CHEV, 11, 1.6));
+    fold.setAttribute("aria-expanded", String(!folded));
+  };
+  let folded = wordImport?.key === key ? false : (key in wordFolded ? wordFolded[key] : n > WORD_FOLD_AUTO);
+  fold.onclick = () => { folded = !folded; wordFolded[key] = folded; apply(folded); };
+  val.append(count, ...tools, fold);
   r.append(who, val, list);
+  apply(folded);
   return r;
 }
 // the box typed in before a redraw, found again after it
@@ -314,7 +334,8 @@ function redactWordsHidden(r) {
   };
   eye.onclick = () => { redactWordsShown = !redactWordsShown; set(); };
   set();
-  r.querySelector(".val").append(eye);
+  const val = r.querySelector(".val"), fold = val.querySelector(".word-fold");
+  if (fold) fold.before(eye); else val.append(eye);
 }
 // rulesOf: the masking rules pasted into Import… (hgk0x on X: many fields
 // to mask, added one by one). JSON as Copy writes it keeps each rule's
@@ -544,10 +565,12 @@ function maskSetRow(s, sel) {
     try { area.setSelectionRange(...sel); } catch {}
   }
 }
-// renderMaskActions: Settings › Privacy's Instead of masking, what is done
+// renderMaskActions: Settings › Privacy & Security's Instead of masking, what is done
 // with each kind found (redactActions), drawn by renderRedact; moved here
 // from app.js, which carries none of the redact page
 let maskActAll = false;
+// the personal kinds, which wait behind "Show all kinds" (redact.Categories)
+const MASK_PERSONAL_KINDS = ["EMAIL", "PHONE", "ID_CARD", "BANK_CARD", "PERSON", "ADDRESS", "ACCOUNT", "SSN", "PASSPORT", "IBAN", "BIRTHDAY", "MAC", "SERIAL", "USCC", "USERNAME", "HOSTNAME", "IP", "BUCKET"];
 function maskActKinds(s) {
   const acts = s.redactActions || {}, first = [], rest = [];
   const add = (k, front) => {
@@ -645,13 +668,29 @@ function imageRows(find, s, keep, why) {
   privacyFold("img", [h], !!s.redactImagesStrict, !s.imageReader);
   ocrRow(s);
 }
+// privacyModelRow: the local masking model (internal/pii); its controls and
+// status live in privacymodel.js, imported when Settings › Privacy & Security draws it.
+function privacyModelRow(box, why) {
+  const r = el("div", "row pref" + (why ? " pm-wait" : ""));
+  r.id = "privacyModelRow";
+  const name = () => { const n = el("div", "name", t("Find with a local model")); n.append(el("span", "badge new", t("New"))); return n; };
+  const who = el("div", "who");
+  who.append(name(), el("div", why ? "sub say" : "sub", why || t("Names, addresses and passwords no rule can find, found by a model that runs on this computer")));
+  r.append(who);
+  box.append(r);
+  if (why) { window.pmStop?.(); return; }
+  if (window.pmFill) pmFill(r, name);
+  else import("../../privacymodel.js").then(() => pmFill(r, name), () => {});
+}
+
 // privacyFold: Privacy's one Advanced, at the page's foot (rigentei on X:
 // the local model's Models folder had an Advanced at How it's found's
 // foot, and PP-OCR with Hold back another under it; devjia on Discord:
 // How it's found's Advanced and the page's own were two on one page).
 // It holds each part's rows in the page's order (moreRows): the local
 // model's (pmfolder.js), PP-OCR's (ocrRow), the images' own, then how
-// long recorded gateway conversations are kept (sessions' settings.js).
+// long recorded gateway conversations are kept (sessions' settings.js),
+// then the skill check's switch (skillcheckpref.js, gandli on X).
 // It goes when no part has a row. A part says whether a value of its
 // isn't its default (open: it opens, as Advanced does elsewhere) and
 // whether it wants it open while the user hasn't chosen (auto: nothing
@@ -733,6 +772,45 @@ function ocrRow(s) {
     const ssel = sa && [sa.selectionStart, sa.selectionEnd];
     wordsRedrawing = true;
     try { draw(s, keep); } finally { wordsRedrawing = false; }
+    // a plugin's own rules (magpie.privacyRules): one switch a group, one
+    // each kind under it, saved with the built-in kinds in redactKinds
+    if (s.redactPersonal) {
+      const kinds = s.redactKinds || {};
+      const at = $("#redactWordsAnyCaseRow");
+      const put = (r) => { if (at) at.before(r); else $("#redactList").append(r); };
+      for (const g of s.privacyGroups || []) {
+        const head = el("div", "row pref redact-kind");
+        head.dataset.redact = g.id;
+        const who = el("div", "who");
+        if (g.error) {
+          who.append(el("div", "name", g.name), el("div", "sub err", g.error));
+          head.append(who);
+          put(head);
+          continue;
+        }
+        const on = g.categories.some((c) => kinds[c.id] ?? c.on);
+        who.append(el("div", "name", g.name), el("div", "sub", g.summary || g.categories.map((c) => c.name).join(" · ")));
+        const val = el("div", "val");
+        val.append(segsOO(on, (v) => {
+          const next = { ...kinds };
+          for (const c of g.categories) next[c.id] = v;
+          savePrefs({ ...keep, redactKinds: next });
+        }));
+        head.append(who, val);
+        put(head);
+        for (const c of g.categories) {
+          const r = el("div", "row pref redact-kind");
+          r.dataset.redact = c.id;
+          const who = el("div", "who");
+          who.append(el("div", "name", c.name));
+          if (c.summary) who.append(el("div", "sub", c.summary));
+          const val = el("div", "val");
+          val.append(segsOO(kinds[c.id] ?? c.on, (v) => savePrefs({ ...keep, redactKinds: { ...kinds, [c.id]: v } })));
+          r.append(who, val);
+          put(r);
+        }
+      }
+    }
     const wl = wordList("words", s.redactWords || [], t("names, codenames, hosts"), t("Masked words"), (redactWords) => savePrefs({ ...keep, redactWords }), () => prefs?.redactWords);
     const words = wordRow(t("Masked words"), t("Your own words to keep from vendors, one on each row"), wl, ...wl.tools);
     const at = $("#redactWordsAnyCaseRow");
@@ -767,25 +845,67 @@ function ocrRow(s) {
     }
     wordFocusBack(f);
     ruleBulk(s, rsel);
-    if (s.redact || s.redactPersonal || (s.redactWords || []).length) redactRouteRow(s);
+    const live = maskMasterRow(s, keep);
+    if (live) redactRouteRow(s);
     unmaskedRow(s);
     maskSetRow(s, ssel);
     // after the rules in how a value is found, waiting with them while
     // nothing is masked
     const find = $("#findList");
+    const finds = live && (s.redact || s.redactPersonal);
     // the local model's rows go with it (privacyModelRow draws none then)
-    if (!(s.redact || s.redactPersonal)) privacyFold("pm", []);
-    if (find) imageRows(find, s, keep, s.redact || s.redactPersonal ? "" : t("Turn on Mask secrets or Mask personal data first"));
+    if (!finds) privacyFold("pm", []);
+    if (find) imageRows(find, s, keep, finds ? "" : t("Turn on Mask secrets or Mask personal data first"));
   };
 }
 
+// maskMasterRow: masking's one switch, first on the page (hgk0x on X: the
+// masking page's Turn off sent them here, and nothing here said whether
+// masking as a whole was off). Off (maskingOff) masks nothing, the user's
+// own words neither, and keeps every choice under it, which applies again
+// once it is on (masking.Live); on with nothing chosen, it masks secrets.
+// It reads on as the masker is: a choice made, masking not turned off.
+// Turned off, the choices under it wait out of sight; with nothing chosen
+// they stay, to choose from. It returns whether masking is on.
+function maskMasterRow(s, keep) {
+  const list = $("#maskMasterList");
+  const chosen = !!(s.redact || s.redactPersonal || s.redactWords?.length);
+  const live = !s.maskingOff && chosen;
+  // off in Plugins › Built-in, its own row (featOff) says so in its place
+  const drawn = !!list && s.builtins?.find((f) => f.id === "redact")?.on !== false;
+  for (const id of ["findList", "redactList", "maskActList", "maskTryList"]) {
+    const l = $("#" + id), h = l?.previousElementSibling;
+    if (!l) continue;
+    l.hidden = drawn && !!s.maskingOff;
+    if (h?.classList.contains("row-head")) h.hidden = l.hidden;
+  }
+  if (!drawn) return live;
+  const r = el("div", "row pref");
+  r.id = "maskMasterRow";
+  const who = el("div", "who");
+  who.append(el("div", "name", t("Masking")));
+  if (!live) who.append(el("div", "sub", t(s.redactWords?.length ? "Requests go to vendors as they are, your masked words too" : "Requests go to vendors as they are")));
+  const val = el("div", "val");
+  val.append(segs([["off", t("Off")], ["on", t("On")]], live ? "on" : "off", (v) => {
+    if (v === "off") return savePrefs({ ...keep, maskingOff: true });
+    if (s.redactPersonal) window.hideAccounts?.set(true, true);
+    savePrefs({ ...keep, maskingOff: false, ...(chosen ? {} : { redact: true }) });
+  }));
+  r.append(who, val);
+  list.prepend(r);
+  return live;
+}
+
 // Plugins › Built-in › Masking's own line (featGo): on, with nothing
-// chosen to mask, it says so beside the way to Settings › Privacy, where
+// chosen to mask or masking turned off in Settings, it says so beside the way to Settings › Privacy & Security, where
 // what to mask is chosen (the scattered settings audit after netube99 on X)
 featWho.redact = (line, f) => {
   if (!f.on) return;
   // Settings' own read: /api/state's has no masking fields
-  const say = () => { const s = prefs; if (s && !(s.redact || s.redactPersonal || s.redactWords?.length)) line.prepend(el("span", "warn", t("Nothing is masked yet")), line.childNodes.length ? " · " : ""); };
+  const say = () => {
+    const s = prefs;
+    if (s && (s.maskingOff || !(s.redact || s.redactPersonal || s.redactWords?.length))) line.prepend(el("span", "warn", t(s.maskingOff ? "Masking is off: requests go to vendors as they are" : "Nothing is masked yet")), line.childNodes.length ? " · " : "");
+  };
   if (prefs) say(); else loadSettings().then(say, () => {});
 };
 

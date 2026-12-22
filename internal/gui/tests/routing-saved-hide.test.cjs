@@ -25,6 +25,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { holdWrite } = require("./held-write.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ROUTING_ASSETS || path.join(__dirname, "../assets"));
 const models = [
@@ -206,14 +207,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await shown(other, "#side .sv-sidebox"), false, "the card gone in another browser");
       await other.close();
 
-      // Settings › General: Routing savings still On, as the page's panel
-      // is shown; pressing On brings the card back
+      // Settings › General: Routing savings reads Off while the card is
+      // hidden, as the status line said to pick On there (chen on
+      // Discord: On, picked already, looked like nothing to do), the
+      // page's panel shown all the same; picking On brings the card back
       await page.goto("http://magpie.test/?view=settings&tab=general");
       const row = page.locator("#savingsRow");
       await row.locator(".segs").waitFor({ timeout: boot });
       assert.equal(await row.locator(".name").textContent(), w.label);
       const on = row.locator(".opt").nth(1);
-      assert.match(await on.getAttribute("class"), /\bon\b/);
+      assert.match(await row.locator(".opt").nth(0).getAttribute("class"), /\bon\b/, "Off while the card is hidden");
+      assert.doesNotMatch(await on.getAttribute("class"), /\bon\b/);
       await on.click();
       await page.waitForFunction(() => !document.documentElement.dataset.savingsCard);
       assert.equal(log.filter(([k]) => k === "settings").at(-1)[1].noSavings, false);
@@ -279,14 +283,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the reloaded page asks for the week and draws each line, the panel hidden
       await page.locator(gsave).waitFor({ timeout: boot });
 
-      // Settings › General's On brings it back
+      // Settings › General, where the status line sent the reader: Routing
+      // savings reads Off while the panel is hidden, not On over a panel
+      // that never comes back (chen on Discord), and its On brings it back
       await page.evaluate(() => window.show("settings"));
       const row = page.locator("#savingsRow");
       await row.locator(".segs").waitFor({ timeout: boot });
       assert.equal(await row.locator(".name").textContent(), w.label);
+      assert.match(await row.locator(".opt").nth(0).getAttribute("class"), /\bon\b/, "Off while the panel is hidden");
+      assert.doesNotMatch(await row.locator(".opt").nth(1).getAttribute("class"), /\bon\b/, "not On over a hidden panel");
+      assert.equal(await page.evaluate(() => document.querySelector("#groupSavingsRow").hidden), false, "Savings on group cards kept: Routing savings itself isn't Off");
       await row.locator(".opt").nth(1).click();
       await page.waitForFunction(() => !document.documentElement.dataset.savingsPanel);
       assert.equal(st.noSavingsPanel, false);
+      assert.match(await row.locator(".opt").nth(1).getAttribute("class"), /\bon\b/, "On once it is back");
       await page.evaluate(() => window.show("groups"));
       await hero.locator(".sv-hide").waitFor({ timeout: boot });
       await page.locator(gsave).waitFor({ timeout: boot });
@@ -541,3 +551,79 @@ test("chromium: on a touch screen the × shows, apart from the chevron", async (
   assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
   assert.deepEqual(errors, []);
 });
+
+// The panel's Hide and the card's × say where it comes back at the press,
+// the write still held (chen on Discord, 12-18: the panel went at once,
+// the line 3s and more later, once the server's answer was in); a write
+// that fails brings the panel or the card back and says why instead.
+const said = (page, s) => page.waitForFunction((s) => document.querySelector("#status")?.textContent === s, s);
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh"]) {
+    const w = words[lang];
+    for (const fails of [false, true]) {
+      test(`${engine} ${lang}: the panel's Hide says so before its write answers${fails ? ", and a failed write brings it back" : ""}`, async (t) => {
+        const st = {};
+        const { page, errors, log } = await open(t, engine, { lang, st });
+        const hero = page.locator("#view-groups .sv-hero");
+        await hero.locator(".sv-big").waitFor({ timeout: boot });
+        const write = await holdWrite(page, "/api/settings/savings");
+        await hero.locator(".sv-top > .sv-hide").click();
+        await write.asked();
+        await said(page, w.panel);
+        assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone at the press");
+        // a state read's sync() while the write is out leaves it gone
+        await page.evaluate(() => window.routingSavedShown());
+        assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel still gone after a sync while the write is out");
+        assert.equal(write.count(), 1);
+        assert.equal(log.filter(([k]) => k === "savings").length, 0, "the write still held");
+        if (fails) {
+          write.fail("disk full");
+          await said(page, "disk full");
+          assert.equal(await page.locator("#status").evaluate((s) => s.classList.contains("err")), true);
+          await hero.locator(".sv-big").waitFor();
+          assert.equal(await shown(page, "#view-groups .sv-hero"), true, "the panel back");
+          assert.equal(st.noSavingsPanel, undefined, "nothing saved");
+        } else {
+          write.go();
+          await page.waitForFunction(() => document.documentElement.dataset.savingsPanel === "off");
+          assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ panel: false }]);
+          assert.equal(await page.locator("#status").textContent(), w.panel, "still said once written");
+          assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+        }
+        assert.deepEqual(errors, []);
+      });
+
+      test(`${engine} ${lang}: the card's × says so before its write answers${fails ? ", and a failed write brings it back" : ""}`, async (t) => {
+        const st = {};
+        const { page, errors, log } = await open(t, engine, { lang, st });
+        const box = page.locator("#side .side-foot > .sv-sidebox"), card = box.locator(".sv-side");
+        await card.locator(".sv-v").waitFor({ timeout: boot });
+        const write = await holdWrite(page, "/api/settings/savings");
+        await card.hover();
+        await page.waitForFunction(() => +getComputedStyle(document.querySelector("#side .sv-x")).opacity === 1);
+        await box.locator(".sv-x").click();
+        await write.asked();
+        await said(page, w.note);
+        assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card gone at the press");
+        // a state read's sync() while the write is out leaves it gone
+        await page.evaluate(() => window.routingSavedShown());
+        assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card still gone after a sync while the write is out");
+        assert.equal(log.filter(([k]) => k === "savings").length, 0, "the write still held");
+        if (fails) {
+          write.fail("disk full");
+          await said(page, "disk full");
+          assert.equal(await page.locator("#status").evaluate((s) => s.classList.contains("err")), true);
+          await card.locator(".sv-v").waitFor();
+          assert.equal(await shown(page, "#side .sv-sidebox"), true, "the card back");
+          assert.equal(st.noSavingsCard, undefined, "nothing saved");
+        } else {
+          write.go();
+          await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
+          assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
+          assert.equal(await page.locator("#status").textContent(), w.note, "still said once written");
+        }
+        assert.deepEqual(errors, []);
+      });
+    }
+  }
+}

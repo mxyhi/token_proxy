@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -217,9 +219,17 @@ func TestBridgeGuarded(t *testing.T) {
 	if info, _ := os.Stat(b.callbackFile()); info.Mode().Perm() != 0o600 {
 		t.Errorf("callback file mode %v", info.Mode().Perm())
 	}
+	u := strings.TrimSpace(string(url))
+	other := u[:len(u)-1] + "0"
+	if strings.HasSuffix(u, "0") {
+		other = u[:len(u)-1] + "1"
+	}
 	for _, try := range []struct{ method, url string }{
-		{"POST", string(url[:strings.LastIndex(string(url), "/")]) + "/wrong"},
-		{"GET", string(url)},
+		{"POST", u[:strings.LastIndex(u, "/")] + "/wrong"},
+		{"POST", other}, // one character off
+		{"POST", u[:len(u)-1]},
+		{"POST", u + "0"},
+		{"GET", u},
 	} {
 		req, _ := http.NewRequest(try.method, try.url, strings.NewReader(`{"name":"read"}`))
 		res, err := http.DefaultClient.Do(req)
@@ -230,5 +240,35 @@ func TestBridgeGuarded(t *testing.T) {
 		if res.StatusCode != http.StatusNotFound {
 			t.Errorf("%s %s = %d", try.method, try.url, res.StatusCode)
 		}
+	}
+	// a request to another path is turned away on its header: a body it
+	// says is coming, and never sends, is not waited for, nor read
+	parsed, err := neturl.Parse(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", parsed.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := io.WriteString(c, "POST /wrong HTTP/1.1\r\nHost: "+parsed.Host+"\r\nContent-Length: 33554432\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.Contains(line, " 404 ") {
+		t.Errorf("a wrong path with a body to come: %q, %v", line, err)
+	}
+	// the token is 24 random bytes, a new one each bridge
+	b2, err := NewBridge(json.RawMessage(`[]`), func(Call) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	if len(b.token) != 48 || b.token == b2.token || b.token == strings.Repeat("0", 48) {
+		t.Errorf("tokens %q and %q", b.token, b2.token)
+	}
+	if a, c := newCallID(), newCallID(); a == c || len(a) != len("call_")+24 {
+		t.Errorf("call ids %q and %q", a, c)
 	}
 }

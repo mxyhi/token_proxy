@@ -16,9 +16,20 @@ import (
 // One unticked in its provider's editor (provider.HiddenAPIModels) is
 // left out, but the one picked, as Images keeps its hidden pick.
 func audioRefs(kind, picked string) []modelRef {
-	out := []modelRef{}
+	_, _, out := audioSettings(kind, picked)
+	return out
+}
+
+// audioSettings builds Settings › Models › Speech's auto pick, missing
+// indicator and model list for kind from a single ServingAll(kind) scan.
+func audioSettings(kind, picked string) (auto, missing string, out []modelRef) {
+	out = []modelRef{}
 	names := map[string]map[string]string{}
-	for _, ref := range gateway.ServingAll(kind) {
+	serving := gateway.ServingAll(kind)
+	auto = gateway.FirstServingIn(serving)
+	servingLower := make(map[string]struct{}, len(serving))
+	for _, ref := range serving {
+		servingLower[strings.ToLower(ref)] = struct{}{}
 		pid, id, _ := strings.Cut(ref, "/")
 		p, err := provider.Find(pid)
 		if err != nil || p.APIModelHidden(id) && ref != picked {
@@ -32,10 +43,49 @@ func audioRefs(kind, picked string) []modelRef {
 		}
 		out = append(out, modelRef{ID: ref, Name: cmp.Or(names[pid][id], id), Provider: p.ID, PName: p.Name, Icon: p.Icon})
 	}
+	// judged against the one list above, not one listed again a group
+	audio := gateway.AudioGroupsIn(kind, serving)
+	missing = gateway.AudioMissingIn(kind, picked, serving, audio)
+	hasServesNone, hasPlugin := false, false
+	for _, p := range provider.All() {
+		if !p.On() || p.DecideOnly() {
+			continue
+		}
+		if p.ServesNone() {
+			hasServesNone = true
+		}
+		if p.IsPlugin() {
+			hasPlugin = true
+		}
+	}
+	if len(serving) == 0 && !hasServesNone {
+		return auto, missing, out
+	}
+	canSkipFlat := !hasServesNone && !hasPlugin
 	for _, g := range provider.Groups() {
-		if ref := g.Ref(); !g.Hidden && !g.Disabled && gateway.AudioGroup(kind, ref) {
+		if g.Hidden || g.Disabled {
+			continue
+		}
+		if canSkipFlat && len(g.Match) == 0 && !groupMayServe(g.Members, servingLower) {
+			continue
+		}
+		if ref := g.Ref(); audio(ref) {
 			out = append(out, modelRef{ID: ref, Name: cmp.Or(g.Name, g.ID), PName: g.ID})
 		}
 	}
-	return out
+	return auto, missing, out
+}
+
+// groupMayServe reports whether any direct member of a flat group (no Match
+// patterns, no ServesNone or plugin providers) could resolve to servingLower.
+func groupMayServe(members []string, servingLower map[string]struct{}) bool {
+	for _, id := range members {
+		if strings.HasPrefix(id, provider.GroupPrefix) || !strings.Contains(id, "/") || strings.ContainsAny(id, ":#") {
+			return true
+		}
+		if _, ok := servingLower[strings.ToLower(id)]; ok {
+			return true
+		}
+	}
+	return false
 }

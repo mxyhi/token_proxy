@@ -154,11 +154,17 @@ func (p Provider) atKeyRate(keyID string) Provider {
 	}
 	var own bool
 	p.PriceRate, own = p.KeyPriceRate(keyID)
-	p.zeroRate, p.keyPeak = false, nil
-	if !own {
+	p.zeroRate, p.keyPeak, p.relayPriced, p.relayRate, p.ownKeyRate = false, nil, false, 0, 0
+	if own {
+		p.ownKeyRate = p.PriceRate
+	} else {
 		if _, read := p.readKeyPriceRate(keyID); read {
 			p.zeroRate = p.PriceRate == 0
 			p.keyPeak = readKeyPeak(p.ID, keyID)
+		} else if r, read := p.readRelayRate(keyID); read {
+			// a new-api relay's: its own prices times this, for a model
+			// it prices by the token; any other at the provider's rate
+			p.relayPriced, p.relayRate = true, r
 		}
 	}
 	return p

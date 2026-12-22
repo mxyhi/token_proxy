@@ -71,6 +71,12 @@ type Part struct {
 	// message after a turn's function_call_output items), so turnIn reads
 	// it as the message it was
 	opens bool
+	// starts is on the first part of each user message mergeTurns joined
+	// onto the message before it, so a Chat upstream's string keeps the
+	// messages apart (buildChat): Codex's environment, its user messages
+	// and a compaction's summary after them ran into one another there,
+	// "…SUMMARY-OF-WORKTHIRD-USER-MESSAGE"
+	starts bool
 
 	// tool_result
 	CallID     string
@@ -235,6 +241,10 @@ type Request struct {
 	// after Claude Code's own system prompt (appendsPrompt), set as the
 	// run starts.
 	appendPrompt bool
+	// claudeFast: the Claude bridge's run goes in Claude Code's fast mode
+	// (claudeRunsFast), as Fast asked, where the account's model has it
+	// and its usage credits may be spent
+	claudeFast bool
 	// envElsewhere: the caller's instructions name a working directory the
 	// Claude bridge's run is not in (a client on another computer, or in
 	// Windows with Claude Code in WSL), so the run's own prompt describes
@@ -355,6 +365,11 @@ type Request struct {
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
 	signer string
+	// replayReasoning is set on a Chat request built for a provider with
+	// ReplayReasoning: its history's thinking goes back in
+	// reasoning_content without changing what counts as wanting a
+	// placeholder (buildChat)
+	replayReasoning bool
 	// draws asks the model for images beside text: a drawing asked on
 	// Gemini's API of a model not named for images (drawCodeAssist).
 	draws bool
@@ -381,6 +396,14 @@ type Request struct {
 	// Claude Code (x-claude-code-agent-id) and Codex (collab_spawn) tell
 	// it, for a rule's subagent condition. Other agents don't say.
 	subagent bool
+	// refused: a member turned this request's conversation away earlier
+	// (refusedConvs), for a rule's refused condition
+	refused bool
+	// sessioned: the agent named its session in a header (affinityID
+	// read one), so its rule keys are its own conversation's and not any
+	// that opens with the same words; a compaction's turn is carried
+	// over only then (carryCompacted)
+	sessioned bool
 
 	// systemParts: each block of the system prompt as the client sent it
 	// (Anthropic's system blocks, a system or developer message, Responses'
@@ -504,6 +527,10 @@ type Request struct {
 	// envelope has no documented spelling of them, so they are not passed
 	// there.
 	GenConfig map[string]json.RawMessage
+	// GeminiServiceTier is an explicit Gemini serviceTier the client sent
+	// (parseGemini, #10851). Carried onto native Gemini/Vertex builds
+	// (geminiRequest) and never translated to other protocols or Code Assist.
+	GeminiServiceTier string
 	// Safeguards are the caller's safety context, opaque to the gateway.
 	Safeguards    json.RawMessage
 	SafeguardBeta string
@@ -851,6 +878,13 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 
 func (u *Usage) add(v Usage) {
 	if v.restart {
+		// the same write said again without its split (Anthropic's
+		// message_delta names cache_creation_input_tokens alone) keeps
+		// the hour's part message_start said, or a 1h write is priced
+		// as a 5m one
+		if v.CacheWrite == u.CacheWrite && !v.cacheCreationReported {
+			v.CacheWrite1h = u.CacheWrite1h
+		}
 		u.Input, u.CacheRead, u.CacheWrite, u.CacheWrite1h = v.Input, v.CacheRead, v.CacheWrite, v.CacheWrite1h
 	}
 	if v.Input > 0 {

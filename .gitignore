@@ -29,3 +29,5 @@
 /.codegraph/
 /.reference/
 /src-tauri/gen/schemas/
+/internal/helperexe/helper.bin
+/internal/helperexe/helper.sum

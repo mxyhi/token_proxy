@@ -22,7 +22,9 @@ const movedDshCompactRested = "dsh-compact-rested"
 // provider serves that model (dshCompactElsewhere).
 const movedDshCompactFits = "dsh-compact-fits"
 
-func isDshAgent(agent string) bool { return agent == "dsh" || agent == "ds-bot" }
+func isDshAgent(agent string) bool {
+	return agent == "dsh" || agent == "ds-bot" || agent == "dsh-desktop"
+}
 
 // dshCompactTo is the model a DeepSeek Harness compaction (kind, as
 // serve recorded it: DSH's mark, or its compaction ask on a route that
@@ -167,12 +169,15 @@ func (s *Server) compactOut(p provider.Provider, model string, from provider.Pro
 
 // allResting says whether every candidate a request for p's model would
 // try rests out of its limit, so it would be answered with the refusal
-// held for it (quotaHeld, timedHeld) without asking anyone.
+// held for it (quotaHeld, timedHeld, unservedHeld) without asking anyone.
 func (s *Server) allResting(p provider.Provider, model string, from provider.Protocol) bool {
 	cs := s.candidates(p, model, from)
 	if _, _, ok := quotaHeld(cs); ok {
 		return true
 	}
-	_, _, ok := timedHeld(cs)
+	if _, _, ok := timedHeld(cs); ok {
+		return true
+	}
+	_, _, ok := unservedHeld(cs)
 	return ok
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
-// A local model (internal/pii, Settings → Privacy's "Find with a local
+// A local model (internal/pii, Settings → Privacy & Security's "Find with a local
 // model") finds what no rule can: a name or an address in free text, a
 // password with no password= before it. Its spans are masked beside the
 // rules', under the same switches: a name, an address, a phone number, an
@@ -53,7 +53,8 @@ func modelCat(kind string) string {
 // spaces the model takes in with a word (and a Chinese name of what it
 // ran on into, zhTrim), and with what it gets wrong often left out
 // (modelTakes); and the Chinese names it missed (zhNameSpans: only
-// nicknames where the model finds names itself, o.NamesByModel).
+// nicknames where the model finds names itself, o.NamesByModel, and the
+// names a text declares, with their repeats: name_context.go).
 func modelSpans(s string, o Options) []span {
 	if o.Model == nil || !o.covers(catPersonal) && len(o.found[s]) == 0 {
 		return nil
@@ -64,6 +65,7 @@ func modelSpans(s string, o Options) []span {
 			continue
 		}
 		kind := modelKinds[f.Label]
+		cat := modelCat(kind)
 		if f.Label == "private_url" && o.Secrets {
 			// a link it found goes as written, but for a key in it
 			// (linkKeys): AstrLink Guard calls every link private_url,
@@ -72,7 +74,7 @@ func modelSpans(s string, o Options) []span {
 			out = append(out, linkKeys(s, f.Start, f.End, f.Score)...)
 			continue
 		}
-		if kind == "" || !o.covers(modelCat(kind)) {
+		if kind == "" || !o.covers(cat) {
 			continue
 		}
 		a, b := f.Start, f.End
@@ -97,7 +99,7 @@ func modelSpans(s string, o Options) []span {
 			a, b = zhTrim(s, a, b)
 		}
 		if a < b && utf8.ValidString(s[a:b]) && modelTakes(kind, s[a:b]) && modelFits(s, a, b, kind, o.args) && !(kind == "PERSON" && zhWordNotName(s, a, b)) {
-			out = append(out, span{a, b, kind, ByModel, f.Score, false})
+			out = append(out, span{a, b, kind, ByModel, f.Score, false, knownByUnknown, ""})
 		} else if kind == "SECRET" && a < b {
 			// a link it took for a secret: its pieces written as keys
 			out = append(out, linkKeys(s, a, b, f.Score)...)
@@ -111,6 +113,48 @@ func modelSpans(s string, o Options) []span {
 			}
 		}
 		out = append(out, zhNameSpans(s, person, o.NamesByModel)...)
+		if o.NamesByModel {
+			out = append(out, declaredChineseNameSpans(s)...)
+			out = append(out, requestChineseNameSpans(s, o.names)...)
+		}
+	}
+	return out
+}
+
+// pluginSpans are what the started rule packs found in s, each under its
+// own labels: a pack that writes the local model's label (private_person)
+// or another pack's finds nothing, so its spans can't be taken for that
+// switch's. Only a personal category is a plugin's, so only while personal
+// data is masked.
+func pluginSpans(s string, o Options) []span {
+	if !o.Personal || len(o.extra) == 0 {
+		return nil
+	}
+	var out []span
+	for i, pm := range o.ExtraModels {
+		if i >= len(o.extra) {
+			break
+		}
+		for _, f := range o.extra[i][s] {
+			pk, ok := pm.Kinds[f.Label]
+			if !ok || f.Start < 0 || f.End > len(s) || f.Start >= f.End || !o.covers(pk.Cat) {
+				continue
+			}
+			a, b := f.Start, f.End
+			edge := delimiter
+			if pk.Kind == "SECRET" {
+				edge = isSpace
+			}
+			for a < b && edge(s[a]) {
+				a++
+			}
+			for b > a && edge(s[b-1]) {
+				b--
+			}
+			if a < b && utf8.ValidString(s[a:b]) {
+				out = append(out, span{a, b, pk.Kind, ByPlugin, f.Score, false, knownByUnknown, pk.Cat})
+			}
+		}
 	}
 	return out
 }
@@ -140,13 +184,13 @@ func modelTakes(kind, v string) bool {
 	}
 	switch kind {
 	case "SECRET":
-		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v)
+		return len(v) >= 8 && !madeID(v) && !namesThing(v) && !versionValue(v) && !mathValue(v) && !charClassValue(v)
 	case "PERSON":
 		// (an ordinary Chinese word, 文案 or 关键词, is left where it is
 		// read: zhWordNotName)
 		return utf8.RuneCountInString(v) >= 2 && strings.IndexFunc(v, unicode.IsLetter) >= 0 && !snakeWord(v)
 	case "ACCOUNT":
-		return !madeID(v)
+		return !madeID(v) && !mathValue(v) && !charClassValue(v)
 	case "EMAIL":
 		// as the rule's: a file's name (icon@2x.png) or an example's is no
 		// address, nor a host's name with no @ (eu.stg.acme.io), nor a
@@ -260,9 +304,10 @@ var keyHeads = map[string]bool{"sk": true, "rk": true, "pk": true, "whsec": true
 // withModel is o with what o.Model finds in texts, the texts that may be
 // masked: each once, the short ones left out.
 func withModel(o Options, texts []string) Options {
-	if o.Model == nil || !o.Secrets && !o.Personal {
+	if o.Model == nil && len(o.ExtraModels) == 0 || !o.Secrets && !o.Personal || o.modelDone {
 		return o
 	}
+	o.modelDone = true
 	var ask []string
 	seen := map[string]bool{}
 	for _, t := range texts {
@@ -274,12 +319,28 @@ func withModel(o Options, texts []string) Options {
 	if len(ask) == 0 {
 		return o
 	}
-	got := o.Model(ask)
+	if o.Personal && o.NamesByModel {
+		o.names = declaredChineseNames(ask)
+	}
 	o.found = make(map[string][]Found, len(ask))
-	for i, t := range ask {
-		if i < len(got) && len(got[i]) > 0 {
-			o.found[t] = got[i]
+	o.extra = make([]map[string][]Found, len(o.ExtraModels))
+	if o.Model != nil {
+		got := o.Model(ask)
+		for i, t := range ask {
+			if i < len(got) && len(got[i]) > 0 {
+				o.found[t] = append(o.found[t], got[i]...)
+			}
 		}
+	}
+	for i, pm := range o.ExtraModels {
+		got := pm.Model(ask)
+		found := make(map[string][]Found, len(ask))
+		for j, t := range ask {
+			if j < len(got) && len(got[j]) > 0 {
+				found[t] = append(found[t], got[j]...)
+			}
+		}
+		o.extra[i] = found
 	}
 	return o
 }
@@ -358,7 +419,7 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 		}
 		return strings.Trim(v, digits) != "" || cued(s, a, accountCues)
 	case "PHONE":
-		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || unicode.IsLetter(rune(v[0])) ||
+		if !numberLike(v) || countDigits(v) < 7 || epochNumber(v) || decimalRe.MatchString(v) || mathValue(v) || unicode.IsLetter(rune(v[0])) ||
 			notOnePhone(s, a, v) || amountOrCount(s, a, b) || idWordBefore(s, a, false) {
 			return false
 		}
@@ -517,10 +578,14 @@ func codeName(v string) bool {
 // (Eiv92wa on X). A number there is one such names have (a digit, or a
 // width or a count as 32, 64, 256 and i18n's 18), with a word after it,
 // and each word written as one: a capital and two lower-case letters at
-// least, an acronym, or a letter after the number (K8s, log4j). What a
-// password is written with is in none of that: a year (Summer2026Prod),
-// digits at its end (Welcome1), digits for letters (P4ssword, Passw0rd),
-// capitals at random (Pw7nK4xQ9rTe).
+// least, an acronym, or a letter after the number (K8s, log4j). A
+// number ends one only as a type's width (widths): after an acronym or a
+// letter (AtomicU64, Rust's in iwinux's `use std::sync::atomic::{AtomicU64,
+// Ordering}` on Discord, which went as {{SECRET_…}}), or after a word
+// that names such a type (ParseInt32, HmacSha256). What a password is
+// written with is in none of that: a year (Summer2026Prod), digits at
+// its end after a word (Welcome1, Password123), digits for letters
+// (P4ssword, Passw0rd), capitals at random (Pw7nK4xQ9rTe).
 func numberedName(v string) bool {
 	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
@@ -532,7 +597,7 @@ func numberedName(v string) bool {
 		number
 		letter // a lower-case letter after a number: the s of K8s
 	)
-	camel, numbers, prev := false, 0, 0
+	camel, numbers, prev, w := false, 0, 0, 0 // w: where the word before i starts
 	for i := 0; i < len(v); {
 		j := i
 		cur := 0
@@ -541,7 +606,15 @@ func numberedName(v string) bool {
 			for j < len(v) && digit(v[j]) {
 				j++
 			}
-			if i == 0 || j == len(v) || !nameNumbers[v[i:j]] || prev == letter {
+			if i == 0 || !nameNumbers[v[i:j]] || prev == letter {
+				return false
+			}
+			// at its end, only a type's width: after a letter or an
+			// acronym (AtomicU64, NonZeroU32, DecodeH264), or after a
+			// word that names a number's or a text's type (ParseInt32,
+			// HmacSha256, FromUtf8, EncodeBase64); never after another
+			// word (Welcome1, Monkey64)
+			if j == len(v) && !(widths[v[i:j]] && (prev == acronym || prev == capWord && widthWords[v[w:i]])) {
 				return false
 			}
 			numbers++
@@ -589,9 +662,25 @@ func numberedName(v string) bool {
 		default:
 			return false
 		}
-		prev, i = cur, j
+		prev, w, i = cur, i, j
 	}
 	return camel && numbers >= 1 && numbers <= 2
+}
+
+// widths are the numbers a type's name ends with: a width in bits (U64,
+// Int32, Float128, Utf8, Sha256), and a codec's or a standard's (H264,
+// H265, X509).
+var widths = map[string]bool{
+	"8": true, "16": true, "32": true, "64": true, "128": true, "256": true, "384": true, "512": true,
+	"264": true, "265": true, "509": true,
+}
+
+// widthWords are the words a width ends a name after: a number's type,
+// a text's encoding, a hash or a check (Int32, Uint8, Float64, Utf16,
+// Sha512, Base64, Crc32).
+var widthWords = map[string]bool{
+	"Int": true, "Uint": true, "Float": true, "Complex": true, "Decimal": true,
+	"Utf": true, "Sha": true, "Base": true, "Crc": true, "Fnv": true,
 }
 
 // nameNumbers are the numbers a name in camel case is written with:

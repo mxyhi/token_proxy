@@ -302,10 +302,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               await page.getByPlaceholder(namePlaceholder, { exact: true }).fill("Sub2API");
               await page.locator(".editor input[type=url]").first().fill("https://relay.example.com/v1");
               assert.equal(await page.locator(".editor .bal-fix").textContent(), "", "no token, no warning");
-              // the account's token is under Advanced
-              const advanced = page.locator(".editor details.advanced > summary");
-              await inEditor(page, advanced);
-              await advanced.click();
+              // the account's token is under Advanced, wheeled to: the URL
+              // just typed in is held, and Playwright's scroll put back (#11011)
+              const adv = page.locator(".editor details.advanced > summary");
+              await inEditor(page, adv);
+              await adv.click();
               const tokHint = await page.evaluate(() => t("optional · the account's system access token"));
               await page.getByPlaceholder(tokHint, { exact: true }).fill("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln");
             } else {
@@ -442,7 +443,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert(await page.locator(".editor details.advanced").evaluate((d) => d.open), "Advanced is open");
           await page.locator(".editor .bal-path").fill(typed);
           const to = "https://relay.example.com" + endpoint;
-          await page.locator(".editor .bal-fix").getByRole("button", { name: "Use " + to, exact: true }).click();
+          // wheeled to, as a reader: the field just typed in is held, and a
+          // scroll no one asked for put back (modalPin), Playwright's too
+          const use = page.locator(".editor .bal-fix").getByRole("button", { name: "Use " + to, exact: true });
+          await inEditor(page, use);
+          await use.click();
           const wanted = replace ? (endpoint === "/api/user/self" ? "$data.quota / 500000" : "$data.balance") : typed;
           assert.equal(await page.locator(".editor .bal-url").inputValue(), to);
           assert.equal(await page.locator(".editor .bal-path").inputValue(), wanted, "a user expression survives the URL change");

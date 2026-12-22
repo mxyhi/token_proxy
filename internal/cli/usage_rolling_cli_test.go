@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	stats "github.com/yetone/magpie/internal/usage"
 )
 
@@ -220,5 +221,99 @@ func TestUsageLastJunkSaidPlainly(t *testing.T) {
 	b.Reset()
 	if err := usageTo(&b, []string{"usage", "--last", "0d"}); err == nil || !strings.Contains(err.Error(), "greater than zero") {
 		t.Errorf("--last 0d: %v, want it called not above zero", err)
+	}
+}
+
+// A period or a flag magpie usage doesn't take is named in the error, and a
+// rolling window written as a period says --last (#10921, jinpwng on X).
+func TestUsageNamesWhatItCantTake(t *testing.T) {
+	groupsHome(t)
+	for _, tc := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"usage", "1d"}, `"1d" is not a period: a rolling window ending now is --last 1d`},
+		{[]string{"usage", "24h"}, `--last 24h`},
+		{[]string{"usage", "yesterday"}, `"yesterday" is not a period`},
+		{[]string{"usage", "--since", "2026-12-01"}, `unknown flag "--since"`},
+		{[]string{"usage", "--csv", "today", "extra"}, `one period, not "today" and "extra"`},
+	} {
+		err := usageTo(&strings.Builder{}, tc.args)
+		if err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%v: %v, want %q", tc.args, err, tc.says)
+		}
+	}
+}
+
+// magpie usage --agent, --key and --model narrow the summary and the CSV
+// together (#10921, jinpwng on X: every host reported as one agent and was
+// told apart by its gateway key). --key takes a key's id or its name, and
+// none for the calls that carried no key; --agent given twice keeps either.
+func TestUsageFiltersTogether(t *testing.T) {
+	groupsHome(t)
+	now := holdUsageClock(t, time.Date(2026, 9, 30, 12, 0, 0, 0, time.Local))
+	if _, err := access.Update("add-key", access.Change{Name: "Host A"}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := access.List()
+	if err != nil || len(keys) == 0 {
+		t.Fatal(keys, err)
+	}
+	a := keys[len(keys)-1].ID
+	for i, r := range []stats.Record{
+		{Agent: "Infinitary", CallerKeyID: a, Provider: "a", Model: "m", Input: 1100},
+		{Agent: "Infinitary", CallerKeyID: a, Provider: "a", Model: "only-a", Input: 2200},
+		{Agent: "Infinitary", CallerKeyID: "host-b", Provider: "a", Model: "m", Input: 4400},
+		{Agent: "codex", CallerKeyID: a, Provider: "a", Model: "m", Input: 8800},
+		{Agent: "codex", Provider: "a", Model: "m", Input: 1700},
+	} {
+		r.Time, r.Status = now.Add(-time.Duration(i+1)*time.Minute), 200
+		stats.Append(r)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		var b strings.Builder
+		if err := usageTo(&b, append([]string{"usage"}, args...)); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		args []string
+		head string
+		rows int
+	}{
+		{[]string{"--agent", "Infinitary", "--key", a}, "3.3K tokens", 2},
+		{[]string{"--agent", "Infinitary", "--key", "Host A"}, "3.3K tokens", 2},
+		{[]string{"--key=host a", "--agent=Infinitary", "--model", "m"}, "1.1K tokens", 1},
+		{[]string{"--agent", "Infinitary", "--agent", "codex", "--key", a}, "12.1K tokens", 3},
+		{[]string{"--key", "none"}, "1.7K tokens", 1},
+		{[]string{"--agent", "Infinitary", "--key", "host-b", "--model", "m"}, "4.4K tokens", 1},
+	} {
+		if out := run(append(tc.args, "today")...); !strings.Contains(out, tc.head) || !strings.Contains(out, plural(tc.rows, "call")) {
+			t.Errorf("%q: want %s, %s:\n%s", tc.args, tc.head, plural(tc.rows, "call"), out)
+		}
+		recs, err := csv.NewReader(strings.NewReader(run(append(tc.args, "--csv", "today")...))).ReadAll()
+		if err != nil || len(recs)-1 != tc.rows {
+			t.Errorf("%q --csv: %d rows, want %d (%v)", tc.args, len(recs)-1, tc.rows, err)
+		}
+	}
+	// the prompt's share read from the cache, of the calls kept (#10921):
+	// pi's 300 of 400, then 300 of 10,900 with codex's two calls beside it
+	stats.Append(stats.Record{Time: now.Add(-30 * time.Second), Agent: "pi", Provider: "a", Model: "m", Input: 100, CacheRead: 300, Status: 200})
+	if out := run("--agent", "pi", "today"); !strings.Contains(out, "cache hit 75%") {
+		t.Errorf("pi's cache hit:\n%s", out)
+	}
+	if out := run("--agent", "pi", "--agent", "codex", "today"); !strings.Contains(out, "cache hit 3%") {
+		t.Errorf("pi's and codex's cache hit:\n%s", out)
+	}
+	if out := run("--agent", "nobody", "today"); !strings.Contains(out, "match the filters") {
+		t.Errorf("no match: %s", out)
+	}
+	for _, args := range [][]string{{"--key"}, {"--key", "a", "--key", "b"}, {"--agent="}} {
+		var b strings.Builder
+		if err := usageTo(&b, append([]string{"usage"}, args...)); err == nil {
+			t.Errorf("%q was taken", args)
+		}
 	}
 }

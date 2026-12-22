@@ -4,12 +4,17 @@
 // form opened again). Now an Add form's test goes with new: the server
 // makes the provider its Save would, from the preset or the provider it
 // copies (that one's key standing for a key not typed), and writes nothing.
-// app.js imports this at a Test's click and a model chip's right-click; it
-// weighs nothing on the core.
+// app.js imports this at a Test's click, a model chip's right-click and
+// a Detect APIs' answer; it weighs nothing on the core.
 
 // testBody: the form as it stands (asTyped), and for one not yet saved
-// (no id) what its provider is made from
-const testBody = (p) => p.id ? asTyped() : { ...asTyped(), new: true, preset: draft.preset || "", name: draft.name || "", copyOf: draft.copyOf || "" };
+// (no id) what its provider is made from; an OpenAI key's Decisions
+// models and URL as typed (decisionsurl.js, new_niu_ma on X)
+const testBody = (p) => {
+  const b = p.id ? asTyped() : { ...asTyped(), new: true, preset: draft.preset || "", name: draft.name || "", copyOf: draft.copyOf || "" };
+  self.decisionsTyped?.(draft, b);
+  return b;
+};
 
 // endpointTest: Test under Endpoints, a tiny request through each one, its
 // result in each endpoint's slot
@@ -18,7 +23,8 @@ window.endpointTest = async (p, slots) => {
   try {
     const r = await provTest(p.id, testBody(p));
     for (const x of r.results) {
-      const s = slots[x.protocol];
+      // the Decisions API's row is keyed by its address (decisionsurl.js)
+      const s = slots[x.protocol === "decisions" ? "decisionsUrl" : x.protocol];
       if (!s) continue;
       s.nextElementSibling?.classList.contains("copy") && s.nextElementSibling.remove();
       if (x.unserved) {
@@ -98,4 +104,25 @@ window.addChipMenu = (e, c, id, draw) => {
   if (again) return;
   openRowMenu(c, [{ name: "Test this model", icon: PLAY_ICON, run: () => addFormTest(draw, [id]) },
     { name: "Copy model ID", icon: COPY_ICON, tip: id, run: () => copy(id, id, null, t("Model ID {model} copied", { model: id })) }], { x: e.clientX, y: e.clientY });
+};
+
+// detectRows: Detect APIs' results under its buttons, an API to a row:
+// its URL and how it answered. Drawn once a detection is back, so it
+// weighs nothing on the core (app.js' detectAPIs)
+window.detectRows = (out, results) => {
+  for (const x of results) {
+    const e = el("div", "ep");
+    e.dataset.api = x.protocol;
+    const [, label, hint] = PROTOS.find(([k]) => k === x.protocol) || [x.protocol, x.protocol, ""];
+    const pl = el("span", "pl", label);
+    pl.title = t(hint);
+    const res = el("span", "res " + (x.ok ? "ok" : "bad"));
+    res.append(svg(x.ok ? CHECK : CROSS, 10, 2));
+    const why = testSaid(x);
+    res.append(el("span", "", x.ok ? ledTook(x.ms) : why));
+    res.title = (x.model ? t("model {model}", { model: x.model }) : "") + (x.ok ? "" : "\n" + why);
+    e.append(pl, el("code", "", x.base || "—"), res);
+    if (!x.ok) e.append(copyBtn(why, t("Error")));
+    out.append(e);
+  }
 };

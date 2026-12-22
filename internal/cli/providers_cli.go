@@ -51,6 +51,7 @@ const providerUsage = `usage:
                                           quota.<name>.url=… quota.<name>.method=GET|POST quota.<name>.reset=…
                                           quota.<name>.period=day|week|month quota.<name>.models=a,b
                                           quota.<name>.stats=true quota.<name>.alert=80
+                                          quota.<name>.expiring=sum(a.*.expiring) quota.<name>.expires=a.*.expires_at
                                           (an allowance the vendor keeps apart under this key; quota.<name>= with
                                           an empty value removes one)
                                           codex=as-sent sends Codex's Responses requests as Codex sent them
@@ -104,9 +105,10 @@ const providerUsage = `usage:
                                           errors=pass sends the agent its errors as the vendor sent them:
                                           asked once, nothing read into them, no other provider tried;
                                           errors=magpie, the default, has magpie handle them
+                                          stream=only always asks the vendor streamed, gathering SSE into
+                                          JSON when a client sends stream:false (for stream-only relays);
                                           stream=off asks the vendor for every reply whole, for a relay
-                                          whose streams hang; magpie streams it to an agent that asked
-                                          for a stream; stream=on, the default, asks replies streamed
+                                          whose streams hang; stream=on, the default, follows the request
   magpie provider key <id> <key|->        change the API key (- or --stdin reads it from stdin, out of the shell's history)
   magpie provider keys <id> [add [key…|-]]   print every key, one a line, or add keys (as words,
                                           or one a line on stdin), to carry them to another magpie
@@ -148,10 +150,12 @@ const providerUsage = `usage:
                                           how much an API key may spend, in USD as the Usage page prices its calls,
                                           a day (the default), a month or in all from now: at it, routing takes the
                                           key for used up and goes on to the other keys and the fallbacks
-  magpie provider budget <id> [day|week|month <amount>|off]
+  magpie provider budget <id> [day|week|month <amount>|<n> tokens [--cache-reads]|tokens off|off]
                                           how much a provider of API keys may spend a day, a week or a month, every
-                                          key and model together, in USD (or ¥) as the Usage page prices its calls:
-                                          at one, routing skips the provider until that period renews
+                                          key and model together, in USD (or ¥) as the Usage page prices its calls,
+                                          or how many tokens it may use (100m tokens: uncached input, output and
+                                          cache writes; --cache-reads counts cache reads too), whoever asks: at one,
+                                          routing skips the provider until that period renews
   magpie provider key-rate <id> [key [rate|default | factor <f>|default]]
                                           the price rate one API key bills at against the official price, as a relay
                                           bills its key groups apart (e.g. 0.5): the Usage page counts that key's calls
@@ -223,6 +227,9 @@ const providerUsage = `usage:
   magpie provider this-device <id> yes|no
                                           yes: kept on this computer; sync neither sends it out nor lets
                                           another computer's copy replace or remove it
+  magpie provider report-agents <id> yes|no
+                                          a Remote magpie: yes lists this computer's connected agents and the
+                                          models they are set to on its Agents page (default: no)
   magpie provider off|on <id>             switch it off (kept, but no agent or request uses it), or on again
   magpie provider off <id> --for 1h       switch it off for a while (1h, 1d, 7d, 30d), then on again by itself
   magpie provider test <id> [--as codex|claude-code] [model…]
@@ -273,12 +280,17 @@ const providerUsage = `usage:
                                     and web.run's /alpha/search: those go to it as sent, not through magpie's search)
        magpie provider add lmstudio address=http://192.168.1.5:1234
        magpie provider set lmstudio address=192.168.1.5:1234
-                                   (Ollama, LM Studio, oMLX, MLX-Serve or llama.cpp on another port or computer: each
-                                    of its URLs moves there, keeping its path; address= alone puts it back at the default)
+                                   (Ollama, LM Studio, oMLX, MLX-Serve, llama.cpp, GPUStack, Strata or Magnitude on
+                                    another port or computer: each of its URLs moves there, keeping its path; address=
+                                    alone puts it back at the default)
        magpie provider set ollama unmasked=yes
                                    (Settings' redaction leaves its requests as written, at any address: your call,
                                     so mind a relay that passes them on to a vendor; a subscription or a plugin's
                                     provider too, whose vendor gets them so; never another magpie)
+       magpie provider set local-model replay-reasoning=on
+                                   (a Chat upstream gets a conversation's reasoning_content back, for a local
+                                    or relayed thinking model whose host and model aren't known to want it;
+                                    turns that carry no reasoning are not filled with a space)
        magpie provider set claude fallback-for-others=no
                                    (no other model's fallback, nor a routing group's next after one:
                                     a local model that is down or full doesn't send its requests on to it)
@@ -503,6 +515,7 @@ func models(args []string) error {
 	bad := provider.FileError() // as in providers: said, not "no models yet"
 	var hidden []provider.Entry
 	agentID := ""
+	v1 := advertisedURL() + "/v1"
 	if len(args) > 0 {
 		q := strings.TrimPrefix(args[0], "--agent=")
 		if q == "--agent" && len(args) > 1 {
@@ -513,6 +526,7 @@ func models(args []string) error {
 			return err
 		}
 		agentID = a.ID
+		v1 = a.V1(advertisedURL()) // the address magpie writes it (#10853)
 		entries, hidden = provider.CatalogFor(agentID)
 	}
 	if _, only := provider.PickedModels(agentID); len(entries) == 0 && agentID != "" && only {
@@ -569,7 +583,7 @@ func models(args []string) error {
 			fmt.Println(faint.Render("    magpie provider models " + p.ID + " +<model> exposes one"))
 		}
 	}
-	fmt.Println(faint.Render("  " + advertisedURL() + "/v1"))
+	fmt.Println(faint.Render("  " + v1))
 	return bad
 }
 
@@ -590,8 +604,9 @@ func notExposed(p provider.Provider) ([]string, string) {
 	why := "not picked"
 	if !p.Picking() && p.BestInFamily {
 		why = "best in family: an older one of its family"
-		// a family past the first 24 is left out whole (#9871)
-		if len(shown) >= 24 && len(catalog.BestInFamily(p.Available())) > len(shown) {
+		// a family past the first 48 is left out whole (#9871,
+		// provider's bestMany)
+		if len(shown) >= 48 && len(catalog.BestInFamily(p.Available())) > len(shown) {
 			why += fmt.Sprintf(", or past the first %d", len(shown))
 		}
 	} else if !p.Picking() && p.FreeOnly {
@@ -932,6 +947,38 @@ func providerCmd(args []string) error {
 			fmt.Println(green.Render("✓"), p.Name, muted.Render("syncs with your other computers"))
 		}
 		return nil
+	case "report-agents":
+		// yes: this computer's connected agents, and the models they are
+		// set to, are told to the Remote magpie for its Agents page
+		// (#8318; AGI_on_the_way on X: a server with no window has no
+		// other way to turn it on)
+		if len(rest) != 2 || (rest[1] != "yes" && rest[1] != "no") {
+			return fmt.Errorf("magpie provider report-agents <id> yes|no")
+		}
+		p, err := provider.Find(rest[0])
+		if err != nil {
+			return err
+		}
+		if !p.IsRemoteMagpie() {
+			return fmt.Errorf("%s is no Remote magpie: only another magpie lists this computer's agents", p.Name)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*provider.RemoteAgentReportWait)
+		defer cancel()
+		if rest[1] == "no" {
+			if err := agent.StopReportingAgents(ctx, p.ID); err != nil {
+				fmt.Println(green.Render("✓"), p.Name, muted.Render("no longer told this computer's agents; it couldn't be told to forget them: "+err.Error()))
+				return nil
+			}
+			fmt.Println(green.Render("✓"), p.Name, muted.Render("no longer lists this computer's agents"))
+			return nil
+		}
+		agent.SetReportAgents(p.ID, true)
+		if err := agent.ReportAgentsNow(ctx, p.ID); err != nil {
+			fmt.Println(green.Render("✓"), p.Name, muted.Render("will list this computer's agents once magpie serve runs and reaches it; now: "+err.Error()))
+			return nil
+		}
+		fmt.Println(green.Render("✓"), p.Name, muted.Render("lists this computer's agents on its Agents page"))
+		return nil
 	case "off", "on":
 		// off: kept with its keys, but agents are given none of its
 		// models and no request goes to it; with --for, for that long,
@@ -1239,6 +1286,11 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 	if p.PassesErrors() {
 		kv("errors", "pass"+muted.Render("  sent to the agent as the vendor sent them, asked once"))
 	}
+	if p.AsksWhole() {
+		kv("stream", "off"+muted.Render("  replies asked whole and streamed to the agent"))
+	} else if p.AsksStreamOnly() {
+		kv("stream", "only"+muted.Render("  non-streaming requests asked streamed and gathered into JSON"))
+	}
 	if p.MagpieUserAgent {
 		kv("user-agent", "magpie's"+muted.Render("  not the one the agent gave"))
 	}
@@ -1248,6 +1300,9 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 			why = "  but masked: no address"
 		}
 		kv("unmasked", "yes"+muted.Render(why))
+	}
+	if p.ReplayReasoning {
+		kv("replay-reasoning", "on"+muted.Render("  a Chat upstream gets the history's reasoning_content back; turns without reasoning stay without it"))
 	}
 	if p.NoStandIn {
 		kv("fallback-for-others", "no"+muted.Render("  never takes another model's request"))
@@ -1435,6 +1490,7 @@ func atAddress(p *provider.Provider, addr string) error {
 func applyPairs(p *provider.Provider, pairs []string) error {
 	workspace := ""
 	quotaEdits := map[string]quotaGroupEdit{}
+	compactionSet := false
 	for _, kv := range pairs {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -1737,21 +1793,25 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			}
 			p.PassErrors = on
 		case "stream":
-			// off: every reply asked whole, streamed to the agent by
-			// magpie, for a relay whose streams hang (Jacknam23118929 on
-			// X); on: asked streamed, the default
-			var off bool
+			// only: always ask upstream streamed and gather SSE into JSON
+			// for non-streaming requests (#10980, okerivy); off: every
+			// reply asked whole and streamed to the agent (Jacknam23118929
+			// on X); on/default: follow the request
+			var off, only bool
 			switch strings.ToLower(v) {
 			case "off", "whole", "no":
 				off = true
+			case "only", "stream-only", "always":
+				only = true
 			case "on", "default", "yes":
 			default:
-				return fmt.Errorf("stream=on|off, not %q", v)
+				return fmt.Errorf("stream=on|only|off, not %q", v)
 			}
-			if off && !p.TakesStreamOff() {
+			if (off || only) && !p.TakesStreamOff() {
 				return fmt.Errorf("%s isn't a provider with an API key; stream= is for one", p.Name)
 			}
 			p.StreamOff = off
+			p.StreamOnly = only
 		case "user-agent", "ua":
 			// agent, the default: a request goes with the User-Agent the
 			// agent that sent it gave (#1851); magpie: magpie's own. A
@@ -1779,6 +1839,7 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			}
 			p.Searches = v == "yes"
 		case "compaction":
+			compactionSet = true
 			// native: Codex's compaction_trigger goes to the provider as
 			// Codex sent it, its sealed compaction back to Codex as it
 			// came (#1099); magpie: magpie's summary, the default
@@ -1800,6 +1861,19 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 				return fmt.Errorf("unmasked=yes|no, not %q", v)
 			}
 			p.Unredacted = v == "yes"
+		case "replay-reasoning", "replayreasoning":
+			// on: a Chat upstream gets the history's reasoning_content
+			// back even when its host and model aren't known to want it
+			// (provider.ReplayReasoning); a tool turn with no reasoning
+			// still goes without one
+			switch strings.ToLower(v) {
+			case "on", "yes":
+				p.ReplayReasoning = true
+			case "off", "no", "default":
+				p.ReplayReasoning = false
+			default:
+				return fmt.Errorf("replay-reasoning=on|off, not %q", v)
+			}
 		case "image-size", "imagesize":
 			// the long edge every image of a request to it is fitted to
 			// before it is sent (loved0ln on X), off for as they came
@@ -1960,7 +2034,10 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 		return fmt.Errorf("socket=%s: %s has no Responses API of its own to speak a WebSocket to; only ChatGPT or a provider with responses= and a key can", p.Socket, p.Name)
 	}
 	if p.NativeCompaction && !p.CarriesCompaction() {
-		return fmt.Errorf("compaction=native: %s can't carry Codex's own compaction; only a provider with a Responses API (responses=), a ChatGPT account or GitHub Copilot can", p.Name)
+		if compactionSet {
+			return fmt.Errorf("compaction=native: %s can't carry Codex's own compaction; a Responses provider or account must support compaction, and plugins must declare it", p.Name)
+		}
+		p.NativeCompaction = false
 	}
 	if p.NativeFetch && !p.TakesNativeFetch() {
 		return fmt.Errorf("native-fetch=on: %s isn't DeepSeek's own Anthropic API", p.Name)
@@ -2045,6 +2122,10 @@ func setQuotaGroupPair(p *provider.Provider, rest, value string, edits map[strin
 		}
 	case "reset":
 		g.Reset = value
+	case "expiring":
+		g.RunsOut = value
+	case "expires":
+		g.RunsOutAt = value
 	case "period":
 		switch period := strings.ToLower(strings.TrimSpace(value)); period {
 		case "", "day", "week", "month":
@@ -2082,7 +2163,7 @@ func setQuotaGroupPair(p *provider.Provider, rest, value string, edits map[strin
 }
 
 func quotaGroupField(field string) bool {
-	return slices.Contains([]string{"used", "limit", "url", "method", "reset", "period", "models", "stats", "alert"}, strings.ToLower(field))
+	return slices.Contains([]string{"used", "limit", "url", "method", "reset", "expiring", "expires", "period", "models", "stats", "alert"}, strings.ToLower(field))
 }
 
 func quotaGroupText(g provider.QuotaGroup) string {
@@ -2102,6 +2183,9 @@ func quotaGroupText(g provider.QuotaGroup) string {
 	}
 	if g.Period != "" {
 		parts = append(parts, "period "+g.Period)
+	}
+	if g.RunsOut != "" || g.RunsOutAt != "" {
+		parts = append(parts, "expiring "+g.RunsOut+" at "+g.RunsOutAt)
 	}
 	if len(g.Models) > 0 {
 		parts = append(parts, "models "+strings.Join(g.Models, ","))
@@ -2278,6 +2362,40 @@ func advertisedURL() string {
 	return gateway.URL()
 }
 
+// printServe prints where `magpie serve`'s gateway is, its key, and what
+// keeps it from serving well: an unreadable providers file, no models,
+// signed-out agents, magpie's folder on a network filesystem.
+func printServe() {
+	public := advertisedURL()
+	fmt.Println(green.Render("●"), "magpie gateway on", bold.Render(gateway.URL()))
+	fmt.Println(muted.Render("  OpenAI  "), public+"/v1/chat/completions", muted.Render("·"), public+"/v1/responses")
+	fmt.Println(muted.Render("  Anthropic"), public+"/v1/messages")
+	fmt.Println(muted.Render("  key     "), gateway.OwnKey(), muted.Render(keyNote()))
+	if l := tlsLine(); l != "" {
+		fmt.Println(l)
+	}
+	for _, l := range shareLines() {
+		fmt.Println(l)
+	}
+	n := len(provider.Catalog())
+	if err := provider.FileError(); err != nil {
+		fmt.Println(amber.Render("!"), err) // served without it, as no providers
+	}
+	if l := netfsLine(); l != "" {
+		fmt.Println(l)
+	}
+	if n == 0 {
+		fmt.Println(amber.Render("!"), "no models yet ·", "magpie provider add deepseek sk-…")
+	} else {
+		fmt.Printf("  %d models · %s\n", n, muted.Render("magpie models"))
+	}
+	for _, x := range provider.Excluded() {
+		if x.SignedOut {
+			fmt.Println(amber.Render("!"), x.Agent+":", x.Why)
+		}
+	}
+}
+
 // serve: `magpie serve` — the gateway alone, in the foreground.
 func serve() error {
 	s := gateway.New()
@@ -2294,37 +2412,7 @@ func serve() error {
 	go agent.KeepAntigravityWSLFollowed(context.Background())
 	// a launch agent an older magpie wrote, brought up to date (#2961)
 	daemon.Mend()
-	public := advertisedURL()
-	fmt.Println(green.Render("●"), "magpie gateway on", bold.Render(gateway.URL()))
-	fmt.Println(muted.Render("  OpenAI  "), public+"/v1/chat/completions", muted.Render("·"), public+"/v1/responses")
-	fmt.Println(muted.Render("  Anthropic"), public+"/v1/messages")
-	keyHint := gateway.Token
-	if settings.Shared().RequireLocalKey {
-		keyHint = "(use an enabled gateway key)"
-	} else if gateway.KeyHere() {
-		keyHint = "(use the local key or an enabled gateway key)"
-	}
-	fmt.Println(muted.Render("  key     "), keyHint, muted.Render(keyNote()))
-	if l := tlsLine(); l != "" {
-		fmt.Println(l)
-	}
-	for _, l := range shareLines() {
-		fmt.Println(l)
-	}
-	n := len(provider.Catalog())
-	if err := provider.FileError(); err != nil {
-		fmt.Println(amber.Render("!"), err) // served without it, as no providers
-	}
-	if n == 0 {
-		fmt.Println(amber.Render("!"), "no models yet ·", "magpie provider add deepseek sk-…")
-	} else {
-		fmt.Printf("  %d models · %s\n", n, muted.Render("magpie models"))
-	}
-	for _, x := range provider.Excluded() {
-		if x.SignedOut {
-			fmt.Println(amber.Render("!"), x.Agent+":", x.Why)
-		}
-	}
+	printServe()
 	// an update put in where this runs from is restarted into
 	// (serve_follow.go)
 	ctx, stop := context.WithCancel(context.Background())

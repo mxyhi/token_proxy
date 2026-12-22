@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -95,6 +96,10 @@ type Skill struct {
 	// as it was (BeiWeiji on X). This computer's own: a sync never carries
 	// it, and keeps it for the same skill (Put).
 	Home *SkillHome `json:"home,omitempty"`
+	// Calls are the skills of its source its SKILL.md calls, as found
+	// when it was added (skill_calls.go): the page names those the
+	// library doesn't have, or doesn't give the agents this goes to.
+	Calls []SkillCall `json:"calls,omitempty"`
 }
 
 // SkillHome is where a skill brought in from the agents was (Skill.Home).
@@ -306,11 +311,78 @@ func dropsLetters(n string) bool {
 // without the right to), to know the copy for its own.
 const marker = ".magpie-library"
 
+// openMarker is os.Open; tests swap it to count mark reads.
+var openMarker = os.Open
+
+// copyMark is what magpie's mark file in a skill copy says, read once
+// together with its modification time.
+type copyMark struct {
+	from    string // source folder named on the first line ("copied from …")
+	hasFrom bool
+	hash    string    // "hash <sha256>"
+	named   string    // "named <name>" (renamed copy, skill_specname.go)
+	renFrom string    // "from <sha256>"
+	was     string    // "was <json>"
+	modTime time.Time // the mark file's modification time
+}
+
+func readCopyMark(p string) (copyMark, bool) {
+	f, err := openMarker(filepath.Join(p, marker))
+	if err != nil {
+		return copyMark{}, false
+	}
+	fi, statErr := f.Stat()
+	b, readErr := io.ReadAll(f)
+	f.Close()
+	if readErr != nil {
+		return copyMark{}, false
+	}
+	var m copyMark
+	if statErr == nil {
+		m.modTime = fi.ModTime()
+	}
+	first, _, _ := strings.Cut(string(b), "\n")
+	if from, ok := strings.CutPrefix(strings.TrimSpace(first), "copied from "); ok {
+		from = strings.TrimSuffix(from, " by magpie, and copied again when it changes")
+		// A renamed folder can also be another library skill's name.
+		m.from = filepath.FromSlash(strings.ReplaceAll(from, "\\", "/"))
+		m.hasFrom = true
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if m.hash == "" {
+			if h, ok := strings.CutPrefix(line, "hash "); ok && h != "" {
+				m.hash = h
+				continue
+			}
+		}
+		if v, ok := strings.CutPrefix(line, "named "); ok {
+			m.named = v
+		} else if v, ok := strings.CutPrefix(line, "from "); ok {
+			m.renFrom = v
+		} else if v, ok := strings.CutPrefix(line, "was "); ok {
+			json.Unmarshal([]byte(v), &m.was)
+		}
+	}
+	return m, true
+}
+
+func (m copyMark) isOurs(name string) bool {
+	return m.hasFrom && samePlace(filepath.Base(m.from), name)
+}
+
+func oursLink(p, name string) bool {
+	// a link in a WSL distro is read there (linkTarget), Windows can't;
+	// one to magpie's copy in the distro is magpie's (wsl_skills.go)
+	if to, ok := linkTarget(p); ok {
+		return samePlace(to, skillDir(name)) || inWSLStore(to, name)
+	}
+	return false
+}
+
 // ours reports whether the entry at p is magpie's link (or copy) of the
 // library's skill by that name.
 func ours(p, name string) bool {
-	// a link in a WSL distro is read there (linkTarget), Windows can't;
-	// one to magpie's copy in the distro is magpie's (wsl_skills.go)
 	if to, ok := linkTarget(p); ok {
 		return samePlace(to, skillDir(name)) || inWSLStore(to, name)
 	}
@@ -319,16 +391,8 @@ func ours(p, name string) bool {
 		return false
 	}
 	if fi.IsDir() {
-		b, err := os.ReadFile(filepath.Join(p, marker))
-		if err != nil {
-			return false
-		}
-		line, _, _ := strings.Cut(string(b), "\n")
-		from, ok := strings.CutPrefix(strings.TrimSpace(line), "copied from ")
-		from = strings.TrimSuffix(from, " by magpie, and copied again when it changes")
-		// A renamed folder can also be another library skill's name.
-		from = filepath.FromSlash(strings.ReplaceAll(from, "\\", "/"))
-		return ok && samePlace(filepath.Base(from), name)
+		m, ok := readCopyMark(p)
+		return ok && m.isOurs(name)
 	}
 	return false
 }
@@ -388,16 +452,11 @@ func markCopy(p, says string) error {
 
 // markedHash is the hash magpie's mark at p says was copied, if it says one.
 func markedHash(p string) (string, bool) {
-	b, err := os.ReadFile(filepath.Join(p, marker))
-	if err != nil {
+	m, ok := readCopyMark(p)
+	if !ok || m.hash == "" {
 		return "", false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if h, ok := strings.CutPrefix(strings.TrimSpace(line), "hash "); ok && h != "" {
-			return h, true
-		}
-	}
-	return "", false
+	return m.hash, true
 }
 
 // copyIn puts a copy of the library's skill at p, marked as magpie's, in
@@ -512,6 +571,11 @@ func isDigits(s string) bool {
 // that without reading the files (#1031). A copy takeEdits found unchanged
 // (untouched) isn't walked again. An incomplete scan returns an error.
 func copyIsFresh(p, lib string, untouched bool) (bool, error) {
+	m, hasMark := readCopyMark(p)
+	return copyIsFreshWithMark(p, lib, untouched, m, hasMark)
+}
+
+func copyIsFreshWithMark(p, lib string, untouched bool, m copyMark, hasMark bool) (bool, error) {
 	var at time.Time
 	if !untouched {
 		var err error
@@ -523,12 +587,12 @@ func copyIsFresh(p, lib string, untouched bool) (bool, error) {
 	if lib == "" {
 		return false, nil
 	}
-	if h, ok := markedHash(p); ok {
+	if hasMark && m.hash != "" {
 		if untouched {
-			return h == lib, nil
+			return m.hash == lib, nil
 		}
-		if made, ok := copiedAt(p); ok && !at.After(made) {
-			return h == lib, nil
+		if !m.modTime.IsZero() && !at.After(m.modTime) {
+			return m.hash == lib, nil
 		}
 	}
 	h := hashDir(p)
@@ -538,14 +602,19 @@ func copyIsFresh(p, lib string, untouched bool) (bool, error) {
 // libHash is hashDir of the library's skill by that name, read once for
 // a change rather than once for each agent given it.
 func (l *Library) libHash(name string) string {
-	if h, ok := l.hashes[name]; ok {
+	l.cacheMu.Lock()
+	h, ok := l.hashes[name]
+	l.cacheMu.Unlock()
+	if ok {
 		return h
 	}
-	h := hashDir(realDir(skillDir(name)))
+	h = hashDir(realDir(skillDir(name)))
+	l.cacheMu.Lock()
 	if l.hashes == nil {
 		l.hashes = map[string]string{}
 	}
 	l.hashes[name] = h
+	l.cacheMu.Unlock()
 	return h
 }
 
@@ -1196,6 +1265,9 @@ type Candidate struct {
 	Links bool `json:"links,omitempty"`
 	// Scan is the skill check of its files (skill_scan.go)
 	Scan *skillscan.Report `json:"scan,omitempty"`
+	// Calls are the paths of the other candidates its SKILL.md calls
+	// (skill_calls.go): the picker offers to pick them too
+	Calls []string `json:"calls,omitempty"`
 }
 
 // Probe is what was found at a source.
@@ -1208,6 +1280,9 @@ type Probe struct {
 	Left []LeftOut `json:"left,omitempty"`
 	root string    // the folder the candidates' paths are in
 	src  Source
+	// calls are what each candidate, by path, calls of every skill in
+	// the download (noteCalls): an install keeps them as Skill.Calls
+	calls map[string][]SkillCall
 }
 
 var probes = struct {
@@ -1808,6 +1883,7 @@ func probeSkills(ctx context.Context, input, name string) (*Probe, error) {
 		}
 	}
 	noteFrom(p.src, p.root, p.Candidates)
+	noteCalls(p)
 	return p, nil
 }
 
@@ -2017,6 +2093,9 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 				s.Source, s.Gone = &moved, ""
 				forgetCheck(s.Name)
 			}
+			if s.Calls == nil && sameRepo(s.Source, src) {
+				s.Calls = p.calls[c.Path]
+			}
 			in.had = append(in.had, s.Name)
 			l.offered(p, c.Path, shown)
 			continue
@@ -2028,6 +2107,7 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 				in.skip(c.Name, err)
 				continue
 			}
+			s.Calls = p.calls[c.Path]
 			in.linked = append(in.linked, name)
 			if kept {
 				in.kept = append(in.kept, name)
@@ -2113,7 +2193,7 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 			}
 			in.added = append(in.added, name)
 		}
-		sk := &Skill{Name: name, Source: &src, Agents: slices.Clone(agents)}
+		sk := &Skill{Name: name, Source: &src, Agents: slices.Clone(agents), Calls: p.calls[c.Path]}
 		if name != c.Name {
 			sk.Called = c.Name
 		}
@@ -3651,12 +3731,12 @@ func copyDir(from, to string) error {
 		rel, _ := filepath.Rel(from, p)
 		dst := filepath.Join(to, rel)
 		if d.IsDir() {
-			if p != from && SkipInSkill(d.Name()) {
+			if p != from && skipSkillEntry(d.Name(), true) {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(dst, 0o755)
 		}
-		if SkipInSkill(d.Name()) {
+		if skipSkillEntry(d.Name(), false) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -3848,7 +3928,7 @@ func treeOf(root string) (tree, bool) {
 			}
 			return nil
 		}
-		if p != root && SkipInSkill(d.Name()) {
+		if p != root && skipSkillEntry(d.Name(), d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

@@ -138,6 +138,9 @@ type Quota struct {
 	// of the key plan whose card this account's stands in for (#1515).
 	Alias string `json:"alias,omitempty"`
 	Seat  string `json:"seat,omitempty"`
+	// Wallet is SubscriptionQuota's: the plugin provider whose vendor
+	// bills the account's wallet past its plan
+	Wallet string `json:"wallet,omitempty"`
 	// Pin is the account or key the card is of, "<provider>/<id>", as GET
 	// /v1/magpie/accounts names it (pin) and X-Magpie-Account takes it:
 	// what a client matches a model's accounts to their cards by (#9883).
@@ -208,6 +211,10 @@ type QuotaSpan struct {
 	// (QuotaWindow.Aside): WorkBuddy's plan and extra credits beside its
 	// Total credits, which does
 	Aside bool `json:"aside,omitempty"`
+	// Apart: the window's money is not the card's balance, though in the
+	// same currency (QuotaWindow.Apart): Vercel's Token Pass beside its
+	// AI Gateway credits. Its left is never the balance told twice.
+	Apart bool `json:"apart,omitempty"`
 	// Credits: the account goes on past the window once it is used up, on
 	// credits it holds (QuotaWindow.Credits): a ChatGPT account's bought
 	// credits, a Kiro account's bonus credits. Used at 100 then doesn't
@@ -264,6 +271,16 @@ func quotaReport(subs, plans, balances []SubscriptionQuota, now time.Time) []Quo
 	return cardsReport(subs, plans, balances, now, true)
 }
 
+// quotaKind is declared when it is one of Quota.Kind's known values
+// ("subscription", "plan" or "balance"), else fallback (#10794).
+func quotaKind(declared, fallback string) string {
+	switch declared {
+	case "subscription", "plan", "balance":
+		return declared
+	}
+	return fallback
+}
+
 // cardsReport is quotaReport, each window's whole told only with holds.
 func cardsReport(subs, plans, balances []SubscriptionQuota, now time.Time, holds bool) []Quota {
 	if holds && ReckonHolds != nil { // one pass over the log for every card
@@ -278,14 +295,14 @@ func cardsReport(subs, plans, balances []SubscriptionQuota, now time.Time, holds
 		qs   []SubscriptionQuota
 	}{{"subscription", subs}, {"plan", plans}, {"balance", balances}} {
 		for _, q := range g.qs {
-			r := Quota{Provider: q.Provider, Name: q.Name, Kind: g.kind, Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadWhenAsked: q.ReadWhenAsked, ReadError: q.ReadError,
-				Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, CreditsPool: q.CreditsPool, Error: q.Error, Until: q.Until, Renew: q.Renew, SignInEnds: q.SignInEnds, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat, Pin: pins.pin(q)}
+			r := Quota{Provider: q.Provider, Name: q.Name, Kind: quotaKind(q.Kind, g.kind), Plan: q.Plan, User: q.User, AsOf: q.AsOf, ReadAt: q.ReadAt, ReadDeferred: q.ReadDeferred, ReadWhenAsked: q.ReadWhenAsked, ReadError: q.ReadError,
+				Windows: []QuotaSpan{}, Balance: q.Balance, BalanceSplit: q.BalanceSplit, SharedBalance: q.SharedBalance, CreditsPool: q.CreditsPool, Error: q.Error, Until: q.Until, Renew: q.Renew, SignInEnds: q.SignInEnds, Resets: q.Resets, ResetsUsed: q.ResetsUsed, Actions: q.Actions, From: q.From, Alias: q.Alias, Seat: q.Seat, Wallet: q.Wallet, Pin: pins.pin(q)}
 			// a pool's own windows stand in for the models' drawing on it,
 			// as the usage page shows them
 			for _, w := range PooledWindows(q.Windows) {
 				s := QuotaSpan{Unlimited: w.Unlimited, Name: w.Name, Used: w.Used, Remaining: max(0, 100-w.Used), ResetsAt: w.ResetsAt, NotReadSince: w.NotReadSince, Display: w.Display, Text: w.Text, Lane: w.Lane,
 					Amount: w.Amount, Limit: w.Limit, Unit: w.Unit, Pool: w.Pool, RunsOutAt: w.RunsOutAt, RunsOut: w.RunsOut, Outlasts: w.Outlasts, Free: w.Free, Balance: w.Balance, BalanceText: w.BalanceText, Marker: w.Marker,
-					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Spend: w.Spend, SpendWhy: w.SpendWhy, Aside: w.Aside, Credits: w.Credits, Group: w.Group}
+					Spent: w.Spent, SpentSince: w.SpentSince, Holds: w.Holds, HoldsWhy: w.HoldsWhy, Spend: w.Spend, SpendWhy: w.SpendWhy, Aside: w.Aside, Apart: w.Apart, Credits: w.Credits, Group: w.Group}
 				if s.ResetsAt == nil && w.ResetSecs > 0 {
 					t := now.Add(time.Duration(w.ResetSecs) * time.Second)
 					s.ResetsAt = &t

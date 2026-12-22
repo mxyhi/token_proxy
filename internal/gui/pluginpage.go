@@ -152,7 +152,10 @@ func windowParts() (pages []pluginPage, panels []pluginPanel) {
 		}
 		return gives[spec]
 	}
-	for _, e := range plugin.Load().Plugins {
+	l := plugin.Load()
+	// a service another plugin's shares a port with runs on one of its own
+	moved := plugin.MovedServices(l)
+	for _, e := range l.Plugins {
 		if e.Off {
 			continue
 		}
@@ -180,7 +183,7 @@ func windowParts() (pages []pluginPage, panels []pluginPanel) {
 			tok := pageToken(e.Spec)
 			rel, _ := filepath.Rel(spec.Dir, spec.File)
 			p := pluginPage{Spec: e.Spec, Name: name, Key: key, Title: spec.Title, Titles: spec.Titles, Reads: reads, token: tok, dir: spec.Dir,
-				URL: pluginPagePrefix + tok + "/" + filepath.ToSlash(rel), file: filepath.ToSlash(rel), hosted: !only, options: e.Options, KeepAlive: spec.KeepAlive}
+				URL: pluginPagePrefix + tok + "/" + filepath.ToSlash(rel), file: filepath.ToSlash(rel), hosted: !only, options: moved[e.Spec].Apply(e.Options), KeepAlive: spec.KeepAlive}
 			if !only {
 				p.service = spec.Service
 			}
@@ -484,6 +487,31 @@ func apiFramed(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Dest") != "document"
 }
 
+// keepAbsentPages is the sidebar order dragged to, order, with the pages
+// of old it leaves out kept where they were, each after the page it
+// followed. The sidebar sends every page it shows, so those are the pages
+// of a plugin removed or turned off (chen on Discord): installed again or
+// turned back on, it has its page back in its place, a drag made
+// meanwhile or not.
+func keepAbsentPages(old, order []string) []string {
+	out := make([]string, 0, len(order)+len(old))
+	for _, k := range order {
+		if k = strings.TrimSpace(k); k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	after := -1 // where in out the last page of old that is there sits
+	for _, k := range old {
+		if i := slices.Index(out, k); i >= 0 {
+			after = i
+			continue
+		}
+		after++
+		out = slices.Insert(out, after, k)
+	}
+	return out
+}
+
 // pluginPageRoutes are the routes of the plugins' pages and panels. web is
 // whether the window is a browser's (isWeb): only there is a page's local
 // service served through this server (servePageService), since only there
@@ -530,7 +558,7 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			fail(rw, err)
 			return
 		}
-		s.PluginPageOrder = in.Order
+		s.PluginPageOrder = keepAbsentPages(s.PluginPageOrder, in.Order)
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -685,6 +713,19 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 				http.Error(rw, "a page sets its options once a second at most", http.StatusTooManyRequests)
 				return
 			}
+			// the port magpie moved its service to, handed back as the
+			// page was told it, is not one to keep: what plugins.json had
+			// for it stays
+			if m := plugin.MovedServices(plugin.Load())[in.Spec]; m != nil {
+				if p, ok := opts[m.Option].(float64); ok && p == float64(m.Port) {
+					delete(opts, m.Option)
+					for _, e := range plugin.Load().Plugins {
+						if v, had := e.Options[m.Option]; e.Spec == in.Spec && had {
+							opts[m.Option] = v
+						}
+					}
+				}
+			}
 			if err := plugin.SetPageOptions(in.Spec, opts); err != nil {
 				fail(rw, err)
 				return
@@ -692,7 +733,9 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 		}
 		for _, e := range plugin.Load().Plugins {
 			if e.Spec == in.Spec {
-				opts := e.Options
+				// as the plugin runs with them: its service's port is the
+				// one magpie moved it to, if it did
+				opts := plugin.RunOptions(e.Spec, e.Options)
 				if opts == nil {
 					opts = map[string]any{}
 				}

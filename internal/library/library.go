@@ -173,12 +173,33 @@ type Library struct {
 	// them this change, by path, and instrStats those that are there
 	instrFiles map[string]string
 	instrStats []instrStat
+	// draft is the page's texts not saved yet, which a preview reads in
+	// place of those kept (instr_pack.go); nil everywhere else
+	draft *instrDraft
 	// from is the file it was read from, and save writes there: a sync or
 	// a read holds what it read through slow work (an agent's files in
 	// WSL, a remote magpie that doesn't answer), and with the file named
 	// again at the save, one begun before the folder of magpie's files
 	// changed wrote its library over the new folder's (#8960)
 	from string
+	// raw holds the bytes read from from, so save skips rewriting the file
+	// when a step left library.json byte-for-byte unchanged
+	raw []byte
+	// bg marks a background KeepLinked sync so project scans use fewer workers
+	bg bool
+	// cacheMu guards hashes and specNames consistently across serial and
+	// concurrent paths; during syncProjects fan-out, specNames is read-only
+	// after pre-warm and libHash accesses hashes under cacheMu
+	cacheMu sync.Mutex
+	// syncSem limits total active workers across syncProjects and nested syncTrees
+	syncSem chan struct{}
+	// syncTargets and syncEveryTarget cache Targets()/everyTarget() for the
+	// duration of syncProjects so concurrent project workers never rebuild
+	// targets or trigger user-wide migrations (e.g. piMove) in parallel
+	syncTargets        []*Target
+	hasSyncTargets     bool
+	syncEveryTarget    []*Target
+	hasSyncEveryTarget bool
 }
 
 // Instructions are the shared texts, and for each agent whether it gets
@@ -223,6 +244,15 @@ type InstrSet struct {
 	// went to every agent, and an agent switched on to every set for
 	// every one).
 	Picked bool `json:"picked,omitempty"`
+	// Subs are the set's sub-rules, by their path in the set ("testing.md",
+	// "guides/style.md"): each a file of its own beside its main text,
+	// kept in instruction-sets/<id>/, and written beside the agent's file
+	// rather than into it, linked from the main text (instr_pack.go;
+	// 噜噜噜~ on Discord)
+	Subs []string `json:"subs,omitempty"`
+	// SubLocked names the sub-rules in Subs locked against accidental edits,
+	// moves or removal until unlocked (噜噜噜~ on Discord).
+	SubLocked []string `json:"subLocked,omitempty"`
 }
 
 // Applied is what magpie last wrote into one agent.
@@ -261,6 +291,9 @@ type Applied struct {
 	// Rules are the files magpie wrote for the rules, kept as Subagents
 	// are
 	Rules []SubagentFile `json:"rules,omitempty"`
+	// InstrFiles are the sub-rules' files magpie wrote beside the agent's
+	// instructions file (instr_pack.go), kept as Subagents are
+	InstrFiles []SubagentFile `json:"instrFiles,omitempty"`
 	// Startup is, for each server, the startup timeout magpie wrote in its
 	// entry (Codex's startup_timeout_sec): one there other than this is
 	// the user's
@@ -295,7 +328,7 @@ type Applied struct {
 func (a *Applied) empty() bool {
 	return !a.Instructions && a.InstrHash == "" && len(a.MCP) == 0 && len(a.Managed) == 0 && len(a.Skills) == 0 &&
 		len(a.ToolsOff) == 0 && len(a.ToolRules) == 0 && !a.ArtifactOwn && len(a.Hooks) == 0 && len(a.Env) == 0 &&
-		len(a.Subagents) == 0 && len(a.Commands) == 0 && len(a.Rules) == 0 && len(a.Startup) == 0 && len(a.Calls) == 0 && len(a.Picked) == 0 && !a.Router && len(a.RouterRules) == 0 && len(a.RouterCommands) == 0
+		len(a.Subagents) == 0 && len(a.Commands) == 0 && len(a.Rules) == 0 && len(a.InstrFiles) == 0 && len(a.Startup) == 0 && len(a.Calls) == 0 && len(a.Picked) == 0 && !a.Router && len(a.RouterRules) == 0 && len(a.RouterCommands) == 0
 }
 
 var mu lock // one change at a time, from the page or the CLI's process
@@ -341,6 +374,7 @@ func readSaved() (*Library, error) {
 		if err := json.Unmarshal(b, l); err != nil {
 			return nil, fmt.Errorf("%s: %w", l.from, err)
 		}
+		l.raw = bytes.Clone(b)
 	}
 	return l, nil
 }
@@ -447,18 +481,27 @@ func (l *Library) save() error {
 	if err != nil {
 		return err
 	}
+	out := append(b, '\n')
+	if len(l.raw) > 0 && bytes.Equal(l.raw, out) && !l.hasReshaped() {
+		noteRouterName(l)
+		return nil
+	}
 	to := l.file()
 	if err := l.reshapedCopy(); err != nil {
 		return fmt.Errorf("keeping %s before writing it in magpie's shape: %w", to, err)
 	}
 	savedMu.Lock()
 	defer savedMu.Unlock()
-	if err := edit.WriteAtomic(to, append(b, '\n')); err != nil {
+	if err := writeLibrary(to, out); err != nil {
 		return err
 	}
+	l.raw = out
 	noteRouterName(l)
 	return nil
 }
+
+// writeLibrary is edit.WriteAtomic; tests swap it to count saves.
+var writeLibrary = edit.WriteAtomic
 
 func (l *Library) applied(agent string) *Applied {
 	a := l.Applied[agent]
@@ -602,12 +645,28 @@ func changeLocked(f func(l *Library) error, mcp bool) (*Result, error) {
 // them, as saved: a change to the servers alone leaves it as it was. Nil
 // when it can't be told.
 func (l *Library) beyondMCP() []byte {
-	c := *l
-	c.MCP, c.Away, c.Projects, c.Applied, c.Icons = nil, nil, nil, nil, nil
-	c.MCPHub, c.BridgesOn, c.BridgesOffered, c.PluginsOffered = false, nil, nil, nil
-	c.RemoteAgents, c.RemoteSeen = nil, nil // magpie writes nothing for them (remote_agents.go)
-	c.ArtifactsOffered, c.ArtifactsWithdrawn = false, false
-	b, err := json.Marshal(&c)
+	mcp, away, projects, applied, icons := l.MCP, l.Away, l.Projects, l.Applied, l.Icons
+	mcpHub, bridgesOn, bridgesOffered, pluginsOffered := l.MCPHub, l.BridgesOn, l.BridgesOffered, l.PluginsOffered
+	remoteAgents, remoteSeen := l.RemoteAgents, l.RemoteSeen
+	artifactsOffered, artifactsWithdrawn := l.ArtifactsOffered, l.ArtifactsWithdrawn
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		l.MCP, l.Away, l.Projects, l.Applied, l.Icons = mcp, away, projects, applied, icons
+		l.MCPHub, l.BridgesOn, l.BridgesOffered, l.PluginsOffered = mcpHub, bridgesOn, bridgesOffered, pluginsOffered
+		l.RemoteAgents, l.RemoteSeen = remoteAgents, remoteSeen
+		l.ArtifactsOffered, l.ArtifactsWithdrawn = artifactsOffered, artifactsWithdrawn
+	}
+	defer restore()
+	l.MCP, l.Away, l.Projects, l.Applied, l.Icons = nil, nil, nil, nil, nil
+	l.MCPHub, l.BridgesOn, l.BridgesOffered, l.PluginsOffered = false, nil, nil, nil
+	l.RemoteAgents, l.RemoteSeen = nil, nil // magpie writes nothing for them (remote_agents.go)
+	l.ArtifactsOffered, l.ArtifactsWithdrawn = false, false
+	b, err := json.Marshal(l)
+	restore()
 	if err != nil {
 		return nil
 	}

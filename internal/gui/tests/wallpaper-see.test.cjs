@@ -70,6 +70,7 @@ function serve(st, log) {
     }
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
     if (url.pathname === "/api/groups") return json({ models: [], groups: [], pools: [] });
+    if (url.pathname === "/api/groups/saved") return json({ calls: 12, cost: 2.5, alone: 10, unpriced: 0, daily: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname.startsWith("/api/")) return json({});
@@ -142,6 +143,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await page.locator("#wallpaperPick .wall-show").count(), 0, `${where}: a slider with no picture`);
           const card = parse(await page.locator("#wallpaperRow").evaluate((e) => getComputedStyle(e.closest(".list")).backgroundColor));
           assert.equal(card[3], 1, `${where}: a card with no picture is whole`);
+          const lit = await colorOf(page, "var(--lit-bg, var(--green-soft))");
+          assert.equal(lit[3], 1, `${where}: highlight with no picture uses opaque --green-soft`);
+          if (width === 1100) {
+            await page.locator("#side .sv-side").waitFor();
+            const sideCard = parse(await page.locator("#side .sv-side").evaluate((e) => getComputedStyle(e).backgroundColor));
+            assert.equal(sideCard[3], 1, `${where}: sidebar savings card with no picture is whole`);
+          }
           assert.deepEqual(errors, [], where);
           await ctx.close();
         }
@@ -150,14 +158,28 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const slider = page.locator("#wallpaperPick .wall-show");
         await slider.waitFor();
         if (width === 1100 && (lang === "zh" || lang === "en")) await shot(page, `${engine}-wallpaper-${lang}`);
-        // the card over the picture lets it through
+        // the card over the picture lets it through — including the sidebar's Routing savings card (chen on Discord)
         const card = parse(await page.locator("#wallpaperRow").evaluate((e) => getComputedStyle(e.closest(".list")).backgroundColor));
         assert.ok(card[3] > 0.2 && card[3] < 0.6, `${where}: the card lets the picture through: ${card}`);
+        // jump/save highlights over a wallpaper use translucent light green (--lit-bg), not opaque --green-soft (chen on Discord)
+        const lit = await colorOf(page, "var(--lit-bg, var(--green-soft))");
+        assert.ok(lit[3] > 0.15 && lit[3] < 0.4 && lit[1] > lit[0] && lit[1] > lit[2], `${where}: highlight over wallpaper is translucent green: ${lit}`);
+        if (width === 1100) {
+          await page.locator("#side .sv-side").waitFor();
+          const sideCard = parse(await page.locator("#side .sv-side").evaluate((e) => getComputedStyle(e).backgroundColor));
+          assert.ok(sideCard[3] > 0.2 && sideCard[3] < 0.6, `${where}: sidebar savings card lets the picture through: ${sideCard}`);
+          const sideClose = parse(await page.locator("#side .sv-sidebox > .icon.sv-x").evaluate((e) => getComputedStyle(e).backgroundColor));
+          assert.equal(sideClose[3], 1, `${where}: sidebar savings close button stays opaque: ${sideClose}`);
+        }
         assert.ok((await page.evaluate(() => getComputedStyle(document.body).backgroundImage)).includes("/api/appearance/wallpaper"), `${where}: the picture is drawn`);
-        // one slider, named in the language, at magpie's own
+        // one slider, named in the language, at magpie's own, 1.5x wider (138px)
         assert.equal(await slider.getAttribute("role"), "slider");
         assert.equal(await slider.getAttribute("aria-label"), SLIDER[lang], `${where}: the slider's name`);
         assert.equal(await slider.getAttribute("aria-valuenow"), "16");
+        assert.equal(await slider.getAttribute("aria-valuemin"), "10");
+        assert.equal(await slider.getAttribute("aria-valuemax"), "100");
+        const box = await slider.boundingBox();
+        assert.ok(box && Math.abs(box.width - 138) <= 1, `${where}: slider width ${box?.width}, want 138px`);
         // it fits: the row doesn't spill, nor the page sideways
         const fits = await page.locator("#wallpaperRow").evaluate((row) => {
           const r = row.getBoundingClientRect();
@@ -176,23 +198,35 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual(shows(log), [20], `${where}: saved`);
           assert.equal(await slider.getAttribute("aria-valuenow"), "20");
           await page.keyboard.press("End");
-          await page.waitForFunction(() => document.getElementById("lookCSS")?.textContent.includes("var(--bg) 68%"));
+          await page.waitForFunction(() => document.getElementById("lookCSS")?.textContent.includes("var(--bg) 0%"));
           await settled(page);
-          assert.deepEqual(shows(log), [20, 32], `${where}: the most is 32`);
-          // a drag shows on the page while it moves, and is saved once let go
+          assert.deepEqual(shows(log), [20, 100], `${where}: the most is 100 (0% veil)`);
+          assert.equal(await slider.getAttribute("aria-valuenow"), "100");
+          // a drag shows on the page while it moves, displays the percentage to
+          // the left of the slider (chen on Discord), hides it immediately on
+          // release, and saves once let go
+          const pct = slider.locator(".wall-show-pct");
+          assert.equal(await pct.isVisible(), false, `${where}: percentage hidden before drag`);
           const rail = await slider.locator(".rail").boundingBox();
           const knob = await slider.locator(".knob").boundingBox();
           await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
           await page.mouse.down();
           await page.mouse.move(rail.x + 1, rail.y + 2, { steps: 4 });
+          assert.equal(await pct.isVisible(), true, `${where}: percentage visible while dragging`);
+          assert.equal(await pct.textContent(), "10%", `${where}: percentage reflects dragged value`);
+          if (width === 1100) {
+            const sb = await slider.boundingBox(), pb = await pct.boundingBox();
+            assert.ok(pb && sb && pb.x + pb.width <= sb.x + 1, `${where}: percentage sits to the left of slider (${JSON.stringify({ pb, sb })})`);
+          }
           const seen = await page.evaluate(() => document.body.style.getPropertyValue("--wall-veil"));
-          assert.match(seen, /var\(--bg\) 92%/, `${where}: dragged to the least, the page shows it at once`);
-          assert.deepEqual(shows(log), [20, 32], `${where}: nothing is saved mid-drag`);
+          assert.match(seen, /var\(--bg\) 90%/, `${where}: dragged to the least, the page shows it at once`);
+          assert.deepEqual(shows(log), [20, 100], `${where}: nothing is saved mid-drag`);
           await page.mouse.up();
-          await page.waitForFunction(() => document.getElementById("lookCSS")?.textContent.includes("var(--bg) 92%"));
+          assert.equal(await pct.isVisible(), false, `${where}: percentage hides immediately on release`);
+          await page.waitForFunction(() => document.getElementById("lookCSS")?.textContent.includes("var(--bg) 90%"));
           await settled(page);
-          assert.deepEqual(shows(log), [20, 32, 8], `${where}: saved when let go`);
-          assert.equal(await slider.getAttribute("aria-valuenow"), "8");
+          assert.deepEqual(shows(log), [20, 100, 10], `${where}: saved when let go`);
+          assert.equal(await slider.getAttribute("aria-valuenow"), "10");
         }
         assert.deepEqual(errors, [], where);
         await ctx.close();
@@ -215,7 +249,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the page: the theme's background over the picture, 68% of it
         const ground = [0, 1, 2].map((i) => bg[i] * 0.68 + hex(pic)[i] * 0.32);
         const onCard = over(card, ground);
-        for (const [name, ink, under] of [["text on the page", fg, ground], ["text on a card", fg, onCard], ["secondary text on a card", fg2, onCard]]) {
+        const lit = await colorOf(page, "var(--lit-bg, var(--green-soft))");
+        assert.ok(lit[3] > 0.15 && lit[3] < 0.4, `${where}: highlight lets the picture through: ${lit}`);
+        const onLit = over(lit, onCard);
+        for (const [name, ink, under] of [["text on the page", fg, ground], ["text on a card", fg, onCard], ["secondary text on a card", fg2, onCard], ["text on a highlighted row", fg, onLit]]) {
           const r = ratio(over(ink, under), under);
           assert.ok(r >= 4.5, `${where}: ${name} reads at ${r.toFixed(2)}:1`);
         }
@@ -229,11 +266,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const browser = await launch();
     t.after(() => browser.close());
     for (const lang of langs) {
-      const { ctx, page, errors, log } = await open(browser, { lang, wallpaper: 1, wallpaperShow: 32, contrast: "more" }, 420);
+      const { ctx, page, errors, log } = await open(browser, { lang, wallpaper: 1, wallpaperShow: 100, contrast: "more" }, 1100);
       const slider = page.locator("#wallpaperPick .wall-show");
       await slider.waitFor();
       const card = parse(await page.locator("#wallpaperRow").evaluate((e) => getComputedStyle(e.closest(".list")).backgroundColor));
       assert.equal(card[3], 1, `${lang}: whole cards`);
+      const lit = await colorOf(page, "var(--lit-bg, var(--green-soft))");
+      assert.equal(lit[3], 1, `${lang}: highlight is whole under Increase contrast`);
+      await page.locator("#side .sv-side").waitFor();
+      const sideCard = parse(await page.locator("#side .sv-side").evaluate((e) => getComputedStyle(e).backgroundColor));
+      assert.equal(sideCard[3], 1, `${lang}: sidebar savings card is whole under Increase contrast`);
       assert.equal(await slider.getAttribute("aria-disabled"), "true");
       assert.equal(await slider.getAttribute("title"), RESTS[lang], `${lang}: why it rests`);
       await slider.click({ force: true });

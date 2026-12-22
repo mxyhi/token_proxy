@@ -6,6 +6,11 @@
 .rt-toprow { display: flex; align-items: flex-start; gap: 8px; }
 .rt-what { font-size: 13px; color: var(--muted); flex: 1; min-width: 0; }
 .rt-what b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
+/* the group's pinned note: plain text on the head's line, its pin set at
+   the line's top and moved by position only, so the line is no taller and
+   nothing under it moves when it comes and goes */
+.rt-what .rt-pinned { margin-left: 8px; color: var(--fg); white-space: nowrap; }
+.rt-what .rt-pinned svg { vertical-align: top; position: relative; top: calc((1lh - 12px) / 2); margin-right: 3px; }
 .rt-mode { margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.45; }
 /* the agents' and magpie's columns at least 124px, and as wide as their
    words up to 15% of the stage: at 124px a full-screen window cut an agent
@@ -14,7 +19,8 @@
 .rt-stage { position: relative; display: grid; grid-template-columns: fit-content(max(124px, 15%)) fit-content(max(124px, 15%)) minmax(0, 1fr); column-gap: 56px; align-items: center; padding: 22px 2px; }
 .rt-stage > :is(.rt-srcs, .rt-hub) { min-width: 124px; }
 .rt-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.rt-wires path { fill: none; stroke: var(--line); stroke-width: 1.5; transition: opacity .3s; }
+/* --rt-wire: the dark theme's light ink over a wallpaper (appearance.go wallCSS) */
+.rt-wires path { fill: none; stroke: var(--rt-wire, var(--line)); stroke-width: 1.5; transition: opacity .3s; }
 .rt-wires path.live { stroke: var(--agent, var(--muted)); stroke-dasharray: 3 5; animation: rtflow .7s linear infinite; }
 /* lit: the way the request shown went, over; only a request in flight flows (#2386) */
 .rt-wires path.lit { stroke: var(--agent, var(--muted)); }
@@ -95,6 +101,9 @@
 .rt-srcs { position: relative; z-index: 1; min-width: 0; display: grid; gap: 10px; }
 .rt-srcs.many .rt-node { padding: 8px 8px 7px; }
 .rt-src b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--agent); vertical-align: middle; }
+/* one agent on the stage alone: its colour tells it from no other, so
+   it isn't marked (cxzlw on Discord: a lone green dot by its name) */
+.rt-srcs:not(.many) .rt-src b::before { content: none; }
 .rt-srcs.many .rt-node .rt-ic .ic, .rt-srcs.many .rt-node .rt-ic .ic img, .rt-srcs.many .rt-node .rt-ic .ic svg { width: 20px; height: 20px; }
 .rt-node { position: relative; z-index: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; text-align: center; }
 .rt-node .rt-ic .ic, .rt-node .rt-bird { width: 26px; height: 26px; margin-bottom: 3px; }
@@ -154,7 +163,7 @@
 .rt-accts li.rt-sub i { margin-left: auto; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--fg-2); white-space: nowrap; }
 /* it folds from its heading (Aiirobyte on Discord): folded, it says what
    it routes to together on a line of its own */
-.rt-accts li.rt-sub { flex-wrap: wrap; row-gap: 4px; cursor: pointer; user-select: none; }
+.rt-accts li.rt-sub { flex-wrap: wrap; row-gap: 4px; cursor: pointer; }
 .rt-accts li.rt-sub .n { white-space: nowrap; }
 .rt-accts li.rt-sub .n:empty, .rt-accts li.rt-sub em:empty, .rt-accts li.rt-sub i:empty { display: none; }
 /* a route's heading, when more than one route is on the stage: its provider's logo */
@@ -166,6 +175,15 @@
 .rt-accts li.rt-sub em { flex: 1 0 100%; min-width: 0; white-space: normal; padding-left: 21px; }
 .rt-accts li.rt-sub:focus { outline: none; }
 .rt-accts li.rt-sub:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+/* a Remote magpie's own routing, hung under its seat (client.js
+   farLines): its group's heading folds, the lines under it are read only.
+   Read after the seat was drawn, they come in rather than appear */
+.rt-accts li.rt-far:not(.rt-farhead) { cursor: default; }
+.rt-accts li.rt-far:not(.rt-farhead) .n { margin-left: auto; white-space: nowrap; }
+.rt-accts li.rt-far b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-accts li.rt-far.in { animation: rtfarin .2s cubic-bezier(.23, 1, .32, 1); }
+@keyframes rtfarin { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes rtfarfade { from { opacity: 0; } }
 .rt-accts li.idle { display: block; color: var(--muted); border-style: dashed; text-align: center; }
 .rt-accts b { font-weight: calc(560 + var(--ui-shift, 0)); color: var(--fg); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 /* a row's and a fold's head: the name and the plan give up their room
@@ -195,9 +213,16 @@
 /* the session an account answers (connor_yang on Discord): one line cut
    short, also where a narrow stage lets the status wrap */
 .rt-accts :is(em, .pick) .ses { display: inline-block; max-width: 100%; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-/* an account's bar is Usage's .quota-track (app.css), its colours the
-   same in either theme (normalcoder_ on X: grey and black here, blue
-   there); only its size and place are the stage's */
+/* an account's bar is Usage's .quota-track (app.css), alike for every
+   account and in either theme (normalcoder_ on X: grey, black for the
+   one that answered); only its size and place are the stage's. A row's
+   long bar (> .bar, a fold's too) keeps Usage's blue; only the short bars
+   of its windows (.wins, and .wq in the accounts list) are filled neutral
+   grey, the light grey of the Groups page's plan bars (.rt-gplan .rt-pbar),
+   a full one darker (chen on Discord: the long bar blue, the short ones
+   grey; --fg-2 alone read nearly black) */
+:is(.rt-accts .wins, .rt-act .wq) .quota-track i { background: var(--fg-2); opacity: .5; }
+:is(.rt-accts .wins, .rt-act .wq) .quota-track.full i { background: var(--fg); }
 .rt-accts .bar { grid-column: 2 / 4; height: var(--px3); }
 .rt-accts .bar i { width: 0; transition: width .4s; }
 .rt-accts li.nobar .bar { display: none; }
@@ -264,6 +289,24 @@
 /* a reply still out with no content for 15s: the dot stops pulsing */
 .rt-accts li.quiet .dot { background: var(--amber); border-color: var(--amber); }
 .rt-accts li.quiet .dot::after { animation: none; }
+/* An account's circle, on a request to a group of the user's (and in the
+   group editor's plan): a click on it pins the account first in the group
+   (Group.First, pinDot in client.js), on the one pinned lets the group's
+   order go first again. Only the circle does, not the row (chen on
+   Discord: selecting a row's text pinned it). Its hit area is 22px round
+   (20px in the plan) without moving the row; pinned, a filled pin in ink,
+   14px (12px in the plan), over the circle's place and past it. */
+:is(.rt-accts, .rt-gplan-list) .dot.pin, :is(.rt-accts, .rt-gplan-list) .dot.pinned { position: relative; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin { cursor: pointer; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin::before { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin:focus { outline: none; }
+:is(.rt-accts, .rt-gplan-list) .dot.pin:focus-visible::before { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.rt-accts li .dot.pinned { border-color: transparent; background: none; }
+:is(.rt-accts, .rt-gplan-list) .dot.pinned > svg { position: absolute; left: 50%; top: 50%; translate: -50% -50%; color: var(--fg); pointer-events: none; }
+@media (hover: hover) and (pointer: fine) {
+  :is(.rt-accts, .rt-gplan-list) li .dot.pin:not(.pinned):hover { border-color: var(--fg); }
+  :is(.rt-accts, .rt-gplan-list) .dot.pin.pinned:hover { opacity: .6; }
+}
 .rt-accts li.rest > :not(.tag) { opacity: .5; }
 .rt-accts li.rest em { color: var(--red); opacity: .85; }
 .rt-accts li.left { border-style: dotted; }
@@ -275,7 +318,7 @@
 .rt-accts li.tagged .tag { opacity: 1; transform: none; }
 /* a provider's keys for one model, folded into one row (#1319): it opens
    to head them, as a group in the group heads its models */
-.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, max-content) minmax(min(14em, 40%), 1fr) auto; cursor: pointer; user-select: none; }
+.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, max-content) minmax(min(14em, 40%), 1fr) auto; cursor: pointer; }
 .rt-accts li.rt-fold em { text-align: right; }
 /* its bar runs from its name to the row's end, as its accounts' do. It
    stopped short of the chevron, and held to the name's column
@@ -351,6 +394,11 @@
 .rt-steps li.aside::before { background: none; border: 1px solid var(--muted); width: 4px; height: 4px; }
 .rt-steps li.ok::before { background: var(--green); }
 .rt-steps li.bad::before { background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.5); }
+/* a Remote magpie's own routing of a try, unfolded under its line: the
+   same steps, a step in */
+.rt-steps .rt-there { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+.rt-steps .rt-there[hidden] { display: none; }
+.rt-steps li.there > button.link { font-size: inherit; }
 
 /* where a try's time went: one stacked bar, magpie's, the network's and
    the vendor's told apart by a swatch, each part named with its time */
@@ -372,6 +420,7 @@
   .rt-accts li.now .dot::after, .rt-steps li.wait::after { animation: none; }
   .rt-accts li { transition: none; }
   .rt-accts li > .pick { animation-name: rtpick-fade; }
+  .rt-accts li.rt-far.in { animation-name: rtfarfade; }
 }
 /* The narrow and wide layouts below go by a box's own width, as container
    queries would: client.js sets max560 on a box 560px wide or less, min1150
@@ -483,6 +532,9 @@ body.side-nav #view-groups .rt-gacts.afloat {
 body.side-nav.mac #view-groups .rt-gacts.afloat { padding-top: calc(2px / var(--zoom, 1)); }
 body.side-nav #view-groups .rt-gacts.afloat > * { pointer-events: auto; --wails-draggable: no-drag; }
 body.side-nav.tools-tight #view-groups .rt-gacts.afloat :is(.rt-togallery, .rt-gsmartbtn) > span { display: none; }
+/* the filter goes up with them, first, giving way to them down to a box
+   that still shows what is typed */
+body.side-nav #view-groups .rt-gacts.afloat > .rt-gfilter { flex: 0 1 220px; width: auto; min-width: 110px; margin: 0 6px 0 0; }
 /* a narrow window has no room in its bar: the toolbar stays at the top of
    the page, frosted once the groups pass under it */
 body:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child { position: sticky; top: 0; z-index: 5; }
@@ -737,9 +789,20 @@ button.rt-session { cursor: pointer; }
 .rt-hub i.rt-go:hover { box-shadow: 0 0 0 3px var(--card-2), 0 0 0 4px var(--fg); }
 .rt-hub i.rt-go:focus-visible { box-shadow: 0 0 0 3px var(--card-2), 0 0 0 4px var(--fg); }
 .rt-go:focus-visible { outline: none; }
-.rt-found { animation: rtfound 1.4s ease-out; }
-@keyframes rtfound { 0%, 40% { box-shadow: inset 0 0 0 2px var(--fg); } 100% { box-shadow: inset 0 0 0 2px transparent; } }
-@media (prefers-reduced-motion: reduce) { .rt-found { animation: none; } }
+/* the row a way here leads to is lit as a Plugins row looked for is
+   (pm-lit): green ring, green ground, held two seconds, then gone. Its
+   corners are the list's inside its border, so the first row's ring is not
+   cut by the list's rounded top, and the lines between rows don't bend
+   round them while it is lit (chen on Discord: a black ring, clipped at
+   the top) */
+.rt-found { animation: pm-lit 2.5s ease-out; border-radius: 11px; border-top-color: transparent; }
+body.panel .rt-found { border-radius: 10px; }
+.rt-found + * { border-top-color: transparent; }
+/* while a group row is lit green (pm-lit), its model-id chip lets the green
+   ground show through instead of sitting as a grey patch inside it, then
+   returns to --card-2 as the highlight fades (chen on Discord) */
+.rt-found .nm code.mdl { animation: rt-found-mdl 2.5s ease-out; }
+@keyframes rt-found-mdl { 0%, 80% { background: transparent; } 100% {} }
 /* an account or key: one cell each, alike (danzi002 on Discord: "显示的好
    乱"). Its name, plan and Try now on one line, a dot before it for how it
    is; under it what is left or when it is back, how it fared on hover.
@@ -816,7 +879,7 @@ button.rt-session { cursor: pointer; }
 .rt-act .bar { height: var(--px2); margin: 2px 0 -4px; }
 .rt-act:has(> .bar) { padding-bottom: 8px; }
 /* a provider's keys summed up in one row (#1319), opened to each */
-.rt-act.rt-keys { cursor: pointer; user-select: none; }
+.rt-act.rt-keys { cursor: pointer; }
 .rt-act.rt-keys .chev { display: inline-flex; align-self: center; margin-left: auto; color: var(--muted); transition: transform .2s; }
 .rt-act.rt-keys:hover .chev { color: var(--fg); }
 .rt-act.rt-keys.open .chev { transform: rotate(180deg); }
@@ -1006,6 +1069,13 @@ button.rt-session { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .rt-gfoundfold > button, .rt-gfoundfold > button::after { transition: none; } }
 /* the pin by a pinned group's name */
 .rt-group .nm .rt-gpin { display: inline-flex; flex: none; margin-left: -3px; color: var(--muted); }
+/* the hollow pin after the name while Routing has one of the group pinned
+   first (client.js firstMark): muted gray matching the Show plans button
+   (--ctl-fg) in both light and dark themes (chen on Discord); a click unpins */
+.rt-group .nm .rt-gfirst { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin: -2px -5px -2px -4px; padding: 0; border-radius: 5px; color: var(--ctl-fg); cursor: pointer; transition: background-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.rt-group .nm .rt-gfirst:active { transform: scale(.9); }
+@media (hover: hover) and (pointer: fine) { .rt-group .nm .rt-gfirst:hover { color: var(--fg); background: var(--pill-hover); } }
+@media (prefers-reduced-motion: reduce) { .rt-group .nm .rt-gfirst { transition: none; } .rt-group .nm .rt-gfirst:active { transform: none; } }
 .rt-ghidden { display: flex; align-items: center; padding: 4px 12px 4px 8px; }
 .rt-ghidden .rt-gremoved { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); }
 .rt-ghidden .rt-gremoved:hover, .rt-ghidden .rt-gremoved.open { color: var(--fg-2); }
@@ -1036,10 +1106,14 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
    push button's size (Jiabubu on Discord). The list clips instead of
    hiding its overflow, so the bar can stick. */
 .list.rt-groups { overflow: hidden; overflow: clip; }
-.rt-groups > .rt-gedit { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
-.rt-groups > .rt-gedit:first-child { border-radius: 11px 11px 0 0; }
-.rt-groups > .rt-gedit:last-child { border-radius: 0 0 11px 11px; }
-.rt-groups > .rt-gedit:only-child { border-radius: 11px; }
+/* held, the heading's ground resolves it again from its own --card,
+   which a picture behind the pages keeps whole there (wallOpaque) */
+.rt-groups > .rt-gedit, .rt-groups > .rt-gedit > .ehead.stuck { --ged-bg: color-mix(in srgb, var(--accent) 4%, var(--card)); }
+.rt-groups > .rt-gedit { background: var(--ged-bg); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
+/* its ring has the list's rounded corners wherever it is in the list, the
+   middle too, where they were square (chen on Discord); the line between
+   rows over it goes, as it does under it, or it bent round the corners */
+.rt-groups > .rt-gedit { border-radius: 11px; border-top-color: transparent; background-clip: padding-box; }
 .rt-groups > .rt-gedit + * { border-top-color: transparent; }
 /* the editor's Cancel and Add stay in sight, the bar's ground down to the
    window's edge: the view's own foot padding (.view, body.window and the
@@ -1050,6 +1124,26 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit > .bar > button.text:not(.danger) { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 13px; }
 .rt-gedit .ehead.folds { cursor: pointer; }
 .rt-gedit .ehead.folds:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* its heading stays at the top of the window while its rows scroll by,
+   under the held toolbar in a narrow window, and goes with the group's
+   end; clicked there it folds the group as it does in place (chen on
+   Discord). Its ground reaches the ring and the editor's top as it does
+   unscrolled, so held it looks as it did at the top; the heading's own
+   box is every editor's (group-fold.test.cjs). The ground is drawn only
+   held (client.js gStuck): in place the editor's own is behind it. It is
+   square, and a click on it is the heading's. Under Save and Cancel's
+   bar as the group leaves. Beside the sidebar it is held from the view's
+   own top edge, not under its --ring-room padding, or rows showed in a
+   3px strip over its ground (chen on Discord); under the held toolbar the
+   ground meets the toolbar's frost */
+.rt-gedit { --ged-pt: 16px; --ged-px: 18px; }
+.rt-gedit > .ehead { position: sticky; top: calc(var(--ged-pt) - 1.5px - var(--ring-room)); z-index: 2; }
+body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 26px) + 4px + var(--ged-pt) - 1.5px); }
+.rt-gedit > .ehead.stuck::before {
+  content: ""; position: absolute; z-index: -1;
+  top: calc(1.5px - var(--ged-pt)); bottom: 0; left: calc(1.5px - var(--ged-px)); right: calc(1.5px - var(--ged-px));
+  background: var(--ged-bg, var(--card));
+}
 .rt-gedit .segs { max-width: 100%; }
 /* its hint as close under the choices as every other row's: 4px */
 .rt-gedit .ctx-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -1134,7 +1228,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
   body.web .rt-gplan .fig .unk { display: block; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
-  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
+  body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; --ged-pt: 12px; --ged-px: 12px; }
   body.web .rt-gedit label { text-align: left; padding-top: 8px; }
   body.web .rt-gedit .rt-gadv .inner { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   body.web .rt-gedit .segs { flex-wrap: wrap; }
@@ -1481,7 +1575,7 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rp-top .grow { flex: 1; }
 .rp-what { display: grid; gap: 3px; min-height: 20px; }
 .rp-req { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0; cursor: pointer; }
-.rp-req b { color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
+.rp-req b { flex: 0 2 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: calc(600 + var(--ui-shift, 0)); }
 .rp-req.on .rp-n { color: var(--fg); }
 .rp-req i.ag { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--agent); }
 .rp-req .rp-to { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
@@ -1544,7 +1638,7 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .ps-dot.wait { animation: ps-wait 1.2s ease-in-out infinite; }
 .ps-dot.gone { opacity: 0; }
 @keyframes ps-wait { 50% { opacity: .45; } }
-.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 6px; }
+.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 2px 2px 6px; }
 .pr-head { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 2px 0 4px; font-size: 12px; color: var(--muted); }
 .pr-head .rt-livedot { margin-left: 0; flex: none; }
 .pr-today { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1561,15 +1655,15 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .pr-pick .sess-pick { flex: 0 1 auto; min-width: 0; max-width: 62%; }
 .pr-none { margin: 0; padding: 12px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); font-size: 12px; line-height: 1.55; color: var(--muted); }
 .pr-none b { display: block; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
-.pr-list { display: flex; flex-direction: column; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
-.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
+.pr-list { display: flex; flex-direction: column; min-width: 0; overflow: hidden; padding: 4px; border-radius: 11px; background: var(--card); box-shadow: var(--card-edge); }
+.pr-req { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; min-width: 0; padding: 6px 8px; border-radius: 8px; font: inherit; font-size: 12px; text-align: left; color: var(--fg-2); background: none; border: 0; cursor: pointer; }
 .pr-req:hover { background: var(--card-2); }
-.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-a, .pr-to { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .pr-a .ic, .pr-a .ic img, .pr-a .ic svg { width: 14px; height: 14px; flex: none; }
-.pr-who { flex: none; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
-.pr-a .m { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
+.pr-who { flex: 0 3 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.pr-a .m { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font: var(--code-style, normal) calc(500 + var(--code-shift, 0)) 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); background: var(--card-2); border-radius: 5px; padding: 0 5px; }
 .pr-a .kind { flex: 0 100 auto; min-width: 3.2em; max-width: 8em; overflow: var(--line-clip, hidden); text-overflow: ellipsis; font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: 5px; color: var(--muted); background: var(--card-2); border: 1px solid var(--line); white-space: nowrap; }
-.pr-req .at { justify-self: end; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
+.pr-req .at { justify-self: end; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
 .pr-to { padding-left: 20px; gap: 5px; color: var(--fg-2); }
 .pr-to > i { flex: none; width: 14px; margin-left: -20px; margin-right: 1px; text-align: center; font-style: normal; font-size: 11px; color: var(--faint); }
 .pr-req.moved .pr-to > i { color: var(--accent); }
@@ -1670,6 +1764,9 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gplan-list .bar { margin-left: auto; width: 36px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .rt-gplan-list .bar > i { display: block; height: 100%; background: var(--muted); }
 .rt-gplan-list em { font-style: normal; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); text-overflow: ellipsis; min-width: 0; margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; flex-shrink: 1; }
+/* its circle pins its account first in the group, as the stage's do */
+.rt-gplan-list li .dot.pinned { border-color: transparent; background: none; }
+.rt-gplan-list .dot.pinned > svg { width: 12px; height: 12px; }
 .rt-gplan-list .bar + em { margin-left: 0; }
 .rt-gplan > .hint { margin-top: 6px; }
 @media (max-width: 520px) {
@@ -1706,8 +1803,11 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gsmart .acts .grow { flex: 1; }
 /* the model it was drafted with, a click picks another (draftBy) */
 .rt-gsmart-by { display: inline-flex; align-items: center; gap: 4px; min-width: 0; margin-left: -7px; font-size: 12px; color: var(--muted); }
-.rt-gsmart-by span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gsmart-by svg { flex: none; }
+.rt-gsmart-by span, .rt-gsmart-effort span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gsmart-by svg, .rt-gsmart-effort svg { flex: none; }
+/* how hard the drafting model thinks, beside it (draftEffortBy): the
+   model gives way first */
+.rt-gsmart-effort { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; color: var(--muted); }
 .rt-gsmart-missing { color: var(--red); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 /* what the draft under way is doing, and for how long */
 .rt-gsmart-busy { display: inline-flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -1741,6 +1841,24 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 /* the groups others shared on usemagpie.ai, a page of their own (galSec) */
 .rt-gal { display: grid; gap: 10px; min-width: 0; }
 .rt-gal-head { gap: 8px; }
+/* the gallery's head (Back, Search, Sort, Share…) stays pinned at the top of
+   #view-gallery as cards scroll under it (chen on Discord); galHeadFloat
+   toggles .stuck once scrolled, fading in the frosted band across the view's
+   padding without ever causing horizontal overflow */
+#view-gallery .rt-gal-head { position: sticky; top: 0; z-index: 5; }
+body.window #view-gallery .rt-gal-head { top: -2px; }
+#view-gallery .rt-gal-head::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  top: calc(-1 * (var(--gal-pt, 3px) + 4px)); bottom: -6px;
+  left: calc(-1 * var(--gal-pl, 0px)); right: calc(-1 * var(--gal-pr, 0px));
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
+  -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
+  box-shadow: 0 1px 0 transparent; opacity: 0;
+  transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
+}
+#view-gallery .rt-gal-head.stuck::before { opacity: 1; pointer-events: auto; box-shadow: 0 1px 0 var(--line-2); }
+body.linux #view-gallery .rt-gal-head::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+@supports not (color: color-mix(in srgb, red 50%, blue)) { #view-gallery .rt-gal-head::before { background: var(--ground); } }
 .rt-gal-head .rt-gal-q { flex: 0 1 240px; width: auto; min-width: 0; margin: 0; }
 /* back to the groups (galUp), at the toolbar's leading edge */
 .rt-gal-head .rt-gal-up { flex: none; }
@@ -1755,7 +1873,8 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gal-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 /* each card the same parts in the same places: what it says about itself
    on top, how it stands here at its foot, the feet of a row level */
-.rt-gal-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s ease; }
+.rt-gal-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s ease, transform .15s var(--ease-out); scroll-margin-top: calc(var(--gal-head-h, 26px) + 14px); }
+.rt-gal-card:active { transform: scale(.985); }
 @media (hover: hover) and (pointer: fine) { .rt-gal-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); } }
 .rt-gal-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .rt-gal-card .hd, .rt-gal-detail .hd { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
@@ -1790,7 +1909,7 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gal-skcard .sk-line.short { width: 64%; }
 .rt-gal-skcard .sk-facts { width: 46%; height: 8px; margin: 8px 0 4px; }
 /* the next page: room under it, so it never sits on the window's edge */
-.rt-gal-more { justify-self: center; margin-bottom: 12px; overflow-anchor: none; }
+.rt-gal-more { justify-self: center; margin-bottom: 12px; overflow-anchor: none; scroll-margin-top: calc(var(--gal-head-h, 26px) + 14px); }
 .rt-gal-more.busy { color: var(--muted); cursor: default; }
 /* a group opened: what it is, how it routes, its models as they'd be here */
 .rt-gal-dhead { display: flex; align-items: center; height: 26px; }
@@ -1798,6 +1917,17 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 /* as wide as the cards it opened from: its stage needs the room; only its
    words keep a reading width */
 .rt-gal-detail { display: grid; gap: 10px; padding: 16px 18px; }
+/* placeholder stage while a slow groups/preview request is still in flight,
+   reserving the flow stage's room so the detail never flashes an expanded raw
+   model list before the stage arrives (chen on Discord) */
+.rt-gal-skflow { display: grid; gap: 10px; padding: 14px 2px 6px; }
+.rt-gal-skflow-stage { display: grid; grid-template-columns: 112px 112px minmax(0, 440px); column-gap: 44px; align-items: center; }
+.rt-gal-skflow-node { height: 96px; border-radius: 12px; }
+.rt-gal-skflow-rows { display: grid; gap: 6px; }
+.rt-gal-skflow-row { height: 34px; border-radius: 10px; }
+.rt-gal-skflow-cap { height: 14px; width: min(320px, 65%); margin-top: 10px; border-radius: 5px; }
+.rt-galpage.max520 .rt-gal-skflow-stage { grid-template-columns: 1fr 1fr; column-gap: 28px; row-gap: 22px; }
+.rt-galpage.max520 .rt-gal-skflow-rows { grid-column: 1 / -1; padding-left: 24px; }
 .rt-gal-detail h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: calc(600 + var(--ui-shift, 0)); line-height: 1.35; overflow-wrap: anywhere; }
 .rt-gal-detail .by { margin-top: -6px; white-space: normal; }
 .rt-gal-detail .about { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; max-width: 72ch; }
@@ -1830,7 +1960,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-gf .rt-src b::before { content: none; }
 .rt-gf-rows { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .rt-gf-rows li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
-.rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; user-select: none; }
+.rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; }
 .rt-gf-rows .no { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
 .rt-gf-rows li > b { min-width: 0; font-weight: calc(500 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .rt-gf-rows li > em { min-width: 0; max-width: 220px; display: flex; justify-content: flex-end; font-style: normal; font-size: 11.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1874,7 +2004,9 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
   .rt-gf-rows .tag { transform: none; }
   .rt-gf-rows .bar > i { transition: background-color .2s ease; }
   button.rt-gal-sub svg { transition: none; }
+  .rt-gal-card:active { transform: none; }
 }
+:root[data-motion="reduce"] .rt-gal-card:active { transform: none; }
 :root[data-motion="reduce"] :is(.rt-gf-rows li.hit, .rt-gf-rows li.land .rt-gf-mc, .rt-gf .rt-hub.tick, .rt-gf .rt-src.tick, .rt-gf .rt-wires path.live) { animation: none; }
 :root[data-motion="reduce"] .rt-gf-cap.in { animation: rtfade .2s ease; }
 .rt-gal-detail .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }

@@ -42,6 +42,35 @@ func withReplySink(ctx context.Context, id string, put func(http.Header)) contex
 // reply at all (a media key about to be asked, or one that got none)
 // clears what an earlier one said.
 func heardReply(ctx context.Context, p provider.Provider, res *http.Response) {
+	heardReplyFor(ctx, p, "", nil, res)
+}
+
+// codexBackendReplyHeaders are the ChatGPT backend's reply headers Codex
+// 0.179 reads besides the model, the request id and those magpie says of
+// its own (the turn state, the account's windows, the model list's tag):
+// x-reasoning-included, by its presence, says the usage counts the
+// reasoning already, which Codex's context use and auto-compaction go by
+// (codex-api sse/responses.rs, ServerReasoningIncluded); the safety
+// buffering pair says the turn may be held back for a safety check and
+// which faster model Codex may offer meanwhile (safety_buffering.rs).
+// A turn on one of magpie's ChatGPT accounts dropped them, where Codex's
+// own sign-in passed them (Mashiro77777777 and Archivemylife on X).
+var codexBackendReplyHeaders = [...]string{
+	"X-Reasoning-Included",
+	"X-Codex-Safety-Buffering-Enabled",
+	"X-Codex-Safety-Buffering-Faster-Model",
+}
+
+// heardReplyFor is heardReply for a request on model sent, of an agent's
+// request whose headers are in: a Codex turn on one of magpie's ChatGPT
+// accounts is told the model the backend moved it to, as Codex's own
+// sign-in tells it (backendMovedTo), and the rest of what Codex reads off
+// the backend's reply (codexBackendReplyHeaders).
+func heardReplyFor(ctx context.Context, p provider.Provider, sent string, in http.Header, res *http.Response) {
+	if res != nil {
+		// a Remote magpie's member and route there, for the try's row
+		heardThere(ctx, p, res.Header)
+	}
 	s, ok := ctx.Value(replySinkKey{}).(replySink)
 	if !ok || s.id != p.ID {
 		return
@@ -54,6 +83,24 @@ func heardReply(ctx context.Context, p provider.Provider, res *http.Response) {
 	if own, _ := ctx.Value(codexCatalogReply{}).(bool); own {
 		// The Codex route's tag is magpie's model list's, not the vendor's.
 		passed.Del("X-Models-Etag")
+	}
+	if in != nil && fromCodex(in) && res.Request != nil && atChatGPT(res.Request.URL) {
+		if m := backendMovedTo(sent, res.Header); m != "" {
+			if passed == nil {
+				passed = http.Header{}
+			}
+			passed.Set(servedModelHeaders[0], m)
+		}
+		// what else Codex reads off the backend's reply, as its own
+		// sign-in passes it (codexBackendReplyHeaders)
+		for _, k := range codexBackendReplyHeaders {
+			if vs := res.Header.Values(k); len(vs) > 0 {
+				if passed == nil {
+					passed = http.Header{}
+				}
+				passed[http.CanonicalHeaderKey(k)] = slices.Clone(vs)
+			}
+		}
 	}
 	s.put(tierThere(p, res.Header, passed))
 }

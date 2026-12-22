@@ -2,10 +2,10 @@ package gateway
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
-	"github.com/yetone/magpie/internal/settings"
 )
 
 // Settings › Models › Speech (Hank on Discord) picks the model speech is
@@ -22,7 +22,7 @@ import (
 // audioPick is the Speech setting of kind's API (catalog.ServesSpeech,
 // catalog.ServesTranscription).
 func audioPick(kind string) string {
-	s := settings.Shared()
+	s := provider.HeldSettings()
 	if kind == catalog.ServesSpeech {
 		return s.TextToSpeech
 	}
@@ -66,6 +66,37 @@ func AudioMissing(kind string) string { return audioMissing(kind, audioPick(kind
 // before it saves it.
 func AudioMissingOf(kind, v string) string { return audioMissing(kind, v) }
 
+// FirstServingIn is FirstServing using serving as ServingAll(kind) already
+// returned it, so settingsState scans each provider's models once per kind.
+func FirstServingIn(serving []string) string {
+	for _, r := range serving {
+		pid, id, _ := strings.Cut(r, "/")
+		if p, err := provider.Find(pid); err == nil && p.APIModelHidden(id) {
+			continue
+		}
+		return r
+	}
+	return ""
+}
+
+// AudioMissingIn is AudioMissing using serving and groupOK already built
+// for kind.
+func AudioMissingIn(kind, v string, serving []string, groupOK func(string) bool) string {
+	if v == "" || v == "off" {
+		return ""
+	}
+	if !provider.IsGroupRef(v) {
+		if slices.Contains(serving, v) {
+			return ""
+		}
+		return v
+	}
+	if groupOK(v) {
+		return ""
+	}
+	return v
+}
+
 // audioMissing is v, a Speech pick of kind's API, when nothing serves it:
 // a model no provider that is on lists for that API (ServingAll), or a
 // routing group none of whose members does.
@@ -90,10 +121,58 @@ func audioMissing(kind, v string) string {
 // gateway tries its members in its routing's order (serveRetrieval).
 func AudioGroup(kind, ref string) bool {
 	_, ms, ok := mediaMembers(ref, kind)
-	if !ok {
+	return ok && audioMember(kind, ms, ServingAll(kind))
+}
+
+// AudioGroupsIn is AudioGroup for one group after another, with serving
+// as ServingAll(kind) gave it: what serves kind's API is listed once, not
+// once a group. Settings › Models › Speech judged every group with
+// AudioGroup, and each listed every provider's models again: with 30
+// providers of 200 models and the groups magpie finds among them, that
+// was most of a settings write's 4 to 5 seconds (chen on Discord,
+// 12-18: a panel's Hide said so that late).
+func AudioGroupsIn(kind string, serving []string) func(ref string) bool {
+	hasServesNone := false
+	for _, p := range provider.All() {
+		if p.On() && !p.DecideOnly() && p.ServesNone() {
+			hasServesNone = true
+			break
+		}
+	}
+	if len(serving) == 0 && !hasServesNone {
+		return func(string) bool { return false }
+	}
+	servingSet := make(map[string]struct{}, len(serving))
+	for _, r := range serving {
+		servingSet[r] = struct{}{}
+	}
+	var serves func(provider.Provider, string) bool
+	return func(ref string) bool {
+		_, ms, ok := mediaMembers(ref, kind)
+		if !ok {
+			return false
+		}
+		for _, m := range ms {
+			if _, ok := servingSet[m.Provider.ID+"/"+m.Model]; ok {
+				return true
+			}
+			if m.Provider.ServesNone() {
+				if serves == nil {
+					serves = servesKind(kind)
+				}
+				if serves(m.Provider, m.Model) {
+					return true
+				}
+			}
+		}
 		return false
 	}
-	serves, serving := servesKind(kind), ServingAll(kind)
+}
+
+// audioMember is whether one of ms serves kind's API: listed in serving
+// (ServingAll), or served as servesKind judges it.
+func audioMember(kind string, ms []provider.Member, serving []string) bool {
+	serves := servesKind(kind)
 	return slices.ContainsFunc(ms, func(m provider.Member) bool {
 		return slices.Contains(serving, m.Provider.ID+"/"+m.Model) || serves(m.Provider, m.Model)
 	})

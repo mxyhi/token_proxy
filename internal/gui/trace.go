@@ -460,8 +460,9 @@ func mainURL(view, query string) string { return "/?view=" + view + query }
 // restart to update) as ShowMain takes it: a name, never parameters.
 func argView(s string) string { return url.QueryEscape(s) }
 
-// quotaView opens the Usage overview at a provider/account card, or at
-// the period of one of magpie's own totals (trayTotal). Invalid provider
+// quotaView opens the Usage overview at a provider/account card, at
+// the period of one of magpie's own totals (trayTotal), or a spend cap's
+// provider in its editor (traySpend). Invalid provider
 // names fall back to the overview without a target.
 func quotaView(id string) string {
 	view := "usage&tab=usage"
@@ -469,6 +470,13 @@ func quotaView(id string) string {
 		// magpie's own total: the Requests tab at its period, which sums
 		// what the total does (trayTotalSum)
 		return "usage&tab=requests&period=" + string(p)
+	}
+	if c, ok := strings.CutPrefix(id, traySpend); ok {
+		// a spend cap or a budget: the provider's editor, where it is set
+		if pid, _, _ := strings.Cut(c, "|"); mainName.MatchString(pid) {
+			return "providers&edit=" + url.QueryEscape(pid)
+		}
+		return view
 	}
 	provider, _, hasAccount := strings.Cut(id, "|")
 	if mainName.MatchString(provider) {
@@ -621,6 +629,55 @@ func traceRoutes(mux *http.ServeMux) {
 			return
 		}
 		http.Error(rw, "route history is no longer available", http.StatusNotFound)
+	})
+	// the routing behind a try a Remote magpie answered, asked of that
+	// magpie by the route id its reply named, with the key the try went
+	// with (provider.AskRemoteRoute; enocxzlw on X): an error says why it
+	// can't be read, never an empty route
+	mux.HandleFunc("GET /api/gateway/remote-route", func(rw http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		id, err := strconv.ParseInt(q.Get("route"), 10, 64)
+		if err != nil || id <= 0 {
+			http.Error(rw, "invalid route id", http.StatusBadRequest)
+			return
+		}
+		p, err := provider.Find(q.Get("provider"))
+		if err != nil || p == nil || !p.IsRemoteMagpie() {
+			http.Error(rw, "no such remote magpie", http.StatusNotFound)
+			return
+		}
+		var at time.Time
+		if ms, err := strconv.ParseInt(q.Get("at"), 10, 64); err == nil && ms > 0 {
+			at = time.UnixMilli(ms)
+		}
+		route, err := provider.AskRemoteRoute(r.Context(), *p, q.Get("key"), id, at)
+		if err != nil {
+			writeJSON(rw, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, map[string]any{"route": route})
+	})
+	// a Remote magpie's routing group, for the stage to hang under its
+	// leaf (provider.RemotePlan, kept a while; enocxzlw on X): an error
+	// says it is unknown, and the leaf is drawn as it was
+	mux.HandleFunc("GET /api/gateway/remote-plan", func(rw http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		model := strings.TrimSpace(q.Get("model"))
+		if model == "" || len(model) > 512 {
+			http.Error(rw, "invalid model", http.StatusBadRequest)
+			return
+		}
+		p, err := provider.Find(q.Get("provider"))
+		if err != nil || p == nil || !p.IsRemoteMagpie() {
+			http.Error(rw, "no such remote magpie", http.StatusNotFound)
+			return
+		}
+		plan, err := provider.RemotePlan(r.Context(), *p, q.Get("key"), model, q.Get("fresh") == "1")
+		if err != nil {
+			writeJSON(rw, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(rw, map[string]any{"plan": plan})
 	})
 	mux.HandleFunc("GET /api/gateway/trace", func(rw http.ResponseWriter, r *http.Request) {
 		gw := served.Load()

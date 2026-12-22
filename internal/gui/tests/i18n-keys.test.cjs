@@ -45,8 +45,9 @@ test("a plugin's words are its own", () => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
-        // Third-party libraries don't use the window's translation keys.
-        if (p !== path.join(assets, "vendor") && !["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party"].includes(e.name)) walk(p);
+        // third_party and assets/vendor are vendored code, which says
+        // nothing to the window (mermaid.min.js's YAML errors, b57882d10)
+        if (!["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party", "vendor"].includes(e.name)) walk(p);
       } else if (/\.(go|js|html|css)$/.test(e.name) && e.name !== "i18n.js" && !e.name.endsWith("_test.go")) {
         // a Go test says nothing to the window: claude_image_budget_test.go's
         // "turn i, with an image" turned this red for a day (#6877)
@@ -94,9 +95,9 @@ test("every word the window says has a key", () => {
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) {
-        if (p !== path.join(assets, "vendor")) walk(p);
-      } else if (e.name.endsWith(".js") && e.name !== "i18n.js") files.push(p);
+      // vendored code (mermaid.min.js) has its own t(), not the window's
+      if (e.isDirectory()) { if (e.name !== "vendor") walk(p); }
+      else if (e.name.endsWith(".js") && e.name !== "i18n.js") files.push(p);
     }
   };
   walk(assets);

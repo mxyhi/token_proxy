@@ -1113,8 +1113,12 @@ are marked the same way; a fresh read whose reset already lags it is not
 `TestKeptWindowResetSinceItsReadingIsNotFull`,
 [quota-not-read-since.test.cjs](../../internal/gui/tests/quota-not-read-since.test.cjs).
 
-Key balance cards share a one-minute cache on ordinary reads; an explicit
-refresh bypasses it. Reads to the same upstream origin are staggered by
+Key balance cards share a one-minute cache on ordinary reads. A provider's
+`BalanceEvery` sets the minimum interval between automatic reads of each
+key, in minutes (0 for the default, up to 1440). For 24 hours after a
+rate-limit 429 from the endpoint, this interval is at least 10 minutes.
+An explicit refresh bypasses the cache and interval, but not an active
+cooldown. Reads to the same upstream origin are staggered by
 50 ms. A rate-limit 429 pauses reads to that endpoint until its
 `Retry-After`, or an exponential backoff with jitter when the header is
 absent. Reads already queued for that endpoint are skipped, while the last
@@ -1124,6 +1128,7 @@ balance/credit exhaustion 429s don't receive the rate-limit backoff.
 [`balance_rate_limit.go`](../../internal/provider/balance_rate_limit.go),
 [`balance.go`](../../internal/provider/balance.go),
 [`balance_probe.go`](../../internal/provider/balance_probe.go),
+[`balance_pace_test.go`](../../internal/provider/balance_pace_test.go),
 `TestKeyBalancesBackOffAfter429` and
 `TestBalanceProbe429IsNotRememberedAsNoBalance`.
 

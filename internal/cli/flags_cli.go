@@ -24,7 +24,7 @@ var knownFlags = sync.OnceValue(func() map[string]bool {
 	m := map[string]bool{}
 	for _, f := range strings.Fields(`
 		--about --access-only --account --accounts --addr --agent --agent-settings --all
-		--amount --as --audience --author --balance --by --cache-reads --cap --card
+		--amount --as --audience --author --balance --by --cache-read --cache-reads --cap --card
 		--careful --claim --clear --codex --confirm --context --cost --csv --ctx
 		--data-after --days --default --description --effort --efforts --email
 		--environment --error --expiring --expiring-remove --file --find --folder
@@ -39,7 +39,7 @@ var knownFlags = sync.OnceValue(func() map[string]bool {
 		--repo --reset --reset-at --reset-day --seconds --sessions --settings --show-new --sign-ins --stdin
 		--stop --stop-at --text --tier --timeout --title --tls-cert --tls-key --to
 		--tokens --ttl --unlisted --version --vision --wait --web --window --workspace
-		--yes --zone
+		--yes --zone -cache-reads -tokens
 		-Embedding -a -d -e -f -h -j -key -m -n -o -q -r -v -y`) {
 		m[f] = true
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
@@ -125,7 +126,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		// told so without the rows being made, encoded and hashed again,
 		// ~60% of an unchanged poll's ~22 MB over ~17k real sessions
 		logV, logKnown := usage.LogVersion()
-		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp()}
+		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp(), effort: codexEffortHas(usage.All)}
 		made := -1
 		listTags.Lock()
 		if t, ok := listTags.m[n]; ok && logKnown && t.same(now) && r.Header.Get("X-Magpie-Had") == t.tag {
@@ -165,7 +166,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		})
 		var modelEffort map[string][]sessions.ModelEffort
 		if codex {
-			modelEffort = usage.CodexModelEffort(usage.All)
+			modelEffort = codexEffortNow(usage.All)
 		}
 		since := time.Now()
 		for i := range out.Sessions {
@@ -280,7 +281,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		if s.Agent == "codex" {
-			addCodexModelEffort(&s, usage.CodexModelEffort(usage.All))
+			addCodexModelEffort(&s, codexEffortNow(usage.All))
 		}
 		j := sessionJSON{Session: s, Name: s.Agent, Icon: "generic"}
 		for _, a := range looksAll() {
@@ -719,11 +720,14 @@ type listTag struct {
 	log   uint64 // usage.LogVersion
 	drawn string // the agents' names and icons, and the folders
 	names string // usage aliases and found groups' public ids
-	tag   string
+	// Codex's effort was kept: an answer made while its first was built
+	// went without it (codexEffortNow), and the next has it
+	effort bool
+	tag    string
 }
 
 func (t listTag) same(u listTag) bool {
-	return t.log == u.log && t.drawn == u.drawn && t.names == u.names
+	return t.log == u.log && t.drawn == u.drawn && t.names == u.names && t.effort == u.effort
 }
 
 // sameStats is whether a and b would be sent the same: a read again
@@ -795,7 +799,7 @@ func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd string)
 				period = p
 			}
 		}
-		effort = usage.CodexModelEffort(period)
+		effort = codexEffortNow(period)
 	}
 	body := k.body
 	if body == nil || reflect.ValueOf(effort).UnsafePointer() != reflect.ValueOf(k.effort).UnsafePointer() {
@@ -1131,16 +1135,39 @@ func warmStart() {
 // The last is Codex's per-thread effort, when there are Codex sessions: a
 // first Codex page after a start read it from the whole ledger while it
 // waited (#2776), and every later ask is answered from what it kept.
+//
+// Each is for a page the window shows: the stats and Codex's effort for
+// Sessions and Usage › Sessions, the requests for Usage. With both
+// built-ins off there is nothing to warm (royce on Discord: every
+// built-in off, ~500 MB). With a 250k-row ledger the warm-up for pages
+// nobody could open took magpie to a 374 MB peak footprint and held
+// 145 MB two minutes after the start; without it, 121 MB and 79 MB.
+// Turned on later, a page's first ask reads what it needs.
 func warmSteps() []func() {
-	return []func(){
-		func() { warmStats(0, 30) },
-		func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) },
-		func() {
+	sess, use := pageShown("sessions"), pageShown("usage")
+	var steps []func()
+	if sess || use {
+		steps = append(steps, func() { warmStats(0, 30) })
+	}
+	if use {
+		steps = append(steps, func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) })
+	}
+	if sess || use {
+		steps = append(steps, func() {
 			if slices.ContainsFunc(statsFor(0).Keys, func(k string) bool { return strings.HasPrefix(k, "codex:") }) {
 				underTightGC(warmCodexEffort)
 			}
-		},
+		})
 	}
+	return steps
+}
+
+// pageShown is whether the built-in plugin id is on, so the window shows
+// its page: before the runtime's first Refresh, every one is. A var for
+// tests.
+var pageShown = func(id string) bool {
+	rt := pluginrt.Running()
+	return rt == nil || rt.Active(id)
 }
 
 // warmCodexEffort reads what the Sessions page's Codex rows ask for.
@@ -1212,6 +1239,12 @@ func coldTurn(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			t.Stop()
+		}
+		// a range picked while this one waited stops its reads (the page's
+		// rangeSignal): a turn that came as the reader went, the two ready
+		// at once, isn't spent reading for nobody
+		if r.Context().Err() != nil {
+			return
 		}
 		h(rw, r)
 	}

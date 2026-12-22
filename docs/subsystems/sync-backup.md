@@ -96,6 +96,23 @@ clone a working tree or synchronize arbitrary files.
   `held`, which no reader reads, and comes back when what counted it goes
   (`TestReportedCallCountedOnceAcrossComputers`,
   `TestReportedCopiesKeptBeforeSettledOnce`).
+  A call another magpie passed on here (a Remote magpie provider) is the
+  agent's computer's: `usage.OwnDays` leaves this computer's row of it
+  (`Via` set) out of the days it puts, and once the passing computer's days
+  are kept here, the pages that list rows beside the other computers'
+  (`keepsRow`: Requests, the heatmap, the ledger) leave that row out too,
+  from that computer's first call kept here on, so each synced computer
+  counts the call once (`clearSet.passedOn` in
+  [`cleared.go`](../../internal/usage/cleared.go), rgb_cn on X,
+  `TestUsagePassedOnCountedOnce`). The passing magpie sends its stable computer id (`X-Magpie-Via-ID`,
+  stored in `usage.Extra.ViaID` without touching `rowSource`), which
+  matches the kept computer's id directly even when its display name was
+  set by hand or `Via` fell back to the caller's IP address (#10790).
+  `SharedDay.Host` also carries the sender's OS host name when it differs
+  from `Name`, so historical `Via` rows without `ViaID` still match
+  against `Name` or `Host` (whole or up to the first dot). The Overview,
+  this computer's alone, still counts the row, and so do a key's limit
+  and the allowances.
 - [`agents.go`](../../internal/davsync/agents.go) puts this computer's
   agents, with where each keeps its instructions, MCP servers, skills and
   subagents (`library.Mine`), at `usage/<id>.magpie-agents`, gzipped and
@@ -142,7 +159,10 @@ network (`LAN`) and the addresses let in to it (`AllowIPs`), the private
 hosts magpie may download from (`FetchPrivate`), the Dock, gateway
 mode, keeping awake, lightweight windows, WSL lookups, account discovery, when
 allowances are read, recording gateway conversations, the Mac terminal a
-session resumes in (`SessionTerminal`), what the menu bar shows and a
+session resumes in (`SessionTerminal`), what the menu bar shows, which
+lines the routing groups' cards show (`NoSavings`, `NoSavingsCard`,
+`NoSavingsPanel`, `NoGroupSavings`, `NoGroupTokens` and `NoNameLinks`: a
+line hidden on one computer came back from another's copy) and a
 container's update webhook (`UpdateHook` and its token, which `Collect`
 leaves out of every bundle, its keys or not). Launch at
 login is the system's own setting (`internal/autostart`) and the listen
@@ -222,7 +242,18 @@ with a key still syncs: its URLs and API, the header it is sent in, the
 account behind it (AWS, Vertex, Zhipu's team), a client certificate and the
 server's pin, and a secret header (`SecretHeader`) among the headers.
 Which providers there are, their names and icons, their order and the
-routing groups sync too. `TestProviderFieldsSortedForSync` fails on a new
+routing groups sync too, and so do the choices about the groups magpie finds
+on its own (huipeng on Discord: a provider synced unlisted lost its models'
+auto/* groups on the other computer, where "of one" was still off): found
+groups off, a model one provider serves a group too, and the providers kept
+out of them, as `Bundle.AutoGroups` ([`provider.AutoGroupChoices`](../../internal/provider/auto_group_choices.go)).
+A bundle from a magpie before them has none and leaves the choices here
+alone; at magpie's defaults they aren't hashed, so updating is no change to
+push; a provider kept here stays kept out when the other computer's choices
+come in (`MirrorAutoGroupChoices`); changed on one side they are that side's,
+on both the part's time decides (`joinAutoGroups`). See
+`TestBackupCarriesAutoGroupChoices`, `TestSyncAutoGroupChoices` and
+`TestAutoGroupDefaultsHashAsBefore`. `TestProviderFieldsSortedForSync` fails on a new
 field of `Provider` until it is put on one side. On, `withSettings` adds the
 `settingsOwn` sentinel to the own set: `withoutOwn` blanks every provider's
 settings in the hashes (`provider.WithoutSettings`), so a setting here is no
@@ -383,7 +414,8 @@ The Library page says so above its Instructions, MCP, Skills, Hooks,
 Subagents and Plugins tabs (and Memory while memory is synced), with a link
 to that setting (`followNote` in `plugins/library/client.js`,
 `library-follow-server.test.cjs`).
-`Configure` keeps the choice, as it keeps `AutoEvery`. The computer
+`Configure` keeps the choice, as it keeps `AutoEvery` (`AutoChoices`: off,
+3/15/30 min, 1/6/12 hours; #847, #10960). The computer
 followed is an ordinary two-way one (`TestFollowServer`,
 `TestFollowServerSendsNoSignIn`, `sync-follow-server.test.cjs`).
 
@@ -691,8 +723,10 @@ A backup file made by `magpie backup` or Settings → Sync → Export carries th
 usage history unless `--no-usage` (or the Export form's tick) leaves it out
 (JasonLeeForOnly on Discord: a server moved by backup and restore lost every
 call). [`WithUsage`](../../internal/backup/backup.go) puts in `Bundle.Usage`:
-usage.jsonl's whole lines, gzipped ([`LogBackup`](../../internal/usage/backup_log.go);
-a line still being written is left out), their count, and the gzipped quota
+the log's whole lines, its parts in `usage-archive/` and then usage.jsonl
+([the log on disk](gateway-sessions.md#the-log-on-disk)), gzipped
+([`LogBackup`](../../internal/usage/backup_log.go); a line still being
+written is left out, and a part that can't be read fails the backup), their count, and the gzipped quota
 history (`provider.QuotaHistoryData`). `Collect` never adds it, so a sync, a
 join and an automatic backup carry no usage: sync shares usage by day files
 (`usage.go`), and an automatic backup would hold the whole log every day.
@@ -966,8 +1000,8 @@ switch that anyone with the file and the passphrase can use those accounts.
 
 @Elizabe38532427 on X asked for Claude Code's and Codex's own settings to
 go with a sync. [`library.CollectAgentFiles`](../../internal/library/agent_files.go)
-reads Claude Code's `settings.json`, Codex's `config.toml` and Pi's
-`settings.json` as leaf keys (`AgentFile`, `AgentKey`), and
+reads Claude Code's `settings.json`, Codex's `config.toml`, Pi's
+`settings.json` and omp's `config.yml` (or `config.yaml`) as leaf keys (`AgentFile`, `AgentKey`), and
 `PutAgentFiles` writes them in. Each place picks them on its own: Sync's
 **Agents' own settings** under Advanced (`Config.AgentFiles`, `set
 agent-settings=yes`), Export's **With the agents' own settings**
@@ -983,7 +1017,10 @@ with them (`Parts.AgentFiles`). Back up by itself doesn't carry them.
   `awsAuthRefresh`, `otelHeadersHelper`…). So is what magpie writes and
   works out again on each computer: Claude's `env` and model keys, and a
   status line that runs magpie; Codex's `model*`, base URLs, profiles,
-  providers and its status line feature; Pi's default provider and model.
+  providers and its status line feature; Pi's default provider and model;
+  omp's `modelRoles`, `retry.fallbackChains`, `enabledModels`,
+  `task.agentModelOverrides`, `defaultThinkingLevel`, `advisor`, `providers`,
+  and `models` (`models.yml` is separate).
   A status line of the user's own goes as its command; the script it runs
   is not copied. Any value naming magpie, its
   data folder or the gateway's address is left out (`namesMagpie`), judged

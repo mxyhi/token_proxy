@@ -29,6 +29,8 @@ var readOnlyRefused = []string{
 	"GET /v1/magpie/agent-models",
 	// an agent's files for another computer: a client's setup, not a display's
 	"POST " + AgentConfigPath,
+	// another computer's agents, reported: a client's write, not a display's
+	"POST " + provider.RemoteAgentReportPath,
 	// model lists and their Ollama spellings: what the key could use
 	"GET /v1/models", "GET /models", "GET /v1/models/{id...}", "GET /muse-code/models",
 	"GET /api/hello", "GET /api/version", "GET /api/tags",
@@ -86,7 +88,7 @@ var readOnlyRefused = []string{
 	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",
 	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta", "POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets", "POST " + ArtifactPagePath + "{ref}/_api/sample", "GET " + ArtifactPagePath + "{ref}/_api/live", "POST " + ArtifactPagePath + "{ref}/_api/files", "POST " + ArtifactPagePath + "{ref}/_api/mcp", "POST " + ArtifactPagePath + "{ref}/_api/dictation", "POST " + ArtifactPagePath + "{ref}/_api/tts", "GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/comments", "GET " + artifactBlobPath + "{id}", "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath, ToolsMCPPath, ToolsMCPOne + "{plugin}",
 	HubMCPPath + "{agent}", HubMCPAll, CodexPath + "/", "GET " + CodexCatalogPath,
-	"GET /v1beta/models", "POST /v1beta/models/{call...}", "POST " + interactionsPath, "/",
+	"GET /v1beta/models", "POST /v1beta/models/{call...}", "POST " + interactionsPath, "POST " + interactionsQuotaPath, "/",
 }
 
 var wildcard = regexp.MustCompile(`\{[a-z]+(\.\.\.)?\}`)

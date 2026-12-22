@@ -49,8 +49,15 @@ type cRequest struct {
 		ToolCallID       string          `json:"tool_call_id,omitempty"`
 	} `json:"messages"`
 	Tools []struct {
-		Type     string `json:"type"`
-		Function struct {
+		Type string `json:"type"`
+		// a custom tool's, flat or in its custom object
+		// (chat_custom_tool.go); a field embedded here would have the
+		// whole body read by encoding/json (fastjson.go)
+		Name        string          `json:"name,omitempty"`
+		Description string          `json:"description,omitempty"`
+		Format      *chatFormat     `json:"format,omitempty"`
+		Custom      *chatCustomTool `json:"custom,omitempty"`
+		Function    struct {
 			Name        string          `json:"name"`
 			Description string          `json:"description,omitempty"`
 			Parameters  json.RawMessage `json:"parameters,omitempty"`
@@ -291,6 +298,18 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				continue
 			}
 		}
+		if t.Type == "custom" {
+			// Cursor's ApplyPatch, as a function taking its input
+			// (chat_custom_tool.go)
+			if ct, ok := chatCustom(chatCustomTool{Name: t.Name, Description: t.Description, Format: t.Format}, t.Custom); ok {
+				r.Tools = append(r.Tools, Tool{Name: ct.Name, Description: customDescription(ct), Schema: customSchema})
+				if r.Namespaced == nil {
+					r.Namespaced = map[string]nsTool{}
+				}
+				r.Namespaced[ct.Name] = nsTool{Name: ct.Name, Custom: true}
+			}
+			continue
+		}
 		if t.Type != "" && t.Type != "function" {
 			continue
 		}
@@ -305,9 +324,21 @@ func readChat(body []byte, facts bool) (*Request, error) {
 			Function struct {
 				Name string `json:"name"`
 			} `json:"function"`
+			// a custom tool's, OpenAI's {"type":"custom","custom":
+			// {"name"}} or flat, and a function's flat as Responses
+			// names it (Cursor's)
+			Custom struct {
+				Name string `json:"name"`
+			} `json:"custom"`
+			Name string `json:"name"`
 		}
-		if decodeJSON(c.ToolChoice, &o) == nil && o.Function.Name != "" {
-			r.ToolChoice = "name:" + o.Function.Name
+		if decodeJSON(c.ToolChoice, &o) == nil {
+			switch name := cmp.Or(o.Function.Name, o.Custom.Name); {
+			case name != "":
+				r.ToolChoice = "name:" + name
+			case (o.Type == "custom" || o.Type == "function") && o.Name != "":
+				r.ToolChoice = "name:" + o.Name
+			}
 		}
 	}
 	return r, nil
@@ -716,6 +747,37 @@ func kimiOfficialHost(host string) bool {
 // joinTexts joins text parts once, at their joined size: a long turn
 // is many parts, and a Builder grown part by part copied the turn
 // several times over on every request
+// apartPart stands between two user messages buildChat sends as one: a
+// blank line, written as it is into a string (joinTexts, which copies
+// each text once) and put before the next text in a list of parts
+// (withoutApartParts).
+func apartPart() map[string]any {
+	return map[string]any{"type": "text", "text": "\n\n", apartKey: true}
+}
+
+const apartKey = "\x00apart"
+
+// withoutApartParts is content with each apartPart's blank line at the
+// start of the text part after it, and left out where none follows.
+func withoutApartParts(content []map[string]any) []map[string]any {
+	if !slices.ContainsFunc(content, func(c map[string]any) bool { return c[apartKey] != nil }) {
+		return content
+	}
+	out := make([]map[string]any, 0, len(content))
+	for i, c := range content {
+		if c[apartKey] == nil {
+			out = append(out, c)
+			continue
+		}
+		if i+1 < len(content) && content[i+1]["type"] == "text" {
+			if t, ok := content[i+1]["text"].(string); ok {
+				content[i+1]["text"] = "\n\n" + t
+			}
+		}
+	}
+	return out
+}
+
 func joinTexts(content []map[string]any) string {
 	if len(content) == 1 {
 		return content[0]["text"].(string)
@@ -738,7 +800,7 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 	if r.System != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": r.System})
 	}
-	replay, wants := chatReplaysReasoning(host, model), chatWantsReasoning(host, model)
+	replay, wants := chatReplaysReasoning(host, model) || r.replayReasoning, chatWantsReasoning(host, model)
 	// MiniMax's own Chat API gives a model's thinking in the text, between
 	// <think> tags, and wants it back there on the turns after (its
 	// interleaved thinking): the decoder takes it out as thinking (#1267),
@@ -874,7 +936,7 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 			if plain {
 				msgs = append(msgs, map[string]any{"role": "user", "content": joinTexts(content)})
 			} else {
-				msgs = append(msgs, map[string]any{"role": "user", "content": content})
+				msgs = append(msgs, map[string]any{"role": "user", "content": withoutApartParts(content)})
 			}
 			content, plain = nil, true
 		}
@@ -883,32 +945,52 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 		// tool_calls it answers — a strict upstream (Kimi) refuses the
 		// request otherwise, 400 "tool_call_id is not found".
 		var tools []map[string]any
+		needApart, emptyText := false, false
+		addText := func(text string) {
+			if text == "" {
+				emptyText = true
+				return
+			}
+			if needApart && len(content) > 0 {
+				// a message of its own that the read joined to the one
+				// before (mergeTurns): a blank line between them, as
+				// two messages are apart, or the string runs one into
+				// the next (a compaction's summary into the user's
+				// newest message)
+				content = append(content, apartPart())
+			}
+			needApart = false
+			content = append(content, map[string]any{"type": "text", "text": text})
+		}
 		for _, p := range m.Parts {
+			if p.starts && len(content) > 0 {
+				needApart = true
+			}
 			switch p.Kind {
 			case Text:
-				content = append(content, map[string]any{"type": "text", "text": p.Text})
+				addText(p.Text)
 			case File:
 				if isVideo(p) && !r.videoOff {
-					plain = false
+					plain, needApart = false, false
 					content = append(content, chatVideo(p))
 					break
 				}
 				if r.audioOn && isAudio(p) && p.Data != "" && m.Role == "user" {
-					plain = false
+					plain, needApart = false, false
 					content = append(content, chatAudioPart(p, r.chatAudio))
 					break
 				}
 				if r.pdfOn && isPDF(p) && p.Data != "" && m.Role == "user" {
-					plain = false
+					plain, needApart = false, false
 					content = append(content, chatPDFPart(p))
 					break
 				}
 				// told of, not carried: Chat upstreams' file support is
 				// uneven, and a 400 here loses the whole turn (#934) — the
 				// Responses and Messages tongues carry it whole (#5452)
-				content = append(content, map[string]any{"type": "text", "text": attachmentText(p)})
+				addText(attachmentText(p))
 			case Image:
-				plain = false
+				plain, needApart = false, false
 				content = append(content, chatImage(p))
 			case ToolResult:
 				out := p.Text
@@ -934,6 +1016,9 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 				tools = append(tools, tool)
 				seeLater(p)
 			}
+		}
+		if len(content) == 0 && len(tools) == 0 && len(seen) == 0 && emptyText {
+			content = append(content, map[string]any{"type": "text", "text": ""})
 		}
 		msgs = append(msgs, tools...)
 		afterTool = len(tools) > 0 && len(content) == 0 && len(seen) == 0
@@ -1898,6 +1983,17 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		d.giveHeld(emit)
 		return nil
 	}
+	if d.started {
+		if p, ok := chatDeltaInPlace(data); ok {
+			d.piece(p, emit)
+			return nil
+		}
+	}
+	return d.decodeWhole(data, emit)
+}
+
+// decodeWhole is decode by decoding the chunk whole.
+func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 	var ch struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
@@ -1976,12 +2072,8 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		// index. A missing, null, or malformed index says nothing about
 		// which choice this chunk belongs to, so it cannot select or reject
 		// one. Passthrough still relays every choice unchanged.
-		if index, ok := chatChoiceIndex(c.Index); ok {
-			if d.choice == "" {
-				d.choice = index
-			} else if index != d.choice {
-				continue
-			}
+		if !d.ours(c.Index) {
+			continue
 		}
 		// Some relays send the same thought under both names; one is enough.
 		t := c.Delta.ReasoningContent
@@ -2000,19 +2092,11 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		} else {
 			decodeJSON(c.Delta.Content, &content)
 		}
-		if t != "" {
-			emit(Event{Kind: KThink, Text: t})
-			if !d.thought && d.lead == "" {
-				// a reply whose thinking has a field of its own doesn't
-				// also give it in its text: a <think> there is the
-				// model's words (#2634)
-				d.past = true
-			}
-		}
 		if c.Delta.ExtraContent.Google.Thought {
+			d.said(t, "", emit)
 			d.markedThought(content, emit)
-		} else if content != "" {
-			d.text(content, emit)
+		} else {
+			d.said(t, content, emit)
 		}
 		if len(c.Delta.ToolCalls) > 0 {
 			d.end(emit)
@@ -2034,6 +2118,53 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		emit(Event{Kind: KUsage, Usage: ch.Usage.streamed(&d.prompt)})
 	}
 	return nil
+}
+
+// ours is whether a choice of this index is the reply's: translation has
+// one reply, the first readable choice index. A missing, null, or
+// malformed index says nothing about which choice a chunk belongs to, so
+// it cannot select or reject one.
+func (d *chatDecoder) ours(index json.RawMessage) bool {
+	if i, ok := chatChoiceIndex(index); ok {
+		if d.choice == "" {
+			d.choice = i
+		} else if i != d.choice {
+			return false
+		}
+	}
+	return true
+}
+
+// said gives a choice's reasoning, then its text.
+func (d *chatDecoder) said(think, text string, emit func(Event)) {
+	if think != "" {
+		emit(Event{Kind: KThink, Text: think})
+		if !d.thought && d.lead == "" {
+			// a reply whose thinking has a field of its own doesn't
+			// also give it in its text: a <think> there is the
+			// model's words (#2634)
+			d.past = true
+		}
+	}
+	if text != "" {
+		d.text(text, emit)
+	}
+}
+
+// piece is a chunk chatDeltaInPlace read: one choice of reasoning or
+// text, or a piece of a call's arguments, no finish; given as
+// decodeWhole gives it.
+func (d *chatDecoder) piece(p chatPiece, emit func(Event)) {
+	if !d.ours(p.index) {
+		return
+	}
+	d.said(p.think, p.text, emit)
+	if p.call {
+		d.end(emit)
+		var tc cToolCall
+		tc.Function.Arguments = p.callArgs
+		d.toolCall(p.callAt, tc, emit)
+	}
 }
 
 // heldCall is a tool call whose fragments came by turns with another's,
@@ -2186,6 +2317,11 @@ type chatEncoder struct {
 	tool    int
 	sigs    int // reasoning_details entries given
 	col     collector
+	// named are the request's custom tools, whose calls are given their
+	// input as arguments (chat_custom_tool.go), and custom the open
+	// call's to one
+	named  map[string]nsTool
+	custom chatCustomArgs
 	// out is the array each delta's chunk is written in, again for the
 	// next: what it is written to copies what it keeps, as a Writer does
 	out []byte
@@ -2279,7 +2415,9 @@ func (e *chatEncoder) event(ev Event) {
 			e.sigs++
 		}
 	case KToolStart:
+		e.endCustom()
 		e.tool++
+		e.custom.on = customTool(e.named, ev.Name)
 		id := ev.ID
 		if id == "" {
 			id = "call_" + newID()
@@ -2288,9 +2426,18 @@ func (e *chatEncoder) event(ev Event) {
 			"function": map[string]any{"name": ev.Name, "arguments": ""}}}}, nil, nil)
 	case KToolArgs:
 		if e.tool >= 0 && ev.Text != "" {
-			e.deltaChunk(`{"tool_calls":[{"function":{"arguments":`, ev.Text, e.tool)
+			text := ev.Text
+			if e.custom.on {
+				// a custom tool's input, as it is read out of the
+				// arguments
+				if text = e.custom.feed(text); text == "" {
+					break
+				}
+			}
+			e.deltaChunk(`{"tool_calls":[{"function":{"arguments":`, text, e.tool)
 		}
 	case KError:
+		e.custom = chatCustomArgs{}
 		failed := map[string]any{"message": ev.Text, "type": streamErrorType(ev)}
 		if code := cmp.Or(ev.Code, ev.VendorCode); code != "" {
 			// preserve the upstream error type, including refusals, and
@@ -2308,18 +2455,31 @@ func (e *chatEncoder) event(ev Event) {
 // Completions stream alive; its readers skip one.
 func (e *chatEncoder) keepalive() { e.w.comment("keepalive") }
 
+// endCustom gives the rest of the open custom tool call's input, which
+// its arguments gave only once read whole.
+func (e *chatEncoder) endCustom() {
+	if !e.custom.on {
+		return
+	}
+	if rest := e.custom.end(); rest != "" && e.tool >= 0 {
+		e.deltaChunk(`{"tool_calls":[{"function":{"arguments":`, rest, e.tool)
+	}
+}
+
 func (e *chatEncoder) finish() {
 	if !e.started {
 		e.start(Event{})
 	}
+	e.endCustom()
 	res := e.col.finish()
 	e.chunk(nil, stopToChat(res.Stop), nil)
 	e.chunk(nil, nil, res.Usage.chat())
 	e.w.event("", "[DONE]")
 }
 
-// renderChat is the non-streaming reply.
-func renderChat(res Result, model string) []byte {
+// renderChat is the non-streaming reply; a call to one of named's
+// custom tools is given its input as its arguments (chat_custom_tool.go).
+func renderChat(res Result, model string, named map[string]nsTool) []byte {
 	msg := map[string]any{"role": "assistant", "content": nil}
 	var calls []map[string]any
 	var think string
@@ -2347,8 +2507,12 @@ func renderChat(res Result, model string) []byte {
 			if id == "" {
 				id = "call_" + newID()
 			}
+			args := argsString(p)
+			if customTool(named, p.Name) {
+				args = chatCustomCall(string(p.Args))
+			}
 			calls = append(calls, map[string]any{"id": id, "type": "function",
-				"function": map[string]any{"name": p.Name, "arguments": argsString(p)}})
+				"function": map[string]any{"name": p.Name, "arguments": args}})
 		}
 	}
 	if len(calls) > 0 {

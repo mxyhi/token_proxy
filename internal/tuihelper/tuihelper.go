@@ -11,6 +11,11 @@
 //	           "replies": [{"ask": …, "answer": …}]}}  once
 //	{"write": "…"}                                     typed to the program
 //	{"result": {"id", "content", "isError", "tools"}}  answers a call
+//	{"pause": true}    holds the program stopped (SIGSTOP; nothing on
+//	                   Windows) while its caller waits on something else,
+//	                   as agy-tui does on a call's result: it draws
+//	                   nothing, and neither it nor the helper spends CPU.
+//	                   Any other line lets it run again first.
 //	{"stop": true}                                     ends it
 //
 // and writes, on stdout:
@@ -19,6 +24,7 @@
 //	                  (magpie's tuitools.RunMCP) to give the agent before
 //	                  it starts, as its own configuration names one
 //	{"started": true}
+//	{"paused": true|false}   the program was held stopped, or runs again
 //	{"listed": true}  the agent has listed the tools: send the first
 //	                  message after it
 //	{"call": {"id", "name", "arguments"}}   the agent called a tool; it
@@ -41,7 +47,6 @@
 package tuihelper
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +54,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -80,8 +87,20 @@ type in struct {
 	Start  *start           `json:"start"`
 	Write  *string          `json:"write"`
 	Result *tuitools.Result `json:"result"`
+	Pause  bool             `json:"pause"`
 	Stop   bool             `json:"stop"`
+	// long is a line of longLine or more (set as it is read)
+	long bool
 }
+
+// longLine is a line long enough that the heap it took goes back to the
+// system once it has been handled. The helper allocates little else, so
+// the runtime collects it only when it forces a collection, every two
+// minutes, and gives the pages back over minutes after: on a test Mac a
+// helper given two 2 MB tool results stayed at 22 MB for two minutes.
+// The collection costs about a millisecond, after a line that took more
+// to read and decode.
+const longLine = 1 << 20
 
 type mcpServer struct {
 	Command string   `json:"command"`
@@ -96,6 +115,7 @@ type exitInfo struct {
 type out struct {
 	MCP     *mcpServer     `json:"mcp,omitempty"`
 	Started bool           `json:"started,omitempty"`
+	Paused  *bool          `json:"paused,omitempty"`
 	Listed  bool           `json:"listed,omitempty"`
 	Call    *tuitools.Call `json:"call,omitempty"`
 	Dropped string         `json:"dropped,omitempty"`
@@ -110,6 +130,13 @@ func Run(args []string) error {
 		fmt.Fprintln(os.Stderr, "usage: magpie tui-helper (JSON lines on stdin; see internal/tuihelper)")
 		return errors.New("tui-helper takes no arguments")
 	}
+	// One P: the helper relays one program's terminal, a read, a redraw
+	// and a line at a time, with nothing to run in parallel. With one P a
+	// core (GOMAXPROCS's default) each read also woke idle Ps' threads to
+	// look for work: on a test Mac with 18 cores, a helper behind a 30fps
+	// redraw spent 1.0% of a core and ran 15 threads; on one P, 0.5% and
+	// 10 threads, with 1 MB less footprint.
+	runtime.GOMAXPROCS(1)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, tuidrive.EndSignals...)
 	return serve(os.Stdin, os.Stdout, sigs)
@@ -124,8 +151,7 @@ func serve(r io.Reader, w io.Writer, sigs <-chan os.Signal) error {
 		defer mu.Unlock()
 		_ = enc.Encode(o)
 	}
-	lines := bufio.NewScanner(r)
-	lines.Buffer(make([]byte, 64<<10), 64<<20)
+	lines := newLines(r)
 	var first in
 	if !lines.Scan() {
 		return lines.Err()
@@ -194,6 +220,7 @@ func serve(r io.Reader, w io.Writer, sigs <-chan os.Signal) error {
 		for lines.Scan() {
 			var m in
 			if json.Unmarshal(lines.Bytes(), &m) == nil {
+				m.long = len(lines.Bytes()) >= longLine
 				input <- m
 			}
 		}
@@ -220,6 +247,23 @@ func serve(r io.Reader, w io.Writer, sigs <-chan os.Signal) error {
 			listed = nil
 			say(out{Listed: true})
 		case m := <-input:
+			if m.Pause {
+				if t.Pause(true) {
+					say(out{Paused: &m.Pause})
+					// held stopped, the program draws nothing and the
+					// helper has nothing to do, often for an hour (a
+					// parked turn): the heap a long line or a screen grew
+					// goes back to the system now, not over the minutes
+					// the runtime's scavenger takes
+					debug.FreeOSMemory()
+				}
+				continue
+			}
+			// whatever comes next is for a running program: a write to a
+			// stopped one fills the terminal's input and waits
+			if t.Pause(false) {
+				say(out{Paused: &m.Pause})
+			}
 			if m.Write != nil {
 				if _, err := t.Write([]byte(*m.Write)); err != nil {
 					say(out{Error: "write: " + err.Error()})
@@ -234,6 +278,9 @@ func serve(r io.Reader, w io.Writer, sigs <-chan os.Signal) error {
 			}
 			if m.Stop {
 				t.Stop()
+			}
+			if m.long {
+				debug.FreeOSMemory()
 			}
 		case <-gone:
 			// the caller is gone: nothing reads what the program does

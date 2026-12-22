@@ -289,6 +289,7 @@ var notYet = map[string]string{
 	"GET /api/agents-off":                        A,  // agents_off.go
 	"POST /api/agents-off":                       A,  // agents_off.go
 	"GET /api/agents/cli":                        A,  // api.go
+	"GET /api/agents/cli/running":                W,  // api.go: what an update the window started prints, asked while it runs
 	"GET /api/agents/install":                    A,  // api.go
 	"GET /api/agents/preview/{id}":               A,  // api.go
 	"GET /api/agents/remote":                     U,  // remote_agents.go: other computers' callers, read from the usage log `magpie usage` lists
@@ -353,6 +354,7 @@ var notYet = map[string]string{
 	"POST /api/settings/codex-client":            S2, // api.go
 	"POST /api/settings/codex-compact-held/drop": S2, // api.go
 	"POST /api/settings/codex-credits":           S2, // api.go
+	"POST /api/settings/codex-daybreak":          S2, // api.go
 	"POST /api/settings/codex-descriptions":      S2, // api.go
 	"POST /api/settings/codex-images":            S2, // api.go
 	"POST /api/settings/codex-open":              S2, // api.go
@@ -371,6 +373,7 @@ var notYet = map[string]string{
 	"POST /api/settings/full-context":            S2, // api.go
 	"POST /api/settings/github-token":            S2, // api.go
 	"POST /api/settings/guide":                   W,  // api.go
+	"POST /api/settings/gateway-key-usage":       W,  // caller_keys.go: the Gateway page's keys' usage lines hidden or shown
 	"POST /api/usefor":                           W,  // usefor.go: the sidebar's pages, by what the user does with magpie
 	"POST /api/usefor/hint":                      W,  // usefor.go: the Agents page's offer put away
 	"POST /api/usefor/show":                      W,  // usefor.go: a page brought back to the sidebar
@@ -391,6 +394,7 @@ var notYet = map[string]string{
 	"POST /api/settings/quota-every":             S2, // api.go
 	"POST /api/settings/quota-left":              S2, // api.go
 	"POST /api/settings/quota-reads":             S2, // api.go
+	"POST /api/settings/agent-redact":            S2, // api.go, as the other masking routes
 	"POST /api/settings/redact-actions":          S2, // api.go
 	"POST /api/settings/redact-allow":            S2, // api.go
 	"POST /api/settings/redact-route":            S2, // api.go
@@ -468,6 +472,7 @@ var notYet = map[string]string{
 	"POST /api/local-hosts":                      S2, // localhosts.go
 	"GET /api/masking/record":                    U,  // masking.go
 	"GET /api/masking/records":                   U,  // masking.go
+	"GET /api/masking/seen":                      U,  // masking.go
 	"GET /api/masking/sent":                      U,  // masking.go
 	"GET /api/masking/summary":                   U,  // masking.go
 	"GET /api/masking/value":                     U,  // masking.go
@@ -495,6 +500,7 @@ var notYet = map[string]string{
 	"GET /api/library/share/state":               L,  // library_share.go: what is shared from here; the market has no command yet
 	"GET /api/library/skill":                     L,  // library.go
 	"GET /api/library/check/skills":              L,  // library.go: the skill check's findings; no command yet
+	"POST /api/library/instr-preview":            W,  // library.go: what Save would write, with the page's unsaved texts; the CLI saves at once
 	"POST /api/library/bili":                     L,  // library.go
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
@@ -659,6 +665,7 @@ var notYet = map[string]string{
 	"GET /api/model-speeds":                      U,  // speeds.go
 	"GET /api/gateway/held/{name}":               U,  // trace.go
 	"GET /api/gateway/history":                   U,  // trace.go
+	"GET /api/gateway/remote-route":              U,  // trace.go: a Remote magpie's routing behind one step, read when Routing's fold opens
 	"GET /api/gateway/route":                     U,  // trace.go
 	"GET /api/gateway/trace":                     U,  // trace.go
 	"POST /api/gateway/session-titles":           U,  // trace.go
@@ -674,8 +681,10 @@ var notYet = map[string]string{
 	"GET /api/usage/heatmap":                     U,  // usage.go
 	"GET /api/usage/mcp":                         U,  // usage.go: the Library MCP page's calls by server
 	"GET /api/usage/quotas/history/holds":        U,  // usage.go
+	"GET /api/usage/recap":                       U,  // usage.go: the Overview's year in review
 	"GET /api/usage/requests":                    U,  // usage.go
 	"GET /api/usage/requests/content":            U,  // usage.go
+	"GET /api/usage/spendcaps":                   U,  // usage.go: the tray panel's spend caps and budgets in one list; `magpie provider budget <id>` and `magpie provider spend-cap <id>` say each provider's
 	"GET /api/usage/traffic":                     U,  // usage.go: the live rate
 	"POST /api/usage/checkin-account":            U,  // usage.go: one account now; `magpie accounts checkin` does every account
 	"POST /api/usage/clear":                      U,  // usage.go

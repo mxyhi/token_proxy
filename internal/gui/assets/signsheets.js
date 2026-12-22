@@ -5,6 +5,20 @@
 // riskNoteOf
 import "./riskmark.js";
 
+// A Copilot account with data residency signs in at <name>.ghe.com (#723).
+const GHE_HOST = /^(https?:\/\/)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com\/?$/i;
+
+// A sign-in goes through its account's proxy (#1663); another can be
+// picked. proxyShown hides the name and password. modelorder.js names
+// proxies too, and imports this file for it.
+window.proxyShown = function (u) {
+  if (String(u || "").startsWith("@")) return savedProxyName(u);
+  return String(u || "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+};
+window.proxyName = function (v) {
+  return !v ? t("Global proxy") : v === "direct" ? t("Direct") : proxyShown(v);
+};
+
 // Copilot's enterprise on GHE.com: its host, asked before its sign-in starts
 window.copilotGHESheet = function () {
   const box = el("div", "signing copilot-ghe");
@@ -326,4 +340,49 @@ window.signProxyRow = function (sub, tt, acts = el("span", "acts"), late) {
   if (signing.askProxy) tt.append(signInProxyForm(sub));
   const line = signTestLine(sub);
   if (line) tt.append(line);
+};
+
+// cliGot: how far the download of the CLI a sign-in installs first is,
+// under "Installing {cli}…" (tmr11235 on X: OpenCode is 113 MB, and the
+// spinner alone read as stuck)
+window.cliGot = function (tt, st) {
+  const done = fmtBytes(st.installDone), total = fmtBytes(st.installTotal);
+  tt.append(el("span", "s cli-got", st.installTotal > 0 ? t("{done} of {total} downloaded", { done, total }) : t("{done} downloaded", { done })));
+};
+
+// signingKept: a sign-in's site, way, account and proxy across updates
+function signingKept() {
+  return { site: signing.site, method: signing.method, inputs: signing.inputs, forUser: signing.forUser, picked: signing.picked, askProxy: signing.askProxy, customProxy: signing.customProxy, openError: signing.openError, linkOnly: signing.linkOnly, linkAsked: signing.linkAsked };
+}
+
+window.followSignInNow = async function (id) {
+  while (signing?.id === id && signingOpen()) {
+    await new Promise((r) => setTimeout(r, 800));
+    let st;
+    try { st = await api("signin/" + id); } catch (e) {
+      // magpie has no such sign-in any more (its 404 is plain text): it
+      // restarted, or another sign-in to the same subscription took its
+      // place. Asking again would spin forever (Bjing on Discord).
+      if (e.status != 404 || signing?.id != id) continue;
+      signing = { ...signing, state: "failed", error: t("magpie stopped waiting for this sign-in: it restarted, or another sign-in to this subscription took its place. Try again.") };
+      return renderProviders();
+    }
+    if (signing?.id !== id) continue;
+    if (st.state === "waiting" || st.state === "installing") {
+      // the CLI it needed is in: now the vendor's page can open
+      if (signing.state === "installing" && st.state === "waiting" && st.url && !st.opened && !signing.linkOnly) {
+        signInPage(st.url, id);
+      }
+      if (signing.state !== st.state || signing.url !== st.url || signing.code !== st.code || signing.installDone !== st.installDone) {
+        signing = { ...st, ...signingKept(), callbackURL: signing.callbackURL, callbackSubmitting: signing.callbackSubmitting, callbackSubmitted: signing.callbackSubmitted, callbackError: signing.callbackError };
+        renderProviders();
+        copyCodeOnce();
+      }
+      continue;
+    }
+    if (st.state === "done") return signedIn(st);
+    // a failed one keeps its site and way, for Try again
+    signing = st.state === "canceled" ? null : { ...st, ...signingKept() };
+    renderProviders();
+  }
 };

@@ -76,7 +76,8 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 // would fail the same at any. It returns why it failed, and its rest when
 // it rests.
 func (s *Server) decideFailed(c candidate, status int, header http.Header, body []byte) (string, *Rest) {
-	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryable(status, body) {
+	body = provider.Unechoed(body) // the vendor's words, not an echoed request (#10873)
+	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryableOn(c.p, status, body) {
 		return failureOf(c, status, body), nil
 	}
 	rest := s.restAfter(c, status, header, body)
@@ -299,13 +300,13 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		errMsg, fail := "", ""
 		var rest *Rest
 		if status >= 300 {
-			errMsg = provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status)))
+			errMsg = c.p.MaskError(provider.APIError(b, fmt.Sprintf("%d %s", status, http.StatusText(status))))
 		}
 		if status >= 400 {
 			fail, rest = s.decideFailed(c, status, header, b)
 			// WorkBuddy's 400 11133 is its model's moment (wbModelState):
 			// the next one is asked, and nobody rests (decideFailed)
-			if !last && (retryable(status, b) || wbModelState(c.p, status, b)) {
+			if !last && (retryableOn(c.p, status, b) || wbModelState(c.p, status, b)) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
 				continue
@@ -372,7 +373,7 @@ func (s *Server) askDecisionGroup(wait time.Duration, who access.Identity, model
 	if len(cs) == 0 {
 		return verdict{}, true, fmt.Errorf("no decision model of the group %s can be asked now", g.Name)
 	}
-	v, err = s.askDecideTries(wait, cs, intents, prev, effort, text)
+	v, err = s.askDecideTries(wait, who, cs, intents, prev, effort, text)
 	return v, true, err
 }
 
@@ -387,7 +388,7 @@ func (s *Server) askDecider(wait time.Duration, who access.Identity, p provider.
 	if len(cs) == 0 {
 		return verdict{}, fmt.Errorf("no key or account of %s may be asked %s now", p.Name, model)
 	}
-	return s.askDecideTries(wait, cs, intents, prev, effort, text)
+	return s.askDecideTries(wait, who, cs, intents, prev, effort, text)
 }
 
 // decisionsUnserved reports whether OpenAI's Decisions API turned a call
@@ -443,10 +444,16 @@ func noteDecisionsRefused(p provider.Provider) {
 // says it is given, its failover included: a try each given the whole
 // wait held a request N waits before routing it (Jason on Discord, a 2m
 // hold). wait is that wait, or what a request has left of it (askWaited):
-// a try cut off by less than the whole wait is not rested for it.
-func (s *Server) askDecideTries(wait time.Duration, cs []candidate, intents []string, prev before, effort bool, text string) (v verdict, err error) {
+// a try cut off by less than the whole wait is not rested for it. What
+// each is told is masked as the request it is about is (who's Redact, a
+// key's or agent's own masking), as a chat classifier's question is.
+func (s *Server) askDecideTries(wait time.Duration, who access.Identity, cs []candidate, intents []string, prev before, effort bool, text string) (v verdict, err error) {
 	full := classifyTimeout()
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	base := context.Background()
+	if who.Redact != "" {
+		base = access.WithIdentity(base, access.Identity{Redact: who.Redact})
+	}
+	ctx, cancel := context.WithTimeout(base, wait)
 	defer cancel()
 	for _, c := range cs {
 		if ctx.Err() != nil {

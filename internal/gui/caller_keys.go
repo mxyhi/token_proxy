@@ -58,6 +58,13 @@ type keyModelJSON struct {
 	// ("<remote>/<provider>/<id>", equinox0253 on Discord), listed after
 	// that remote's models; Provider is then "<remote>/<provider>"
 	Remote string `json:"remote,omitempty"`
+	// Unticked marks an image, video, embedding, rerank or audio model the
+	// user unticked in its provider's editor (HiddenDrawers,
+	// HiddenVideomakers, HiddenAPIModels): still a model a key may be
+	// given, so it stays in the list, but the pickers fold it away until
+	// asked or searched for, unless the key has it already (ati121 on
+	// GitHub, #10932: two providers' 15 image models where 2 were ticked)
+	Unticked bool `json:"unticked,omitempty"`
 }
 
 // keyMCPJSON is an MCP server a gateway key may be held to, with its
@@ -97,7 +104,33 @@ func callerKeyRoutes(mux *http.ServeMux) {
 			// is waited for here
 			go remoteAccountsJSON(context.Background())
 		}
-		writeJSON(w, map[string]any{"keys": withLimits(keys), "accountNames": provider.AccountNames(), "accountGroups": accountGroupsJSON()})
+		writeJSON(w, map[string]any{"keys": withLimits(keys), "accountNames": provider.AccountNames(), "accountGroups": accountGroupsJSON(), "usageHidden": settings.Load().GatewayKeysUsageHidden})
+	})
+	// the keys' usage lines hidden on the Gateway page, or shown again
+	// (GatewayKeysUsageHidden, chen on Discord): kept in settings.json, so
+	// it holds over an update, a Docker image pulled again on the same
+	// /config, and in another browser
+	mux.HandleFunc("POST /api/settings/gateway-key-usage", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Hidden *bool `json:"hidden"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+			fail(w, err)
+			return
+		}
+		if in.Hidden == nil {
+			http.Error(w, `send "hidden"`, http.StatusBadRequest)
+			return
+		}
+		if err := settings.Edit(func(s *settings.Settings) error {
+			s.GatewayKeysUsageHidden = *in.Hidden
+			return nil
+		}); err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, map[string]any{"usageHidden": *in.Hidden})
 	})
 	// the subscription accounts' windows a key's limit can follow
 	// (ljayic on X): each one's 5 hours, week or month, from the cards as
@@ -155,6 +188,24 @@ func callerKeyRoutes(mux *http.ServeMux) {
 			out = slices.Insert(out, groupsEnd, keyModelJSON{ID: id, Name: cmp.Or(g.Name, g.ID), Group: true, Decides: true})
 			groupsEnd++
 		}
+		// the groups of image, video, embedding, rerank or audio models
+		// only, after those: Catalog leaves out a group none of whose
+		// members chats, but /v1/images, /v1/videos, /v1/embeddings,
+		// /v1/rerank and /v1/audio hold a key to it by its id (groupGiven),
+		// so a key held to some models could be given each member and
+		// still be refused the group (ati121 on GitHub, #10926). Ticking
+		// the members still doesn't give the group: it is picked here.
+		for _, g := range provider.Groups() {
+			if g.Hidden || g.Disabled {
+				continue
+			}
+			id := provider.GroupPrefix + g.ID
+			if slices.ContainsFunc(out, func(m keyModelJSON) bool { return strings.EqualFold(m.ID, id) }) || !gateway.GroupMakesMedia(id) {
+				continue
+			}
+			out = slices.Insert(out, groupsEnd, keyModelJSON{ID: id, Name: cmp.Or(g.Name, g.ID), Group: true})
+			groupsEnd++
+		}
 		// the models a routing group listing alone keeps out of the lists,
 		// each after its provider's: a key not given the group is listed
 		// those it may use (the gateway's keyListed), so the picker offers
@@ -206,8 +257,22 @@ func callerKeyRoutes(mux *http.ServeMux) {
 				continue
 			}
 			var media []catalog.Model
-			media = append(media, gateway.Drawers(p)...)
-			media = append(media, gateway.Videomakers(p)...)
+			// unticked: hidden in every kind it is listed under (one
+			// ticked as a video model and unticked as an image one is
+			// still a ticked model)
+			unticked := map[string]bool{}
+			untick := func(id string, hidden bool) {
+				was, seen := unticked[id]
+				unticked[id] = hidden && (!seen || was)
+			}
+			for _, m := range gateway.Drawers(p) {
+				media = append(media, m)
+				untick(m.ID, p.DrawerHidden(m.ID))
+			}
+			for _, m := range gateway.Videomakers(p) {
+				media = append(media, m)
+				untick(m.ID, p.VideomakerHidden(m.ID))
+			}
 			// and the audio, embedding and rerank models, which a held key
 			// is held to as well (#8073; modelAllowed): a model that is off
 			// is left out
@@ -219,6 +284,7 @@ func callerKeyRoutes(mux *http.ServeMux) {
 				for _, m := range ms {
 					if disabled(p.ID, m.ID) == "" {
 						media = append(media, m)
+						untick(m.ID, p.APIModelHidden(m.ID))
 					}
 				}
 			}
@@ -227,7 +293,7 @@ func callerKeyRoutes(mux *http.ServeMux) {
 				if slices.ContainsFunc(out, func(m keyModelJSON) bool { return strings.EqualFold(m.ID, id) }) {
 					continue
 				}
-				m := keyModelJSON{ID: id, Name: cmp.Or(e.Name, e.ID), Provider: p.ID, ProviderName: cmp.Or(p.Name, p.ID)}
+				m := keyModelJSON{ID: id, Name: cmp.Or(e.Name, e.ID), Provider: p.ID, ProviderName: cmp.Or(p.Name, p.ID), Unticked: unticked[e.ID]}
 				at := len(out)
 				for i := len(out) - 1; i >= 0; i-- {
 					if out[i].Provider == m.Provider {

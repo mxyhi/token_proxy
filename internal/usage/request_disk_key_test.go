@@ -10,8 +10,11 @@ import "testing"
 // 570cf7fa7c (12-08) each did it for a small saving, and none of their
 // bodies said so. Media calls priced by what they made (tmr11235 on X,
 // 12-13) moved it on purpose: the sums that skipped a call of no tokens
-// are in these files.
-const rowSourceKey = "source f73bbc2b56d3e2322435ea6d669774a7a9bfa264b6e90a179f843a7b2b8b33ba"
+// are in these files. A page counting its sums' speeds in place (12-20)
+// moved it too: the sums are built in request_page.go. Antigravity's
+// gemini-4-helium read as gemini-helium (b5b504706a, 12-21) moved it in
+// served.go without saying so; v0.1.6994 shipped that key, so it stays.
+const rowSourceKey = "source f5c9c999efe1e4659aad6ecb21e478de58284125bda6e95e035c5221ba979156"
 
 // When this is red, the change touched a file in rowSource's go:embed.
 // Move the change out of it if it can live elsewhere (log_index.go and

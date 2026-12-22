@@ -18,14 +18,18 @@ import (
 
 const searchUsage = `usage:
   magpie search                              the search APIs a model's web search goes to
-  magpie search add <api> <key> [url=<address>] [pick=turns|order]
+  magpie search add <api> <key> [url=<address>] [pick=turns|order] [depth=basic|auto|advanced|fast|ultra-fast]
                                              add one, or give one a new key
                                              (several keys as k1,k2: searches take them in turn,
-                                             or with pick=order the first until it is refused)
+                                             or with pick=order the first until it is refused;
+                                             depth= is for Tavily: auto sets auto_parameters
+                                             without search_depth, basic is the default)
   magpie search add searxng url=<address> [<key>]
   magpie search add you [<key>]              You.com: free with no key (100 searches a day)
   magpie search add contextdev [<key>]       Context.dev: with no key, rate limited and never
                                              billed; a free key has 1,000 credits a month
+  magpie search add keenable [<key>]         Keenable: with no key, limited by address and never
+                                             billed; a free key has 100,000 searches a month
   magpie search off <api>                    keep one, key and all, but never ask it
   magpie search on <api>                     ask it again
   magpie search move <api> <n>               put one at place n in the order they are asked
@@ -39,7 +43,7 @@ const searchUsage = `usage:
                                              "magpie search count default" puts 6 back
 
   apis: tavily, brave, exa, firecrawl, you, deepseek, ollama, volcengine, wsa, tinyfish, jina,
-        contextdev, searxng
+        contextdev, keenable, searxng
         and the ones a plugin gives (its search hook), as <plugin>:<id> in magpie's Settings
         › Models › Web search; a plugin that is off gives none. The plugin's name or the
         id alone will do when it names one of them (magpie search add agy-cli)
@@ -80,7 +84,7 @@ func searchCmd(args []string) error {
 	if len(args) == 0 {
 		as := provider.StoredSearchAPIs()
 		if len(as) == 0 {
-			fmt.Println(muted.Render("  no search API · magpie search add <tavily|brave|exa|firecrawl|you|deepseek|ollama|volcengine|wsa|tinyfish|jina|contextdev|searxng> <key>"))
+			fmt.Println(muted.Render("  no search API · magpie search add <tavily|brave|exa|firecrawl|you|deepseek|ollama|volcengine|wsa|tinyfish|jina|contextdev|keenable|searxng> <key>"))
 			// the plugins' too, which no list of magpie's own names (#7632)
 			if ids := pluginSearchIDs(); len(ids) > 0 {
 				fmt.Println(muted.Render("  from a plugin · magpie search add <" + strings.Join(ids, "|") + ">"))
@@ -101,6 +105,9 @@ func searchCmd(args []string) error {
 			}
 			if len(a.Keys()) > 1 {
 				what += map[bool]string{true: "  in order", false: "  in turn"}[a.Pick == provider.SearchPickOrder]
+			}
+			if a.Depth != "" {
+				what += "  depth=" + a.Depth
 			}
 			line := fmt.Sprintf("  %d. %s  %s", i+1, pad(a.Name(), 14), muted.Render(what))
 			if !a.Ready() {
@@ -146,12 +153,16 @@ func searchCmd(args []string) error {
 				if a.Pick = p; p == "" {
 					a.Pick = "turns"
 				}
+			} else if dp, ok := strings.CutPrefix(v, "depth="); ok {
+				if a.Depth = dp; dp == "" {
+					a.Depth = "basic"
+				}
 			} else if isFlag(v) {
 				return fmt.Errorf("%s is a flag, not a key: nothing was changed", v)
 			} else if a.Key == "" {
 				a.Key = v
 			} else {
-				return fmt.Errorf("magpie search add <api> <key> [url=<address>] [pick=turns|order]")
+				return fmt.Errorf("magpie search add <api> <key> [url=<address>] [pick=turns|order] [depth=basic|auto|advanced|fast|ultra-fast]")
 			}
 		}
 		if i := slices.IndexFunc(provider.StoredSearchAPIs(), func(x provider.SearchAPI) bool { return x.Vendor == a.Vendor }); i >= 0 && !urlGiven {

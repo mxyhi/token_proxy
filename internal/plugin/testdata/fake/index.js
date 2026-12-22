@@ -238,6 +238,9 @@ export const FakePlugin = async ({ client, magpie }) => ({
     // tools in place, as Anthropic's API does (#7350)
     if (process.env.FAKE_DEFERRED) cfg.provider[ID].deferredTools = true
     // $FAKE_PASSTHROUGH: the provider wants the agent's request as sent
+    if (process.env.FAKE_COMPACTION) cfg.provider[ID].compaction = true
+    // $FAKE_SEALS: its upstream seals Codex's subagent tasks (#10456)
+    if (process.env.FAKE_SEALS) cfg.provider[ID].seals = true
     if (process.env.FAKE_PASSTHROUGH) cfg.provider[ID].passthrough = true
     // $FAKE_DECIDE: the provider serves a decision API too (#1514), asked
     // at its base /systemone through the loader's fetch: fake-clef is a
@@ -278,6 +281,8 @@ export const FakePlugin = async ({ client, magpie }) => ({
   },
   auth: {
     provider: ID,
+    // FAKE_KEYSURL: the page its keys are made on (keysUrl, magpie's own)
+    keysUrl: process.env.FAKE_KEYSURL,
     single: process.env.FAKE_KEYLESS === "1",
     // FAKE_USAGE_CMD_ONLY: the usage hook takes usageCmdOnly, as agy-cli's
     // declares it (#9577)
@@ -298,7 +303,13 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // and Kiro's plugins sign in
         // $FAKE_SIGNIN: the sign-in asks the vendor there, as a device
         // sign-in asks for its code and trades it for the tokens (#1663)
-        authorize: async (inputs) => process.env.FAKE_LOOPBACK ? loopbackSignIn(inputs) : (process.env.FAKE_SIGNIN && (await fetch(process.env.FAKE_SIGNIN + "/device").catch(() => {})), {
+        // team "keep": a sign-in again that changes one field of the
+        // account's saved sign-in (magpie's ctx.account) and keeps the rest
+        authorize: async (inputs, ctx) => inputs?.team === "keep" ? {
+          url: "",
+          method: "auto",
+          callback: async () => (ctx?.account ? { ...ctx.account, type: "success", web: "fresh-web" } : { type: "failed", error: "no account to keep" }),
+        } : process.env.FAKE_LOOPBACK ? loopbackSignIn(inputs) : (process.env.FAKE_SIGNIN && (await fetch(process.env.FAKE_SIGNIN + "/device").catch(() => {})), {
           url: "https://fake.invalid/auth?where=" + inputs.where,
           instructions: "Paste the code",
           method: "code",

@@ -131,7 +131,7 @@ func TestSearchCLIContextDev(t *testing.T) {
 			t.Errorf("%s doesn't name Context.dev", name)
 		}
 	}
-	if !strings.Contains(searchUsage, "contextdev, searxng") {
+	if !strings.Contains(searchUsage, "contextdev, keenable, searxng") {
 		t.Errorf("search help's apis don't list contextdev")
 	}
 	out, err := stdoutOf(t, func() error { return searchCmd(nil) })
@@ -152,6 +152,43 @@ func TestSearchCLIContextDev(t *testing.T) {
 		t.Fatal(err)
 	}
 	if as := provider.SearchAPIs(); len(as) != 1 || as[0].Key != "ctxt_secret_k" {
+		t.Fatalf("after add with a key %+v", as)
+	}
+}
+
+// Keenable (xMopf7RF on X) is named by both help pages and the empty
+// list; add with no key gives its keyless search, and a key given later
+// is kept.
+func TestSearchCLIKeenable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for name, text := range map[string]string{"search help": searchUsage, "root help": usage} {
+		if !strings.Contains(text, "Keenable") {
+			t.Errorf("%s doesn't name Keenable", name)
+		}
+	}
+	if !strings.Contains(searchUsage, "keenable, searxng") {
+		t.Errorf("search help's apis don't list keenable")
+	}
+	out, err := stdoutOf(t, func() error { return searchCmd(nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "keenable") {
+		t.Fatalf("the empty list doesn't name keenable:\n%s", out)
+	}
+
+	if err := searchCmd([]string{"add", "keenable"}); err != nil {
+		t.Fatal(err)
+	}
+	if as := provider.SearchAPIs(); len(as) != 1 || !reflect.DeepEqual(as[0], provider.SearchAPI{Vendor: "keenable"}) {
+		t.Fatalf("after keyless add %+v", as)
+	}
+	if err := searchCmd([]string{"add", "keenable", "keen_secret_k"}); err != nil {
+		t.Fatal(err)
+	}
+	if as := provider.SearchAPIs(); len(as) != 1 || as[0].Key != "keen_secret_k" {
 		t.Fatalf("after add with a key %+v", as)
 	}
 }
@@ -363,5 +400,61 @@ func TestSearchCLIPluginShortName(t *testing.T) {
 	// an unknown word is still refused with every API named
 	if err := searchCmd([]string{"add", "google", "k"}); err == nil || !strings.Contains(err.Error(), "agy-cli:agy") {
 		t.Fatalf("unknown: %v", err)
+	}
+}
+
+// magpie search add tavily ... depth= sets Tavily's search depth mode (#10799),
+// keeps existing key and custom URL on update, shows non-default depth in the
+// list, resets with depth= or depth=basic, and rejects bad values or other APIs.
+func TestSearchCLITavilyDepth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if !strings.Contains(searchUsage, "depth=basic|auto|advanced|fast|ultra-fast") {
+		t.Errorf("searchUsage missing depth= help")
+	}
+	if err := searchCmd([]string{"add", "tavily", "tvly-1", "url=https://t.example.com", "depth=auto"}); err != nil {
+		t.Fatal(err)
+	}
+	as := provider.StoredSearchAPIs()
+	if len(as) != 1 || as[0].Depth != provider.SearchDepthAuto || as[0].URL != "https://t.example.com" || as[0].Key != "tvly-1" {
+		t.Fatalf("after add: %+v", as)
+	}
+	out, err := stdoutOf(t, func() error { return searchCmd(nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "depth=auto") {
+		t.Fatalf("list missing depth=auto:\n%s", out)
+	}
+	// updating depth alone keeps key and custom URL
+	if err := searchCmd([]string{"add", "tavily", "depth=ultra-fast"}); err != nil {
+		t.Fatal(err)
+	}
+	if as := provider.StoredSearchAPIs(); len(as) != 1 || as[0].Depth != provider.SearchDepthUltraFast || as[0].URL != "https://t.example.com" || as[0].Key != "tvly-1" {
+		t.Fatalf("after depth update: %+v", as)
+	}
+	// depth= resets back to basic (default, omitted from list)
+	if err := searchCmd([]string{"add", "tavily", "depth="}); err != nil {
+		t.Fatal(err)
+	}
+	if as := provider.StoredSearchAPIs(); len(as) != 1 || as[0].Depth != provider.SearchDepthBasic || as[0].URL != "https://t.example.com" {
+		t.Fatalf("after reset: %+v", as)
+	}
+	out, err = stdoutOf(t, func() error { return searchCmd(nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "depth=") {
+		t.Fatalf("basic depth should be omitted from list:\n%s", out)
+	}
+	for _, bad := range [][]string{
+		{"add", "tavily", "depth=bogus"},
+		{"add", "exa", "e-1", "depth=auto"},
+		{"add", "exa", "e-1", "depth="},
+	} {
+		if err := searchCmd(bad); err == nil {
+			t.Errorf("expected error for %v", bad)
+		}
 	}
 }

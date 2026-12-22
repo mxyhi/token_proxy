@@ -40,8 +40,8 @@ var settingFields = []string{
 	"KeyBalanceAuth",
 	// requests
 	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff", "NativeFetch", "Flex",
-	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "StreamOff", "Patience",
-	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted",
+	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "StreamOff", "StreamOnly", "Patience",
+	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted", "ReplayReasoning",
 	// the connection
 	"InsecureTLS", "HTTP1", "Resolve", "Proxy", "AccountProxies",
 }

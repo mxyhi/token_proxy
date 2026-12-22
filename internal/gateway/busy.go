@@ -49,6 +49,41 @@ func (s *Server) Busy() Busy {
 	return b
 }
 
+// InFlight is how many of the agents' requests are in flight (Busy's
+// Requests), read from its counter alone: no lock a request takes.
+func (s *Server) InFlight() int { return int(s.inFlight.Load()) }
+
+// Output is the reply tokens the gateway has written to the agents so
+// far, estimated from each reply's content at its model's learned rate
+// (liveRates), the replies ended included: a count that grows as replies
+// stream, so two reads a second apart are the tokens a second between
+// them, all in flight together. Rated is whether a reply in flight has
+// written tokens at a known rate; before one has (none written yet, or a
+// model with no rate learned), Output says nothing of the pace, and the
+// Mac's menu bar bird beats by the requests in flight instead
+// (gui/traybusy.go). It is read once a second at most, while requests
+// are in flight; a request pays nothing for it but an estimate as it
+// ends.
+func (s *Server) Output() (tokens int64, rated bool) {
+	s.active.mu.Lock()
+	tokens = s.active.ended
+	ls := make([]*liveRow, 0, len(s.active.m))
+	for _, f := range s.active.m {
+		if l := f.live.Load(); l != nil {
+			ls = append(ls, l)
+		}
+	}
+	// read under mu: a reply that ends meanwhile is counted once
+	for _, l := range ls {
+		if t := l.tokens(); t > 0 {
+			tokens += t
+			rated = true
+		}
+	}
+	s.active.mu.Unlock()
+	return tokens, rated
+}
+
 // awakeState is what awake.Keep holds sleep off for: the agents' requests
 // in flight and when the last ended, the turns running a tool their last
 // reply asked for, and whether other computers reach the gateway — shared
@@ -154,7 +189,9 @@ func (s *Server) counted(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		s.inFlight.Add(1)
+		if s.inFlight.Add(1) == 1 {
+			busyEdged()
+		}
 		r, done := s.active.add(r)
 		shut := func() {}
 		if f := inflightOf(r.Context()); f != nil {
@@ -184,10 +221,33 @@ func (s *Server) counted(h http.Handler) http.Handler {
 			}
 			if s.inFlight.Add(-1) == 0 {
 				s.armRelease(s.idle.restFor())
+				busyEdged()
 			}
 		}()
 		h.ServeHTTP(w, r)
 	})
+}
+
+// busyEdge is told when a gateway's first request goes in flight and when
+// its last ends: the Mac's menu bar bird, which shows requests in flight
+// (gui/traybusy.go). It runs on the request's goroutine, so it must not
+// block; it is called on those two edges only, never on a request that
+// starts or ends beside others. Nil, the default, costs a load.
+var busyEdge atomic.Pointer[func()]
+
+// OnBusyEdge sets what is told of the edges (busyEdge); nil stops it.
+func OnBusyEdge(f func()) {
+	if f == nil {
+		busyEdge.Store(nil)
+		return
+	}
+	busyEdge.Store(&f)
+}
+
+func busyEdged() {
+	if f := busyEdge.Load(); f != nil {
+		(*f)()
+	}
 }
 
 // busyCounters are the Server's counts for Busy.

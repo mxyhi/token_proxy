@@ -23,6 +23,9 @@ function fixture(lang, theme, events, options = {}) {
   let serial = 0;
   let lan = !!options.lan;
   let accountGroups = structuredClone(options.accountGroups || []);
+  // the Gateway page's Hide usage, as settings.json keeps it
+  // (gateway-key-usage); options.refuseUsage: it can't be saved
+  let usageHidden = !!options.usageHidden;
   let lanKeyID = "", rotations = 0, lanSecret = "";
   const secrets = new Map([["laptop", "fixture-laptop"], ["server", "fixture-server"], ["work", "fixture-work"]]);
   // options.lanURLs is the test's own list, so it can take the network away
@@ -46,7 +49,7 @@ function fixture(lang, theme, events, options = {}) {
     ...(container().containerHost ? { lanContainerHost: container().containerHost } : {}),
     ...(lan && options.lazyCat ? { lanLazyCat: options.lazyCat, ...(options.lazyCatBox ? { lanLazyCatBox: true } : {}) } : {}), fx: { rate: 7.2, at: new Date().toISOString() },
     ...(options.publicURL ? { gateway: "http://127.0.0.1:3999", ...publicURL() } : {}),
-    // options.settings: more of settings.json, as Settings › Privacy's masking
+    // options.settings: more of settings.json, as Settings › Privacy & Security's masking
     ...(options.settings || {}) });
   const rows = [
     { callerKeyId: "laptop", callerKeyName: "Laptop", in: 100, out: 10, cost: 0.1 },
@@ -114,7 +117,14 @@ function fixture(lang, theme, events, options = {}) {
     }
     // options.keysError: the list can't be read
     if (url.pathname === "/api/caller-keys" && options.keysError) return route.fulfill({ status: 500, json: { error: options.keysError } });
-    if (url.pathname === "/api/caller-keys") return json({ keys, accountGroups });
+    if (url.pathname === "/api/caller-keys") return json({ keys, accountGroups, usageHidden });
+    if (url.pathname === "/api/settings/gateway-key-usage") {
+      const body = req.postDataJSON();
+      events.push({ action: "gateway-key-usage", body });
+      if (options.refuseUsage) return route.fulfill({ status: 500, json: { error: options.refuseUsage } });
+      usageHidden = !!body.hidden;
+      return json({ usageHidden });
+    }
     // options.accountGroups: named sets of accounts a key's list names as
     // "@<id>" or "!@<id>" (LeiWang_2000 on X), saved and removed as
     // access.SaveAccountGroup and RemoveAccountGroup do
@@ -212,6 +222,8 @@ function fixture(lang, theme, events, options = {}) {
           const w = l.period === "account" && (options.accountWindows || []).find((w) => w.account === l.account && w.window === l.accountWindow);
           return { period: l.period, days: l.days, hours: l.hours, start: w ? w.start : new Date().toISOString(), reset: w ? w.reset : new Date(Date.now() + span).toISOString(),
             ...(l.period === "account" ? { account: l.account, accountWindow: l.accountWindow } : {}),
+            // a month of its own (OoopsHh on X), as budget.Status carries it
+            ...(l.monthly ? { monthly: l.monthly } : {}),
             // a stop's share is the window's as the test lists it (its used)
             ...(l.usedPct ? { usedPct: l.usedPct, accountUsed: w?.used || 0, stopped: (w?.used || 0) >= l.usedPct } : {}),
             calls: 0, tokens: 0, cost: 0, tokenLimit: l.tokens, costLimit: l.cost, tokensLeft: l.tokens, costLeft: l.cost, spent: false,

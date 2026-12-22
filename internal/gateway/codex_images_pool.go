@@ -39,6 +39,10 @@ func (s *Server) codexDrawsOnPool(w http.ResponseWriter, r *http.Request, rest s
 		return false
 	}
 	body = withModel(body, "codex/"+model)
+	if t := codexAskedTier(body); t != "" {
+		// drawn at the resolution Settings set, as the image MCP's are
+		body = withString(body, "resolution", t)
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path, r2.URL.RawPath = "/v1"+rest, ""
 	r2.RequestURI = ""
@@ -47,6 +51,6 @@ func (s *Server) codexDrawsOnPool(w http.ResponseWriter, r *http.Request, rest s
 	r2.Header.Del("Content-Encoding")
 	r2.Header.Del("Content-Length")
 	r2.Header.Set("Content-Type", "application/json")
-	s.images(rest == "/images/edits")(w, r2)
+	s.imagesWithDefaultFormat(rest == "/images/edits", "b64_json")(w, r2)
 	return true
 }

@@ -80,9 +80,14 @@ type SignInState struct {
 	Opened bool `json:"opened,omitempty"`
 	// Installing is the CLI being installed before the sign-in can start
 	Installing string `json:"installing,omitempty"`
-	User       string `json:"user,omitempty"`  // the account, once done
-	Plan       string `json:"plan,omitempty"`  //
-	Using      bool   `json:"using,omitempty"` // the agent was signed in to it too
+	// InstallDone and InstallTotal are how many bytes of it are
+	// downloaded, of how many (0 when unknown), for an installer that
+	// says (a plugin's auth.cli)
+	InstallDone  int64  `json:"installDone,omitempty"`
+	InstallTotal int64  `json:"installTotal,omitempty"`
+	User         string `json:"user,omitempty"`  // the account, once done
+	Plan         string `json:"plan,omitempty"`  //
+	Using        bool   `json:"using,omitempty"` // the agent was signed in to it too
 	// Again is an account listed already: its sign-in was renewed rather
 	// than a new account added (#413)
 	Again bool   `json:"again,omitempty"`
@@ -115,6 +120,9 @@ type signInFlow struct {
 	site     string           // where to sign in, for an agent with more than one (ZCode: "zai" or "bigmodel")
 	plugin   string           // a plugin's sign-in session, finished with the code pasted back
 	claude   *claudeCLISignIn // Claude Code's own sign-in, run by magpie
+
+	pluginWait context.Context // cancellation and deadline of the code exchange
+	parallel   bool            // a plugin code method with independent sessions
 	// pluginPorts are where a plugin's browser sign-in comes back to on
 	// this machine, for its address pasted (pluginsignin_paste.go)
 	pluginPorts []string
@@ -295,7 +303,7 @@ func StartSignInWith(agent string, o SignInOptions) (SignInState, error) {
 	signIns.Lock()
 	// only one sign-in per agent at a time: a newer one replaces the older
 	for id, o := range signIns.m {
-		if o.st.Agent == agent {
+		if o.status().Agent == agent {
 			o.finish(SignInState{State: "canceled"})
 			delete(signIns.m, id)
 		}
@@ -505,13 +513,16 @@ func SubmitSignInCallback(id, raw string) error {
 	if !ok {
 		return errors.New("no such sign-in")
 	}
-	if s.plugin != "" {
+	s.mu.Lock()
+	code, ports, key := s.plugin != "", s.pluginPorts != nil, s.pluginKey != nil
+	s.mu.Unlock()
+	if code {
 		return s.pluginCode(raw)
 	}
-	if s.pluginPorts != nil {
+	if ports {
 		return s.pluginCallback(raw)
 	}
-	if s.pluginKey != nil {
+	if key {
 		return s.pastedPluginKey(raw)
 	}
 	if s.claude != nil {
@@ -662,6 +673,15 @@ func WaitSignIn(ctx context.Context, id string) (SignInState, error) {
 	case <-ctx.Done():
 		s.finish(SignInState{State: "canceled"})
 		return s.status(), ctx.Err()
+	}
+}
+
+// installed notes how far the CLI's download is, while it installs.
+func (s *signInFlow) installed(done, total int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.State == "installing" {
+		s.st.InstallDone, s.st.InstallTotal = done, total
 	}
 }
 
@@ -1078,13 +1098,21 @@ func addLoginAs(in *savedLogin, update bool) (using bool, err error) {
 			return false, err
 		}
 	}
-	if err := writeLogins(upsertLogin(ls, l)); err != nil {
+	var previousClaude string
+	if l.Agent == "claude" {
+		previousClaude = claudeVersionIn(ls, l.User)
+	}
+	ls = upsertLogin(ls, l)
+	if err := writeLogins(ls); err != nil {
 		return false, err
 	}
 	if l.Agent == "claude" {
 		// signed in afresh: what Claude Code kept for it beside the
 		// agent's own is an older sign-in, and gives way
 		forgetClaudeDir(l.User)
+		if v := claudeVersionIn(ls, l.User); v != "" && v != previousClaude {
+			forgetClaudeUsageRefusal(l.User)
+		}
 	}
 	loginsSeenAt.Store(0)
 	forgetAccountCaches()

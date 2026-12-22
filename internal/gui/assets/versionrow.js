@@ -1,7 +1,8 @@
 // Settings › Version's rarer buttons, imported from renderUpdate (app.js)
 // when one is pressed, so they weigh nothing on the core: Restart
 // (yansheng1003 on X: "请在刷新旁边增加一个重启按钮"), magpie started again
-// as it is (restart.go), and a failing mirror's Download from GitHub (#893).
+// as it is (restart.go), a failing mirror's Download from GitHub (#893),
+// and Download update when downloads wait for a click (#2296).
 
 // the row's parts, as renderUpdate drew them
 const parts = (r) => {
@@ -40,14 +41,44 @@ window.restartSelf = async function (r, u) {
 // fromGitHub drops the mirror that failed and downloads from GitHub
 window.fromGitHub = async function (r) {
   if (updateBusy) return;
+  updateBusy = true;
+  const mine = seqOf(r) + 1;
+  updateSeq.set(r, mine);
   parts(r).dim();
+  let ok = false;
   try {
     prefs = await writingPrefs(api("settings/update-mirror", { mirror: "" }));
     await api(updatePath("update/install"), installFrom());
-    updateLast = null;
-    renderSettings(); // the source row says GitHub, this one the download
+    ok = true;
   } catch (e) {
     statusTErr(e);
-    renderUpdate(r);
+  } finally {
+    updateBusy = false;
   }
+  if (ok) updateLast = null;
+  if (!r.isConnected || seqOf(r) !== mine) return;
+  updateSeq.set(r, mine + 1);
+  if (ok) renderSettings(); // the source row says GitHub, this one the download
+  else renderUpdate(r);
+};
+
+// getUpdate downloads the version found (downloads on a click), the row's
+// buttons dimmed until the answer draws it again
+window.getUpdate = async function (r, u) {
+  if (updateBusy) return;
+  updateBusy = true;
+  const mine = seqOf(r) + 1;
+  updateSeq.set(r, mine);
+  parts(r).dim();
+  let a;
+  try {
+    a = await api(updatePath("update/install"), {});
+  } catch (e) {
+    a = { state: "error", error: e.message, current: u.current };
+  } finally {
+    updateBusy = false;
+  }
+  if (!r.isConnected || seqOf(r) !== mine) return;
+  updateSeq.set(r, mine + 1);
+  renderUpdate(r, a);
 };

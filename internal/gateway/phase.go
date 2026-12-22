@@ -415,6 +415,14 @@ func (e *lineEdits) data(lines []byte, at int, nb, end []byte) {
 	e.b = append(append(append(e.b, "data: "...), nb...), end...)
 }
 
+// event is the line at at in lines, its SSE event name now name, ending in end.
+func (e *lineEdits) event(lines []byte, at int, name string, end []byte) {
+	if e.b == nil {
+		e.b = append(make([]byte, 0, len(lines)+len(name)), lines[:at]...)
+	}
+	e.b = append(append(append(e.b, "event: "...), name...), end...)
+}
+
 // or is the lines written anew, or lines when none changed.
 func (e *lineEdits) or(lines []byte) []byte {
 	if e.b == nil {
@@ -493,9 +501,20 @@ func withData(ev, data []byte) []byte {
 	return out
 }
 
+// eventTypeIn is an event's type read where it lies in data, for a
+// reader that only compares it while data is there (phaseTidy.event):
+// topGet's copy of it was one allocation every event of a relayed reply,
+// most of what a Codex turn allocated on its way back.
+func eventTypeIn(data []byte) string {
+	if len(data) >= validMemoMin {
+		return topView(data, "type").String()
+	}
+	return gjson.Get(bytesStr(data), "type").String()
+}
+
 func (t *phaseTidy) event(ev []byte) []byte {
 	data := eventData(ev)
-	typ := topGet(data, "type").String()
+	typ := eventTypeIn(data)
 	if nb, ok := annotatedEvent(typ, data); ok {
 		ev, data = withData(ev, nb), nb
 	}

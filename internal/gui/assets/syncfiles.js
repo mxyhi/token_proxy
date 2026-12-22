@@ -200,7 +200,7 @@ window.davForm = function (v) {
   si.onchange = siShow;
   // the agents' own settings files, key by key (library.CollectAgentFiles):
   // off unless picked, and what never goes is said beside it
-  const [afL, af] = tick(t("Agents' own settings: Claude Code, Codex and Pi"), !!v.agentFiles);
+  const [afL, af] = tick(t("Agents' own settings: Claude Code, Codex, Pi and omp"), !!v.agentFiles);
   const afSay = el("div", "hint sync-agentfiles-say", t("Without keys, sign-ins, models or magpie's own entries. Nothing here is taken out, and a file is copied aside before it changes."));
   const afShow = () => { afSay.hidden = !af.checked; };
   afShow();
@@ -457,7 +457,7 @@ window.exportForm = function () {
   // sign-ins: off unless picked (qianxunji, curtinp118 on Discord)
   const [siL, si] = tick(t("With the sign-ins: subscription accounts and plugin sign-ins"), false);
   // the agents' own settings: off unless picked, never a key or magpie's own
-  const [afL, af] = tick(t("With the agents' own settings: Claude Code, Codex and Pi"), false);
+  const [afL, af] = tick(t("With the agents' own settings: Claude Code, Codex, Pi and omp"), false);
   const what = el("div", "stack");
   what.append(keysL, libL, memL, useL, siL, afL);
   // moving the sign-ins a copy can't carry: this computer lets them go
@@ -564,7 +564,7 @@ window.importForm = function () {
       if (r.Library) lines.push(t("Library brought in and written into the agents"));
       if (r.Usage != null) lines.push(t("Usage history: {n} calls added", { n: r.Usage }));
       for (const p of r.LibraryProblems || []) lines.push(t("{agent} couldn't get {what}: {error}", { agent: p.agent, what: p.what, error: p.error }));
-      const ar = r.AgentFiles, agentName = (id) => ({ claude: "Claude Code", codex: "Codex", pi: "Pi" })[id] || state?.agents?.find((a) => a.id === id)?.name || id;
+      const ar = r.AgentFiles, agentName = (id) => ({ claude: "Claude Code", codex: "Codex", pi: "Pi", omp: "omp" })[id] || state?.agents?.find((a) => a.id === id)?.name || id;
       const names = ar?.written?.map(agentName).join(t(", "));
       if (names) lines.push(ar.backup ? t("Agents' settings put in: {names}. The files as they were are in {path}", { names, path: ar.backup }) : t("Agents' settings put in: {names}", { names }));
       else if (ar) lines.push(t("Agents' settings: the same as here"));
@@ -836,4 +836,17 @@ window.askPreviewRows = function (at, v, sub) {
     undo.onclick = () => askUndoSync(v);
     row(t("Undo the last sync"), t("It brought {parts} here {when}. Undo puts back what was here before, on this computer only.", { parts: syncParts(v.applied.parts), when: syncWhen(v.applied.at) }), undo, "sync-undo-row");
   }
+  // how often it syncs by itself, or never: a free 坚果云 account is
+  // allowed only so many requests (#847), and longer intervals save
+  // traffic on metered networks (#10960)
+  const every = v.auto ?? 3;
+  const autoSay = (n) => !n ? t("Off: only Sync now syncs")
+    : n === 60 ? t("Every hour while magpie runs")
+    : n > 60 && n % 60 === 0 ? t("Every {n} hours while magpie runs", { n: n / 60 })
+    : t("Every {n} minutes while magpie runs", { n });
+  const choices = [[0, t("Off")], [3, t("3 min")], [15, t("15 min")], [30, t("30 min")], [60, t("1 hour")], [360, t("6 hours")], [720, t("12 hours")]];
+  row(t("Sync by itself"), autoSay(every),
+    segsSay(segs(choices, every, async (m) => {
+      renderSync(await api("davsync/auto", { minutes: m || -1 }).catch((x) => ({ ...v, error: x.message })));
+    }), choices.map(([m]) => autoSay(m))), "sync-auto-row");
 };

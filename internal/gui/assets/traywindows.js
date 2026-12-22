@@ -19,22 +19,28 @@ window.trayWindowsRow = function trayWindowsRow(s, keep, ids, mac) {
     (v) => savePrefs({ ...keep, trayNoNumber: v === "off" })));
   trayClaudeRow(s, keep, ids, mac);
   const pick = s.trayWindows || {}, box = $("#trayWindowsPick"), subs = [];
-  for (const pid of new Set(ids.filter((id) => !id.startsWith("usage:")).map((id) => id.split("|")[0]))) {
+  for (const pid of new Set(ids.filter((id) => trayVendor(id)).map((id) => id.split("|")[0]))) {
     const ws = [], q = (quotas || []).find((q) => q.provider === pid);
-    for (const w of q?.windows || []) if (w.trayKind && !ws.some((x) => x.v === w.trayKind)) ws.push({ v: w.trayKind, name: w.name, note: "", extra: !!w.trayExtra });
+    // a pool's window is named with its pool, as the menu bar names it
+    // (gui.trayShared): Antigravity's two pools each have a 7 days and a
+    // 5 hours (Goodwu on Discord)
+    for (const w of q?.windows || []) if (w.trayKind && !ws.some((x) => x.v === w.trayKind))
+      ws.push({ v: w.trayKind, raw: w.name, name: w.pool && !w.family ? w.pool + " · " + t(w.name) : w.name, literalName: !!w.pool && !w.family, note: "", extra: !!w.trayExtra });
+    // those the card shows unpicked first, as trayChoices orders them
+    ws.sort((a, b) => a.extra - b.extra);
     if (ws.length > 1) subs.push([pid, q.name, ws]);
   }
   // Windows' tray icon draws the first one's figure (traynumber.go), so
   // which window it is matters there too
   $("#trayWindowsRow").hidden = !subs.length;
-  if (!quotas && ids.some((id) => !id.startsWith("usage:"))) loadQuotas().then(() => box.isConnected && trayWindowsRow(s, keep, ids, mac));
+  if (!quotas && ids.some((id) => trayVendor(id))) loadQuotas().then(() => box.isConnected && trayWindowsRow(s, keep, ids, mac));
   box.replaceChildren(...subs.map(([pid, name, ws]) => {
     // a pick saved by name while the window's span wasn't told
     // ("name:month") is that window's kind now (gui.trayKindsNow, #8594)
-    const kindNow = (k) => ws.some((w) => w.v === k) ? k : ws.find((w) => k === "name:" + String(w.name).trim().toLowerCase())?.v;
+    const kindNow = (k) => ws.some((w) => w.v === k) ? k : ws.find((w) => k === "name:" + String(w.raw).trim().toLowerCase())?.v;
     const on = (pick[pid] || []).map(kindNow).filter(Boolean), b = el("button", "proto pick" + (on.length ? " set" : ""));
     b.type = "button";
-    b.append(el("span", "", name + " · " + (on.length ? on.map((k) => t(ws.find((w) => w.v === k).name)).join(" · ") : t("All windows"))), svg(CHEV, 11, 1.6));
+    b.append(el("span", "", name + " · " + (on.length ? on.map((k) => { const w = ws.find((w) => w.v === k); return w.literalName ? w.name : t(w.name); }).join(" · ") : t("All windows"))), svg(CHEV, 11, 1.6));
     b.onclick = (e) => {
       e.stopPropagation();
       if (b.classList.contains("open")) return closeProtoMenu();
@@ -47,6 +53,40 @@ window.trayWindowsRow = function trayWindowsRow(s, keep, ids, mac) {
     };
     return b;
   }));
+};
+
+// trayVendor: a menu bar pick a vendor is asked for, not one of magpie's
+// own totals ("usage:") or a spend cap or budget ("spend:", spendcaps.go)
+const trayVendor = (id) => !/^(usage|spend):/.test(id);
+
+// trayUsageOpts are Settings' menu bar picks: the Usage page's cards
+// (keyCards, #1658), one row an id, not one whose windows are all text,
+// with no figure to draw (LuckymanJC); the spend caps and budgets set
+// (spendcaps.js, Goodwu on Discord); magpie's own totals; and one ticked
+// that isn't there now, to be unticked
+window.trayUsageOpts = async function trayUsageOpts(ids) {
+  const cards = keyCards((quotas || []).filter((q) => !q.error && (q.windows?.some((w) => !w.text) || q.balance)))
+    .filter((q, i, all) => all.findIndex((c) => trayCardID(c) === trayCardID(q)) === i);
+  const opts = [{ v: "", name: "Off", note: "" }];
+  for (const q of cards) {
+    // a subscription with several accounts: the one in use, whichever
+    // it is now, before each by name
+    if (q.user && !opts.some((o) => o.v === q.provider + IN_USE) && cards.filter((c) => c.provider === q.provider).length > 1)
+      opts.push({ v: q.provider + IN_USE, name: q.name, note: "Account in use" });
+    opts.push({ v: trayCardID(q), name: q.name, note: [planName(q.plan), ...new Set([quotaShown(q).text, q.alias, q.user])].filter(Boolean).join(" · ") });
+  }
+  await import("./spendcaps.js");
+  await spendCapsLoad();
+  for (const c of spendCaps || []) opts.push({ v: c.id, name: spendCapName(c), literalName: true, note: spendCapNote(c) });
+  // magpie's own count of every agent's requests, as the Usage page's
+  // Overview has it: tokens over cost (#1984)
+  for (const [v, name] of TRAY_TOTALS) opts.push({ v, name, note: "Calls through magpie or not, as Usage › Requests counts them" });
+  for (const id of ids) if (!opts.some((o) => o.v === id)) {
+    const q = (quotas || []).find((q) => trayCardID(q) === id || q.provider + IN_USE === id);
+    opts.push({ v: id, name: q?.name || id.replace(/^spend:/, "").split("|")[0], note: id.endsWith(IN_USE) ? "Account in use" : id.startsWith("spend:") ? "" : id.split("|")[1] || "" });
+  }
+  if (!cards.length && !spendCaps?.length) opts.push({ v: "\x00", name: "No subscriptions yet", note: "Sign in to one, or add a plan's key, and it shows on the Usage page" });
+  return opts;
 };
 
 // the logos of Claude's cards (gui.trayClaudeLogos)

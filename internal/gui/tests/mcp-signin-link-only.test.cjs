@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// hkxhkxhkx on X: with Settings › Privacy › "Open sign-in pages in the
+// hkxhkxhkx on X: with Settings › Privacy & Security › "Open sign-in pages in the
 // browser" off (signInLinkOnly), an account's sign-in kept to its link, but
 // an MCP server's OAuth sign-in from the Library still opened the default
 // browser. Now /api/library/mcp-signin answers linkOnly and opens nothing,
@@ -72,7 +72,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
           // window.open is counted, never followed: a test reaches no network
           await ctx.addInitScript(() => {
-            try { localStorage.setItem("magpie.libTab", "mcp"); } catch {}
+            try { localStorage.setItem("magpie.libTab", "mcp"); localStorage.setItem("magpie.mcpPart", "servers"); } catch {}
             window.__opened = [];
             window.open = (u) => { window.__opened.push(String(u)); return null; };
           });

@@ -122,6 +122,7 @@ func (g *Group) canonicalRefs() {
 		}
 	}
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, CanonicalRef)
+	g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, CanonicalRef)
 	for i := range g.Rules {
 		g.Rules[i].MapUses(CanonicalRef)
 	}
@@ -250,6 +251,10 @@ func spelledIn(g Group, same map[string]string) string {
 			own = append(own, lastPart(windowless(m)))
 		} else if v := unprefixedOf(pid, m); v != "" && "auto-"+Slug(mergeName(v)) == g.ID {
 			alike = append(alike, v) // Kimi Code's k3.1-pro: kimi-k3.1-pro
+		} else if v := releaseOf(pid, m); v != "" && "auto-"+Slug(mergeName(v)) == g.ID {
+			alike = append(alike, v) // Ark's deepseek-v4-1-flash-261214: deepseek-v4.1-flash-1214
+		} else if v := foundAsOf(pid, m); v != "" && "auto-"+Slug(mergeName(v)) == g.ID {
+			alike = append(alike, v) // AutoClaw's zai_glm-5.3-flash, Qoder's gmodel
 		}
 	}
 	// an id a relay lists as its display name ("GPT-6 Sol") is no id to

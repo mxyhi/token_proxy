@@ -456,7 +456,9 @@ function renderHTTPS(s, asked) {
   const wanted = s && (s.lan || s.onNetwork || s.https || (view === "settings" && !$("#setPage-network")?.hidden));
   if (!asked && wanted && !httpsAsking && (!httpsState || !httpsState.on !== !s.https)) {
     httpsAsking = true;
-    api("settings/https").then((h) => { httpsState = h; }, () => {}).finally(() => { httpsAsking = false; renderHTTPS(prefs, true); });
+    const p = api("settings/https").then((h) => { httpsState = h; }, () => {}).finally(() => { httpsAsking = false; renderHTTPS(prefs, true); });
+    // Network opened first shows with its HTTPS rows (setHold in app.js)
+    if (setTab === "network") setHold(p);
   }
   const h = httpsState;
   if (!s || !h) return void box.replaceChildren();
@@ -572,15 +574,17 @@ try { lanWant = localStorage.getItem("magpie.lanAddress") || ""; } catch {}
 // there: the line says how to get it there (mtoolstec on X wanted
 // http://192.168.0.100:3425/v1 and was offered the domain and the
 // container bridge's 172.28.3.65).
-function lanShown(urls, container, bridge, lazy = {}) {
+function lanShown(urls, container, bridge, lazy = {}, shared = urls.length > 0 || !!bridge) {
   if (lazy.url && !lazy.box) {
     const port = lazyPort();
     return { urls, others: [], head: t("LazyCat"),
       sub: t("Only devices with the LazyCat client reach this address. For other devices to use the box’s LAN IP on port {port}, forward port {port} to Magpie in LazyCat’s LAN port forwarding app", { port }) };
   }
   const others = bridge ? [bridge] : [];
-  // shared (an address to offer), the page's own reaches the gateway too
-  const here = (urls.length || bridge) && pageAt(urls);
+  // shared (an address to offer, or shared with no network address listed:
+  // the page's port still hands client routes to the gateway via onePort),
+  // the page's own reaches the gateway too (#10974)
+  const here = shared && pageAt(urls);
   if (!container) {
     const near = here ? [here, ...urls.filter((u) => u !== here)] : urls;
     return { urls: [...near, ...others.filter((u) => !near.includes(u))], others, sub: "", here };
@@ -623,7 +627,7 @@ function setGwShown(s) {
 // containers reach it
 function gwLAN(g) {
   return lanShown(g?.lan && g.lanURLs || [], !!g?.container, g?.lan && g.containerHost || "",
-    { url: g?.lazyCat || "", box: !!g?.lazyCatBox });
+    { url: g?.lazyCat || "", box: !!g?.lazyCatBox }, !!g?.lan);
 }
 // lazyPort: the gateway's port, for the LazyCat line: its listen address'
 // (bootPrefs or Settings' gateway), 3425 when it names none
@@ -835,7 +839,7 @@ function renderLAN(s) {
     segs([["off", t("Off")], ["on", t("On")]], s.lan ? "on" : "off", (v) => set({ on: v === "on" })));
   if (!s.lan) return;
   const { urls, others, sub, head, here } = lanShown(s.lanURLs || [], s.lanContainer, s.lanContainerHost,
-    { url: s.lanLazyCat || "", box: !!s.lanLazyCatBox });
+    { url: s.lanLazyCat || "", box: !!s.lanLazyCatBox }, true);
   if (!urls.length) row(t("Address"), t("This computer has no local network address right now"), "");
   else {
     lanSelectedURL = urls.includes(lanWant) ? lanWant : urls[0];

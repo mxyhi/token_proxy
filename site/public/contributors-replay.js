@@ -13,6 +13,13 @@
 // per-frame blit. Only moving overlays (flying newcomers, pulses, rings,
 // threads) touch the top canvas.
 //
+// The camera follows the bird as it grows until the reader takes it: the
+// wheel zooms about the cursor (on the page too, unless that wheel is still
+// scrolling the page past the box: chen on Discord), a middle-button or left
+// drag pans, and two fingers pinch in the full window. Their view holds,
+// between the fitted bird and ZOOM_MAX, until a double-click, Esc or 0, or
+// the replay starts again, gives the camera back. A drag is never a click.
+//
 // Also here: a table picture that doesn't load turns into the name's letter.
 (() => {
   // --- the table's pictures ---
@@ -58,16 +65,30 @@
   const day = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-  // the bird's outline, for the places; without it, a round lattice
-  const outline = new Promise((ok) => {
+  // the bird's outline, for the places; without it, a round lattice.
+  // Rasterize the SVG <path> directly via Path2D so mobile browsers that
+  // default an SVG <img> to 300x150 (2:1) never squish the 44x44 silhouette to
+  // 0.5x width when drawImage(img, 0, 0, S, S) runs (chen on Discord).
+  const loadImg = (src) => new Promise((ok) => {
     const img = new Image();
     img.onload = () => ok(img);
     img.onerror = () => ok(null);
-    img.src = "/img/magpie-small.svg";
+    img.src = src;
   });
+  const outline = fetch("/img/magpie-small.svg")
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((txt) => {
+      const dm = txt.match(/\bd="([^"]+)"/);
+      if (!dm || typeof Path2D !== "function") return loadImg("/img/magpie-small.svg");
+      const vm = txt.match(/viewBox="([\d.\s-]+)"/);
+      const vb = vm ? vm[1].trim().split(/\s+/).map(Number) : [0, 0, 44, 44];
+      const [vx, vy, vw, vh] = vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb : [0, 0, 44, 44];
+      return { path: new Path2D(dm[1]), vx, vy, vw, vh, rule: /fill-rule="evenodd"/i.test(txt) ? "evenodd" : "nonzero" };
+    })
+    .catch(() => loadImg("/img/magpie-small.svg"));
   fetch("/contributors/replay.json")
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => outline.then((img) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, img); }))
+    .then((d) => outline.then((shape) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, shape); }))
     .catch(() => {});
 
   // strong ease-out (the site's curve for things appearing)
@@ -83,6 +104,10 @@
   const ACOLS = Math.floor(ATLAS / SPRITE); // 42 -> 1,764 circular faces per atlas canvas
   const APER = ACOLS * ACOLS;
   const KICK = .36; // a bar this intense has a beat (contributors-music.js AT.kick)
+  const FOUND_BEAT = 700, FOUND_PULSES = 3, FOUND_REST = .45; // the found face's glow (magpieBird.show)
+  const ZOOM_MAX = 96; // the reader's closest zoom, px per place (faces are 48px sprites)
+  const GLIDE = 240; // ms the camera takes back to the bird, or to a found face
+  const HANDS = 160; // ms after the last wheel or drag the layer is redrawn sharp
 
   // --- the big bird: everyone's place in it ---
   // Fast tight-bbox distance transform + area-estimated binary search (~1.5ms).
@@ -91,7 +116,22 @@
     const mc = document.createElement("canvas");
     mc.width = mc.height = S;
     const mg = mc.getContext("2d", { willReadFrequently: true });
-    mg.drawImage(img, 0, 0, S, S);
+    if (img && img.path) {
+      const sc = S / Math.max(img.vw, img.vh);
+      const ox = (S - img.vw * sc) / 2 - img.vx * sc;
+      const oy = (S - img.vh * sc) / 2 - img.vy * sc;
+      mg.setTransform(sc, 0, 0, sc, ox, oy);
+      mg.fillStyle = "#000";
+      mg.fill(img.path, img.rule);
+      mg.setTransform(1, 0, 0, 1, 0, 0);
+    } else if (img) {
+      const nw = img.naturalWidth || S, nh = img.naturalHeight || S;
+      const sc = S / Math.min(nw, nh);
+      const dw = nw * sc, dh = nh * sc;
+      mg.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    } else {
+      return null;
+    }
     const a = mg.getImageData(0, 0, S, S).data;
     const D = new Float32Array(S * S);
     let minX = S, maxX = 0, minY = S, maxY = 0, areaPx = 0;
@@ -268,7 +308,7 @@
     const colours = () => {
       const s = getComputedStyle(document.documentElement);
       const v = (k) => s.getPropertyValue(k).trim();
-      C = { ink: v("--ink"), ink2: v("--ink2"), ink3: v("--ink3"), line: v("--line"), code: v("--code"), card: v("--card") };
+      C = { ink: v("--ink"), ink2: v("--ink2"), ink3: v("--ink3"), line: v("--line"), code: v("--code"), card: v("--card"), find: v("--find") || "#007aff" };
     };
     colours();
 
@@ -334,6 +374,78 @@
       return { atlas: c, sx, sy, img: keepHi ? im : null };
     };
 
+    // On-demand HD avatars when zoomed in beyond the 48px sprite atlas
+    // (chen on Discord, 2026-12-21-B4): fetches 240px GitHub / 400px X
+    // portraits ONLY for faces currently visible in the zoomed viewport,
+    // bounded by an LRU of HI_MAX images so full-bird memory stays flat.
+    const HI_MAX = 160, HI_FLIGHTS = 12;
+    const hiCache = new Map(), hiQueued = new Set(), hiBad = new Set();
+    const hiQueue = [];
+    let hiInFlight = 0, hiReady = [];
+    const hiUrl = (src) => {
+      if (!src) return "";
+      if (/^https?:\/\/avatars\.githubusercontent\.com\//.test(src)) {
+        return /[?&]s=\d+/.test(src) ? src.replace(/([?&])s=\d+/, "$1s=240") : src + (src.includes("?") ? "&s=240" : "?s=240");
+      }
+      if (/^https?:\/\/pbs\.twimg\.com\/profile_images\//.test(src)) {
+        return src.replace(/_(?:normal|bigger)(?=\.\w+$|$)/, "_400x400");
+      }
+      return src;
+    };
+    const pumpHi = () => {
+      while (open && hiInFlight < HI_FLIGHTS && hiQueue.length) {
+        while (hiQueue.length > 240) hiQueued.delete(hiQueue.shift());
+        const i = hiQueue.pop();
+        if (hiCache.has(i) || hiBad.has(i) || !d.p[i][1]) { hiQueued.delete(i); continue; }
+        const src = hiUrl(d.p[i][1]);
+        if (faces[i] && faces[i].img && src === d.p[i][1]) {
+          hiQueued.delete(i);
+          hiCache.set(i, faces[i].img);
+          faces[i].hi = faces[i].img;
+          continue;
+        }
+        const im = new Image();
+        hiInFlight++;
+        im.referrerPolicy = "no-referrer";
+        im.decoding = "async";
+        const done = () => { hiInFlight--; pumpHi(); };
+        im.onload = () => {
+          (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(() => {
+            hiQueued.delete(i);
+            hiCache.delete(i);
+            hiCache.set(i, im);
+            while (hiCache.size > HI_MAX) {
+              const old = hiCache.keys().next().value;
+              hiCache.delete(old);
+              if (faces[old]) faces[old].hi = null;
+            }
+            if (faces[i]) {
+              faces[i].hi = im;
+              if (kept[i] === 2 && !hiReady.includes(i)) hiReady.push(i);
+              wake();
+            }
+            done();
+          });
+        };
+        im.onerror = () => { hiQueued.delete(i); hiBad.add(i); done(); };
+        im.src = src;
+      }
+    };
+    const needHi = (i) => {
+      if (!d.p[i][1] || hiBad.has(i)) return;
+      const hit = hiCache.get(i);
+      if (hit) {
+        hiCache.delete(i);
+        hiCache.set(i, hit);
+        if (faces[i]) faces[i].hi = hit;
+        return;
+      }
+      if (hiQueued.has(i)) return;
+      hiQueued.add(i);
+      hiQueue.push(i);
+      pumpHi();
+    };
+
     const queue = [];
     let qi = 0, inFlight = 0, open = false;
     const FLIGHTS = 16;
@@ -348,6 +460,7 @@
           (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(() => {
             // Keep full-res img only for the first ~30 early faces when zoomed > 48px
             const av = packAvatar(im, slot[i] >= 0 && slot[i] < 32);
+            if (hiCache.has(i)) av.hi = hiCache.get(i);
             av.at = slot[i] >= 0 ? performance.now() : 0;
             faces[i] = av;
             if (kept[i] === 1) fading.push(i);
@@ -366,14 +479,27 @@
       queue.push(i);
       pump();
     };
+    // the face asked for (magpieBird.show) goes before the rest still waiting
+    const loadFirst = (i) => {
+      if (!d.p[i][1] || faces[i]) return;
+      const w = faces[i] === null ? queue.indexOf(i, qi) : -1;
+      if (faces[i] === null && w < 0) return; // on its way already
+      if (w >= 0) queue.splice(w, 1);
+      faces[i] = null;
+      queue.splice(qi, 0, i);
+      pump();
+    };
 
     // --- the history so far, by step ---
     let pos = 0, T = 0, ei = 0, vi = -1, placed = 0, ahead = 0;
+    // someone the list sent here (show, below): their face glows blue
+    let found = -1, foundAt = 0, foundY = NaN, foundStill = 0, foundAsked = 0, foundX = 0, foundYs = 0, hovering = false;
     const slot = new Int32Array(N).fill(-1), order = [], born = new Float64Array(N), lit = new Float64Array(N);
     let threads = [], rings = [], waves = [], litNow = [], cam = MAXPX, panX = 0, panY = 0, feedAt = 0, lastBeat = -1, lastPhrase = -1;
     const reset = () => {
       pos = 0; T = 0; ei = 0; ahead = 0; vi = -1; placed = 0; slot.fill(-1); order.length = 0; born.fill(-1e9); lit.fill(-1e9);
       threads = []; rings = []; waves = []; litNow = []; lastBeat = -1; lastPhrase = -1; feed.textContent = "";
+      found = -1;
     };
     reset();
     const advance = (p, now, quiet) => {
@@ -412,7 +538,7 @@
       p = Math.max(0, Math.min(STEPS, p));
       if (p < pos) reset();
       advance(p, now, true);
-      cam = target(); [panX, panY] = aim();
+      if (own) hold(); else if (!glide) { cam = target(); [panX, panY] = aim(); }
       if (playing && music && sound) music.play(pos);
       wake();
     };
@@ -429,6 +555,43 @@
       return Math.min(maxPx, (w / 2 - 12) / (hw + .7), (h / 2 - 22) / (hh + .7));
     };
     const aim = () => (big ? extent().slice(2) : [0, 0]);
+
+    // --- the reader's camera: held between the fitted bird and ZOOM_MAX,
+    // and panned no further than keeps the bird's edge on the stage ---
+    let own = false, glide = null, handled = -1e9;
+    const held = (c, x, y) => {
+      const lo = target();
+      c = Math.max(lo, Math.min(Math.max(lo, ZOOM_MAX), c));
+      let hw, hh, mx = 0, my = 0;
+      if (big) [hw, hh, mx, my] = extent();
+      else { const e = placed ? cells[Math.min(placed, cells.length) - 1].e : HOLE + 1; hw = e * ax; hh = e * ay; }
+      // a bird wider than the view goes as far as its edge meeting the view's,
+      // a narrower one as far as the view's edge meeting its own — plus enough
+      // slack on the fit axis so middle/left dragging pans freely in both axes
+      // even before zooming in (chen B20-1), while keeping the bird on stage.
+      const slackX = ((w / 2 - 12) / c) * 0.45, slackY = ((h / 2 - 22) / c) * 0.45;
+      const fx = Math.max(Math.abs(hw + .7 - (w / 2 - 12) / c), slackX);
+      const fy = Math.max(Math.abs(hh + .7 - (h / 2 - 22) / c), slackY);
+      return [c, Math.max(mx - fx, Math.min(mx + fx, x)), Math.max(my - fy, Math.min(my + fy, y))];
+    };
+    const hold = () => { [cam, panX, panY] = held(cam, panX, panY); };
+    // the world point at stage (ax0, ay0) moves to stage (ax1, ay1), at k times the zoom
+    const move = (k, ax0, ay0, ax1, ay1) => {
+      const wx = (ax0 - cx) / cam + panX, wy = (ay0 - cy) / cam + panY;
+      const c = held(cam * k, 0, 0)[0];
+      own = true; glide = null; handled = performance.now();
+      cam = c; panX = wx - (ax1 - cx) / c; panY = wy - (ay1 - cy) / c;
+      hold();
+      wake();
+    };
+    // the camera back to following the bird
+    const letGo = () => {
+      if (!own) return false;
+      own = false;
+      glide = { at: performance.now(), c: cam, x: panX, y: panY, to: null };
+      wake();
+      return true;
+    };
 
     const arrive = (name) => {
       const li = document.createElement("li");
@@ -482,11 +645,18 @@
       const f = faces[i];
       const fade = fadeOf(f, now);
       if (f && fade >= 1) {
-        if (f.img && r * 2 * dpr > SPRITE) {
-          g.save(); g.beginPath(); g.arc(x, y, r, 0, TAU); g.clip();
-          g.drawImage(f.img, x - r, y - r, r * 2, r * 2);
-          g.restore();
-        } else g.drawImage(f.atlas, f.sx, f.sy, SPRITE, SPRITE, x - r, y - r, r * 2, r * 2);
+        if (r * 2 * dpr > SPRITE) {
+          if (!f.hi) needHi(i);
+          const hi = f.hi || f.img;
+          if (hi) {
+            g.save(); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+            g.beginPath(); g.arc(x, y, r, 0, TAU); g.clip();
+            g.drawImage(hi, x - r, y - r, r * 2, r * 2);
+            g.restore();
+            return;
+          }
+        }
+        g.drawImage(f.atlas, f.sx, f.sy, SPRITE, SPRITE, x - r, y - r, r * 2, r * 2);
         return;
       }
       if (f) {
@@ -524,7 +694,7 @@
       const x = cx + (cells[n].x - lx) * s0, y = cy + (cells[n].y - ly) * s0;
       const f = faces[i], whole = !!f && fadeOf(f, now) >= 1;
       if (x < -lw * PAD - r || y < -lh * PAD - r || x > lw * (1 + PAD) + r || y > lh * (1 + PAD) + r) { kept[i] = whole ? 2 : 1; return; }
-      if (kept[i] === 1) {
+      if (kept[i] >= 1) {
         lg.globalCompositeOperation = "destination-out";
         lg.beginPath(); lg.arc(x, y, r + .75, 0, TAU); lg.fill();
         lg.globalCompositeOperation = "source-over";
@@ -561,10 +731,17 @@
         const f = faces[i], whole = !!f && fadeOf(f, now) >= 1;
         if (x < minX || y < minY || x > maxX || y > maxY) { kept[i] = whole ? 2 : 1; continue; }
         if (whole) {
-          if (hiRes && f.img) {
-            lg.save(); lg.beginPath(); lg.arc(x, y, r, 0, TAU); lg.clip();
-            lg.drawImage(f.img, x - r, y - r, d2, d2);
-            lg.restore();
+          if (hiRes) {
+            if (!f.hi) needHi(i);
+            const hi = f.hi || f.img;
+            if (hi) {
+              lg.save(); lg.imageSmoothingEnabled = true; lg.imageSmoothingQuality = "high";
+              lg.beginPath(); lg.arc(x, y, r, 0, TAU); lg.clip();
+              lg.drawImage(hi, x - r, y - r, d2, d2);
+              lg.restore();
+            } else {
+              lg.drawImage(f.atlas, f.sx, f.sy, SPRITE, SPRITE, x - r, y - r, d2, d2);
+            }
           } else {
             lg.drawImage(f.atlas, f.sx, f.sy, SPRITE, SPRITE, x - r, y - r, d2, d2);
           }
@@ -645,6 +822,13 @@
         }
         fading = left;
       }
+      if (hiReady.length) {
+        const batch = hiReady;
+        hiReady = [];
+        for (const i of batch) {
+          if (slot[i] >= 0 && slot[i] < M && kept[i] === 2) keep(slot[i], now);
+        }
+      }
 
       // GPU-composited transform on the static layer: zero per-frame bitmap blit
       const z = s / s0;
@@ -660,7 +844,8 @@
       for (const g of ringAt) band(g.e - 1.4, g.e);
       litNow = litNow.filter((i) => now - lit[i] < PULSE);
 
-      const hasFx = glowing.length || fading.length || fresh.length || litNow.length || ringAt.length || threads.length;
+      const fn = found >= 0 ? slot[found] : -1, hasFound = fn >= 0 && fn < M;
+      const hasFx = glowing.length || fading.length || fresh.length || litNow.length || ringAt.length || threads.length || hasFound;
       if (hasFx || fxDrawn) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
@@ -738,8 +923,33 @@
           ctx.globalAlpha = Math.min(1, q * 2.5);
           face(ctx, i, x, y, r * (.55 + .45 * q), now);
         }
+        if (hasFound) {
+          // three pulses (up in 200ms, down in 280ms, on a strong ease-out),
+          // then a steady glow; reduced motion has the steady glow only
+          const [x, y] = atPos(fn), t = foundAt ? now - foundAt : -1;
+          let g = FOUND_REST;
+          if (!still.matches && t >= 0 && t < FOUND_PULSES * FOUND_BEAT) {
+            const k = t % FOUND_BEAT;
+            g = k < 200 ? FOUND_REST + (1 - FOUND_REST) * out(k / 200) : k < 480 ? 1 - (1 - FOUND_REST) * out((k - 200) / 280) : FOUND_REST;
+            busy = true;
+          }
+          const rr = Math.max(r * 1.6, 7) * (1 + .14 * (g - FOUND_REST) / (1 - FOUND_REST));
+          foundX = x; foundYs = y;
+          ctx.save();
+          ctx.globalAlpha = .35 + .5 * g;
+          ctx.shadowColor = C.find;
+          ctx.shadowBlur = 6 + 18 * g;
+          ctx.fillStyle = C.find;
+          ctx.beginPath(); ctx.arc(x, y, rr + 2.5, 0, TAU); ctx.fill();
+          ctx.restore();
+          ctx.globalAlpha = 1;
+          face(ctx, found, x, y, rr, now);
+          ctx.strokeStyle = C.find; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(x, y, rr + 1.25, 0, TAU); ctx.stroke();
+        }
         ctx.globalAlpha = 1;
       }
+      if (hasFound && !hovering) showTip(found, foundX, foundYs);
 
       const bs = Math.max(Math.min(18, HOLE * 2 * s * .92), Math.min(40 * maxPx / MAXPX, s * 1.9)) * (1 + .07 * beat);
       const tf = `translate3d(${(ox - bs / 2).toFixed(2)}px, ${(oy - bs / 2).toFixed(2)}px, 0) scale(${(bs / 40).toFixed(4)})`;
@@ -766,19 +976,41 @@
         if (pos >= STEPS) { playing = false; setBtn(); }
       }
       const want = target(), [wx, wy] = aim();
-      if (still.matches) { cam = want; panX = wx; panY = wy; }
+      let moving;
+      if (glide) {
+        // back to the bird (or to a found face) on a strong ease-out
+        const q = still.matches ? 1 : Math.max(0, Math.min(1, (now - glide.at) / GLIDE)), e = out(q);
+        const [gc, gx, gy] = glide.to || [want, wx, wy];
+        cam = glide.c + (gc - glide.c) * e; panX = glide.x + (gx - glide.x) * e; panY = glide.y + (gy - glide.y) * e;
+        if (q >= 1) glide = null;
+        moving = true;
+      } else if (own) {
+        // the reader's view holds; the layer is redrawn sharp once their hands rest
+        hold();
+        moving = now - handled < HANDS;
+      } else if (still.matches) { cam = want; panX = wx; panY = wy; }
       else {
         const k = 1 - Math.exp(-dt / 380);
         cam += (want - cam) * k; panX += (wx - panX) * k; panY += (wy - panY) * k;
       }
-      const moving = Math.abs(want - cam) > .02 || Math.abs(wx - panX) * cam > .3 || Math.abs(wy - panY) * cam > .3;
+      if (moving === undefined) moving = Math.abs(want - cam) > .02 || Math.abs(wx - panX) * cam > .3 || Math.abs(wy - panY) * cam > .3;
+      if (found >= 0 && !foundAt) {
+        // the pulses start once the scroll there has stopped
+        const y = scrollY, b = stage.getBoundingClientRect();
+        foundStill = y === foundY ? foundStill + 1 : 0; foundY = y;
+        if ((b.top >= 0 && b.bottom <= innerHeight) || foundStill >= 3 || now - foundAsked > 1500 || full) foundAt = now;
+        busy = true;
+      }
       if (seen) draw(now, moving);
       else { busy = false; hud(); }
-      if (playing || (seen && (busy || moving))) raf = requestAnimationFrame(frame);
+      if (playing || (seen && (busy || moving)) || (found >= 0 && !foundAt)) raf = requestAnimationFrame(frame);
     };
     const wake = () => { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } };
+    // from the start again, with the camera following the bird
+    const restart = () => { own = false; glide = null; seek(0, performance.now()); };
     const play = (on) => {
-      if (on && pos >= STEPS) seek(0, performance.now());
+      if (on) found = -1;
+      if (on && pos >= STEPS) restart();
       playing = on; setBtn();
       if (music && sound) on ? music.play(pos) : music.pause();
       wake();
@@ -793,7 +1025,7 @@
         music = window.magpieMusic(actx, { bpm: BPM, steps: STEPS, hits, bars });
       }
       if (playing) music.play(pos);
-      else { seek(0, performance.now()); play(true); }
+      else { restart(); play(true); }
     };
     snd.addEventListener("click", () => {
       sound = !sound; setBtn(); chosen = true;
@@ -827,8 +1059,18 @@
     };
     fullBtn.setAttribute("aria-label", W.full); fullBtn.title = W.full;
     fullBtn.addEventListener("click", () => setFull(!full));
+    // Esc or 0 gives the camera back (Esc leaves the full window too)
+    let over = false;
     addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && full && !e.defaultPrevented) { e.preventDefault(); setFull(false); fullBtn.focus(); }
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const typing = e.target instanceof Element && !!e.target.closest("input, textarea, select, [contenteditable]");
+      const here = full || ((over || root.contains(document.activeElement)) && !typing);
+      if (e.key === "0" && here && !typing && letGo()) e.preventDefault();
+      else if (e.key === "Escape") {
+        const back = here && letGo();
+        if (full) { e.preventDefault(); setFull(false); fullBtn.focus(); }
+        else if (back) e.preventDefault();
+      }
     });
 
     // --- timeline scrubber ---
@@ -861,7 +1103,8 @@
     // --- O(1) spatial hash hover & GPU-positioned tip ---
     let tipFor = -1, tipW = 0, tipH = 0, stageRect = null;
     const dropRect = () => { stageRect = null; };
-    addEventListener("scroll", dropRect, { passive: true });
+    let scrolled = -1e9; // when the page last scrolled
+    addEventListener("scroll", () => { dropRect(); scrolled = performance.now(); }, { passive: true });
     addEventListener("resize", dropRect, { passive: true });
     const under = (e) => {
       const b = stageRect || (stageRect = stage.getBoundingClientRect());
@@ -920,23 +1163,178 @@
       tip.classList.add("on");
     };
     stage.addEventListener("pointerenter", () => { stageRect = stage.getBoundingClientRect(); });
-    stage.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") { const u = under(e); showTip(u.i, u.mx, u.my); } });
-    stage.addEventListener("pointerleave", () => showTip(-1));
-    stage.addEventListener("click", (e) => {
+    // where the mouse last was on the screen, anywhere on the page: the page
+    // scrolling the stage under a still mouse moves no hand, so a face shown
+    // keeps its name until the mouse itself moves
+    let px = NaN, py = NaN, moved = false;
+    addEventListener("pointermove", (e) => {
+      moved = e.screenX !== px || e.screenY !== py;
+      px = e.screenX; py = e.screenY;
+    }, { capture: true, passive: true });
+    const hover = (e) => {
       const u = under(e);
-      if (u.i < 0) { showTip(-1); return; }
+      hovering = u.i >= 0;
+      if (hovering || found < 0) showTip(u.i, u.mx, u.my);
+      else wake();
+    };
+    stage.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse" || (!moved && found >= 0) || dragged) return;
+      hover(e);
+    });
+    stage.addEventListener("pointerenter", () => { over = true; });
+    stage.addEventListener("pointerleave", () => { over = false; hovering = false; if (found < 0) showTip(-1); else wake(); });
+
+    // --- the reader's hands: the wheel, a drag, a pinch ---
+    const spot = (e) => {
+      const b = stageRect || (stageRect = stage.getBoundingClientRect());
+      return { x: e.clientX - b.left, y: e.clientY - b.top };
+    };
+    let gestured = -1e9, panLock = -1e9, zoomLock = -1e9;
+    stage.addEventListener("wheel", (e) => {
+      const now = performance.now();
+      // a wheel still scrolling the page (passing over the box) goes on
+      // scrolling it, unless ctrl/cmd (or a trackpad pinch) is held
+      if (!full && !e.ctrlKey && !e.metaKey && now - scrolled < 400) return;
+      if (now - gestured < 120) { e.preventDefault(); return; } // Safari's pinch, as a gesture below
+      const dx = e.deltaX * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? w : 1);
+      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? h : 1);
+      const p = spot(e);
+      // Pinch (ctrl/cmd + wheel) always zooms; a mouse wheel (line/page mode,
+      // 120-unit wheelDelta, or >=40px vertical step across Windows DPI scaling)
+      // zooms about the cursor; on a non-scrolling pane at default fit zoom,
+      // any vertical wheel also zooms (chen B20-1). A trackpad two-finger slide
+      // pans freely in 2D once zoomed in (or fullscreen).
+      const wd = Math.abs(e.wheelDeltaY || 0);
+      const ady = Math.abs(dy);
+      const zoomedIn = cam > target() * 1.02;
+      const pageCanScroll = document.documentElement.scrollHeight > (window.innerHeight || 0) + 4;
+      const discrete = e.deltaMode !== 0 || (dx === 0 && (
+        (wd > 0 && wd % 120 === 0) ||
+        ady >= 40 ||
+        (!pageCanScroll && !zoomedIn && ady > 0)
+      ));
+      const doZoom = e.ctrlKey || e.metaKey || (discrete && now >= panLock) || (dx === 0 && now < zoomLock);
+      if (doZoom) {
+        e.preventDefault();
+        if (!e.ctrlKey && !e.metaKey) zoomLock = now + 280;
+        move(Math.exp(-Math.max(-300, Math.min(300, dy)) * (e.ctrlKey ? .01 : .002)), p.x, p.y, p.x, p.y);
+        hover(e); // the face under the cursor now
+        return;
+      }
+      // Trackpad two-finger slide: when on a scrollable page at default fit
+      // zoom (nothing to pan yet), let vertical scrolling move the page
+      // naturally; once zoomed in or in the full window, freely pan in 2D.
+      if (!full && !zoomedIn && dx === 0) return;
+      e.preventDefault();
+      panLock = now + 280;
+      hovering = false;
+      showTip(-1);
+      move(1, p.x, p.y, p.x - dx, p.y - dy);
+    }, { passive: false });
+    // Safari's trackpad pinch (a touch screen's goes through the pointers below)
+    let gScale = 0, touches = 0;
+    stage.addEventListener("gesturestart", (e) => { if (touches) return; e.preventDefault(); gScale = 1; });
+    stage.addEventListener("gesturechange", (e) => {
+      if (touches || !gScale) return;
+      e.preventDefault();
+      gestured = performance.now();
+      const p = Number.isFinite(e.clientX) ? spot(e) : { x: cx, y: cy };
+      move(e.scale / gScale, p.x, p.y, p.x, p.y);
+      gScale = e.scale;
+      if (Number.isFinite(e.clientX)) hover(e);
+    });
+    stage.addEventListener("gestureend", () => { gScale = 0; });
+    // a middle or left drag pans (a touch in the full window only, where a
+    // second finger pinches); one that moved under 4px is still a click
+    const pts = new Map();
+    let dragged = false, down = null, was0 = null;
+    const centre = () => {
+      let x = 0, y = 0, s = 0;
+      for (const p of pts.values()) { x += p.x; y += p.y; }
+      x /= pts.size; y /= pts.size;
+      for (const p of pts.values()) s += Math.hypot(p.x - x, p.y - y);
+      return { x, y, s: s / pts.size };
+    };
+    stage.addEventListener("pointerdown", (e) => {
+      const touch = e.pointerType === "touch";
+      if (touch) touches++;
+      if (touch ? !full : e.button !== 0 && e.button !== 1) return;
+      if (e.button === 1) e.preventDefault(); // no autoscroll
+      if (!pts.size) { dragged = false; down = spot(e); }
+      pts.set(e.pointerId, spot(e));
+      was0 = centre();
+      try { stage.setPointerCapture(e.pointerId); } catch {}
+    });
+    stage.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+    stage.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
+    stage.addEventListener("pointermove", (e) => {
+      const p = pts.get(e.pointerId);
+      if (!p) return;
+      Object.assign(p, spot(e));
+      const c = centre();
+      if (!dragged && pts.size < 2 && Math.hypot(c.x - down.x, c.y - down.y) < 4) return;
+      if (!dragged) { dragged = true; stage.classList.add("rp-pan"); hovering = false; showTip(-1); }
+      move(pts.size > 1 && was0.s > 0 && c.s > 0 ? c.s / was0.s : 1, was0.x, was0.y, c.x, c.y);
+      was0 = c;
+    });
+    const lift = (e) => {
+      if (e.pointerType === "touch") touches = Math.max(0, touches - 1);
+      if (!pts.delete(e.pointerId)) return;
+      if (pts.size) { was0 = centre(); return; }
+      stage.classList.remove("rp-pan");
+      // the click this release makes (if any) comes in this same task
+      if (dragged) { handled = performance.now(); wake(); setTimeout(() => { dragged = false; }); }
+    };
+    stage.addEventListener("pointerup", lift);
+    stage.addEventListener("pointercancel", lift);
+    stage.addEventListener("dblclick", (e) => { if (letGo()) e.preventDefault(); });
+    stage.addEventListener("click", (e) => {
+      if (dragged) return; // the end of a drag, not a click
+      const u = under(e);
+      if (u.i < 0) { showTip(-1); if (found >= 0) { found = -1; wake(); } return; }
       if (e.pointerType !== "mouse" && u.i !== tipFor) { showTip(u.i, u.mx, u.my); return; }
       if (d.p[u.i][2]) location.hash = encodeURIComponent(d.p[u.i][2]);
     });
 
+    // --- the list's "In the bird" (wall.js): the bird, with that face glowing ---
+    const byRow = new Map();
+    d.p.forEach((p, i) => { if (p[2] && !byRow.has(p[2])) byRow.set(p[2], i); });
+    window.magpieBird = {
+      has: (id) => byRow.has(id),
+      show(id) {
+        const i = byRow.get(id);
+        if (i === undefined) return false;
+        const now = performance.now();
+        chosen = true;
+        if (playing) play(false);
+        if (pos < STEPS) seek(STEPS, now);
+        loadFirst(i);
+        found = i; foundAt = 0; foundAsked = now; foundY = NaN; foundStill = 0; hovering = false;
+        tipFor = -1;
+        // a reader's own view goes to the face, at their zoom
+        const n = slot[i];
+        if (own && n >= 0 && n < cells.length) glide = { at: now, c: cam, x: panX, y: panY, to: held(cam, cells[n].x, cells[n].y) };
+        if (!full) root.scrollIntoView({ block: "center", behavior: still.matches ? "instant" : "smooth" });
+        wake();
+        return true;
+      },
+      // where the face shown is on the stage (wall.browser.mjs looks there)
+      where: () => (found >= 0 && slot[found] >= 0 ? { x: foundX, y: foundYs, at: foundAt } : null),
+      // the camera: px per place, the place at the stage's middle, and
+      // whether the reader holds it (replay.browser.mjs looks there)
+      view: () => ({ s: cam, x: panX, y: panY, own }),
+      bounds: () => (big ? { w: big.x1[N - 1] - big.x0[N - 1], h: big.y1[N - 1] - big.y0[N - 1] } : null),
+    };
+    document.dispatchEvent(new Event("magpie:bird"));
+
     // --- size, theme, and starting when seen ---
-    new ResizeObserver(() => { stageRect = null; layout(); cam = target(); [panX, panY] = aim(); unkept(); histAt = -1; wake(); }).observe(stage);
+    new ResizeObserver(() => { stageRect = null; layout(); if (own) hold(); else if (!glide) { cam = target(); [panX, panY] = aim(); } unkept(); histAt = -1; wake(); }).observe(stage);
     const recolour = () => { colours(); unkept(); histAt = -1; wake(); };
     new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
     matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", recolour);
     layout();
     let loaded = document.readyState === "complete", near = false;
-    const gate = () => { if (!open && loaded && near) { open = true; pump(); } };
+    const gate = () => { if (!open && loaded && near) { open = true; pump(); pumpHi(); } };
     if (!loaded) addEventListener("load", () => { loaded = true; gate(); }, { once: true });
     new IntersectionObserver((es) => {
       near = es[es.length - 1].isIntersecting; gate();

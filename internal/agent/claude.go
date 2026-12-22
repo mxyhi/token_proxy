@@ -731,6 +731,13 @@ func claudeSameModel(a, b string) bool {
 	return strings.EqualFold(strings.TrimSuffix(ma, "[1m]"), strings.TrimSuffix(mb, "[1m]"))
 }
 
+// claudeModelKey normalizes a Claude picker model ID into an O(1) dedup key
+// matching claudeSameModel (ignoring fixed effort suffix, [1m], and case).
+func claudeModelKey(m string) string {
+	base, _ := tierAt(m)
+	return strings.ToLower(strings.TrimSuffix(base, "[1m]"))
+}
+
 // A tier (and the subagents' model) may run at an effort of its own (#536):
 // the model it is on, as Claude Code is given it, is "<model>:<level>"
 // (before a [1m] mark, which Claude Code takes off), and magpie's gateway
@@ -791,6 +798,7 @@ func claude(home string) *Agent {
 	a.otherCopy = func() bool { return claudeOnlyCindys(a, home) }
 	a.shared = a.Name
 	a.sharedApp = cindyClaudeHere
+	a.sharedApps = []string{"cindy"}
 	return a
 }
 
@@ -1295,24 +1303,56 @@ func claudeIn(at place) *Agent {
 	// runs on magpie, that is every one of magpie's models, the routing
 	// groups first as viaMagpie lists them, so the user picks among them
 	// in Claude Code itself. Groups were left out, so one magpie had just
-	// made the main model and every tier wasn't in /model (#1575). One the
-	// user wrote is theirs. One whose every row says "via magpie" is
-	// magpie's though its mark is gone (an older magpie's stash lost it),
-	// so it is kept up to date rather than left as the user's: a WSL
-	// Claude Code's /model kept a list without the models added since
-	// (#2046, cjyrainbow).
+	// made the main model and every tier wasn't in /model (#1575). A row
+	// is magpie's when its description ends "via magpie", as every row
+	// writePicker writes does; any other row is the user's, or another
+	// tool's, and stays as it is, magpie's rows going beside it. A list
+	// with a row of the user's was left whole, so Claude Code on magpie
+	// listed none of magpie's models beside the user's own (#2046,
+	// Flandern1211), and before that a list whose mark an older magpie's
+	// stash lost kept every model added since out (#2046, cjyrainbow).
+	// A list that can't be read is the user's and left alone.
 	pickerKey := at.key("claude.model_picker")
-	pickerOurs := func() bool { return stashShared()[pickerKey] != "" || magpiesPicker(path) }
 	dropPicker := func() error {
-		defer forget(pickerKey)
-		if edit.HasJSON(path, "modelPicker") && pickerOurs() {
-			return edit.DelJSON(path, "modelPicker")
+		picker, options, exists, err := claudePicker(path)
+		if err != nil {
+			return nil // a list that can't be read is left as it is
 		}
+		if !exists {
+			return nil
+		}
+		kept := make([]json.RawMessage, 0, len(options))
+		removed := false
+		for _, option := range options {
+			if claudePickerMagpieRow(option) {
+				removed = true
+				continue
+			}
+			kept = append(kept, option)
+		}
+		if !removed {
+			forget(pickerKey)
+			return nil
+		}
+		// the mark goes once the list is written without magpie's rows
+		if len(kept) == 0 {
+			err = edit.DelJSON(path, "modelPicker")
+		} else if picker["options"], err = json.Marshal(kept); err == nil {
+			err = edit.SetJSON(path, edit.KV{Path: "modelPicker", Value: picker})
+		}
+		if err != nil {
+			return err
+		}
+		forget(pickerKey)
 		return nil
 	}
 	writePicker := func() error {
-		if edit.HasJSON(path, "modelPicker") && !pickerOurs() {
-			return nil
+		picker, existingRows, _, err := claudePicker(path)
+		if err != nil {
+			return nil // a list that can't be read is left as it is
+		}
+		if picker == nil {
+			picker = map[string]json.RawMessage{}
 		}
 		mark1M := claude1M()
 		// a model a tier is on is in /model as that tier: Claude Code
@@ -1339,7 +1379,17 @@ func claudeIn(at place) *Agent {
 		ownOption := func() bool {
 			return env(claudeCustomOptionEnv) != "" || at.spell == nil && claudeShellEnv(claudeCustomOptionEnv) != ""
 		}
+		hasUserRows := slices.ContainsFunc(existingRows, func(row json.RawMessage) bool {
+			return !claudePickerMagpieRow(row)
+		})
 		replace := provider.OwnModelsHidden("claude") || claudeNarrowed() && !ownOption()
+		if hasUserRows {
+			// replaceBuiltInOptions is the user's then, and magpie's rows
+			// follow what it is: tier rows beside a built-in lineup still
+			// shown named each tier twice in /model
+			var own bool
+			replace = json.Unmarshal(picker["replaceBuiltInOptions"], &own) == nil && own
+		}
 		// With the lineup replaced, each tier a model is on gets a row of
 		// its own too, its model the tier's word, as the lineup's tier rows
 		// are: without one, "sonnet" named no row, and an app that runs
@@ -1372,7 +1422,7 @@ func claudeIn(at place) *Agent {
 		// changed /model (love1sbug on X). Its description is what the
 		// label doesn't say (pickerNote).
 		labels := listLabels("claude")
-		rows := []any{}
+		rows := []map[string]any{}
 		via := viaMagpieShared(at.list("claude"), "")
 		alike := map[string]int{}
 		for _, o := range via {
@@ -1405,27 +1455,58 @@ func claudeIn(at place) *Agent {
 		if len(rows) == 0 {
 			return dropPicker()
 		}
-		// the switch that leaves a picker's own models out (#1642) reaches
-		// here too (#4548, raclen): /model is fed by magpie all the same, so
-		// with the switch off it says replaceBuiltInOptions, which takes
-		// Claude Code's built-in lineup rows back out of /model — the Default
-		// row stays, Claude Code keeping it as its own fallback. The flag
-		// goes again with the switch on, the whole picker written either way.
-		picker := map[string]any{"options": rows}
-		if replace {
-			picker["replaceBuiltInOptions"] = true
+		// Keep user-owned rows, replace only magpie-owned rows, and avoid
+		// adding a magpie row for a model the user already listed.
+		merged := make([]json.RawMessage, 0, len(existingRows)+len(rows))
+		seen := make(map[string]struct{}, len(existingRows)+len(rows))
+		for _, row := range existingRows {
+			if !claudePickerMagpieRow(row) {
+				merged = append(merged, row)
+				var old struct {
+					Model string `json:"model"`
+				}
+				if json.Unmarshal(row, &old) == nil && old.Model != "" {
+					seen[claudeModelKey(old.Model)] = struct{}{}
+				}
+			}
+		}
+		for _, row := range rows {
+			model, _ := row["model"].(string)
+			if model != "" {
+				key := claudeModelKey(model)
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+			}
+			raw, err := json.Marshal(row)
+			if err != nil {
+				return err
+			}
+			merged = append(merged, raw)
+		}
+		picker["options"], err = json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		if !hasUserRows {
+			if replace {
+				picker["replaceBuiltInOptions"], _ = json.Marshal(true)
+			} else {
+				delete(picker, "replaceBuiltInOptions")
+			}
 		}
 		stash(map[string]string{pickerKey: "1"})
 		return edit.SetJSON(path, edit.KV{Path: "modelPicker", Value: picker})
 	}
 	// pickerRefs are the models writePicker lists in /model, as it lists
-	// them ("[1m]" on a 1M one), none while the picker is the user's.
+	// them ("[1m]" on a 1M one), none while the list can't be read.
 	// Claude Code runs a model picked there on the window it was told, and
 	// beside a Claude main it was told none: a routing group of a 500K GPT
 	// and a 1M Claude picked in /model ran at Claude Code's own 200K
 	// (young02036 on Discord)
 	pickerRefs := func() []string {
-		if edit.HasJSON(path, "modelPicker") && !pickerOurs() {
+		if _, _, _, err := claudePicker(path); err != nil {
 			return nil
 		}
 		mark1M := claude1M()
@@ -2761,9 +2842,10 @@ func claudeIn(at place) *Agent {
 	for _, tier := range claudeTiers {
 		fields = append(fields, Field{
 			Key: tier, Label: tier, Quiet: true, Follows: "model",
-			// empty while the tier follows the main model
+			// empty while the tier follows the main model (including haiku
+			// auto-following the provider's Haiku, #10861)
 			Get: func() string {
-				if w, _ := tierAt(env(tierEnv(tier))); routed() && w != "" && (w != wroteMain() || own(tier)) {
+				if w, _ := tierAt(env(tierEnv(tier))); routed() && w != "" && !follows(tier, w) {
 					return w
 				}
 				return ""
@@ -2867,7 +2949,7 @@ func claudeIn(at place) *Agent {
 
 	// each tier's effort, and the subagents', fixed by magpie's gateway on
 	// the model it is on (#536); empty, the session's effort as before
-	effortField := func(key, label, who string, at func() (string, string), put func(model, effort string) error) Field {
+	effortField := func(key, label, who string, at func() (string, string), def func() string, put func(model, effort string) error) Field {
 		return Field{
 			Key: key, Label: label, Quiet: true,
 			Get: func() string {
@@ -2896,17 +2978,21 @@ func claudeIn(at place) *Agent {
 					return nil
 				}
 				m, _ := at()
-				return static(tierEfforts(cmp.Or(m, mainModel()))...)
+				return static(tierEfforts(cmp.Or(m, def()))...)
 			},
 		}
 	}
 	for _, tier := range claudeTiers {
 		at := func() (string, string) {
 			m, e := tierAt(env(tierEnv(tier)))
-			if m == wroteMain() {
+			if follows(tier, m) {
 				m = ""
 			}
 			return m, e
+		}
+		def := func() string {
+			main := mainModel()
+			return cmp.Or(follow(tier, main), main)
 		}
 		put := func(model, effort string) error {
 			main, tiers := curTiers()
@@ -2917,9 +3003,9 @@ func claudeIn(at place) *Agent {
 			}
 			return writeTiers(main, tiers)
 		}
-		fields = append(fields, effortField(tier+"_effort", tier+" effort", tier, at, put))
+		fields = append(fields, effortField(tier+"_effort", tier+" effort", tier, at, def, put))
 	}
-	fields = append(fields, effortField("subagent_effort", "subagent effort", "its subagents", subagentAt, setSubagent))
+	fields = append(fields, effortField("subagent_effort", "subagent effort", "its subagents", subagentAt, mainModel, setSubagent))
 	// auto mode: the model Claude Code's client-side auto mode classifier
 	// runs on (claudeAutoModeEnv). Unset, Claude Code's own pick; it
 	// follows no field, so it isn't Follows "model". The env is read as a
@@ -3424,14 +3510,14 @@ func claudeDated(opts []Option) []Option {
 	type key struct{ group, value string }
 	alias := map[key]int{}
 	for i, o := range opts {
-		if !dated.MatchString(bare(o.Value)) {
-			alias[key{o.Group, bare(o.Value)}] = i
+		if v := bare(o.Value); catalog.TrimDated(v) == v {
+			alias[key{o.Group, v}] = i
 		}
 	}
 	twins := map[key][]int{}
 	for i, o := range opts {
 		v := bare(o.Value)
-		if base := dated.ReplaceAllString(v, ""); base != v && claudeName(base) != "" {
+		if base := catalog.TrimDated(v); base != v && claudeName(base) != "" {
 			if _, ok := alias[key{o.Group, base}]; ok {
 				twins[key{o.Group, base}] = append(twins[key{o.Group, base}], i)
 			}
@@ -4027,29 +4113,40 @@ var (
 	noticeClaudeCloudShell  = newNotice("{var} is set in your shell's environment, so Claude Code started there sends its requests to {cloud}, not to magpie: take it out of your shell's profile to go through magpie.")
 )
 
-// magpiesPicker says whether settings.json's modelPicker is one magpie
-// wrote: it has rows, and each one's description is magpie's, which ends
-// "via magpie" (writePicker in claudeIn).
-func magpiesPicker(path string) bool {
-	raw, has := edit.GetJSON(path, "modelPicker")
-	if !has {
-		return false
+// claudePicker reads modelPicker while keeping each option's original JSON.
+func claudePicker(path string) (map[string]json.RawMessage, []json.RawMessage, bool, error) {
+	raw, exists := edit.GetJSON(path, "modelPicker")
+	if !exists {
+		return nil, nil, false, nil
 	}
-	var p struct {
-		Options []struct {
-			Model       string `json:"model"`
-			Description string `json:"description"`
-		} `json:"options"`
+	var picker map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &picker); err != nil {
+		return nil, nil, true, err
 	}
-	if json.Unmarshal([]byte(raw), &p) != nil || len(p.Options) == 0 {
-		return false
-	}
-	for _, o := range p.Options {
-		if o.Model == "" || !strings.HasSuffix(o.Description, "via magpie") {
-			return false
+	var options []json.RawMessage
+	if rawOptions, ok := picker["options"]; ok {
+		if err := json.Unmarshal(rawOptions, &options); err != nil {
+			return nil, nil, true, err
 		}
 	}
-	return true
+	return picker, options, true, nil
+}
+
+func claudePickerMagpieRow(raw json.RawMessage) bool {
+	var option struct {
+		Model       string `json:"model"`
+		Description string `json:"description"`
+	}
+	return json.Unmarshal(raw, &option) == nil && option.Model != "" && strings.HasSuffix(option.Description, "via magpie")
+}
+
+// magpiesPicker says whether every row in settings.json's modelPicker is
+// one magpie wrote, as the mixed picker can contain both magpie and user rows.
+func magpiesPicker(path string) bool {
+	_, options, exists, err := claudePicker(path)
+	return err == nil && exists && len(options) > 0 && !slices.ContainsFunc(options, func(raw json.RawMessage) bool {
+		return !claudePickerMagpieRow(raw)
+	})
 }
 
 // claudePickerLists says whether model, as Claude Code asks for it, is a

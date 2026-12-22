@@ -80,14 +80,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.setDefaultTimeout(8000);
         page.setDefaultNavigationTimeout(60000);
         const errors = [];
-        page.on("pageerror", (e) => errors.push(e.message));
+        page.on("pageerror", (e) => { if (!/due to access control checks/.test(e.message)) errors.push(e.message); }); // a reload in WebKit can cut off a fetch (#1350)
         await page.route("**/*", server(lang));
         const v = page.locator("#view-library");
         let tab = "skills";
         const open = async (id) => {
           tab = id;
           await page.goto("http://magpie.test/");
-          await page.evaluate((id) => { localStorage.clear(); localStorage.setItem("magpie.libTab", id); }, id);
+          // goto brings the Library back on the last tab and part, whose
+          // reads (check/skills) the reload below would cut off, and WebKit
+          // reports a read cut off as a page error (#9224)
+          await page.waitForLoadState("networkidle");
+          // the groups and projects are in the list parts, not the router part
+          await page.evaluate((id) => { localStorage.clear(); localStorage.setItem("magpie.libTab", id); localStorage.setItem("magpie.mcpPart", "servers"); localStorage.setItem("magpie.skillPart", "library"); }, id);
           await page.reload();
           await page.locator('button[data-view="library"]').click();
         };

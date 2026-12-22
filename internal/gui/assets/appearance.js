@@ -17,10 +17,11 @@ window.lookPaint = async function () {
     if (version !== lookVersion) return;
     let st = document.getElementById("lookCSS");
     if (!st) document.head.append((st = Object.assign(document.createElement("style"), { id: "lookCSS" })));
-    st.textContent = r.css || "";
+    st.textContent = (r.css || "").replace(/url\("api\/appearance\/wallpaper/g, () => 'url("' + new URL("api/appearance/wallpaper", document.baseURI).href);
     if (r.mark) markApp(r.mark);
-    // the accent is in the panel's tint and the title bar too
-    if (typeof tintPanel == "function") tintPanel(0);
+    // shown everywhere in one frame (app.js themeSwap), the panel's tint and
+    // the title bar too
+    window.themeSwap?.();
   } catch { /* the look stays as drawn */ }
 };
 
@@ -46,7 +47,12 @@ window.drawLook = function (s, keep) {
   $("#reduceMotionSegs").replaceChildren(segsOO(s.reduceMotion, (v) => savePrefs({ ...keep, reduceMotion: v })));
   $("#birdSegs").title = t("magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it");
   $("#birdSegs").replaceChildren(segsOO(!s.noBird, (v) => savePrefs({ ...keep, noBird: !v })));
-  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
+  // Routing savings reads On only while all of it shows: with a small
+  // card's × or the groups page's panel's Hide in force it reads Off, as
+  // their status line says to pick On here, which brings them back
+  // (settingsapi). It read On over a hidden panel, and On, picked
+  // already, looked like nothing to do (chen on Discord)
+  $("#savingsSegs")?.replaceChildren(segsOO(!s.noSavings && !s.noSavingsCard && !s.noSavingsPanel, (v) => savePrefs({ ...keep, noSavings: !v }).then(() => window.routingSavedShown?.())));
   drawAccent(s, keep);
   drawWallpaper(s);
 };
@@ -153,29 +159,35 @@ function colorPop(anchor, now, pick) {
 // on X), a drawn slider as the agents' effort one. Dragged, the page shows
 // it at once; let go, it is saved (appearance.go draws it from then on).
 // Increase contrast keeps the cards whole, so it rests there.
-const SHOWS = [8, 12, 16, 20, 24, 28, 32];
+const SHOWS = [10, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100];
 function wallShow(s) {
   const more = s.contrast === "more" || (!s.contrast && matchMedia("(prefers-contrast: more)").matches);
+  const off = !!s.wallpaperOff;
+  const locked = more || off;
   const track = el("div", "eslide wall-show");
   const name = t("How much of the picture shows through");
   track.setAttribute("role", "slider");
   track.setAttribute("aria-label", name);
   track.setAttribute("aria-valuemin", String(SHOWS[0]));
   track.setAttribute("aria-valuemax", String(SHOWS[SHOWS.length - 1]));
-  track.title = more ? t("Increase contrast keeps the picture faint") : name;
-  if (more) track.setAttribute("aria-disabled", "true");
+  track.title = off ? t("Background image is hidden") : more ? t("Increase contrast keeps the picture faint") : name;
+  if (locked) track.setAttribute("aria-disabled", "true");
   else track.tabIndex = 0;
+  const pct = el("span", "wall-show-pct");
+  pct.setAttribute("aria-hidden", "true");
   const rail = el("span", "rail");
   rail.append(el("span", "fill"));
-  track.append(rail, el("span", "knob"));
+  track.append(pct, rail, el("span", "knob"));
   const last = SHOWS.length - 1;
-  let saved = SHOWS.indexOf(s.wallpaperShow || 16), at = saved;
+  const cur = s.wallpaperShow || 16;
+  let saved = SHOWS.reduce((best, v, i) => (Math.abs(v - cur) < Math.abs(SHOWS[best] - cur) ? i : best), 0), at = saved;
   const body = document.body.style;
   const show = (i) => {
     at = i;
     track.style.setProperty("--p", i / last);
     track.setAttribute("aria-valuenow", String(SHOWS[i]));
     track.setAttribute("aria-valuetext", SHOWS[i] + "%");
+    pct.textContent = SHOWS[i] + "%";
   };
   const see = (i) => { show(i); body.setProperty("--wall-veil", `color-mix(in srgb,var(--bg) ${100 - SHOWS[i]}%,transparent)`); };
   let saving = Promise.resolve();
@@ -184,7 +196,7 @@ function wallShow(s) {
     if (i === saved) return body.removeProperty("--wall-veil");
     saved = i;
     saving = saving.then(async () => {
-      prefs = await api("appearance/wallpaper", { show: SHOWS[i] });
+      prefs = await writingPrefs(api("appearance/wallpaper", { show: SHOWS[i] }));
       if (state) state.settings = prefs;
       await lookPaint();
     }).catch(statusErr).then(() => at === saved && body.removeProperty("--wall-veil"));
@@ -193,10 +205,15 @@ function wallShow(s) {
     const r = rail.getBoundingClientRect();
     return Math.round(Math.max(0, Math.min(1, (x - r.left) / r.width)) * last);
   };
-  if (!more) {
-    track.onpointerdown = (e) => { track.setPointerCapture(e.pointerId); track.classList.add("drag"); see(stopAt(e.clientX)); };
+  if (!locked) {
+    track.onpointerdown = (e) => {
+      track.setPointerCapture(e.pointerId);
+      track.classList.toggle("pct-above", track.getBoundingClientRect().left < 52);
+      track.classList.add("drag");
+      see(stopAt(e.clientX));
+    };
     track.onpointermove = (e) => { if (track.classList.contains("drag")) see(stopAt(e.clientX)); };
-    track.onpointerup = track.onpointercancel = () => { if (!track.classList.contains("drag")) return; track.classList.remove("drag"); commit(); };
+    track.onpointerup = track.onpointercancel = () => { if (!track.classList.contains("drag")) return; track.classList.remove("drag", "pct-above"); commit(); };
     track.onkeydown = (e) => {
       const to = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: last }[e.key];
       if (to === undefined) return;
@@ -205,24 +222,86 @@ function wallShow(s) {
       commit();
     };
   }
-  show(saved < 0 ? (saved = 2) : saved);
+  show(saved);
   return track;
+}
+
+function askWallpaperFolder(s) {
+  const ed = el("div", "editor restore-ask wall-dir-ask");
+  const head = el("div", "ehead");
+  head.append(el("b", "", t("Background image folder")));
+  ed.append(head);
+  ed.append(el("p", "lib-confirm", t("Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.")));
+  const inp = input(s.wallpaperDir || "", "/wallpapers");
+  const err = el("p", "editor-error", "");
+  ed.append(...field(t("Folder path"), inp), err);
+  const bar = el("div", "bar");
+  const go = el("button", "text primary", t("Save"));
+  go.type = "button";
+  const submit = async () => {
+    const dir = inp.value.trim();
+    if (!dir) {
+      err.textContent = t("Enter a folder path");
+      inp.focus();
+      return;
+    }
+    go.disabled = true;
+    go.classList.add("busy");
+    err.textContent = "";
+    try {
+      prefs = await writingPrefs(api("appearance/wallpaper", { dir }));
+      if (state) state.settings = prefs;
+      closeConfirmAsk();
+      applyPrefs(prefs);
+      renderSettings();
+    } catch (x) {
+      go.disabled = false;
+      go.classList.remove("busy");
+      err.textContent = x.message;
+    }
+  };
+  go.onclick = (e) => { e.stopPropagation(); submit(); };
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); submit(); }
+    else if (e.key === "Escape") cancelAsk();
+  };
+  const cancel = el("button", "text", t("Cancel"));
+  cancel.type = "button";
+  cancel.onclick = cancelAsk;
+  bar.append(el("span", "grow"), cancel, go);
+  ed.append(bar);
+  confirmAsk = ed;
+  openModal(ed);
+  $("#modal").classList.add("lib");
+  inp.focus(NO_SCROLL);
+  inp.select();
 }
 
 function drawWallpaper(s) {
   const box = $("#wallpaperPick");
   if (!box) return;
+  const who = $("#wallpaperRow .who");
+  if (who) {
+    who.querySelector(".wall-dir")?.remove();
+    if (s.wallpaperDir) {
+      const sub = el("div", "sub wall-dir", s.wallpaperDir);
+      sub.title = s.wallpaperDir;
+      who.append(sub);
+    }
+  }
   const file = el("input");
   file.type = "file";
   file.accept = "image/png,image/jpeg,image/gif,image/webp";
   file.hidden = true;
   const send = async (body) => {
     try {
-      prefs = await api("appearance/wallpaper", body);
+      prefs = await writingPrefs(api("appearance/wallpaper", body));
       if (state) state.settings = prefs;
       applyPrefs(prefs);
       renderSettings();
-    } catch (e) { statusErr(e); }
+      return true;
+    } catch (e) { statusErr(e); return false; }
   };
   file.onchange = async () => {
     const f = file.files[0];
@@ -234,16 +313,57 @@ function drawWallpaper(s) {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     send({ data: btoa(bin) });
   };
-  const choose = el("button", "text", s.wallpaper ? t("Change") : t("Choose…"));
+  const folder = el("button", "text", t("Choose folder"));
+  folder.type = "button";
+  folder.onclick = () => (window.bootPrefs?.web ? askWallpaperFolder(s) : send({ chooseFolder: true }));
+  const choose = el("button", "text", t("Choose image"));
   choose.type = "button";
   choose.onclick = () => file.click();
-  if (!s.wallpaper) { box.replaceChildren(choose, file); return; }
+  if (!s.wallpaper) { box.replaceChildren(folder, choose, file); return; }
+  const off = !!s.wallpaperOff;
+  const wrap = el("span", "wall-thumb-wrap" + (off ? " off" : ""));
+  wrap.setAttribute("role", "button");
+  wrap.tabIndex = 0;
+  wrap.setAttribute("aria-pressed", String(off));
+  const tip = t(off ? "Click to enable background image" : "Click to hide background image");
+  wrap.title = tip;
+  wrap.setAttribute("aria-label", tip);
   const thumb = el("img", "wall-thumb");
   thumb.alt = "";
   thumb.src = "api/appearance/wallpaper?v=" + s.wallpaper;
-  thumb.onerror = () => thumb.remove(); // a stamp whose file is gone (another computer's settings)
+  thumb.onerror = () => wrap.remove(); // a stamp whose file is gone (another computer's settings)
+  wrap.append(thumb);
+  if (off) {
+    const x = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    x.setAttribute("class", "wall-thumb-x");
+    x.setAttribute("viewBox", "0 0 40 26");
+    x.setAttribute("aria-hidden", "true");
+    // Dark halo under vivid yellow diagonal X so muted state reads clearly on any image (chen B15)
+    x.innerHTML = '<path class="halo" d="M3 3L37 23M37 3L3 23"/><path class="mark" d="M3 3L37 23M37 3L3 23"/>';
+    wrap.append(x);
+  }
+  let toggling = false;
+  const toggleOff = async () => {
+    if (toggling) return;
+    toggling = true;
+    try {
+      const nextOff = !off;
+      if (await send({ off: nextOff })) {
+        status(t(nextOff ? "Background image hidden" : "Background image enabled"), "ok", 5000);
+      }
+    } finally {
+      toggling = false;
+    }
+  };
+  wrap.onclick = toggleOff;
+  wrap.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleOff();
+    }
+  };
   const remove = el("button", "text", t("Remove"));
   remove.type = "button";
   remove.onclick = () => send({ remove: true });
-  box.replaceChildren(wallShow(s), thumb, choose, remove, file);
+  box.replaceChildren(wallShow(s), wrap, folder, choose, remove, file);
 }

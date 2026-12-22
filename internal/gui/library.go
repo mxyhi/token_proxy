@@ -290,6 +290,26 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, v)
 	})
+	// what saving the page's instructions would write into an agent's
+	// file and beside it, its texts not saved yet included; written
+	// nowhere (instr_pack.go)
+	mux.HandleFunc("POST /api/library/instr-preview", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent    string                        `json:"agent"`
+			Texts    map[string]*string            `json:"texts"`
+			SubTexts map[string]map[string]*string `json:"subTexts"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.PreviewInstructions(in.Agent, in.Texts, in.SubTexts)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
 	mux.HandleFunc("GET /api/library/skill", func(rw http.ResponseWriter, r *http.Request) {
 		f, err := library.ReadSkillFile(r.URL.Query().Get("name"), r.URL.Query().Get("file"))
 		if err != nil {
@@ -1420,6 +1440,10 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// hooks the agents run that magpie didn't give them, by
 			// their keys (@InkCoalW on X)
 			res, err = library.ImportHooks(in.Names)
+		case "hooks/import-some":
+			// many at once, each that can be: Bring in all and the
+			// Select of In your agents (normalcoder_ on X)
+			res, err = library.ImportSomeHooks(in.Names)
 		case "hooks/remove-found":
 			// out of the agents' own files, each copied to the backups first
 			res, err = library.RemoveFoundHooks(in.Names)
@@ -1622,6 +1646,14 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.ProjectSkill(in.Dir, in.Name, in.Agents)
 		case "projects/skills":
 			res, err = library.ProjectSkills(in.Dir, in.Names, in.Agents)
+		case "projects/skill-everywhere":
+			// one of the project's own skills (Path, under the project) given
+			// to the agents user-wide, only ever by the user (jasonidae on X)
+			res, err = library.ProjectSkillEverywhere(r.Context(), in.Dir, in.Path)
+		case "projects/skill-adopt":
+			// one of the project's own skills (Path) taken into the library
+			// for this project alone: Take over (jasonidae on X)
+			res, err = library.ProjectSkillTakeOver(in.Dir, in.Path)
 		case "projects/subagents":
 			res, err = library.ProjectSubagents(in.Dir, oneOrMore(in.Name, in.Names), in.Agents)
 		case "projects/server":

@@ -16,6 +16,20 @@ import (
 // key (usage.SummaryStateKey), so it shows on the next read.
 const usagePageSummaryTTL = 2 * time.Second
 
+// pageStandRatio: a summary that took longer to work out than the TTL
+// stands this many times as long as it took. An open page polls every 5s,
+// and an All-time summary of a long history takes ~20s: each one was out
+// of date as it was made, the next poll worked out another, and the page
+// held a core for as long as it was open. Standing 3x its own cost, it
+// holds at most a quarter of one, and is no further behind than its
+// cost already made it.
+const pageStandRatio = 3
+
+// standFor is how long an answer that took took to work out stands.
+func standFor(took time.Duration) time.Duration {
+	return max(usagePageSummaryTTL, pageStandRatio*took)
+}
+
 // usagePageSummaryEntries bounds the cache: past it, it starts again.
 const usagePageSummaryEntries = 64
 
@@ -31,7 +45,25 @@ type usagePageSummaryKey struct {
 type usagePageSummaryEntry struct {
 	value usage.Summary
 	until time.Time
+	// stamp is usage.SourcesStamp as the summary began to be worked out,
+	// when stamped: past until, the summary still stands while the stamp
+	// is the same, up to held
+	stamp   uint64
+	stamped bool
+	held    time.Time
 }
+
+// pageHoldFor is how long a summary whose sources haven't changed stands
+// at most, past its own time (standFor). An open Usage page on Today
+// summed the day's calls again at every 5s poll, ~0.8s of CPU each on a
+// test Mac's history, with nothing written since; it now keeps the one it
+// has while every file it was read from is as it was. Whatever moves the
+// summary without a source changing, which none is known to, shows within
+// this. A minute summed a Month or All-time page again each minute: ~5s of
+// CPU each on a test Mac's history, 15% of a core while the page stood
+// open with nothing written. Ten minutes, as the group savings' reading
+// (savedRebuild), for what a stamp can't see.
+const pageHoldFor = 10 * time.Minute
 
 type usagePageSummaryFlight struct {
 	done  chan struct{}
@@ -81,6 +113,7 @@ var (
 	summarizePageAll = usage.SummarizeAllTopIn
 	heatmapOf        = usage.HeatmapOfContext
 	summaryState     = usage.SummaryStateKey
+	pageSources      = usage.SourcesStamp
 )
 
 // HeatmapContext returns the last 53 weeks' daily heatmap for f, coalescing
@@ -140,6 +173,7 @@ func (c *heatmapCache) get(ctx context.Context, key heatmapCacheKey, work func(c
 		c.flights[key] = flight
 		c.Unlock()
 
+		began := time.Now()
 		value, err, ok := func() (v usage.Heatmap, err error, ok bool) {
 			defer func() {
 				if ok {
@@ -168,7 +202,7 @@ func (c *heatmapCache) get(ctx context.Context, key heatmapCacheKey, work func(c
 		if c.entries == nil || len(c.entries) >= usagePageSummaryEntries {
 			c.entries = map[heatmapCacheKey]heatmapEntry{}
 		}
-		c.entries[key] = heatmapEntry{value: value, until: now.Add(usagePageSummaryTTL)}
+		c.entries[key] = heatmapEntry{value: value, until: now.Add(standFor(now.Sub(began)))}
 		if c.flights[key] == flight {
 			delete(c.flights, key)
 		}
@@ -182,7 +216,8 @@ func (c *heatmapCache) get(ctx context.Context, key heatmapCacheKey, work func(c
 // reader's zone (#8494). With the log written several times a second
 // (~300k calls a day), its version moved on every read, and the page, the
 // tray panel and their polls each folded the period again: readers that
-// come together share one summary, and it stands for two seconds.
+// come together share one summary, and it stands for two seconds, or three
+// times what it took to work out (standFor).
 func pageSummary(p usage.Period, zone *time.Location) usage.Summary {
 	return pageSummaryWith(p, zone, false)
 }
@@ -207,6 +242,28 @@ func (c *usagePageSummaryCache) get(key usagePageSummaryKey, work func() usage.S
 			if now.Before(entry.until) {
 				c.Unlock()
 				return entry.value
+			}
+			if entry.stamped && now.Before(entry.held) && c.flights[key] == nil {
+				// the sources are stamped under no lock: it lists files
+				c.Unlock()
+				stamp, ok := pageSources(key.period, key.zone)
+				c.Lock()
+				cur, still := c.entries[key]
+				if ok && still && cur.stamped && cur.stamp == stamp && cur.held.Equal(entry.held) {
+					// as it was: asked again after the TTL, not at every read
+					cur.until = time.Now().Add(usagePageSummaryTTL)
+					if cur.until.After(cur.held) {
+						cur.until = cur.held
+					}
+					c.entries[key] = cur
+					c.Unlock()
+					return cur.value
+				}
+				if still && cur.held.Equal(entry.held) {
+					delete(c.entries, key)
+				}
+				c.Unlock()
+				continue
 			}
 			delete(c.entries, key)
 		}
@@ -237,6 +294,10 @@ func (c *usagePageSummaryCache) get(key usagePageSummaryKey, work func() usage.S
 			close(flight.done)
 			c.Unlock()
 		}()
+		// stamped before the work: what is written while it runs moves
+		// the stamp the next read takes
+		stamp, stamped := pageSources(key.period, key.zone)
+		began := time.Now()
 		value = work()
 		panicked = false
 
@@ -246,7 +307,9 @@ func (c *usagePageSummaryCache) get(key usagePageSummaryKey, work func() usage.S
 		if c.entries == nil || len(c.entries) >= usagePageSummaryEntries {
 			c.entries = map[usagePageSummaryKey]usagePageSummaryEntry{}
 		}
-		c.entries[key] = usagePageSummaryEntry{value: value, until: now.Add(usagePageSummaryTTL)}
+		stand := standFor(now.Sub(began))
+		c.entries[key] = usagePageSummaryEntry{value: value, until: now.Add(stand),
+			stamp: stamp, stamped: stamped, held: now.Add(max(stand, pageHoldFor))}
 		if c.flights[key] == flight {
 			delete(c.flights, key)
 		}

@@ -62,6 +62,13 @@
 .pm-rwho { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .pm-rwho b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rwho span { font-size: 11px; color: var(--muted); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+/* a rank's row can run to three lines (a source under the name when two
+   share it), so its number, logo and button sit at the top with the name,
+   not centred on lines of different heights; the source stays one line */
+.pm-rank .pm-rrow { align-items: flex-start; }
+.pm-rank .pm-rnum { line-height: 28px; }
+.pm-rank .pm-rrow > .pm-act { margin-top: 1px; }
+.pm-rank .pm-rwho .pm-source { font-size: 11px; color: var(--muted); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rec.ghost .pm-hero, .pm-rec.ghost .pm-rank { cursor: default; gap: 10px; padding: 16px; min-height: 196px; }
 .pm-rec.ghost .sk { height: 10px; border-radius: 5px; background: var(--pill); animation: pm-pulse 1.4s linear infinite; }
 .pm-rec.ghost .sk:first-child { width: 40%; }
@@ -73,6 +80,41 @@
 .pm-bar .segs .opt em { margin-left: 5px; font-style: normal; font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .pm-bar .segs .opt.on em { color: var(--muted); }
 .pm-bar .grow { flex: 1; }
+/* Discover's strip and Installed's are held at the top of the view while
+   the cards scroll under them (the owner, 12-20), under the page's own
+   held tabs when those are in the page (no sidebar); a held box is held
+   under its view's top padding. Once held they are on a frosted band from
+   the view's top to 8px under them, across the view's padding
+   (--pm-pt/--pm-pl/--pm-pr, pluginglide.js: what the view has, never
+   past it, or the view would scroll sideways), with a hairline under it.
+   The band takes the pointer, so a press on it never reaches a card under
+   it; not held it is not drawn and lets every press through. A control
+   reached with Tab stops under it, not behind it (--pm-held-h). Held only
+   once pluginglide.js keeps the band (.pm-hold): without it the strip
+   scrolls with the cards, as it did */
+#view-plugins { --pm-stick: 8px; }
+body:not(.side-nav) #view-plugins { --pm-stick: calc(var(--head-h, 0px) + 10px); }
+body.window:not(.side-nav) #view-plugins { --pm-stick: calc(var(--head-h, 0px) + 8px); }
+#view-plugins.pm-hold .pm-bar {
+  position: sticky; top: var(--pm-stick); z-index: 3;
+  margin-left: calc(-1 * var(--pm-pl, 0px)); margin-right: calc(-1 * var(--pm-pr, 0px));
+  padding-left: var(--pm-pl, 0px); padding-right: var(--pm-pr, 0px);
+}
+#view-plugins.pm-hold .pm-listhead.pm-bar {
+  padding-left: calc(var(--pm-pl, 0px) + 2px); padding-right: calc(var(--pm-pr, 0px) + 2px);
+}
+#view-plugins.pm-hold .pm-bar::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  top: calc(-1 * (var(--pm-stick) + var(--pm-pt, 0px))); bottom: -8px; left: 0; right: 0;
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
+  -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
+  box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
+}
+#view-plugins.pm-hold .pm-bar.stuck::before { opacity: 1; pointer-events: auto; box-shadow: 0 1px 0 var(--line-2); }
+/* the tabs' own strip is under the band then: one hairline, the band's */
+#view-plugins.pm-barheld .pm-head::before { box-shadow: none; }
+body #view-plugins.pm-hold { scroll-padding-top: calc(var(--pm-pt, 0px) + var(--pm-stick) + var(--pm-held-h, 0px) + 8px); }
+@supports not (color: color-mix(in srgb, red 50%, blue)) { #view-plugins.pm-hold .pm-bar::before { background: var(--bg); } }
 .pm-pop { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: 7px; background: none; box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; transition: background .14s ease, color .14s ease; }
 .pm-pop b { font-weight: calc(500 + var(--ui-shift, 0)); color: var(--fg); }
 .pm-pop:hover { background: var(--pill); }
@@ -287,6 +329,10 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-listhead { margin: 0 0 -10px; padding: 0 2px; }
 /* with Discover's kinds and Origin (plugins.js drawInstalled): wraps when narrow */
 .pm-listhead.pm-bar { height: auto; min-height: 26px; }
+/* plugins switched off, folded below the ones on, spaced as Providers'
+   Turned off is (14px over it, 6px under) inside the body's 18px gap */
+.pm-offhead { margin: -4px 0 -12px; padding: 0 2px; flex: none; }
+.pm-offhead .note { font-size: 11px; color: var(--faint); }
 /* the plugins with an update, above the list: the sidebar's dot, named */
 .pm-updates { position: relative; display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 9px 10px 9px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 12px; line-height: 1.35; }
 .pm-updates .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -436,18 +482,29 @@ body.window .pm-manual { --bleed-l: 16px; }
 @media (hover: hover) and (pointer: fine) { .pm-share:hover { background: var(--pill-hover); color: var(--fg); } .pm-share.done:hover { background: var(--green-soft); color: var(--green); } }
 @media (prefers-reduced-motion: reduce) { .pm-share:active { transform: none; } }
 
-/* Partners (partnerSection): the sponsors whose product is a plugin, a
-   quiet list of rows at the top of Discover, each its logo, its name and
-   tagline, its site and its one button */
+/* Partners (partnerSection): the sponsors whose product is a plugin, one
+   strip at the top of Discover split evenly among them, however many
+   there are (yetone: 这里的样式有点丑; design A), each its logo, its name
+   with its site's host beside it, its tagline, and its one button. A
+   hairline parts them: each cell draws one on its left and top, and the
+   strip clips the ones on its own edge. */
 .pm-partners .pm-sechead { align-items: center; }
-.pm-plist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 2px 12px; padding: 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
-.pm-prow { min-width: 0; }
-.pm-prow .pm-logo { width: 32px; height: 32px; border-radius: 9px; }
-.pm-prow .pm-logo .ic { width: 18px; height: 18px; }
-.pm-psite { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--faint); cursor: pointer; transition: color .15s ease, background .15s ease; }
-.pm-psite:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
+.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); }
+.pm-prow:hover { background: color-mix(in srgb, var(--pill) 60%, transparent); }
+.pm-prow:focus-visible { box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.pm-prow .pm-logo { width: 36px; height: 36px; border-radius: 10px; }
+.pm-prow .pm-logo .ic { width: 20px; height: 20px; }
+.pm-prow .pm-rwho { gap: 2px; }
+.pm-prow .pm-rwho b { font-size: 13px; }
+.pm-prow .pm-rwho > span { font-size: 11.5px; }
+.pm-pname { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.pm-psite { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--faint); font: inherit; font-size: 11.5px; line-height: 1.3; cursor: pointer; transition: color .15s ease; }
+.pm-psite i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pm-psite svg { flex: none; }
+.pm-psite:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 @media (hover: hover) and (pointer: fine) {
-  .pm-psite:hover { color: var(--fg); background: var(--pill); }
+  .pm-psite:hover { color: var(--fg); }
 }
 
 /* what each version changed (pluginchanges.js, plugins#1736): an update's

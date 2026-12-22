@@ -23,7 +23,7 @@ elis_pina LoveEcho1145           # said on X, 11-28 (their issues #6582, #6584)
 zysicyj zysicyj                  # said on X, 11-29
 biubiubiuzone biubiubiu-max      # said in #general by Discord biubiubiuzone, 12-02 (1577525183227498496); joins once the profile names the X account
 discord:952071310140387338 YangHonghang Young young02036  # said in #general, 12-01 (1577257257840681021)
-discord:757316977567203358 ccyin chen chen2652  # said in #general, 12-02 (1577498670377476226); chen2652 added 12-07: the popout of 757316977567203358 shows display name chen, username chen2652, and chen asked for it in #general (1579423490686193664)
+discord:757316977567203358 constare chen chen2652  # said in #general, 12-02 (1577498670377476226), as ccyin; chen2652 added 12-07: the popout of 757316977567203358 shows display name chen, username chen2652, and chen asked for it in #general (1579423490686193664); moved from ccyin to constare 12-19: chen asked in #general (1583614331499843714, the message's author is that id by its avatar URL), and constare's Social accounts list discord.com/users/757316977567203358
 discord:1090460875606982737 biubiubiu-max biubiubiuzone  # said in #general, 12-02 (1577525183227498496)
 gandli gandli                    # said in #general by Discord gandli, 12-02 (1577583853969739796)
 discord:650161150121738250 gandli gandli  # said in #general, 12-02 (1577583853969739796)
@@ -46,3 +46,4 @@ UHk175F94117434 sdfsjagfdgas                # said on X, 12-14 (2132512033199607
 HeavenZhi HeavenZhi                 # said on X, 12-15 (2132681234140762280); the profile's Twitter username is HeavenZhi
 discord:1364810835544772658 HeavenZhi HeavenZhi  # said in #general, 12-15 (1582240373458079815); the profile's Social accounts list discord.com/users/1364810835544772658 and x.com/HeavenZhi; the message's author is that id (checked in the Discord client), display name HeavenZhi, username heavenzhi
 discord:729569795707502594 cxzlw cxzlw  # said in #feedback, 12-18 (1583471110891110420); the profile's Social accounts list discord.com/users/729569795707502594 and x.com/enocxzlw; the message's author is that id (its avatar URL), display name cxzlw
+discord:766845460551565354 LingyeSoul 泠夜Soul  # said in #feedback, 12-18 (1583494846784610307); the message's author is that id (its avatar URL), Discord name 泠夜Soul; joins once the profile's Social accounts list discord.com/users/766845460551565354 (none listed today)

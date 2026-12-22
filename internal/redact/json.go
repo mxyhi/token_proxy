@@ -24,7 +24,7 @@ import (
 // that replayed the call (#3143).
 var kept = map[string]bool{
 	"signature": true, "encrypted_content": true, "data": true, "thoughtSignature": true, "thought_signature": true,
-	"reasoning_opaque": true, "model": true, "id": true, "tool_use_id": true, "call_id": true, "item_id": true, "type": true, "role": true,
+	"reasoning_opaque": true, "continuationToken": true, "continuation_token": true, "model": true, "id": true, "tool_use_id": true, "call_id": true, "item_id": true, "type": true, "role": true,
 	"name": true, "namespace": true, "server_label": true, "server_name": true, "previous_response_id": true, "prompt_cache_key": true, "media_type": true, "mime_type": true,
 	"mimeType": true, "url": true, "image_url": true, "file_id": true, "reasoning_effort": true, "effort": true,
 	"stop_reason": true, "finish_reason": true, "status": true, "object": true, "event": true,
@@ -497,11 +497,29 @@ func validLiteral(b []byte) bool {
 
 func (s *byteScanner) pushKey(k string) int {
 	prev := len(s.path)
-	if prev > 0 {
-		s.path = append(s.path, '.')
-	}
-	s.path = append(s.path, k...)
+	s.path = appendKey(s.path, k)
 	return prev
+}
+
+// appendKey is path with the key k after it, a dot between. A dot or a
+// backslash in k goes escaped (\. and \\), so a key spelled like a path
+// (a top-level "messages.0.content.0.thinking") is never the place it
+// spells: read as that place, it took the exemption of what sits there,
+// and its value went to the vendor unmasked.
+func appendKey(path []byte, k string) []byte {
+	if len(path) > 0 {
+		path = append(path, '.')
+	}
+	if strings.IndexByte(k, '.') < 0 && strings.IndexByte(k, '\\') < 0 {
+		return append(path, k...)
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] == '.' || k[i] == '\\' {
+			path = append(path, '\\')
+		}
+		path = append(path, k[i])
+	}
+	return path
 }
 
 func (s *byteScanner) pushIndex(n int) int {
@@ -525,7 +543,7 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 		}
 		var stack [16]memberSpan
 		members := stack[:0]
-		var typ string
+		var typ, role string
 		var hasThoughtSigCamel, hasThoughtSigSnake, hasSig, hasEnc, hasOpaque, hasReasonText bool
 		var rootDefSeen map[string]bool
 		var rootTextIsObj bool
@@ -595,6 +613,11 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 						return v0, false
 					}
 					hasOpaque = val != ""
+				case "role":
+					role, ok = decodeTokenStr(s.in[v0:v1], vEsc)
+					if !ok {
+						return v0, false
+					}
 				default:
 					if vEsc && !validStringEscapes(s.in[v0+1:v1-1]) {
 						return v0, false
@@ -614,6 +637,8 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 					hasEnc = false
 				case "reasoning_opaque":
 					hasOpaque = false
+				case "role":
+					role = ""
 				}
 				v1, ok = s.skipValueFast(v0, depth+1)
 				if !ok {
@@ -686,10 +711,23 @@ func (s *byteScanner) scanValue(i int, parentKey string, depth int) (int, bool) 
 						s.path = s.path[:prev]
 						continue
 					}
+					n0 := len(s.signed)
 					if s.in[m.v0] == '{' || s.in[m.v0] == '[' {
 						if _, ok := s.scanValue(m.v0, k, depth+1); !ok {
 							s.path = s.path[:prev]
 							return m.v0, false
+						}
+					}
+					if s.in[m.v0] == '[' && depth == 2 {
+						switch {
+						case k == "content" && parentKey == "messages" && role == "assistant" && s.turnAt("messages."):
+							if s.signedItem(n0) || bytes.Contains(s.in[m.v0:m.v1], []byte(`"redacted_thinking"`)) {
+								s.signTurn(m.v0, false)
+							}
+						case k == "parts" && parentKey == "contents" && role == "model" && s.turnAt("contents."):
+							if s.signedItem(n0) {
+								s.signTurn(m.v0, true)
+							}
 						}
 					}
 					s.path = s.path[:prev]
@@ -753,6 +791,235 @@ func (s *byteScanner) scanDefItems(arrStart int) {
 		}
 		return
 	}
+}
+
+// A turn the vendor signed is checked whole, not only the block that
+// carries the signature. A bridge that serves Gemini through Anthropic's
+// API (anthropic-genai-bridge) holds a model turn's signature to where
+// each of its text parts starts and ends, and a text beside the signed
+// block with a value masked in it, a placeholder of another length, was
+// turned away on that turn and every one after: 500 "Signed GenAI history
+// no longer matches its text Part boundaries", or "contains content
+// outside its Part layout" (#9566, _iryssss on X). So in an assistant
+// message of the request's own messages (Anthropic), or a model turn of
+// its own contents (Gemini), that holds a signed block, the text, the
+// thinking and the tool calls beside it go as the vendor wrote them too:
+// a tool_use's input (server and MCP tools' too), a Gemini part's
+// functionCall args. The bridge signs a turn's tool calls with it: with
+// every user and system message unmasked, the 10 values masked in a
+// signed turn's tool_use(Write) input alone were turned away, 500 "...
+// contains content outside its Part layout" (_iryssss on X, v0.1.6858).
+// A tool call's input is the vendor's own words, as its text is. Values
+// masked elsewhere in the request, and secrets masked before, still go as
+// their placeholders there (MaskJSON's signed pass), as the vendor was
+// sent them. Nothing else does: a user's turn, a turn with no signed
+// block, a Gemini part with more than its call, and the same shapes deeper
+// in a request are masked as ever. Responses' items beside encrypted
+// reasoning are not a turn: OpenAI doesn't bind them to it.
+
+// turnAt says the scanner's path, less the key it is under now, is the
+// request's own messages or contents at an index: prefix and digits.
+func (s *byteScanner) turnAt(prefix string) bool {
+	p := s.path
+	if i := bytes.LastIndexByte(p, '.'); i >= 0 {
+		p = p[:i]
+	}
+	if !bytes.HasPrefix(p, []byte(prefix)) || len(p) == len(prefix) {
+		return false
+	}
+	for _, c := range p[len(prefix):] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// signedItem says a path signed since the n-th is an item of the array at
+// the scanner's path: a block of the turn is sealed (or so the scan
+// thought: signTurn reads each by the turn's protocol). An assistant turn
+// with none costs no more than it did.
+func (s *byteScanner) signedItem(n int) bool {
+	for _, p := range s.signed[n:] {
+		if len(p) <= len(s.path)+1 || p[:len(s.path)] != string(s.path) || p[len(s.path)] != '.' {
+			continue
+		}
+		digits := true
+		for _, c := range []byte(p[len(s.path)+1:]) {
+			if c < '0' || c > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return true
+		}
+	}
+	return false
+}
+
+// turnBlock is what signTurn reads of a block of a turn.
+type turnBlock struct {
+	typ            string
+	text, thinking bool   // a string under that key
+	input          bool   // a tool call's input (Anthropic)
+	call           string // the key of a Gemini part's function call
+	sealed         bool   // signed itself
+	onlyText       bool   // a Gemini part with nothing but its text and a thought flag
+	onlyCall       bool   // a Gemini part with nothing but its function call and a thought flag
+}
+
+// signTurn adds to the signed paths the text, thinking and tool calls'
+// input of the blocks of a turn (the array at arrStart, at the scanner's
+// path) when one of them is signed: Anthropic's thinking with its
+// signature, or redacted_thinking with its data; a Gemini part with a
+// thought signature (gemini).
+func (s *byteScanner) signTurn(arrStart int, gemini bool) {
+	var blocks []turnBlock
+	signedTurn := false
+	if !s.eachItem(arrStart, func(i int) bool {
+		b := turnBlock{onlyText: s.in[i] == '{', onlyCall: s.in[i] == '{'}
+		if s.in[i] == '{' {
+			var sig, data bool
+			if !s.eachMember(i, func(k string, v0, v1 int) bool {
+				str := s.in[v0] == '"'
+				full := str && v1-v0 > 2
+				switch k {
+				case "type":
+					b.onlyText, b.onlyCall = false, false
+					if str {
+						b.typ, _ = decodeTokenStr(s.in[v0:v1], bytes.IndexByte(s.in[v0:v1], '\\') >= 0)
+					}
+				case "text":
+					b.text = str
+					b.onlyCall = false
+				case "thinking":
+					b.thinking = str
+					b.onlyText, b.onlyCall = false, false
+				case "signature":
+					sig = full
+					b.onlyText, b.onlyCall = false, false
+				case "data":
+					data = full
+					b.onlyText, b.onlyCall = false, false
+				case "thoughtSignature", "thought_signature":
+					b.sealed = b.sealed || gemini && full
+					b.onlyText, b.onlyCall = false, false
+				case "input":
+					b.input = true
+					b.onlyText, b.onlyCall = false, false
+				case "functionCall", "function_call":
+					if s.in[v0] == '{' && b.call == "" {
+						b.call = k
+					} else {
+						b.onlyCall = false
+					}
+					b.onlyText = false
+				case "thought":
+				default:
+					b.onlyText, b.onlyCall = false, false
+				}
+				return true
+			}) {
+				return false
+			}
+			if !gemini {
+				b.sealed = b.typ == "thinking" && sig || b.typ == "redacted_thinking" && data
+			}
+		}
+		signedTurn = signedTurn || b.sealed
+		blocks = append(blocks, b)
+		return true
+	}) || !signedTurn {
+		return
+	}
+	for n, b := range blocks {
+		var key, sub string
+		switch {
+		case b.sealed:
+			continue // signed whole already
+		case gemini && b.onlyText && b.text:
+			key = "text"
+		case gemini && b.onlyCall && b.call != "":
+			key, sub = b.call, "args"
+		case !gemini && b.typ == "text" && b.text:
+			key = "text"
+		case !gemini && b.typ == "thinking" && b.thinking:
+			key = "thinking"
+		case !gemini && strings.HasSuffix(b.typ, "tool_use") && b.input:
+			key = "input"
+		default:
+			continue
+		}
+		at := s.pushIndex(n)
+		s.pushKey(key)
+		if sub != "" {
+			s.pushKey(sub)
+		}
+		s.signed = append(s.signed, string(s.path))
+		s.path = s.path[:at]
+	}
+}
+
+// eachItem calls fn with where each item of the array at arrStart starts,
+// while fn says to go on. It says whether it read the array whole.
+func (s *byteScanner) eachItem(arrStart int, fn func(i int) bool) bool {
+	i := s.ws(arrStart + 1)
+	if i < len(s.in) && s.in[i] == ']' {
+		return true
+	}
+	for i < len(s.in) {
+		if !fn(i) {
+			return false
+		}
+		end, ok := s.skipValue(i)
+		if !ok {
+			return false
+		}
+		i = s.ws(end)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		return i < len(s.in) && s.in[i] == ']'
+	}
+	return false
+}
+
+// eachMember calls fn with each member's key and where its value starts
+// and ends, in the object at objStart, while fn says to go on. It says
+// whether it read the object whole.
+func (s *byteScanner) eachMember(objStart int, fn func(k string, v0, v1 int) bool) bool {
+	i := s.ws(objStart + 1)
+	if i < len(s.in) && s.in[i] == '}' {
+		return true
+	}
+	for i < len(s.in) && s.in[i] == '"' {
+		k1, kEsc, ok := scanStr(s.in, i)
+		if !ok {
+			return false
+		}
+		k, ok := decodeTokenStr(s.in[i:k1], kEsc)
+		if !ok {
+			return false
+		}
+		i = s.ws(k1)
+		if i >= len(s.in) || s.in[i] != ':' {
+			return false
+		}
+		v0 := s.ws(i + 1)
+		v1, ok := s.skipValue(v0)
+		if !ok || !fn(k, v0, v1) {
+			return false
+		}
+		i = s.ws(v1)
+		if i < len(s.in) && s.in[i] == ',' {
+			i = s.ws(i + 1)
+			continue
+		}
+		return i < len(s.in) && s.in[i] == '}'
+	}
+	return false
 }
 
 func (s *byteScanner) directType(objStart int) string {
@@ -1316,10 +1583,7 @@ func (w *flagWalker) value(i int, key string, flags uint8) (int, bool) {
 			}
 			prev := len(w.path)
 			if w.ri.exact != nil {
-				if prev > 0 {
-					w.path = append(w.path, '.')
-				}
-				w.path = append(w.path, k...)
+				w.path = appendKey(w.path, k)
 			}
 			i, ok = w.value(w.ws(i+1), k, flags)
 			w.path = w.path[:prev]
@@ -1604,7 +1868,7 @@ func jsonEscape(s string) string {
 // is the vendor's to read, and masked by its name, it would no longer
 // work.
 func namedSecret(key, s string) bool {
-	return key != "" && len(s) >= 8 && notAVariable(s) && !timestampValue(s) && SecretName(key)
+	return key != "" && len(s) >= 8 && notAVariable(s) && !timestampValue(s) && !mathValue(s) && SecretName(key)
 }
 
 // MaskJSON masks the strings of a request body, and says how many values
@@ -1643,9 +1907,10 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// requests the model masked nothing there the rules didn't.
 	defsO := o
 	defsO.Model = nil
+	defsO.ExtraModels = nil
 	// the strings the model's walk read, for the walk that masks them
 	var read []string
-	if o.Model != nil {
+	if o.Model != nil || len(o.ExtraModels) > 0 {
 		// the model is asked once, for all of the request's texts
 		var texts []string
 		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read}, func(flags uint8, key, s string) string {
@@ -1660,10 +1925,10 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 	}
 	total := 0
-	var seen []string // value, placeholder, value, placeholder…
+	var seen []seenValue
 	put := func(kind, v string) string {
 		p := o.put()(kind, v)
-		seen = append(seen, v, p)
+		seen = append(seen, seenValue{v, p, kind})
 		return p
 	}
 	// the definitions after the rest, so a value the model found in what
@@ -1703,6 +1968,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 		}
 		so := o
 		so.args = flags&flagArgs != 0 || key == "arguments"
+		so.usccField = so.args && o.covers("uscc") && usccKey(key)
 		t, n := mask(s, so, put, asJSON(key, ""))
 		total += n
 		return t
@@ -1725,29 +1991,17 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	if len(signed) == 0 {
 		return withEdits(body, edits), total
 	}
-	var remask *strings.Replacer
+	var remask *remasker
 	if len(seen) > 0 {
-		remask = replacerOf(seen)
+		remask = remaskerOf(seen)
 	}
+	curKey := key()
 	signedEdits := edits[len(edits):]
 	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits}, func(flags uint8, key, s string) string {
 		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
 			return s
 		}
-		t := s
-		if remask != nil {
-			if t = remask.Replace(s); t != s {
-				total++
-			}
-		}
-		// and a secret masked before, though nothing else in this request
-		// has it now (the turn that brought it was compacted away): the
-		// vendor wrote its placeholder there too. Not personal data: a
-		// number or an address the vendor wrote of its own can be one
-		// masked in another conversation (13800138000 is in many), and
-		// masked, its text would no longer match its signature
-		ko := Options{Secrets: o.Secrets, Route: o.Route}
-		t, n := apply(t, sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), o.put(), o)
+		t, n := maskSigned(s, remask, curKey, o)
 		total += n
 		return t
 	}) {
@@ -1756,24 +2010,204 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	return withEdits(body, edits), total
 }
 
-// replacerOf swaps each value of pairs (value, placeholder, …) for its
-// placeholder, the longest value first where two start at the same place.
-func replacerOf(pairs []string) *strings.Replacer {
-	type pair struct{ v, p string }
-	var ps []pair
-	have := map[string]bool{}
-	for i := 0; i+1 < len(pairs); i += 2 {
-		if !have[pairs[i]] {
-			have[pairs[i]] = true
-			ps = append(ps, pair{pairs[i], pairs[i+1]})
+// maskSigned is s, a text of a turn the vendor signed, with each value
+// magpie put back in it as its placeholder again: one masked elsewhere in
+// the request (remask), and a secret masked before though nothing else in
+// this request has it now (the turn that brought it was compacted away).
+// A value the vendor can write of its own (couldBeTheVendors) goes as its
+// placeholder only where magpie put it back (putBackAt): elsewhere it is
+// the vendor's own word and goes as written. A password a rule took from
+// user:pass@host is in "the root *pass*" a word, and a turn written before
+// the value was ever masked has none of it put back (_iryssss on X,
+// v0.1.6896). Not personal data from before: a number or an address the
+// vendor wrote of its own can be one masked in another conversation
+// (13800138000 is in many).
+func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
+	ko := Options{Secrets: o.Secrets, Route: o.Route}
+	known, judged := sentPeek(sentSigned, s, ko)
+	if !judged && len(s) >= minKnown {
+		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {
+			if !before {
+				sentMark(sentSignedAsBefore, s, ko)
+			}
+			return maskSignedAsBefore(s, remask, ko, o)
 		}
 	}
-	sort.SliceStable(ps, func(i, j int) bool { return len(ps[i].v) > len(ps[j].v) })
-	args := make([]string, 0, 2*len(ps))
-	for _, p := range ps {
-		args = append(args, p.v, p.p)
+	at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
+	var swaps []swap
+	if remask != nil {
+		swaps = remask.find(s, at)
 	}
-	return strings.NewReplacer(args...)
+	if !judged {
+		known = sentSpans(sentSigned, s, ko, func() []span {
+			return slices.DeleteFunc(knownSpans(s, ko), func(f span) bool { return !at(f.start, f.end) })
+		})
+	}
+	n := 0
+	t := s
+	if len(swaps) > 0 {
+		n = 1
+		t, known = swapIn(s, swaps, known)
+	}
+	t, m := apply(t, known, o.put(), o)
+	return t, n + m
+}
+
+// A signed text an earlier magpie sent goes as it went then, values the
+// vendor can write of its own and put back with no record of it included:
+// judged afresh, a turn of a conversation going on across the update
+// whose user name or password magpie put back went with the value, and
+// its signature broke. That magpie swapped in each value masked elsewhere
+// where it stood alone (remask), then kept the known values of what that
+// made under sentKnown.
+func anyWhere(a, b int) bool { return true }
+
+func signedAsBefore(s string, remask *remasker) string {
+	if remask == nil {
+		return s
+	}
+	swaps := remask.find(s, anyWhere)
+	if len(swaps) == 0 {
+		return s
+	}
+	t, _ := swapIn(s, swaps, nil)
+	return t
+}
+
+func asSentBefore(s string, remask *remasker, ko Options) bool {
+	return sentHad(sentKnown, signedAsBefore(s, remask), ko)
+}
+
+func maskSignedAsBefore(s string, remask *remasker, ko, o Options) (string, int) {
+	t := signedAsBefore(s, remask)
+	n := 0
+	if t != s {
+		n = 1
+	}
+	t, m := apply(t, sentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), o.put(), o)
+	return t, n + m
+}
+
+// couldBeTheVendors says v is a value a vendor can write of its own: a
+// word ("pass", "rder"), or a short number ("5432"). Only where magpie put
+// one back is it masked again in a signed text. Any other (a key, an
+// address, a mixed password, a name of two words) the vendor can only have
+// written where it was sent the placeholder, so it goes as one wherever it
+// stands alone, as it went before, record or not: a turn restored before
+// put-backs were recorded, or whose record was let go, still goes as the
+// vendor signed it.
+func couldBeTheVendors(v string) bool {
+	if v == "" {
+		return false
+	}
+	letters, digits := true, true
+	for _, r := range v {
+		letters = letters && unicode.IsLetter(r)
+		digits = digits && r >= '0' && r <= '9'
+	}
+	return letters || digits && len(v) <= 6
+}
+
+// swap is a value at s[a:b] going as its placeholder p.
+type swap struct {
+	a, b int
+	p    string
+}
+
+// swapIn is s with swaps made, and known where it is in that: none of
+// them inside a swap.
+func swapIn(s string, swaps []swap, known []span) (string, []span) {
+	var b strings.Builder
+	b.Grow(len(s) + len(swaps)*16)
+	last := 0
+	for _, sw := range swaps {
+		b.WriteString(s[last:sw.a])
+		b.WriteString(sw.p)
+		last = sw.b
+	}
+	b.WriteString(s[last:])
+	var out []span
+	for _, f := range known {
+		shift, in := 0, false
+		for _, sw := range swaps {
+			if sw.a < f.end && f.start < sw.b {
+				in = true
+				break
+			}
+			if sw.b <= f.start {
+				shift += len(sw.p) - (sw.b - sw.a)
+			}
+		}
+		if !in {
+			f.start += shift
+			f.end += shift
+			out = append(out, f)
+		}
+	}
+	return b.String(), out
+}
+
+type seenValue struct{ v, p, kind string }
+
+// remasker puts a placeholder back for each value masked elsewhere in a
+// request, in what the vendor signed: where magpie put the value back in
+// place of the placeholder the vendor wrote (putBackAt), and it stands
+// alone as its kind is taken (standsAlone, as a known value is), never
+// inside a word. Swapped in anywhere, a password of four letters a rule
+// took from user:pass@host went into ordinary words of five earlier
+// thinking blocks, none of them ever masked, and broke each one's
+// signature (_iryssss on X, v0.1.6858); swapped in wherever it stood
+// alone, into the vendor's own "the root *pass*" (v0.1.6896). No length
+// floor: a short value the vendor was sent as its placeholder still goes
+// as one.
+type remasker struct {
+	first [256]bool
+	by    [256][]seenValue // by first byte, the longest first
+}
+
+func remaskerOf(seen []seenValue) *remasker {
+	r := &remasker{}
+	have := map[string]bool{}
+	for _, sv := range seen {
+		if sv.v == "" || have[sv.v] {
+			continue
+		}
+		have[sv.v] = true
+		c := sv.v[0]
+		r.first[c] = true
+		r.by[c] = append(r.by[c], sv)
+	}
+	for c := range r.by {
+		if l := r.by[c]; len(l) > 1 {
+			sort.SliceStable(l, func(i, j int) bool { return len(l[i].v) > len(l[j].v) })
+		}
+	}
+	return r
+}
+
+// find is where each value of r stands alone in s and at says magpie put
+// it back, from the left, the longest where two start at one place.
+func (r *remasker) find(s string, at func(a, b int) bool) []swap {
+	var out []swap
+	for i := 0; i < len(s); {
+		hit := -1
+		if r.first[s[i]] {
+			for k, sv := range r.by[s[i]] {
+				if strings.HasPrefix(s[i:], sv.v) && standsAlone(sv.kind, s, i, i+len(sv.v)) && at(i, i+len(sv.v)) {
+					hit = k
+					break
+				}
+			}
+		}
+		if hit < 0 {
+			i++
+			continue
+		}
+		sv := r.by[s[i]][hit]
+		out = append(out, swap{i, i + len(sv.v), sv.p})
+		i += len(sv.v)
+	}
+	return out
 }
 
 // asJSON says a string under key holds JSON text of its own, so a value

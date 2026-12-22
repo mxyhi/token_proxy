@@ -65,7 +65,7 @@ const records = [
     values: [{ p: KEY, k: "API_KEY", b: "rule", h: "sk-p", l: 24, n: 2, known: true }, { p: MAIL, k: "EMAIL", b: "rule", h: "a", l: 15, n: 1, known: true }],
     snips: { [KEY]: `export OPENAI_API_KEY=${KEY} # mail ${MAIL}`, [MAIL]: `…_KEY=${KEY} # mail ${MAIL}` } },
   // from before a restart: no body, no values in memory
-  { key: K1, t: ago(300e3), route: "search", what: "search", agent: "codex", provider: "openai", model: "gpt-5", n: 1,
+  { key: K1, t: ago(300e3), route: "search", what: "search", agent: "codex", provider: "openai", model: "gpt-5", n: 1, restarted: true, started: ago(200e3),
     values: [{ p: NAME, k: "PERSON", b: "model", h: "", l: 3, n: 1 }], snips: { [NAME]: `ask ${NAME} about it` } },
 ];
 
@@ -395,7 +395,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator("#maskCard .primary").click();
       const none = page.locator("#maskCard .msk-flow-none");
       await none.locator("button").waitFor();
-      if (lang === "en") assert.match(await none.innerText(), /^Only keys, passwords and tokens are masked now.*Mask personal data is on, in Settings › Privacy$/s);
+      if (lang === "en") assert.match(await none.innerText(), /^Only keys, passwords and tokens are masked now.*Mask personal data is on, in Settings › Privacy & Security$/s);
       else for (const w of ["Only keys", "Emails and phone", "A request that carries"]) assert(!(await none.innerText()).includes(w), `${w} left in English`);
       assert.deepEqual(await wide(page), { page: false, over: [] });
       await shot(page, `${engine}-${lang}-secrets-only`);
@@ -409,7 +409,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       t.after(() => browser.close());
       await page.locator("#maskCard .msk-head").waitFor();
       assert.equal(await page.locator("#maskCard.off").count(), 0, "words alone mask, the card says off");
-      // the way off is Settings › Privacy, where the words are: a click
+      // the way off is Settings › Privacy & Security, where the words are: a click
       // here that turned the switches off would leave words masking
       const off = page.locator("#maskCard .msk-head button");
       assert.equal(await off.count(), 1, "one way off, no Turn on masking while words mask");
@@ -434,6 +434,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await off.count(), 1, "a way off while masking is on");
         if (lang === "en") assert.equal(await off.innerText(), "Turn off masking");
         else assert(!(await off.innerText()).includes("Turn"), "Turn off masking left in English");
+        const offStyle = await off.evaluate((b) => { const s = getComputedStyle(b); return { action: b.classList.contains("action"), bw: parseFloat(s.borderTopWidth) }; });
+        assert(offStyle.action && offStyle.bw >= 1, `Turn off masking has framed button style: ${JSON.stringify(offStyle)}`);
         assert.deepEqual(await wide(page), { page: false, over: [] });
         await shot(page, `${engine}-${lang}-${width}-on-off`);
         const offText = await off.innerText();
@@ -449,6 +451,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await head.locator(".msk-sub").innerText(), "Masking is off: requests go to vendors as they are");
           assert.equal(await on.innerText(), "Turn on masking");
         }
+        const onStyle = await on.evaluate((b) => { const s = getComputedStyle(b); return { primary: b.classList.contains("primary"), bg: s.backgroundColor }; });
+        assert(onStyle.primary && onStyle.bg !== "rgba(0, 0, 0, 0)" && onStyle.bg !== "transparent", `Turn on masking has primary button style: ${JSON.stringify(onStyle)}`);
         assert.deepEqual(await wide(page), { page: false, over: [] });
         asked.length = 0;
         await stillClick(page, on);
@@ -481,7 +485,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.goto("http://magpie.test/?view=masking&key=" + K1);
     await page.locator("#maskOne .msk-gone").waitFor();
     assert.equal(new URL(page.url()).searchParams.get("key"), null, "read once");
-    // and Settings › Privacy links to the page
+    // and Settings › Privacy & Security links to the page
     await page.goto("http://magpie.test/?view=settings&tab=privacy");
     await page.locator("#redactList .row", { hasText: "What was masked" }).locator("button").click();
     await page.locator("#maskCard .msk-num").waitFor();
@@ -523,7 +527,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 // disk (maskrec). The page says that once, and doesn't say the lines are
 // still there (brianeee2 on X, in Docker, took it for a missing volume).
 const restarted = {
-  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 1,
+  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 1, restarted: true, started: ago(200e3),
     values: [{ p: NAME, k: "PERSON", b: "model", h: "", l: 3, n: 1 }] }],
   sent: {},
 };
@@ -549,6 +553,67 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
   }
+}
+
+// sppp on Discord: a record from that afternoon said magpie had restarted
+// when it hadn't. Its text and values had been let go for newer requests
+// (memory keeps the newest only), magpie running all along. Only a record
+// the server says is from before this magpie started says restarted; this
+// one, and its value pointed at in the list, say they were let go.
+const letGo = {
+  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 5,
+    values: [{ p: MAIL, k: "EMAIL", b: "rule", h: "a", l: 15, n: 4 }, { p: NAME, k: "PERSON", b: "rule", h: "", l: 3, n: 1 }] }],
+  sent: {}, known: { [MAIL]: undefined },
+};
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "de", "ko"]) {
+    test(`${engine} ${lang}: a request let go for newer ones, magpie still running, doesn't say it restarted`, async (t) => {
+      const { browser, page, errors, asked } = await open(engine, lang, 640, summary, "", letGo);
+      t.after(() => browser.close());
+      const restart = await page.evaluate(() => [
+        t("Not known after a restart"),
+        t("Not in memory: magpie has restarted since. The value itself is never written to disk"),
+        t("What was written is kept in memory only, and magpie has restarted since. Still here: each value's kind, length and first characters, and the line around each placeholder as the vendor got it."),
+        t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie has restarted since. The record keeps each value's kind, length and first characters."),
+        t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie restarted after it, at {when}. The record keeps each value's kind, length and first characters.").split("{when}")[0],
+      ]);
+      const saysRestart = (said) => restart.find((r) => said.includes(r)) || (lang === "en" && /restarted|after a restart/i.test(said) && said);
+      // the value masked most whose value is gone, pointed at: let go, no restart
+      await page.locator("#maskList .msk-bar .segs .opt").nth(1).click();
+      await page.locator("#maskList .msk-vrow").nth(1).hover();
+      const tip = page.locator(".mask-tip .v.gone");
+      await tip.waitFor();
+      const tipSaid = await tip.innerText();
+      assert(!saysRestart(tipSaid), `the tip says restarted: ${tipSaid}`);
+      assert.equal(tipSaid, await page.evaluate(() => t("No longer in memory: magpie keeps values for the newest requests only. The value itself is never written to disk")));
+      await page.mouse.move(0, 0);
+      // the request itself
+      await page.goto("http://magpie.test/?view=masking&key=" + K1);
+      const one = page.locator("#maskOne");
+      await until(() => asked.includes("sent " + K1));
+      await one.locator(".msk-gone").waitFor();
+      const said = await one.innerText();
+      assert(!saysRestart(said), `says restarted: ${said}`);
+      assert.equal((await one.locator(".msk-gone").innerText()).trim(), await page.evaluate(() => t("This request's text and the values masked in it are no longer in memory: magpie keeps them for the newest requests only, never on disk. The record keeps each value's kind, length and first characters.")));
+      const gone = await page.evaluate(() => t("No longer in memory"));
+      assert(said.includes(gone), "step 5 and In the answer say it was let go");
+      await untranslated(page, lang);
+      assert.deepEqual(await wide(page), { page: false, over: [] });
+      assert.deepEqual(errors, []);
+    });
+  }
+  test(`${engine}: a request from before a restart says so, and when`, async (t) => {
+    const started = ago(200e3);
+    const { browser, page, errors } = await open(engine, "en", 640, summary, "?view=masking&key=" + K1, { ...letGo, records: [{ ...letGo.records[0], restarted: true, started }] });
+    t.after(() => browser.close());
+    const one = page.locator("#maskOne");
+    await one.locator(".msk-gone").waitFor();
+    const said = await one.locator(".msk-gone").innerText();
+    assert.match(said, /magpie restarted after it, at /);
+    assert(said.includes(await page.evaluate((s) => stamp(s), started)), `names when: ${said}`);
+    assert.match(await one.locator(".msk-steps").innerText(), /Not known after a restart/);
+    assert.deepEqual(errors, []);
+  });
 }
 
 // #4045 (shensmart on Discord): without the request's text, Original and

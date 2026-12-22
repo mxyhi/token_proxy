@@ -24,7 +24,10 @@ import (
 // ones. Ordinary writing doesn't come near it, even when lines repeat:
 // code, a table, a list or a log differs from line to line in its names,
 // numbers and cells, and a unit with no word in it (a brace, a rule, a
-// row of 0x00 or of numbers) isn't counted at all. The cycle need not be exact,
+// row of 0x00 or of numbers) isn't counted at all, though numbers that
+// change from line to line, the cells of a table written a tag a line,
+// count as the different units they would be on their tags' line
+// (unitCycle.dataDistinct). The cycle need not be exact,
 // as the reporter's wasn't ("Here." "Produce." one round, "Final." or
 // "Producing." the next).
 // An exact cycle is found separately when old, different writing still
@@ -32,10 +35,12 @@ import (
 // At least 128 full units repeat a block at least four times. Numeric and
 // code-only lines must match too; progress past unitKept bytes counts.
 type loopGuard struct {
-	pending []byte // what came of an event not yet whole
-	think   unitRun
-	text    unitRun
-	args    blankRun
+	pending  []byte // what came of an event not yet whole
+	think    unitRun
+	text     unitRun
+	args     blankRun
+	argLoop  *argRepeatRun
+	argLoops map[int]*argRepeatRun // Chat Completions tool_calls[].index > 0
 	// spoke: the reply has said something the agent acts on, a text or a
 	// call, which a reply asked again would say twice
 	spoke bool
@@ -86,8 +91,11 @@ type unitCount struct {
 // loopTrip is what loopGuard found: which channel looped, and on what.
 type loopTrip struct {
 	reasoning bool
-	units     []string // the different units, the most frequent first
-	window    int
+	// tool: a tool call's arguments fell into sustained non-whitespace
+	// repetition (argRepeatRun)
+	tool   bool
+	units  []string // the different units, the most frequent first
+	window int
 	// runOn: the loop had no break in it, and units are its words and
 	// window how many characters it ran to
 	runOn bool
@@ -185,6 +193,196 @@ func hexDigit(c byte) int {
 	return -1
 }
 
+const (
+	// Conservative thresholds for non-whitespace repetition in streamed
+	// tool arguments (#10792): only exact case-sensitive repeating blocks
+	// with words over a long span trip, leaving large code patches, tables,
+	// hex/numeric dumps, and moderately repetitive fixtures alone.
+	argCycleWindow   = 1024
+	argCycleMask     = argCycleWindow - 1
+	argCycleMinLines = 512
+	argCycleMaxP     = 64
+	argRepeatBytes   = 16384
+	argRunOnUnits    = 4
+)
+
+var _ [argCycleWindow & (argCycleWindow - 1)]struct{}
+
+// argRepeatRun watches streamed tool call arguments (raw custom tool input
+// or JSON function arguments) for sustained exact non-whitespace repetition.
+type argRepeatRun struct {
+	cur   []byte
+	esc   bool
+	u     int
+	hex   rune
+	ring  [argCycleWindow]uint64
+	lens  [argCycleWindow]int
+	words [argCycleWindow]bool
+	n     int
+	runOn int
+}
+
+func (r *argRepeatRun) add(s string, js bool) (loopTrip, bool) {
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case r.u > 0:
+			v := hexDigit(c)
+			if v < 0 {
+				r.u = 0
+				if t, ok := r.pushByte(c); ok {
+					return t, true
+				}
+				continue
+			}
+			r.hex = r.hex<<4 | rune(v)
+			if r.u++; r.u <= 4 {
+				continue
+			}
+			r.u = 0
+			if t, ok := r.pushRune(r.hex); ok {
+				return t, true
+			}
+		case r.esc:
+			r.esc = false
+			switch c {
+			case 'n':
+				if t, ok := r.endLine(false); ok {
+					return t, true
+				}
+			case 'r':
+			case 't':
+				if t, ok := r.pushByte('\t'); ok {
+					return t, true
+				}
+			case 'u':
+				r.u, r.hex = 1, 0
+			default:
+				if t, ok := r.pushByte(c); ok {
+					return t, true
+				}
+			}
+		case js && c == '\\':
+			r.esc = true
+		case c == '\n':
+			if t, ok := r.endLine(false); ok {
+				return t, true
+			}
+		case c == '\r':
+		default:
+			if t, ok := r.pushByte(c); ok {
+				return t, true
+			}
+		}
+	}
+	return loopTrip{}, false
+}
+
+func (r *argRepeatRun) pushByte(b byte) (loopTrip, bool) {
+	r.cur = append(r.cur, b)
+	if len(r.cur) >= unitMost {
+		return r.cutRunOn()
+	}
+	return loopTrip{}, false
+}
+
+func (r *argRepeatRun) pushRune(c rune) (loopTrip, bool) {
+	if c == '\n' {
+		return r.endLine(false)
+	}
+	if c == '\r' {
+		return loopTrip{}, false
+	}
+	r.cur = utf8.AppendRune(r.cur, c)
+	if len(r.cur) >= unitMost {
+		return r.cutRunOn()
+	}
+	return loopTrip{}, false
+}
+
+func (r *argRepeatRun) cutRunOn() (loopTrip, bool) {
+	if argHasWord(bytesStr(r.cur)) {
+		if sample, ok := exactRunOn(bytesStr(r.cur)); ok {
+			for k := range sample {
+				sample[k] = strings.Clone(sample[k])
+			}
+			if r.runOn++; r.runOn >= argRunOnUnits {
+				return loopTrip{tool: true, runOn: true, window: r.runOn * unitMost, units: sample}, true
+			}
+			return r.endLine(true)
+		}
+	}
+	r.runOn = 0
+	return r.endLine(true)
+}
+
+func (r *argRepeatRun) endLine(fromCap bool) (loopTrip, bool) {
+	raw := r.cur
+	if !fromCap {
+		if len(raw) < unitMost/8 {
+			r.runOn = 0
+		} else if !argHasWord(bytesStr(raw)) {
+			r.runOn = 0
+		} else if _, ok := exactRunOn(bytesStr(raw)); !ok {
+			r.runOn = 0
+		}
+	}
+	trimmed := trimSpaceBytes(raw)
+	if len(trimmed) == 0 {
+		r.resetCur()
+		return loopTrip{}, false
+	}
+	slot := r.n & argCycleMask
+	r.ring[slot] = fnv64aBytes(trimmed)
+	r.lens[slot] = len(trimmed)
+	r.words[slot] = argHasWord(bytesStr(trimmed))
+	r.n++
+	r.resetCur()
+	if r.n < argCycleMinLines {
+		return loopTrip{}, false
+	}
+	last := (r.n - 1) & argCycleMask
+	head, headLen := r.ring[last], r.lens[last]
+	avail := min(r.n, argCycleWindow)
+	maxP := min(argCycleMaxP, avail/8)
+	for p := 1; p <= maxP; p++ {
+		if r.ring[(last-p)&argCycleMask] != head || r.lens[(last-p)&argCycleMask] != headLen {
+			continue
+		}
+		limit := avail - p
+		match := 1
+		for match < limit &&
+			r.ring[(last-match)&argCycleMask] == r.ring[(last-match-p)&argCycleMask] &&
+			r.lens[(last-match)&argCycleMask] == r.lens[(last-match-p)&argCycleMask] {
+			match++
+		}
+		total := p + match
+		if total < argCycleMinLines || total < 8*p {
+			continue
+		}
+		bytesSum, wordCount := 0, 0
+		for j := range total {
+			idx := (last - j) & argCycleMask
+			bytesSum += r.lens[idx]
+			if r.words[idx] {
+				wordCount++
+			}
+		}
+		if wordCount >= total/2 && (bytesSum >= argRepeatBytes || total >= argCycleWindow) {
+			return loopTrip{tool: true, window: total, cycle: p}, true
+		}
+	}
+	return loopTrip{}, false
+}
+
+func (r *argRepeatRun) resetCur() {
+	if cap(r.cur) > unitMost*2 {
+		r.cur = nil
+		return
+	}
+	r.cur = r.cur[:0]
+}
+
 // feed reads b, the next of the reply as the agent is sent it.
 func (g *loopGuard) feed(b []byte) (loopTrip, bool) {
 	// the events are read where they are, b itself when nothing is left
@@ -202,11 +400,20 @@ func (g *loopGuard) feed(b []byte) (loopTrip, bool) {
 			break
 		}
 		ev := p[:end]
+		if (g.argLoop != nil || len(g.argLoops) > 0 || g.args.n > 0) && eventArgBoundary(ev) {
+			g.resetArgs()
+		}
 		think, text, args, raw := eventSays(ev)
 		p = p[end:]
-		if args != "" && g.args.add(args, !raw) {
-			g.keep(p, own)
-			return loopTrip{blank: true, window: g.args.n}, true
+		if args != "" {
+			if g.args.add(args, !raw) {
+				g.keep(p, own)
+				return loopTrip{blank: true, window: g.args.n}, true
+			}
+			if t, ok := g.addArgLoop(ev, args, raw); ok {
+				g.keep(p, own)
+				return t, true
+			}
 		}
 		if think != "" {
 			if t, ok := g.think.add(think); ok {
@@ -235,6 +442,166 @@ func (g *loopGuard) feed(b []byte) (loopTrip, bool) {
 	}
 	g.keep(p, own)
 	return loopTrip{}, false
+}
+
+func (g *loopGuard) resetArgs() {
+	g.args = blankRun{}
+	g.argLoop = nil
+	if len(g.argLoops) > 0 {
+		clear(g.argLoops)
+	}
+}
+
+func (g *loopGuard) argRun(idx int) *argRepeatRun {
+	if idx <= 0 {
+		if g.argLoop == nil {
+			g.argLoop = &argRepeatRun{}
+		}
+		return g.argLoop
+	}
+	if g.argLoops == nil {
+		g.argLoops = map[int]*argRepeatRun{}
+	}
+	r := g.argLoops[idx]
+	if r == nil {
+		r = &argRepeatRun{}
+		g.argLoops[idx] = r
+	}
+	return r
+}
+
+// addArgLoop feeds streamed tool-call arguments into argRepeatRun, isolating
+// parallel Chat Completions tool_calls[].index streams (#10808).
+func (g *loopGuard) addArgLoop(ev []byte, args string, raw bool) (loopTrip, bool) {
+	if !raw && bodyHas(ev, `"tool_calls"`) {
+		var trip loopTrip
+		var tripped, handled bool
+		if chatToolCallArgs(ev, func(idx int, piece string) bool {
+			handled = true
+			if t, ok := g.argRun(idx).add(piece, true); ok {
+				trip, tripped = t, true
+				return false
+			}
+			return true
+		}) && handled {
+			return trip, tripped
+		}
+	}
+	return g.argRun(0).add(args, !raw)
+}
+
+// eventArgBoundary reports whether ev starts or ends an Anthropic content
+// block or a Responses tool-call item so separate tool calls never share
+// streamed argument state (#10808). Only top-level JSON "type" is checked,
+// so literal marker text inside tool arguments cannot reset the guard.
+func eventArgBoundary(ev []byte) bool {
+	if !bodyHas(ev, "content_block_") && !bodyHas(ev, "output_item.") && !bodyHas(ev, "arguments.done") && !bodyHas(ev, "input.done") {
+		return false
+	}
+	_, data := eventPartsBytes(ev)
+	raw := trimJSON(data)
+	if len(raw) < 2 || raw[0] != '{' || !jsonCheck(raw) {
+		return false
+	}
+	var typRaw []byte
+	eachMember(raw, func(k, v []byte) bool {
+		if keyIs(k, "type") {
+			typRaw = v
+			return false
+		}
+		return true
+	})
+	if len(typRaw) == 0 || typRaw[0] != '"' {
+		return false
+	}
+	switch sseStr(typRaw) {
+	case "content_block_start", "content_block_stop",
+		"response.output_item.added", "response.output_item.done",
+		"response.function_call_arguments.done", "response.custom_tool_call_input.done":
+		return true
+	}
+	return false
+}
+
+// chatToolCallArgs visits each non-empty function.arguments piece in a Chat
+// Completions SSE event along with its tool_calls[].index.
+func chatToolCallArgs(ev []byte, fn func(idx int, args string) bool) bool {
+	_, data := eventPartsBytes(ev)
+	raw := trimJSON(data)
+	if len(raw) < 2 || raw[0] != '{' || !jsonCheck(raw) {
+		return false
+	}
+	var choicesRaw []byte
+	eachMember(raw, func(k, v []byte) bool {
+		if keyIs(k, "choices") {
+			choicesRaw = v
+			return false
+		}
+		return true
+	})
+	cs := trimJSON(choicesRaw)
+	if len(cs) < 2 || cs[0] != '[' {
+		return false
+	}
+	stop := false
+	eachElement(cs, func(el []byte) bool {
+		if stop || len(el) < 2 || el[0] != '{' {
+			return !stop
+		}
+		dRaw := trimJSON(memberOrNil(el, "delta"))
+		if len(dRaw) < 2 || dRaw[0] != '{' {
+			return true
+		}
+		calls := trimJSON(memberOrNil(dRaw, "tool_calls"))
+		if len(calls) < 2 || calls[0] != '[' {
+			return true
+		}
+		eachElement(calls, func(c []byte) bool {
+			if stop || len(c) < 2 || c[0] != '{' {
+				return !stop
+			}
+			var idxRaw, fnRaw []byte
+			eachMember(c, func(k, v []byte) bool {
+				switch {
+				case keyIs(k, "index"):
+					idxRaw = v
+				case keyIs(k, "function"):
+					fnRaw = v
+				}
+				return true
+			})
+			fnObj := trimJSON(fnRaw)
+			if len(fnObj) < 2 || fnObj[0] != '{' {
+				return true
+			}
+			piece := sseStr(memberOrNil(fnObj, "arguments"))
+			if piece == "" {
+				return true
+			}
+			if !fn(parseJSONInt(idxRaw), piece) {
+				stop = true
+				return false
+			}
+			return true
+		})
+		return !stop
+	})
+	return true
+}
+
+func parseJSONInt(v []byte) int {
+	v = trimJSON(v)
+	if len(v) == 0 {
+		return 0
+	}
+	n := 0
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
 }
 
 // keep holds p, what is left unread, as pending: its own bytes when own
@@ -346,7 +713,8 @@ func eventSays(ev []byte) (think, text, args string, rawArgs bool) {
 		return
 	case "response.output_text.delta": // Responses
 		return "", sseStr(deltaRaw), "", false
-	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
+		"response.reasoning.delta", "response.reasoning_summary.delta":
 		return sseStr(deltaRaw), "", "", false
 	case "response.function_call_arguments.delta":
 		return "", "", sseStr(deltaRaw), false
@@ -585,7 +953,7 @@ func (r *unitRun) end() (loopTrip, bool) {
 	}
 	r.stop, r.lettered = false, false
 	sum, ok := unitKeyHashBytes(raw)
-	r.cycle.addBytes(raw, ok)
+	r.cycle.addBytes(raw, ok, !ok && hasDigitBytes(raw))
 	if !ok {
 		r.resetCur()
 		return loopTrip{}, false
@@ -635,6 +1003,11 @@ func (r *unitRun) end() (loopTrip, bool) {
 		return loopTrip{}, false
 	}
 	if r.n < loopWindow {
+		return loopTrip{}, false
+	}
+	if r.cycle.dataDistinct(loopDistinct - len(r.counts)) {
+		// markup whose cells are numbers on lines of their own: the tags
+		// repeat, the data between them doesn't (rgb_cn on X)
 		return loopTrip{}, false
 	}
 	all := make([]*unitCount, 0, len(r.counts))
@@ -708,9 +1081,14 @@ func trimSpaceBytes(b []byte) []byte {
 // enough here: lines can share a prefix but change in their final cells.
 // Non-word units count too, so changing numbers or code-only lines break
 // the cycle rather than disappear from the comparison.
+//
+// data marks a unit with no word but a digit in it (a number, a price, a
+// date, 0x1f): left out of the low-diversity window like any unit with no
+// word, but a different one each time is progress (dataDistinct).
 type unitCycle struct {
 	ring  [loopWindow]uint64
 	words [loopWindow]bool
+	data  [loopWindow]bool
 	n     int
 }
 
@@ -720,18 +1098,75 @@ func (c *unitCycle) add(raw string, word bool) {
 		return
 	}
 	slot := c.n & loopWindowMask
-	c.ring[slot], c.words[slot] = fnv64aString(s), word
+	c.ring[slot], c.words[slot], c.data[slot] = fnv64aString(s), word, false
 	c.n++
 }
 
-func (c *unitCycle) addBytes(raw []byte, word bool) {
+func (c *unitCycle) addBytes(raw []byte, word, data bool) {
 	s := trimSpaceBytes(raw)
 	if len(s) == 0 {
 		return
 	}
 	slot := c.n & loopWindowMask
-	c.ring[slot], c.words[slot] = fnv64aBytes(s), word
+	c.ring[slot], c.words[slot], c.data[slot] = fnv64aBytes(s), word, data
 	c.n++
+}
+
+// dataDistinct says whether the last loopWindow units hold more than room
+// different data units (unitCycle.data). A line with a word and a number,
+// "<td>42</td>" or "1. Check it.", is a different unit for each number, so
+// a table or a list written that way is never among a few; written with
+// each number on a line of its own between tags ("<td>", "42", "</td>"),
+// only its tags were counted, and an HTML table, a JSX list or an XML
+// dump of numbers read as a loop of its tags (rgb_cn on X). Its numbers
+// count toward the different units here, as they would on the tags' line.
+// A loop's own lines with no word in them, a rule, a brace or the same
+// number, add one or none.
+func (c *unitCycle) dataDistinct(room int) bool {
+	if room < 0 {
+		return true
+	}
+	var seen [loopDistinct + 1]uint64
+	k := 0
+	for j := range min(c.n, loopWindow) {
+		slot := (c.n - 1 - j) & loopWindowMask
+		if !c.data[slot] {
+			continue
+		}
+		h := c.ring[slot]
+		i := 0
+		for i < k && seen[i] != h {
+			i++
+		}
+		if i < k {
+			continue
+		}
+		if k >= room {
+			return true
+		}
+		seen[k] = h
+		k++
+	}
+	return false
+}
+
+// hasDigitBytes says whether b has a digit in it.
+func hasDigitBytes(b []byte) bool {
+	for i := 0; i < len(b); {
+		if c := b[i]; c < utf8.RuneSelf {
+			if c >= '0' && c <= '9' {
+				return true
+			}
+			i++
+			continue
+		}
+		c, size := utf8.DecodeRune(b[i:])
+		if unicode.IsDigit(c) {
+			return true
+		}
+		i += size
+	}
+	return false
 }
 
 func (c *unitCycle) period() (int, int) {
@@ -810,6 +1245,36 @@ func minBytePeriod(s string) int {
 // few words over and over, are a loop: some 2,000 tokens of it.
 const runOnUnits = 2
 
+// exactRunOn reports whether s is a word-bearing exact byte-periodic
+// repetition of at least four full rounds, returning a short sample.
+func exactRunOn(s string) ([]string, bool) {
+	if len(s) < 4 || !hasWord(s) {
+		return nil, false
+	}
+	p := minBytePeriod(s)
+	if 4*p > len(s) {
+		return nil, false
+	}
+	start := 0
+	for start < p && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	if p > 64 {
+		// a long round: the start of one, which the error quotes
+		round := []rune(strings.TrimSpace(s[start : start+p]))
+		if len(round) > 40 {
+			return []string{string(round[:40]) + "…"}, true
+		}
+		return []string{string(round)}, true
+	}
+	// a few rounds of it, which a word cut anywhere is whole in
+	end := min(start+3*p, len(s))
+	for end < len(s) && !utf8.RuneStart(s[end]) {
+		end++
+	}
+	return []string{strings.TrimSpace(s[start:end])}, true
+}
+
 // runOnWords says whether s, written with no break, is the same few words
 // over and over ("mcp mcp mcp …", #1489, or "mcpmcpmcp…"), or one round
 // of a longer piece repeated exactly, and which. A long line of prose,
@@ -823,27 +1288,8 @@ func runOnWords(s string) ([]string, bool) {
 	// no space between, or a clause or a paragraph of any length up to a
 	// quarter of the unit (a round of more than runOnDistinct words, or of
 	// Chinese, too long for the count of its words below)
-	if len(s) >= 4 {
-		if p := minBytePeriod(s); 4*p <= len(s) {
-			start := 0
-			for start < p && !utf8.RuneStart(s[start]) {
-				start++
-			}
-			if p > 64 {
-				// a long round: the start of one, which the error quotes
-				round := []rune(strings.TrimSpace(s[start : start+p]))
-				if len(round) > 40 {
-					return []string{string(round[:40]) + "…"}, true
-				}
-				return []string{string(round)}, true
-			}
-			// a few rounds of it, which a word cut anywhere is whole in
-			end := min(start+3*p, len(s))
-			for end < len(s) && !utf8.RuneStart(s[end]) {
-				end++
-			}
-			return []string{strings.TrimSpace(s[start:end])}, true
-		}
+	if sample, ok := exactRunOn(s); ok {
+		return sample, true
 	}
 	// the words, lowered, counted as they are read: prose has more than
 	// runOnDistinct of them within a few dozen, and a lowered copy of the
@@ -1009,6 +1455,51 @@ func unitKey(raw string) (string, bool) {
 		s = s[:unitKept]
 	}
 	return s, true
+}
+
+// argHasWord says whether s contains a real word for tool-argument loop
+// detection: either a non-ASCII letter or an ASCII word of at least two
+// letters with no digits. Single-letter escapes like repeated `\n` or
+// delimiter runs return false.
+func argHasWord(s string) bool {
+	letters, digits := 0, false
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			i++
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+				letters++
+				continue
+			}
+			if b >= '0' && b <= '9' {
+				digits = true
+				continue
+			}
+			if b == '_' {
+				continue
+			}
+			if letters >= 2 && !digits {
+				return true
+			}
+			letters, digits = 0, false
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if unicode.IsLetter(c) {
+			letters += 2
+			continue
+		}
+		if unicode.IsDigit(c) {
+			digits = true
+			continue
+		}
+		if letters >= 2 && !digits {
+			return true
+		}
+		letters, digits = 0, false
+	}
+	return letters >= 2 && !digits
 }
 
 // hasWord says whether s has a word in it: a run of letters with no digit

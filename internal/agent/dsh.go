@@ -58,6 +58,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/sessions"
 )
 
 const dshMark = "# magpie"
@@ -108,8 +109,12 @@ func dshIn(at place) *Agent { return dshAt(at) }
 // dshAt is DeepSeek Harness with its home at at.home, reaching the gateway
 // as at does. A distro's DSH_HOME can't be read, so there it is ~/.dsh.
 func dshAt(at place) *Agent {
-	dir := at.getenv("DSH_HOME")
-	if dir == "" {
+	var dir string
+	if at.spell == nil && !at.gen {
+		dir = sessions.DshDirIn(runtime.GOOS, at.home, sessions.PIDesktopAppData(runtime.GOOS, at.home), at.getenv)
+	} else if d := at.getenv("DSH_HOME"); d != "" {
+		dir = d
+	} else {
 		dir = at.join(".dsh")
 	}
 	if at.gen {
@@ -385,10 +390,19 @@ func DshAppHome(dir string) bool { return genBase(dshListFor(dir)) != "dsh" }
 
 // dshProfiles are the profiles' patch lists (dsh 0.1.5 on), web's first.
 func dshProfiles(dir string) []string {
-	files, _ := filepath.Glob(filepath.Join(dir, "profiles", "*", "cordis.patch.yml"))
+	profilesDir := filepath.Join(dir, "profiles")
+	entries, err := os.ReadDir(profilesDir)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
 	var web, rest []string
-	for _, f := range files {
-		if filepath.Base(filepath.Dir(f)) == "web" {
+	for _, e := range entries {
+		name := e.Name()
+		f := filepath.Join(profilesDir, name, "cordis.patch.yml")
+		if _, err := os.Stat(f); err != nil {
+			continue
+		}
+		if name == "web" {
 			web = append(web, f)
 		} else {
 			rest = append(rest, f)
@@ -3036,23 +3050,25 @@ func dshLevelsOn(efforts []string, api string) ([]string, *dshPiLevels) {
 // dshLevels are the thinking levels dsh offers for a catalog model of list
 // on the route it goes on where Gemini's API is not spoken (dshAsked).
 func dshLevels(list, ref string) []string {
-	return dshLevelsWith(list, ref, false, "")
+	return dshLevelsWith(list, ref, false, "", dshStays{})
 }
 
 // dshLevelsAt are the thinking levels dsh offers for a catalog model in
 // the dsh home holding path, on the route it goes on there.
 func dshLevelsAt(path, ref string) []string {
-	return dshLevelsWith(dshListFor(path), ref, dshSpeaksGemini(path), dshProtocolPick(path))
+	return dshLevelsWith(dshListFor(path), ref, dshSpeaksGemini(path), dshProtocolPick(path), dshStaysAt(path))
 }
 
 // dshLevelsWith is dshLevelsAt for a dsh of list that speaks Gemini's API
-// or doesn't, with the protocol pick picked for it ("" for none).
-func dshLevelsWith(list, ref string, gemini bool, pick string) []string {
+// or doesn't, with the protocol pick picked for it ("" for none) and the
+// routes kept there.
+func dshLevelsWith(list, ref string, gemini bool, pick string, kept dshStays) []string {
 	for _, m := range sharedModels(list) {
 		if m.ID != ref {
 			continue
 		}
 		asked := dshAskedOne(m, gemini)
+		sig := m.APIsSet
 		if m.Heading != "" {
 			// on its provider's one route (dshOneAPIPerHeading)
 			var same []catalog.Model
@@ -3061,7 +3077,11 @@ func dshLevelsWith(list, ref string, gemini bool, pick string) []string {
 					same = append(same, dshAskedOne(o, gemini))
 				}
 			}
-			asked.APIs = dshHeadingAPIs(same)
+			asked.APIs, sig = dshHeadingAPIs(same), dshStaySig(same)
+		}
+		// on the route kept for it (dshOnStays)
+		if r, ok := kept.of(dshStayKey(m), sig); ok && (gemini || r.API != string(provider.Gemini)) {
+			asked.APIs = dshStayAPIs(r.API)
 		}
 		// on the route of the protocol picked (dshOnPick)
 		if apis, ok := dshPickAPIs(pick); ok {
@@ -3186,10 +3206,24 @@ func dshAskedOne(m catalog.Model, gemini bool) catalog.Model {
 }
 
 // dshAsked is models (a copy of magpie's list, written in place) as the
-// dsh home holding path is given them (dshAskedOne), on the protocol
-// picked for it (dshOnPick).
+// dsh home holding path is given them (dshAskedOne), each on the route
+// kept for it there (dshStays), on the protocol picked for it
+// (dshOnPick).
 func dshAsked(path string, models []catalog.Model) []catalog.Model {
-	return dshOnPick(dshAskedAll(models, dshSpeaksGemini(path)), dshProtocolPick(path))
+	gemini := dshSpeaksGemini(path)
+	lost := map[string]bool{}
+	if !gemini {
+		for _, m := range models {
+			if slices.Contains(m.APIs, string(provider.Gemini)) {
+				lost[dshStayKey(m)] = true
+			}
+		}
+	}
+	models = dshAskedAll(models, gemini)
+	// each model on the route kept for it (dshOnStays) before the pick,
+	// and the routes found to keep that aren't yet kept
+	dshStay(path, dshOnStays(models, dshStaysAt(path), gemini, lost))
+	return dshOnPick(models, dshProtocolPick(path))
 }
 
 // dshAskedAll is models (written in place) as a dsh is given them: each
@@ -3714,19 +3748,116 @@ func KeepDshWired(ctx context.Context) {
 // keepDshWired is KeepDshWired at an interval the tests can shorten. One
 // round at a time, each after the one before it has finished, and a round
 // that could not write something is said once rather than every round.
+// A round is done at once too when dsh writes a file the rounds keep: its
+// Models page saves magpie's route with the models it fetched, and a
+// model fetched there is text-only (dsh reads no input types from a
+// listing), so an image sent in the 30 seconds before the next round was
+// refused as one the model doesn't take (POM_JUMPING on X).
 func keepDshWired(ctx context.Context, every time.Duration) {
 	var said dshSaidOnce
 	rounds := dshHomesRounds()
+	var f dshFollow
+	defer f.end()
 	for {
 		if trouble := dshRoundsOnce(rounds); said.first(trouble) {
 			log.Print(trouble)
 		}
+		f.over(ctx, dshFollowed(rounds))
 		select {
 		case <-ctx.Done():
 			return
 		case <-beat.Next(every):
+		case <-f.changed:
+			// dsh's save done whole before it is read: what it writes
+			// next in the same save is one round with it
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(dshSettle):
+			}
+			select {
+			case <-f.changed:
+			default:
+			}
 		}
 	}
+}
+
+// dshSettle is how long a round waits after dsh writes a file it keeps.
+const dshSettle = 200 * time.Millisecond
+
+// dshFollowed are the files rounds keep, in each dsh home there is: every
+// profile's patch list, the home layer and the settings dsh imports.
+func dshFollowed(rounds []*dshRounds) []string {
+	var paths []string
+	for _, r := range rounds {
+		home := r.home
+		if home == nil {
+			home = dshHome
+		}
+		dir := home()
+		if dir == "" {
+			continue
+		}
+		files := dshProfiles(dir)
+		if len(files) == 0 {
+			continue
+		}
+		paths = append(paths, files...)
+		paths = append(paths, dshHomePatch(dir), filepath.Join(dir, "settings.yaml"))
+	}
+	return paths
+}
+
+// dshFollow is the watch on the files keepDshWired's rounds keep, told on
+// changed. It is begun again only when those files are others: a watch
+// that can't be had is not tried again every round.
+type dshFollow struct {
+	changed chan struct{}
+	paths   string
+	stop    context.CancelFunc
+	done    chan struct{}
+}
+
+// over has f follow paths, from ctx, in place of what it followed.
+func (f *dshFollow) over(ctx context.Context, paths []string) {
+	if f.changed == nil {
+		f.changed = make(chan struct{}, 1)
+	}
+	key := strings.Join(paths, "\x00")
+	if key == f.paths && f.stop != nil {
+		return
+	}
+	f.end()
+	f.paths = key
+	if len(paths) == 0 {
+		return
+	}
+	c, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	f.stop, f.done = stop, done
+	tell := func() {
+		select {
+		case f.changed <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		defer close(done)
+		if err := filememo.Follow(c, tell, paths...); err != nil {
+			log.Printf("dsh: following its patch lists: %v", err)
+		}
+	}()
+}
+
+// end stops f's watch and waits for it to end.
+func (f *dshFollow) end() {
+	if f.stop == nil {
+		return
+	}
+	f.stop()
+	<-f.done
+	f.stop, f.done = nil, nil
 }
 
 // dshSaidOnce is what a round could not write, as it was last said: a round
@@ -3762,10 +3893,10 @@ func dshModelsStale(at, now time.Time) bool {
 }
 
 // dshHomesRounds are a round for each dsh home magpie keeps wired: dsh's
-// own, and DS Bot's, whose app runs its own dsh on a home of its own
-// (dsbotHome) and reads its patch list live as dsh does.
+// own, DataElement's DSH Desktop, and DS Bot's, each running its own dsh
+// on a home of its own and reading its patch list live as dsh does.
 func dshHomesRounds() []*dshRounds {
-	return []*dshRounds{{}, {home: dsbotDataDir, list: dsbotID}}
+	return []*dshRounds{{}, {home: dshDesktopDataDir, list: dshDesktopID}, {home: dsbotDataDir, list: dsbotID}}
 }
 
 // dshRoundsOnce does each of rounds once, and says what any could not write.
@@ -3890,7 +4021,21 @@ func dshModelsSum(models []catalog.Model) uint64 {
 // is not what magpie would write now, in each dsh home, and says what could
 // not be written.
 func dshWiredOnce() string {
-	return dshRoundsOnce(dshHomesRounds())
+	rounds := [3]dshRounds{
+		{},
+		{home: dshDesktopDataDir, list: dshDesktopID},
+		{home: dsbotDataDir, list: dsbotID},
+	}
+	var trouble []string
+	for i := range rounds {
+		if t := rounds[i].once(); t != "" {
+			trouble = append(trouble, t)
+		}
+	}
+	if len(trouble) == 0 {
+		return ""
+	}
+	return strings.Join(trouble, "; ")
 }
 
 // once is dshWiredOnce, done only when something the round reads changed
@@ -3970,9 +4115,14 @@ func (r *dshRounds) once() string {
 // (Howard on Discord: 获取模型列表之后 cordis.patch.yml 会被修改).
 func dshHandWired(list string) bool {
 	home, _ := homes()
-	a := dsh(home)
-	if list == dsbotID {
+	var a *Agent
+	switch list {
+	case dshDesktopID:
+		a = dshDesktop(home)
+	case dsbotID:
 		a = dsbot(home)
+	default:
+		a = dsh(home)
 	}
 	return a.handWired()
 }
@@ -4039,16 +4189,10 @@ func dshWriteError(err error) string {
 	return err.Error()
 }
 
-// dshHome is where dsh keeps its profiles: $DSH_HOME, or ~/.dsh.
+// dshHome is where dsh keeps its profiles: $DSH_HOME, DSH NEXT / DSH Desktop's
+// chosen data directory, $DSH_DESKTOP_NEXT_HOME, or ~/.dsh (#10954).
 func dshHome() string {
-	if dir := appdir.Getenv("DSH_HOME"); dir != "" {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".dsh")
+	return sessions.DshDir()
 }
 
 // dshMove moves a profile magpie wired by taking over dsh's DeepSeek row

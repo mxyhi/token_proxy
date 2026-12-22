@@ -9,18 +9,16 @@ package tuitools
 
 import (
 	"bufio"
-	"bytes"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,6 +64,12 @@ const Command = "mcp-helper"
 // (Grok), MAGPIE_MCP_CALLBACK and MAGPIE_MCP_TOOLS in the environment it
 // hands down. It intentionally implements only the MCP methods Claude Code needs.
 func RunMCP(args []string) error {
+	// One P, as tui-helper's: the server answers one agent's tool calls a
+	// line at a time, and each waits on magpie, not on a core. On a P a
+	// core (GOMAXPROCS's default) its idle Ps kept threads of their own:
+	// on a test Mac with 18 cores an idle server ran 7-12 threads and 16-18
+	// MB of footprint, on one P 4 threads and 15 MB.
+	runtime.GOMAXPROCS(1)
 	if len(args) == 0 && os.Getenv("MAGPIE_MCP_CALLBACK") != "" {
 		args = []string{os.Getenv("MAGPIE_MCP_CALLBACK"), os.Getenv("MAGPIE_MCP_TOOLS")}
 	}
@@ -103,10 +107,7 @@ func RunMCP(args []string) error {
 	// agent hands down the *_PROXY magpie gave it for its vendor, and a
 	// gateway on a LAN or Tailscale address isn't in its NO_PROXY, so the
 	// call went to the proxy, which reset it or couldn't reach back, and
-	// the tool call never reached the run (#2440).
-	direct := http.DefaultTransport.(*http.Transport).Clone()
-	direct.Proxy = nil
-	client := &http.Client{Transport: direct}
+	// the tool call never reached the run (#2440). post dials it itself.
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64<<10), 16<<20)
 	enc := json.NewEncoder(os.Stdout)
@@ -181,16 +182,12 @@ func RunMCP(args []string) error {
 					id = newCallID()
 				}
 				payload, _ := json.Marshal(callbackRequest{ToolCallID: id, Name: p.Name, Arguments: p.Arguments})
-				httpReq, _ := http.NewRequest(http.MethodPost, callbackURL, bytes.NewReader(payload))
-				httpReq.Header.Set("Content-Type", "application/json")
-				res, err := client.Do(httpReq)
-				if err != nil {
+				status, body, err := post(callbackURL, payload)
+				if err != nil && status == 0 {
 					rpcErr = map[string]any{"code": -32000, "message": err.Error()}
 					break
 				}
-				body, _ := io.ReadAll(io.LimitReader(res.Body, 32<<20))
-				res.Body.Close()
-				if res.StatusCode != http.StatusOK {
+				if status != 200 {
 					rpcErr = map[string]any{"code": -32000, "message": string(body)}
 					break
 				}
@@ -227,6 +224,11 @@ func RunMCP(args []string) error {
 
 func newCallID() string {
 	var b [12]byte
-	_, _ = rand.Read(b[:])
+	if randomBytes(b[:]) != nil {
+		// an id only tells calls apart: a count does that too
+		return fmt.Sprintf("call_%x_%d", time.Now().UnixNano(), callCount.Add(1))
+	}
 	return "call_" + hex.EncodeToString(b[:])
 }
+
+var callCount atomic.Int64

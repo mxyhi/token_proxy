@@ -107,6 +107,11 @@ type Account struct {
 	// the model it picks for the account (copilot_auto.go).
 	auto func(ctx context.Context) (copilotAutoSession, error)
 
+	// interactions is set on a Copilot account: whether its list names
+	// model on Copilot's Interactions API, asked of the list first when
+	// magpie hasn't read it since it started (CopilotInteractions).
+	interactions func(ctx context.Context, model string) bool
+
 	// retry is asked about a refusal the backend answered to a request for
 	// model: true when the account has put right what it names and the
 	// request is worth sending once more (a Factory org the server can't
@@ -173,6 +178,16 @@ func (p Provider) ListedAPIs(model string) []Protocol {
 			}
 			return out
 		}
+	}
+	// Model Studio's Anthropic-compatible Messages API serves the models
+	// Alibaba deploys itself (kimi-k3.1-pro, glm-5.4), never those it
+	// forwards to their own vendor, named vendor/model (kimi/kimi-k3.1-pro,
+	// MiniMax/MiniMax-M4, ZHIPU/GLM-5.4): its docs give those on compatible
+	// mode's chat completions alone, and on Messages they are "does not
+	// exist" (#10597, flyyang100). The name goes out as it is either way:
+	// without its prefix it is Alibaba's own deployment, another model.
+	if p.Chat != "" && strings.Contains(model, "/") && p.DashScope() {
+		return []Protocol{Chat}
 	}
 	// the model Copilot's Auto picked may be one it lists for no picker
 	if p.ID == "copilot" {
@@ -245,6 +260,9 @@ func (p Provider) Sign(ctx context.Context, req *http.Request, proto Protocol, b
 	// OpenCode's gateway routes nothing that names no session; the user's
 	// own header, below, still has the last word
 	OpenCodeSession(req.Header, req.URL.String())
+	// Command Code's Provider API requires a session id on every call
+	// (#10934); a conversation's is set before Sign, user headers after
+	CommandCodeSession(req.Header, p, req.URL.String())
 	if p.IsVertex() {
 		// a Google token, which goes nowhere but the project's own address (a key,
 		// nowhere but where the provider is asked)
@@ -367,7 +385,12 @@ func (p Provider) Explain(msg string, status int, body []byte) string {
 // Prepare adjusts a request body the way the backend wants it.
 func (p Provider) Prepare(body []byte) []byte {
 	if p.Account != nil && p.Account.body != nil {
-		return p.Account.body(body)
+		body = p.Account.body(body)
+		if p.Account.Agent == "codex" && p.Account.plugin == nil {
+			// Daybreak as the user set it, on what this account's list
+			// offers the model (codex_daybreak.go)
+			body = p.Account.withDaybreak(body)
+		}
 	}
 	return body
 }
@@ -1984,6 +2007,15 @@ func copilotProvider(app copilotApp, plan string) Provider {
 		}
 		return copilotAutoResolve(ctx, app, false)
 	}
+	acct.interactions = func(ctx context.Context, model string) bool {
+		copilotTermsMu.Lock()
+		_, known := copilotTerms[app.Token]
+		copilotTermsMu.Unlock()
+		if !known {
+			copilotModels(ctx, app)
+		}
+		return CopilotInteractionsModel(model)
+	}
 	acct.retry = func(ctx context.Context, model string, status int, body []byte) bool {
 		return copilotRefused(ctx, app, model, status, body)
 	}
@@ -2026,9 +2058,10 @@ func bodyModel(body []byte) string {
 	return v.Model
 }
 
-// lastRole is the role of the last message in a chat, Anthropic or
-// Responses request. Tool results are "tool" in Anthropic's, where they
-// ride in a user message, and have none in Responses.
+// lastRole is the role of the last message in a chat, Anthropic,
+// Responses or Interactions request. Tool results are "tool" in
+// Anthropic's, where they ride in a user message, and have none in
+// Responses or Interactions.
 func lastRole(body []byte) string {
 	var v struct {
 		Messages []struct {
@@ -2064,11 +2097,18 @@ func lastRole(body []byte) string {
 	}
 	var items []struct {
 		Role string `json:"role"`
+		Type string `json:"type"`
 	}
 	if json.Unmarshal(v.Input, &items) != nil || len(items) == 0 {
 		return ""
 	}
-	return items[len(items)-1].Role
+	last := items[len(items)-1]
+	// an Interactions request's steps: the user's input, or the results
+	// of the model's calls, which have no role
+	if last.Role == "" && last.Type == "user_input" {
+		return "user"
+	}
+	return last.Role
 }
 
 func copilotToken(ctx context.Context, app copilotApp) (copilotSession, error) {
@@ -2327,6 +2367,9 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 			continue // not the account's to enable: it answers 403
 		}
 		mm := catalog.Model{ID: m.ID, Name: m.Name, Efforts: m.Capabilities.Supports.Efforts, APIs: copilotAPIs(m.Endpoints),
+			// kept with the list, so an agent's models know it before
+			// the gateway is asked (copilotSee keeps it for the gateway)
+			Interactions: slices.Contains(m.Endpoints, "/interactions"),
 			// the prompt this account's Copilot takes for the model (936K
 			// for gemini-4-carbon), not models.dev's window for the id
 			// (1048576): over it Copilot answers 400 (codealc on X)

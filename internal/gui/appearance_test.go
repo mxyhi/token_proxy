@@ -223,6 +223,202 @@ func TestWallpaperStampWithoutFile(t *testing.T) {
 	}
 }
 
+func tinyPNGColor(t *testing.T, c color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, c)
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// Local wallpaper folder (chen A13): filters strictly to genuine images, picks
+// a different image on launch and on web /boot.js opens, keeps WallpaperDir on
+// this computer across KeepOwn, and clears it on single-image pick or Remove.
+func TestWallpaperDir(t *testing.T) {
+	srv := appearanceHome(t)
+	dir := t.TempDir()
+	imgA := tinyPNGColor(t, color.RGBA{200, 30, 30, 255})
+	imgB := tinyPNGColor(t, color.RGBA{30, 120, 220, 255})
+	os.WriteFile(filepath.Join(dir, "a.png"), imgA, 0o644)
+	os.WriteFile(filepath.Join(dir, "b.PNG"), imgB, 0o644)
+	// non-images and disguised files must be ignored
+	os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("hello"), 0o644)
+	os.WriteFile(filepath.Join(dir, "evil.svg"), []byte("<svg><script>alert(1)</script></svg>"), 0o644)
+	os.WriteFile(filepath.Join(dir, "fake.png"), []byte("<html>not a png</html>"), 0o644)
+	os.WriteFile(filepath.Join(dir, ".hidden.png"), imgA, 0o644)
+	os.MkdirAll(filepath.Join(dir, "nested.png"), 0o755)
+
+	names, err := wallpaperDirImages(dir)
+	if err != nil {
+		t.Fatalf("wallpaperDirImages: %v", err)
+	}
+	if len(names) != 2 || names[0] != "a.png" || names[1] != "b.PNG" {
+		t.Fatalf("filtered images = %v, want [a.png b.PNG]", names)
+	}
+
+	// Empty or non-image-only folder is refused
+	emptyDir := t.TempDir()
+	os.WriteFile(filepath.Join(emptyDir, "fake.jpg"), []byte("not an image"), 0o644)
+	body, _ := json.Marshal(map[string]string{"dir": emptyDir})
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(body)); rec.Code == http.StatusOK {
+		t.Fatalf("folder with no real images was accepted: %s", rec.Body)
+	}
+
+	// Set via {"dir": ...} (Docker / web modal)
+	body, _ = json.Marshal(map[string]string{"dir": dir})
+	rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set dir: %d %s", rec.Code, rec.Body)
+	}
+	s := settings.Load()
+	if s.WallpaperDir != dir || s.Wallpaper == 0 || (s.WallpaperFile != "a.png" && s.WallpaperFile != "b.PNG") {
+		t.Fatalf("after set dir: %+v", s)
+	}
+	firstFile, firstStamp := s.WallpaperFile, s.Wallpaper
+
+	// Next launch (rotateWallpaperDir) picks the other image
+	rotateWallpaperDir()
+	s = settings.Load()
+	if s.WallpaperFile == firstFile || s.Wallpaper <= firstStamp {
+		t.Fatalf("rotateWallpaperDir did not pick a new image: file=%q (was %q) stamp=%d (was %d)", s.WallpaperFile, firstFile, s.Wallpaper, firstStamp)
+	}
+	secondFile, secondStamp := s.WallpaperFile, s.Wallpaper
+
+	// Web / Docker page open (GET /boot.js) also rotates to the other image
+	webSrv := webPageHandler(t, webHost{}, nil)
+	boot := lookServe(webSrv, "GET", "/boot.js", "")
+	if boot.Code != http.StatusOK {
+		t.Fatalf("web boot.js: %d", boot.Code)
+	}
+	s = settings.Load()
+	if s.WallpaperFile == secondFile || s.Wallpaper <= secondStamp {
+		t.Fatalf("web /boot.js did not rotate: file=%q (was %q) stamp=%d (was %d)", s.WallpaperFile, secondFile, s.Wallpaper, secondStamp)
+	}
+
+	// KeepOwn preserves this computer's folder across synced settings
+	synced := settings.Settings{WallpaperDir: "/other/box", WallpaperFile: "other.png"}
+	synced.KeepOwn(s)
+	if synced.WallpaperDir != dir || synced.WallpaperFile != s.WallpaperFile {
+		t.Fatalf("KeepOwn lost local folder: %+v", synced)
+	}
+
+	// Native picker via {"chooseFolder": true}
+	pickedSrv := Handler(pickFolder{dir: dir}, nil)
+	beforePick := settings.Load().WallpaperFile
+	if rec := lookServe(pickedSrv, "POST", "/api/appearance/wallpaper", `{"chooseFolder":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("chooseFolder: %d %s", rec.Code, rec.Body)
+	}
+	if got := settings.Load().WallpaperFile; got == beforePick {
+		t.Fatalf("re-picking same folder did not pick a new image: %q", got)
+	}
+
+	// Single image pick clears WallpaperDir/WallpaperFile
+	one, _ := json.Marshal(map[string][]byte{"data": imgA})
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(one)); rec.Code != http.StatusOK {
+		t.Fatalf("single image: %d %s", rec.Code, rec.Body)
+	}
+	if s := settings.Load(); s.WallpaperDir != "" || s.WallpaperFile != "" || s.Wallpaper == 0 {
+		t.Fatalf("single image kept folder: %+v", s)
+	}
+
+	// Remove clears everything
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(body)); rec.Code != http.StatusOK {
+		t.Fatalf("re-set dir: %d", rec.Code)
+	}
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", `{"remove":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	if s := settings.Load(); s.Wallpaper != 0 || s.WallpaperDir != "" || s.WallpaperFile != "" {
+		t.Fatalf("remove kept folder state: %+v", s)
+	}
+}
+
+// Clicking the wallpaper thumbnail hides or restores the background image
+// without deleting the picture or its folder source (chen 2026-12-21-B15).
+func TestWallpaperOff(t *testing.T) {
+	srv := appearanceHome(t)
+	dir := t.TempDir()
+	imgA := tinyPNGColor(t, color.RGBA{200, 30, 30, 255})
+	imgB := tinyPNGColor(t, color.RGBA{30, 120, 220, 255})
+	os.WriteFile(filepath.Join(dir, "a.png"), imgA, 0o644)
+	os.WriteFile(filepath.Join(dir, "b.png"), imgB, 0o644)
+
+	body, _ := json.Marshal(map[string]string{"dir": dir})
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(body)); rec.Code != http.StatusOK {
+		t.Fatalf("set dir: %d %s", rec.Code, rec.Body)
+	}
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", `{"show":40}`); rec.Code != http.StatusOK {
+		t.Fatalf("set show: %d %s", rec.Code, rec.Body)
+	}
+	before := settings.Load()
+	if before.Wallpaper == 0 || before.WallpaperDir != dir || before.WallpaperShow != 40 || before.WallpaperOff {
+		t.Fatalf("initial state: %+v", before)
+	}
+
+	// Hide wallpaper: lookCSS & boot.js drop wallpaper rules, lookKey drops stamp,
+	// while file, WallpaperDir, WallpaperFile, WallpaperShow, and /api/appearance/wallpaper stay intact.
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", `{"off":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("hide wallpaper: %d %s", rec.Code, rec.Body)
+	}
+	muted := settings.Load()
+	if !muted.WallpaperOff || muted.Wallpaper != before.Wallpaper || muted.WallpaperDir != dir || muted.WallpaperFile != before.WallpaperFile || muted.WallpaperShow != 40 {
+		t.Fatalf("muted state lost config: %+v", muted)
+	}
+	if got := lookKey(muted); got != "," {
+		t.Fatalf("lookKey while muted = %q, want %q", got, ",")
+	}
+	if css := lookCSS(muted); strings.Contains(css, "wallpaper?v=") || strings.Contains(css, "--wall-veil") {
+		t.Fatalf("lookCSS still drew wallpaper while muted: %s", css)
+	}
+	if boot := lookServe(srv, "GET", "/boot.js", "").Body.String(); strings.Contains(boot, "wallpaper?v=") || !strings.Contains(boot, `"look":","`) {
+		t.Fatalf("boot.js still drew wallpaper while muted: %s", boot)
+	}
+	if r := lookServe(srv, "GET", "/api/appearance/wallpaper", ""); r.Code != http.StatusOK {
+		t.Fatalf("thumbnail route failed while muted: %d", r.Code)
+	}
+
+	// Unrelated POST /api/settings, KeepOwn, and rotateWallpaperDir preserve WallpaperOff and file.
+	if rec := lookServe(srv, "POST", "/api/settings", `{"theme":"dark","lang":"zh"}`); rec.Code != http.StatusOK || !settings.Load().WallpaperOff {
+		t.Fatalf("POST /api/settings dropped WallpaperOff: %d %+v", rec.Code, settings.Load())
+	}
+	synced := settings.Settings{WallpaperOff: false}
+	synced.KeepOwn(settings.Load())
+	if !synced.WallpaperOff || synced.WallpaperDir != dir {
+		t.Fatalf("KeepOwn dropped WallpaperOff: %+v", synced)
+	}
+	rotateWallpaperDir()
+	if afterRot := settings.Load(); afterRot.Wallpaper != before.Wallpaper || afterRot.WallpaperFile != before.WallpaperFile || !afterRot.WallpaperOff {
+		t.Fatalf("rotateWallpaperDir rotated while muted: %+v", afterRot)
+	}
+
+	// Re-enable wallpaper: lookCSS & boot.js draw wallpaper again with preserved folder and opacity.
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", `{"off":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable wallpaper: %d %s", rec.Code, rec.Body)
+	}
+	on := settings.Load()
+	if on.WallpaperOff || on.Wallpaper != before.Wallpaper || on.WallpaperDir != dir || on.WallpaperShow != 40 {
+		t.Fatalf("re-enabled state: %+v", on)
+	}
+	if css := lookCSS(on); !strings.Contains(css, "wallpaper?v=") || !strings.Contains(css, "color-mix(in srgb,var(--bg) 60%") {
+		t.Fatalf("lookCSS did not restore wallpaper: %s", css)
+	}
+
+	// Picking a new image while muted turns wallpaper back on.
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", `{"off":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("re-mute: %d", rec.Code)
+	}
+	one, _ := json.Marshal(map[string][]byte{"data": imgA})
+	if rec := lookServe(srv, "POST", "/api/appearance/wallpaper", string(one)); rec.Code != http.StatusOK {
+		t.Fatalf("new image while muted: %d %s", rec.Code, rec.Body)
+	}
+	if s := settings.Load(); s.WallpaperOff || s.Wallpaper == 0 {
+		t.Fatalf("new image left WallpaperOff set: %+v", s)
+	}
+}
+
 // A colour of the user's own tints the theme's grounds, not only what is
 // chosen: the dark theme read as grey with a purple picked (CHENGJIAHEGOXIS
 // on X, 「目前我个人感觉深色比较灰」, then 「依然没变」 on v0.1.4116 with the
@@ -344,6 +540,52 @@ func TestTintBasesAreAppCSS(t *testing.T) {
 	}
 	if !strings.Contains(block(`:root[data-theme="dark"]`), "--pop-bg: rgba(38, 38, 43, .96)") {
 		t.Errorf("app.css's dark --pop-bg is not rgba(38, 38, 43, .96)")
+	}
+	// the dark theme's untinted tokens are its own, in both of its blocks
+	for _, sel := range []string{`:root[data-theme="dark"]`, `:root:not([data-theme="light"])`} {
+		for _, k := range darkKept {
+			if !strings.Contains(block(sel), k.name+": "+k.value+";") {
+				t.Errorf("%s: app.css's %s is not %s", sel, k.name, k.value)
+			}
+		}
+	}
+}
+
+// The light rule is on :root in both themes, so every token it sets is
+// set again by the dark theme's rules, or the light theme's value shows
+// in the dark one (CNYellowMaster on X: with an accent picked, Sessions'
+// agent tabs sat on the light theme's pale grey --seg-track in the dark
+// theme, and so did the Agents manager's switches).
+func TestDarkRulesSetEveryLightToken(t *testing.T) {
+	names := func(css, sel string) map[string]bool {
+		i := strings.Index(css, sel+"{")
+		if i < 0 {
+			t.Fatalf("no %s in %s", sel, css)
+		}
+		body := css[i+len(sel)+1:]
+		body = body[:strings.IndexByte(body, '}')]
+		out := map[string]bool{}
+		for _, kv := range strings.Split(body, ";") {
+			if k, _, ok := strings.Cut(kv, ":"); ok {
+				out[k] = true
+			}
+		}
+		return out
+	}
+	for _, a := range []string{"#0d9488", "#7c3aed", "#000000", "#ffffff", "#191047"} {
+		css := lookCSS(settings.Settings{Accent: a, Contrast: settings.ContrastNormal})
+		light := names(css, `html:not(.omarchy):root`)
+		if !light["--seg-track"] {
+			t.Fatalf("%s: the light rule no longer tints --seg-track: %s", a, css)
+		}
+		for _, sel := range []string{`html:not(.omarchy):root[data-theme="dark"]`, `html:not(.omarchy):root:not([data-theme="light"])`} {
+			dark := names(css, sel)
+			for k := range light {
+				if !dark[k] {
+					t.Errorf("%s: %s leaves %s as the light theme's", a, sel, k)
+				}
+			}
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/urlmemo"
 )
 
 // A vendor's own /models endpoint is the truth about what it serves today;
@@ -465,6 +466,12 @@ func Unique(ms []Model) []Model {
 		}
 		if k.ImageInput == nil && m.ImageInput != nil {
 			k.ImageInput, k.Images = m.ImageInput, m.Images
+		}
+		if m.Draws {
+			k.Draws = true
+		}
+		if m.Films {
+			k.Films = true
 		}
 		for _, key := range m.Keys {
 			if !slices.Contains(k.Keys, key) {
@@ -1223,9 +1230,14 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// modalities at all (#4954)
 		// and xAI's own grok-imagine-video, which its list marks as
 		// nothing (xaiFilms)
-		films := r.Kind == "video" || r.Kind == "" && (r.Domain == "VideoGeneration" || slices.Contains(outs, "video") && !slices.Contains(outs, "text")) || FilmsID(id) || r.Kind == "" && xaiFilms(url, id)
-		drawer := !films && !decision && (DrawsID(id) && !strings.Contains(strings.ToLower(id), "deep-research") || r.Kind == "image" ||
-			r.Kind == "" && (r.Domain == "ImageGeneration" || slices.Contains(outs, "image") && !slices.Contains(outs, "text")))
+		// another magpie (X-Magpie-Drawers) already classifies every row by
+		// kind ("image", "video", "decision", or serving API) and prefixes ids
+		// with its upstream provider id, so trust its kind instead of re-running
+		// name heuristics against prefixed ids (#10826).
+		remote := headers["X-Magpie-Drawers"] != ""
+		films := r.Kind == "video" || !remote && (r.Kind == "" && (r.Domain == "VideoGeneration" || slices.Contains(outs, "video") && !slices.Contains(outs, "text")) || FilmsID(id) || r.Kind == "" && xaiFilms(url, id))
+		drawer := !films && !decision && (r.Kind == "image" || !remote && (DrawsID(id) && !strings.Contains(bareID(id), "deep-research") ||
+			r.Kind == "" && (r.Domain == "ImageGeneration" || slices.Contains(outs, "image") && !slices.Contains(outs, "text"))))
 		// and none the list says answers without text (Ark's 3D models)
 		md := mdModel{ID: id}
 		md.Modalities.Output = outs
@@ -1336,15 +1348,18 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		m := Model{ID: id, Name: name, Plain: plain, By: strings.TrimSpace(r.By), ImageInput: input, APIs: apis, Draws: drawer, Films: films, Decides: decision, Serves: serves,
 			InputModalities: ins, OutputModalities: outs}
-		if n, ok := r.ContextLength.(float64); ok && n > 0 {
-			m.Context = int(n)
-		} else if n, ok := r.Window.(float64); vercel && ok && n > 0 {
-			m.Context = int(n) // Vercel's context_window
+		if n, ok := positiveTokens(r.ContextLength); ok {
+			m.Context = n
+		} else if n, ok := positiveTokens(r.Window); ok {
+			m.Context = n
+		} else if n, ok := positiveTokens(r.MaxInput); ok {
+			m.Context = n
 		}
-		if n, ok := r.Output.(float64); ok && n > 0 {
-			m.Output = int(n)
+		if n, ok := positiveTokens(r.Output); ok {
+			m.Output = n
 		}
 		m.Efforts = levelsOf(r.Levels)
+		m.LlamaCpp = r.OwnedBy == "llamacpp"
 		if SyntheticAPI(url) {
 			syntheticFacts(&m, r)
 		}
@@ -1361,10 +1376,10 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		if codex != nil {
 			codexFacts(&m, r, codex)
-		} else if n, ok := r.MaxWindow.(float64); ok && headers["X-Magpie-Drawers"] != "" && m.Context > 0 && int(n) > m.Context {
+		} else if n, ok := positiveTokens(r.MaxWindow); ok && headers["X-Magpie-Drawers"] != "" && m.Context > 0 && n > m.Context {
 			// another magpie's word on the most its model may be raised
 			// to above context_length (Copilot's tiered windows, #7296)
-			m.MaxContext = int(n)
+			m.MaxContext = n
 		}
 		kimiFacts(&m, r)
 		if images, ok := r.SupportsImages.(bool); ok && m.ImageInput == nil {
@@ -1450,6 +1465,7 @@ type liveModel struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	DisplayName string `json:"display_name"`
+	OwnedBy     any    `json:"owned_by"` // llama-server says "llamacpp"; not a string everywhere
 	// object ({"input":[…],"output":[…]} or Volcengine Ark's
 	// {"input_modalities":[…],"output_modalities":[…]}), or a flat string
 	// array (["text","image"]); any odd value mustn't lose the whole list
@@ -1465,8 +1481,10 @@ type liveModel struct {
 	// /chat/completions and /responses
 	Endpoints []string `json:"supported_endpoints"`
 	// the context window, where the list tells it (OpenRouter, Command
-	// Code); any, as a vendor's odd value mustn't lose the whole list
+	// Code, LiteLLM's max_input_tokens); any, as a vendor's odd value
+	// mustn't lose the whole list
 	ContextLength any `json:"context_length"`
+	MaxInput      any `json:"max_input_tokens"`
 	// what another magpie's list tells of each model: the APIs its own
 	// provider serves it on, where a request goes on as it is rather
 	// than translated (native_endpoints), its longest reply and its
@@ -1615,17 +1633,28 @@ func kimiFacts(m *Model, r liveModel) {
 	}
 }
 
+// positiveTokens returns v as a whole positive token count within int range;
+// strings, negatives, zero, fractions and out-of-range numbers return false so
+// an odd vendor field never corrupts or drops the rest of the list.
+func positiveTokens(v any) (int, bool) {
+	n, ok := v.(float64)
+	if !ok || n <= 0 || n >= math.Exp2(strconv.IntSize-1) || math.Trunc(n) != n {
+		return 0, false
+	}
+	return int(n), true
+}
+
 // codexFacts reads what a Codex catalog entry says of its model into m:
 // the window, the most it may be raised to and whether it takes images,
 // where the row says nothing else of them. The entry itself is kept
 // whole in m.Codex.
 func codexFacts(m *Model, r liveModel, raw json.RawMessage) {
 	m.Codex = raw
-	if n, ok := r.Window.(float64); ok && n > 0 && m.Context == 0 {
-		m.Context = int(n)
+	if n, ok := positiveTokens(r.Window); ok && m.Context == 0 {
+		m.Context = n
 	}
-	if n, ok := r.MaxWindow.(float64); ok && int(n) > m.Context {
-		m.MaxContext = int(n)
+	if n, ok := positiveTokens(r.MaxWindow); ok && n > m.Context {
+		m.MaxContext = n
 	}
 	if xs, ok := r.Inputs.([]any); ok && m.InputModalities == nil {
 		in := []string{}
@@ -1755,7 +1784,10 @@ func Decorate(live []Model, known []Model) []Model {
 			if m.Name == "" || m.Name == m.ID {
 				fallback[i] = k.Name
 			}
-			m.Efforts, m.Released, m.Provider = k.Efforts, k.Released, k.Provider
+			if !m.TemplateEffort { // the loaded GGUF's template knows its own levels
+				m.Efforts = k.Efforts
+			}
+			m.Released, m.Provider = k.Released, k.Provider
 			m.Reasoning = m.Reasoning || k.Reasoning
 			if m.ImageInput == nil {
 				m.ImageInput = k.ImageInput
@@ -1836,7 +1868,7 @@ func strs(v any) []string {
 // VercelGateway reports whether u is at Vercel's AI Gateway
 // (ai-gateway.vercel.sh), whose model list marks each row's type.
 func VercelGateway(u string) bool {
-	x, err := url.Parse(strings.TrimSpace(u))
+	x, err := urlmemo.Parse(strings.TrimSpace(u))
 	return err == nil && strings.EqualFold(x.Hostname(), "ai-gateway.vercel.sh")
 }
 

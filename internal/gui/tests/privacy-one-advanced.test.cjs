@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Settings › Privacy has one Advanced (rigentei on X: the local model's
+// Settings › Privacy & Security has one Advanced (rigentei on X: the local model's
 // Models folder had an Advanced at How it's found's foot, and PP-OCRv6
 // with "Hold back requests with unread images" had another right under
 // it; devjia on Discord: How it's found's Advanced and the page's own were
@@ -88,13 +88,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.locator(".pm-folder").waitFor({ state: "attached" });
           await page.locator("#redactImagesStrictRow").waitFor({ state: "attached" });
           await page.locator("#gatewayKeepMBRow").waitFor({ state: "attached" });
-          const keep = await page.evaluate(() => [t("Keep recorded gateway conversations"), t("Disk space for recorded gateway conversations")]);
+          await page.locator("#skillCheckRow").waitFor({ state: "attached" });
+          const keep = await page.evaluate(() => [t("Keep recorded gateway conversations"), t("Disk space for recorded gateway conversations"), t("Check plugins and skills before use")]);
           let m = await folds(page);
           assert.equal(m.folds.length, 1, `one Advanced, not ${JSON.stringify(m.folds)}`);
           const [f] = m.folds;
           assert.equal(f.label, w.adv);
           assert(f.last, "Advanced is the page's last line");
-          assert.deepEqual(f.rows, [w.folder, w.ocr, w.strict, ...keep], "the local model's, the local image reader's, the images' own, then the gateway's");
+          assert.deepEqual(f.rows, [w.folder, w.ocr, w.strict, ...keep], "the local model's, the local image reader's, the images' own, the gateway's, then the skill check's");
           assert.equal(f.open, !system, system ? "folded where the system reads images" : "open where nothing reads images");
           if (system) {
             const sum = page.locator("#privacyMore > summary");

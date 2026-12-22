@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	syncatomic "sync/atomic"
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // An agent that is a desktop app as well as a CLI has the app's version shown
@@ -39,6 +43,8 @@ type desktopApp struct {
 	id        string
 	names     []string
 	win       string
+	winHas    string
+	winNot    string
 	store     string
 	publisher string
 	guid      string
@@ -94,9 +100,19 @@ var desktopApps = map[string]desktopApp{
 		more: []desktopApp{
 			{id: "ai.deepseek.dsh.desktop.next", names: []string{"DSH NEXT.app"}, win: filepath.Join("DSH NEXT", "DSH NEXT.exe"), guid: "4a513c97-f710-5eb4-97f6-b8e556e2c341",
 				onLinux: &linuxApp{dirs: []string{"/opt/DSH NEXT"}, exe: "dsh-desktop-next", name: "DSH NEXT"}},
-			{id: "ai.deepseek.dsh.desktop", names: []string{"DSH Desktop.app"}, win: filepath.Join("DSH Desktop", "DSH Desktop.exe"), guid: "85820364-4c28-594e-b046-8896b3669248",
-				onLinux: &linuxApp{dirs: []string{"/opt/DSH Desktop"}, exe: "dsh-desktop", name: "DSH Desktop"}},
+			{id: "ai.deepseek.dsh.desktop", names: []string{"DSH Desktop.app"}, win: filepath.Join("DSH Desktop", "DSH Desktop.exe"), winNot: dshDesktopMarker, guid: "85820364-4c28-594e-b046-8896b3669248",
+				onLinux: &linuxApp{dirs: []string{"/opt/DSH Desktop"}, exe: "dsh-desktop", name: "DSH Desktop", not: dshDesktopMarker}},
 		}},
+	// DataElement's DSH Desktop (github.com/dataelement/dsh-desktop, 0.12.1:
+	// appId io.dsh.desktop, productName DSH Desktop, executableName
+	// dsh-desktop) runs its own DSH on <userConfigDir>/dsh-desktop/harness
+	// (dshdesktop.go) and never reads ~/.dsh. Its bundle name, Windows
+	// default folder and Linux /opt folder collide with anywhere-labs's
+	// DSH Desktop above: macOS tells them apart by bundle id; Windows and
+	// Linux by its NSIS guid (UUID v5 of io.dsh.desktop) and
+	// resources/dsh-desktop.patch.yml, which only DataElement's build ships.
+	"dsh-desktop": {id: "io.dsh.desktop", names: []string{"DSH Desktop.app"}, win: filepath.Join("DSH Desktop", "DSH Desktop.exe"), winHas: dshDesktopMarker, guid: "63aba052-5613-58ee-9049-667734229a73",
+		onLinux: &linuxApp{dirs: []string{"/opt/DSH Desktop"}, exe: "dsh-desktop", name: "DSH Desktop", has: dshDesktopMarker}},
 	// DS Bot's desktop app (app/electron-builder.yml, 0.3.0: appId
 	// io.github.fei2411.dsbot, productName DS Bot, DS Bot.app; DeepSeek
 	// Bot, its name before) runs a DSH of its own on its data folder
@@ -276,9 +292,28 @@ var appFolders = func() []string {
 // the developer's own /Applications, and on a Mac with DeepSeek Harness.app
 // installed dsh's CLI was never missing (#1823, mdwsk88). Every reader of a
 // Mac's installed apps takes its folders from here.
+//
+// What it gives is shared, so read only: discovery asks for them dozens of
+// times each time the agents are listed, and each made them again (three
+// allocations), so the last home's are kept, for the root SystemDirs had.
 func macAppFolders(home string) []string {
-	return append(proc.SystemDirs("/Applications"), filepath.Join(home, "Applications"))
+	root := proc.SystemRoot()
+	if f := lastMacFolders.Load(); f != nil && f.home == home && f.root == root {
+		return f.dirs
+	}
+	dirs := slices.Clip(append(proc.SystemDirs("/Applications"), filepath.Join(home, "Applications")))
+	lastMacFolders.Store(&macFolders{home: home, root: root, dirs: dirs})
+	return dirs
 }
+
+// macFolders are macAppFolders' last answer, for its home and the root
+// SystemDirs had.
+type macFolders struct {
+	home, root string
+	dirs       []string
+}
+
+var lastMacFolders syncatomic.Pointer[macFolders]
 
 // windowsStorePackages lists the package full names registered for the
 // current user on Windows, nil elsewhere; a var so a test can give its own.
@@ -459,71 +494,154 @@ func macBundles(app desktopApp) []string {
 
 // inAppFolders are the paths names may have in dirs, a Mac's app folders:
 // in each, then in each folder of its one level down that is no bundle
-// itself (/Applications/AI/DeepSeek Harness.app, #2325).
+// itself (/Applications/AI/DeepSeek Harness.app, #2325). A path its
+// folder's listing (appFolder) has no entry for is left out: every desktop
+// app asks on every Agents read, and its callers stat each path they are
+// given, ~120 stats a window's state poll for bundles that aren't there,
+// and as many more for the folders themselves.
 func inAppFolders(dirs []string, names ...string) []string {
 	var out []string
 	for _, dir := range dirs {
+		l := appFolder(dir)
 		for _, name := range names {
-			out = append(out, filepath.Join(dir, name))
+			if l.may(name) {
+				out = append(out, filepath.Join(dir, name))
+			}
 		}
-		for _, sub := range folderSubs(dir) {
+		for _, sub := range l.subs {
+			sl := appFolder(sub)
 			for _, name := range names {
-				out = append(out, filepath.Join(sub, name))
+				if sl.may(name) {
+					out = append(out, filepath.Join(sub, name))
+				}
 			}
 		}
 	}
 	return out
 }
 
-// folderSubs are dir's folders that are no bundle, the ones inAppFolders
-// looks one level down in. Every desktop app asks on every Agents read, and
-// /Applications holds hundreds of entries, so the list is kept while dir's
-// modification time stays: adding, removing or renaming an entry changes
-// it. A time too recent to tell two changes apart is not trusted, as git
-// treats a racily clean index.
-func folderSubs(dir string) []string {
-	mod, _, ok := statStamp(dir)
-	if !ok {
-		return nil
+// appListing is what an app folder has: the names of its entries, folded
+// to lower case (a Mac's and Windows' volumes match a name in any case),
+// and its folders that are no bundle (subs), the ones inAppFolders looks
+// one level down in.
+type appListing struct {
+	read  bool            // names were listed
+	gone  bool            // there is no folder: nothing is under it
+	names map[string]bool // read: every entry, lower case
+	subs  []string
+}
+
+// may reports whether rel, a path under the folder, may be there: its first
+// element is one of the folder's entries, or the folder couldn't be listed.
+// A name that isn't ASCII is always said to be: a Mac's volume matches
+// another normal form of it (é as one or two code points), which a listing
+// gives as it was written.
+func (l *appListing) may(rel string) bool {
+	if l.gone {
+		return false
 	}
+	if !l.read {
+		return true
+	}
+	if i := strings.IndexAny(rel, `/\`); i >= 0 {
+		rel = rel[:i]
+	}
+	var buf [96]byte
+	if len(rel) > len(buf) {
+		return true
+	}
+	b := buf[:len(rel)]
+	for i := 0; i < len(rel); i++ {
+		c := rel[i]
+		if c >= 0x80 {
+			return true
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return l.names[string(b)]
+}
+
+// appFolder is dir's listing. Every desktop app asks on every Agents read,
+// and /Applications holds hundreds of entries, so the listing is kept while
+// dir's modification time stays: adding, removing or renaming an entry
+// changes it. A time too recent to tell two changes apart is not trusted,
+// as git treats a racily clean index. While a request holds the catalog
+// (provider.Held) dir is looked at once, not once an app.
+func appFolder(dir string) *appListing {
+	appSubs.Lock()
+	key, ok := appSubs.keys[dir]
+	if !ok {
+		if appSubs.keys == nil {
+			appSubs.keys = map[string]string{}
+		}
+		key = "agent app folder\x00" + dir
+		appSubs.keys[dir] = key
+	}
+	appSubs.Unlock()
+	return provider.Held(key, func() *appListing { return listAppFolder(dir) })
+}
+
+// appFolderLooks counts listAppFolder's looks, for a test.
+var appFolderLooks syncatomic.Int64
+
+// listAppFolder is appFolder's listing, read now or kept.
+func listAppFolder(dir string) *appListing {
+	appFolderLooks.Add(1)
+	st, err := os.Stat(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return &appListing{gone: true}
+		}
+		return &appListing{}
+	}
+	mod := st.ModTime()
 	appSubs.Lock()
 	k, ok := appSubs.m[dir]
 	appSubs.Unlock()
 	if ok && k.mod.Equal(mod) && time.Since(mod) > racyDir {
-		return k.subs
+		return k.l
+	}
+	if !st.IsDir() {
+		return &appListing{gone: true}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return &appListing{}
 	}
-	var subs []string
+	l := &appListing{read: true, names: make(map[string]bool, len(entries))}
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasSuffix(e.Name(), ".app") || strings.HasPrefix(e.Name(), ".") {
+		n := e.Name()
+		l.names[strings.ToLower(n)] = true
+		if !e.IsDir() || strings.HasSuffix(n, ".app") || strings.HasPrefix(n, ".") {
 			continue
 		}
-		subs = append(subs, filepath.Join(dir, e.Name()))
+		l.subs = append(l.subs, filepath.Join(dir, n))
 	}
 	appSubs.Lock()
 	if appSubs.m == nil {
-		appSubs.m = map[string]keptSubs{}
+		appSubs.m = map[string]keptListing{}
 	}
-	appSubs.m[dir] = keptSubs{mod: mod, subs: subs}
+	appSubs.m[dir] = keptListing{mod: mod, l: l}
 	appSubs.Unlock()
-	return subs
+	return l
 }
 
-// racyDir is how recent a folder's change may be for folderSubs to list it
+// racyDir is how recent a folder's change may be for appFolder to list it
 // again rather than trust what it kept.
 const racyDir = 2 * time.Second
 
 var appSubs struct {
 	sync.Mutex
-	m map[string]keptSubs
+	m    map[string]keptListing
+	keys map[string]string // appFolder's held key, by folder
 }
 
-type keptSubs struct {
-	mod  time.Time
-	subs []string
+type keptListing struct {
+	mod time.Time
+	l   *appListing
 }
 
 // spotlightApps are the bundles Spotlight has with bundle id id, on a Mac;
@@ -829,8 +947,12 @@ func (app desktopApp) installed() bool {
 		return false
 	}
 	for _, dir := range appFolders() {
-		if isFile(filepath.Join(dir, app.win)) {
-			return true
+		if appFolder(dir).may(app.win) && isFile(filepath.Join(dir, app.win)) {
+			instDir := filepath.Dir(filepath.Join(dir, app.win))
+			if (app.winHas == "" || isFile(filepath.Join(instDir, app.winHas))) &&
+				(app.winNot == "" || !isFile(filepath.Join(instDir, app.winNot))) {
+				return true
+			}
 		}
 	}
 	dir, _ := app.registered()

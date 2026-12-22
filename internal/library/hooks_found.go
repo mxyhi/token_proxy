@@ -42,8 +42,9 @@ type FoundHook struct {
 	Timeout int    `json:"timeout,omitempty"`
 	File    string `json:"file"`
 	// Hook is what bringing it in makes it; nil when the library can't
-	// keep it as it is written (Why: "several", "type" or "shape"), and
-	// then it can only be removed
+	// keep it as it is written (Why: "several", "type" or "shape"), or it
+	// is a second copy of an entry in the same list ("twice"), and then it
+	// can only be removed
 	Hook *Hook  `json:"hook,omitempty"`
 	Why  string `json:"why,omitempty"`
 	// Joins is the library hook it is the same as, for another agent:
@@ -88,6 +89,7 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 			continue
 		}
 		claimed := map[string]map[int]bool{}
+		kept := map[string]bool{} // event and entry of each magpie keeps here
 		for _, rec := range l.applied(t.Agent.ID).Hooks {
 			c := canonical(rec.Entry)
 			for i, e := range lists[rec.Event] {
@@ -96,6 +98,7 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 						claimed[rec.Event] = map[int]bool{}
 					}
 					claimed[rec.Event][i] = true
+					kept[rec.Event+"\x00"+c] = true
 					break
 				}
 			}
@@ -111,6 +114,11 @@ func foundHooksOf(l *Library, targets []*Target) []FoundHook {
 				seen[c]++
 				f := foundHook(l, t.Agent.ID, sp, ev, e)
 				f.Key, f.canon = foundKey(t.Agent.ID, ev, c, n), c
+				// a second copy of one entry: the library keeps one, and
+				// two records of it would have the next write take one out
+				if f.Hook != nil && (n > 0 || kept[ev+"\x00"+c]) {
+					f.Hook, f.Joins, f.Why = nil, "", "twice"
+				}
 				out = append(out, f)
 			}
 		}
@@ -346,7 +354,7 @@ func pickFound(found []FoundHook, keys []string) ([]FoundHook, error) {
 	for _, k := range slices.Compact(slices.Sorted(slices.Values(keys))) {
 		i := slices.IndexFunc(found, func(f FoundHook) bool { return f.Key == k })
 		if i < 0 {
-			return nil, errors.New("that hook is no longer in the agent's file: it changed since the page was drawn")
+			return nil, errFoundGone
 		}
 		out = append(out, found[i])
 	}
@@ -356,38 +364,116 @@ func pickFound(found []FoundHook, keys []string) ([]FoundHook, error) {
 // ImportHooks brings the hooks named into the library: each is the
 // library's from then on, given to the agent it was found in, the entry
 // there left exactly as it is. One the same as a library hook given to
-// other agents ticks this agent for that hook.
+// other agents ticks this agent for that hook. All of them or none.
 func ImportHooks(keys []string) (*Result, error) {
-	return change(func(l *Library) error {
+	brought := map[string]string{}
+	res, err := change(func(l *Library) error {
 		found, err := pickFound(foundHooksOf(l, Targets()), keys)
 		if err != nil {
 			return err
 		}
 		for _, f := range found {
-			if f.Hook == nil {
-				return fmt.Errorf("magpie can't keep %s's %s hook as it is written: it can only be removed", f.Agent, f.Event)
+			name, err := importFoundHook(l, f)
+			if err != nil {
+				return fmt.Errorf("%s's %s hook: %w", f.Agent, f.Event, err)
 			}
-			// the same hook in the library, one brought in a moment ago
-			// from another agent too, takes this agent as well
-			var h *Hook
-			for _, x := range l.Hooks {
-				if x.Event == f.Hook.Event && x.Matcher == f.Hook.Matcher && x.Command == f.Hook.Command && x.Timeout == f.Hook.Timeout && hookTakes(x, f.Agent) {
-					h = x
-					break
-				}
-			}
-			if h == nil {
-				c := *f.Hook
-				c.Name = freeHookName(l, c.Command)
-				h = &c
-				l.Hooks = append(l.Hooks, h)
-			}
-			h.Agents = orNone(slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(h.Agents), f.Agent)))))
-			a := l.applied(f.Agent)
-			a.Hooks = append(a.Hooks, HookEntry{Name: h.Name, Event: f.Event, Entry: f.entry})
+			brought[f.Key] = name
 		}
 		return nil
 	})
+	if res != nil {
+		res.Brought = brought
+	}
+	return res, err
+}
+
+// ImportSomeHooks is ImportHooks for many at once, the Hooks tab's Bring
+// in all and its Select (normalcoder_ on X: some 70 hooks in their agents,
+// each brought in with two clicks): each is brought in for the agent it
+// was found in alone, as ImportHooks does, and one that can't be is said
+// in Unimported (What is hook:<key>), why with it, while the others are
+// brought in all the same. Brought says the library hook each key became.
+func ImportSomeHooks(keys []string) (*Result, error) {
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	if len(keys) == 0 {
+		return nil, errors.New("no hooks named")
+	}
+	var failed []Problem
+	brought := map[string]string{}
+	res, err := change(func(l *Library) error {
+		all := foundHooksOf(l, Targets())
+		for _, k := range keys {
+			i := slices.IndexFunc(all, func(f FoundHook) bool { return f.Key == k })
+			if i < 0 {
+				failed = append(failed, Problem{What: "hook:" + k, Error: errFoundGone.Error()})
+				continue
+			}
+			f := all[i]
+			name, err := importFoundHook(l, f)
+			if err != nil {
+				failed = append(failed, Problem{Agent: f.Agent, What: "hook:" + k, Error: err.Error()})
+				continue
+			}
+			brought[k] = name
+		}
+		if len(failed) == len(keys) {
+			return errors.New(failed[0].Error)
+		}
+		return nil
+	})
+	if res != nil {
+		res.Unimported, res.Brought = failed, brought
+	}
+	return res, err
+}
+
+var errFoundGone = errors.New("that hook is no longer in the agent's file: it changed since the page was drawn")
+
+// importFoundHook brings one found hook in, and says the library hook it
+// is now. One the library can't keep as it is written is refused, saying
+// why: magpie's next write would change it.
+func importFoundHook(l *Library, f FoundHook) (string, error) {
+	if f.Hook == nil {
+		return "", errors.New(whyNotKept(f.Why))
+	}
+	a := l.applied(f.Agent)
+	// a second copy of an entry magpie keeps for this agent already, one
+	// brought in a moment ago too: two records of one entry would have
+	// the next write keep one and take the other out of the user's file
+	if slices.ContainsFunc(a.Hooks, func(r HookEntry) bool { return r.Event == f.Event && canonical(r.Entry) == f.canon }) {
+		return "", errors.New(whyNotKept("twice"))
+	}
+	// the same hook in the library, one brought in a moment ago from
+	// another agent too, takes this agent as well
+	var h *Hook
+	for _, x := range l.Hooks {
+		if x.Event == f.Hook.Event && x.Matcher == f.Hook.Matcher && x.Command == f.Hook.Command && x.Timeout == f.Hook.Timeout && hookTakes(x, f.Agent) {
+			h = x
+			break
+		}
+	}
+	if h == nil {
+		c := *f.Hook
+		c.Name = freeHookName(l, c.Command)
+		h = &c
+		l.Hooks = append(l.Hooks, h)
+	}
+	h.Agents = orNone(slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(h.Agents), f.Agent)))))
+	a.Hooks = append(a.Hooks, HookEntry{Name: h.Name, Event: f.Event, Entry: f.entry})
+	return h.Name, nil
+}
+
+// whyNotKept says why a found hook (its Why) can only be removed.
+func whyNotKept(why string) string {
+	switch why {
+	case "several":
+		return "it runs several commands: the library keeps a hook as one command"
+	case "type":
+		return "it isn't a command: the library keeps command hooks"
+	case "twice":
+		return "it is in the agent's file twice: the library keeps one of them, and this copy can only be removed"
+	}
+	return "it has settings the library doesn't keep: bringing it in would change it"
 }
 
 // foundSentinel names the record of a found hook being taken out, which

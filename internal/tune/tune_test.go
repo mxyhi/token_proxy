@@ -2,6 +2,7 @@ package tune
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -329,5 +330,75 @@ func TestCompactDefaultCurrent(t *testing.T) {
 	r = Compact(compacted, o)
 	if r == nil || r.Current < 550000 {
 		t.Fatalf("observed >=3 compactions near 567K = %+v; want observed threshold ~600K, not Default 400K", r)
+	}
+}
+
+func TestCompactPerCallModelWeights(t *testing.T) {
+	calls := func(model string) []Call {
+		cs := session("codex/"+model, time.Time{}, 25, 10000, 1000, 0, 0, time.Minute, false)
+		for i := range cs {
+			cs[i].Model, cs[i].Out = model, 0
+		}
+		return cs
+	}
+	o := CompactOpts{Min: 50000, Max: 100000, Step: 10000, Weigh: func(model string) Weights {
+		w := WeightsFor(model)
+		if model == "b" {
+			w.Read = 0.5
+		}
+		return w
+	}}
+	a, b := calls("a"), calls("b")
+	ab, ba := Compact(append(a, b...), o), Compact(append(b, a...), o)
+	if ab == nil || ba == nil {
+		t.Fatal("missing compaction advice")
+	}
+	// Each stream writes 34K and reads 10K + ... + 33K = 516K.
+	if ab.Cost != 377600 || ba.Cost != 377600 {
+		t.Errorf("AB cost %v, BA cost %v; want 377600 for both", ab.Cost, ba.Cost)
+	}
+	if !slices.Equal(ab.Curve, ba.Curve) {
+		t.Errorf("order changed curve: %v vs %v", ab.Curve, ba.Curve)
+	}
+}
+
+func TestCompactSwitchModelWithinStream(t *testing.T) {
+	cs := session("codex", time.Time{}, 50, 10000, 1000, 0, 0, time.Minute, true)
+	cs[49].Model = "new"
+	o := CompactOpts{Min: 50000, Max: 100000, Step: 10000, Weigh: func(model string) Weights {
+		if model == "new" {
+			return Weights{Read: 0.5, Write: 1, Write1h: 3, Out: 2}
+		}
+		return WeightsFor(model)
+	}}
+	// First 49 calls: 58K written, 10K through 57K read, 800 output each.
+	want := 58000*2 + 0.1*48*33500 + 49*800*5 + 58000*0.5 + 1000*3 + 800*2
+	if r := Compact(cs, o); r == nil || r.Cost != want {
+		t.Fatalf("got %+v, want cost %v", r, want)
+	}
+}
+
+func TestCacheTTLSwitchModelWithinStream(t *testing.T) {
+	cs := session("claude", time.Time{}, 50, 10000, 0, 0, 0, time.Minute, false)
+	for i := 1; i < len(cs); i++ {
+		cs[i].Model = "copilot/claude"
+		cs[i].Time = cs[0].Time.Add(2*time.Hour + time.Duration(i-1)*time.Minute)
+		if i >= 2 {
+			cs[i].Time = cs[i].Time.Add(9 * time.Minute) // one ten-minute gap
+		}
+	}
+	weigh := func(model string) Weights {
+		if model == "copilot/claude" {
+			return Weights{Read: 0.05, Write: 1.25, Write1h: 1.25, Out: 5}
+		}
+		return WeightsFor(model)
+	}
+	if r := CacheTTL(cs, "5m", weigh); r == nil || r.Short != 61000 || r.Hour != 56500 || r.Best != "1h" {
+		t.Fatalf("got %+v, want 5m=61000, 1h=56500, best=1h", r)
+	}
+	// Even inside both TTLs, the new model cannot reuse the old cache.
+	cs[0].Time = cs[1].Time.Add(-time.Minute)
+	if r := CacheTTL(cs, "5m", weigh); r == nil || r.Short != 61000 || r.Hour != 56500 {
+		t.Fatalf("model switch reused a cache: %+v", r)
 	}
 }

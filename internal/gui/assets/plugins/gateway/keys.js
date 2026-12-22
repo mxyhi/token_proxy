@@ -130,7 +130,9 @@ function gatewayKeysTicks() {
   }, 15e3);
 }
 
-async function gatewayKeyAction(action, body) {
+// gatewayKeyAction's quiet(e) says the caller handles e itself, which is
+// then not said in the status line.
+async function gatewayKeyAction(action, body, quiet) {
   if (gatewayKeysBusy) return null;
   gatewayKeysBusy = true;
   gatewayKeysRead++;
@@ -147,11 +149,25 @@ async function gatewayKeyAction(action, body) {
     if (view === "gateway" && providers) selectConnectKey(connectKeyID);
     return out;
   } catch (e) {
-    status(t(e.message), "err");
+    if (!quiet?.(e)) status(t(e.message), "err");
     return null;
   } finally {
     gatewayKeysBusy = false;
   }
+}
+
+// gatewayOwnKeyAction is gatewayKeyAction for a value of the user's own,
+// which the gateway refuses when it is one of their providers' API keys
+// (access.ErrUpstreamKey) until they say it is meant (cxzlw on Discord:
+// dsh sends one key both to magpie and to DeepSeek, whose web search,
+// fetch and voice it reaches straight).
+const UPSTREAM_KEY_REFUSAL = "This is one of your providers' API keys: give the gateway key a value of its own";
+async function gatewayOwnKeyAction(action, body) {
+  let upstream = false;
+  const out = await gatewayKeyAction(action, body, (e) => (upstream = e.message === UPSTREAM_KEY_REFUSAL));
+  if (out || !upstream) return out;
+  if (!(await confirmAction(t("Use a provider's API key?"), t("This is one of your providers' API keys. Anyone you give this gateway key to can also use that provider's account directly, without magpie."), t("Use it")))) return null;
+  return gatewayKeyAction(action, { ...body, upstream: true });
 }
 
 function gatewayRename(k) {
@@ -194,13 +210,16 @@ function gatewayKeyForm() {
   const go = async () => {
     add.disabled = true;
     const mine = own.value.trim() !== "";
-    const out = await gatewayKeyAction("add-key", mine ? { name: name.value, secret: own.value } : { name: name.value });
+    const body = mine ? { name: name.value, secret: own.value } : { name: name.value };
+    if (gatewayGroupDraft) body.group = gatewayGroupDraft;
+    const out = await (mine ? gatewayOwnKeyAction : gatewayKeyAction)("add-key", body);
     if (!out) { add.disabled = false; return; }
     gatewayOwnDraft = "";
+    gatewayGroupDraft = "";
     status(t(mine ? "Gateway key created. Clients that send this key reach magpie now." : "Gateway key created. Use Copy on its row to connect a client."), "ok");
   };
   add.onclick = go;
-  const cancelled = () => { gatewayKeyDraft = null; gatewayOwnDraft = ""; renderGatewayKeys(); };
+  const cancelled = () => { gatewayKeyDraft = null; gatewayOwnDraft = ""; gatewayGroupDraft = ""; renderGatewayKeys(); };
   for (const i of [name, own]) i.onkeydown = (e) => {
     e.stopPropagation();
     if (e.key === "Enter" && !add.disabled) go();
@@ -211,7 +230,7 @@ function gatewayKeyForm() {
   const fields = el("div", "kf");
   fields.append(name, own);
   const bar = el("div", "kb");
-  bar.append(el("span", "grow"), cancel, add);
+  bar.append(...gatewayGroupDraftPick(), el("span", "grow"), cancel, add);
   box.append(fields, bar);
   queueMicrotask(() => name.focus({ preventScroll: true }));
   return box;
@@ -258,7 +277,7 @@ function renderGatewayKeys() {
     tick.onclick = () => gatewayKeyAction(k.off ? "on-key" : "off-key", { key: k.id });
     // the copy sits by the key it copies (the owner: stranded among the
     // badges it read as nobody's); Rotate and Remove wait in the row's menu
-    row.append(tick, gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), ...(k.library && gatewayKeyCanAdmin(k) ? [gatewayLibraryTag(k)] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
+    row.append(tick, gatewayRename(k), el("span", "plan mono", k.masked), copyCallerKeyBtn(k), el("span", "grow"), ...gatewayGroupBadge(k), ...(k.browser ? [gatewayBrowserTag()] : k.readOnly ? [gatewayReadOnlyTag()] : k.admin && gatewayKeyCanAdmin(k) ? [gatewayAdminTag(k)] : []), ...(k.memory && gatewayKeyCanAdmin(k) ? [gatewayMemoryTag()] : []), ...(k.library && gatewayKeyCanAdmin(k) ? [gatewayLibraryTag(k)] : []), gatewayModelsBadge(k), ...gatewayKeptOutBadge(k), ...gatewayMCPBadge(k), gatewayQuotasBadge(k), ...(k.browser || k.readOnly ? [] : [gatewayConcurrencyBadge(k), ...gatewaySessionsBadge(k), gatewayTierBadge(k), gatewayRoutingBadge(k), gatewayRedactBadge(k)]), gatewayLimitBadge(k), gatewayKeyMore(k));
     const under = gatewayLimit?.id === k.id ? [gatewayLimitEditor(k)] : [...keyUsed(k).map((u) => gatewayLimitLine(k, u)), ...(gatewayUsageHidden ? [] : gatewaySpendLine(k))];
     if (under.length) row.classList.add("with-limit"), row.append(...under);
     list.append(row);
@@ -394,6 +413,8 @@ function gatewayKeyMore(k) {
       // conversations at once (gakiclin1 on X): seldom set, so its badge
       // shows only once it is
       ...(k.browser || k.readOnly ? [] : [{ name: "Sessions at once", icon: SESSIONS_GLYPH, run: () => gatewaySessionsPick(k, more) }]),
+      // one setting for a key per person (Firefox on Discord)
+      ...(gatewayKeyCanGroup(k) ? [{ name: "Key group", icon: GROUP_GLYPH, run: () => gatewayGroupPick(k, more) }] : []),
       { name: "Rotate key", icon: ROTATE_GLYPH, run: () => askGatewayKey(k, true) },
       // the management API (#6307, ljayic on X), Magpie Memory from
       // other computers (Niapyaya on X) and the kinds of model the key's
@@ -666,7 +687,7 @@ function askGatewayKey(k, rotate) {
     if (go.disabled) return;
     go.disabled = true;
     const mine = !!own?.value.trim();
-    const out = await gatewayKeyAction(rotate ? "rotate-key" : "remove-key", mine ? { key: k.id, secret: own.value } : { key: k.id });
+    const out = await (mine ? gatewayOwnKeyAction("rotate-key", { key: k.id, secret: own.value }) : gatewayKeyAction(rotate ? "rotate-key" : "remove-key", { key: k.id }));
     if (!out) { go.disabled = false; return; }
     closeConfirmAsk();
     if (rotate) status(t(mine ? "Gateway key changed. Clients that send this key reach magpie now." : "Gateway key rotated. Update clients on other computers."), "ok");
@@ -1271,6 +1292,98 @@ function gatewaySessionsPick(k, anchor) {
   }, "Sessions at once", "sess-menu");
 }
 
+// A key's group (Firefox on Discord: a key for each person, set up once):
+// the keys of a group share what they may use and how, and each counts
+// its own usage, as access.shareGroup keeps them. Seldom set, so the
+// row's menu sets it and its badge, the group's name, shows once it is.
+// A new group's name is typed in place of the badge. The sharing key, a
+// read-only or Browser key and an issued one can't be in a group
+// (access's groupRefusal).
+const GROUP_GLYPH = "M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z";
+let gatewayGroupTyping = null, gatewayGroupDraft = "";
+function gatewayKeyCanGroup(k) {
+  return !k.lan && !k.browser && !k.readOnly && !k.issuer && !k.expires;
+}
+function gatewayKeyGroups() {
+  return [...new Set((gatewayKeys || []).map((k) => k.group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+function gatewayGroupBadge(k) {
+  if (gatewayGroupTyping === k.id) {
+    const i = input("", t("Group name"), "text");
+    i.className = "rename-in alane-in key-group-in";
+    i.maxLength = 60;
+    i.setAttribute("aria-label", t("Group name"));
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      gatewayGroupTyping = null;
+      const g = i.value.trim();
+      if (save && g && g !== (k.group || "")) gatewayGroupSet(k, g);
+      else renderGatewayKeys();
+    };
+    i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
+    i.onblur = () => finish(true);
+    requestAnimationFrame(() => i.isConnected && i.focus({ preventScroll: true }));
+    return [i];
+  }
+  if (!k.group) return [];
+  const b = el("button", "amodels key-group set own-name");
+  b.type = "button";
+  b.textContent = k.group;
+  b.title = t("Shares its models, accounts, MCP servers, limits and request settings with the other keys of this group; each key counts its own usage");
+  b.setAttribute("aria-label", t("Key group"));
+  b.setAttribute("aria-haspopup", "menu");
+  b.setAttribute("aria-expanded", "false");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.classList.contains("open")) return closeProtoMenu();
+    gatewayGroupPick(k, b);
+  };
+  return [b];
+}
+async function gatewayGroupSet(k, g) {
+  const out = await gatewayKeyAction("group-key", { key: k.id, group: g });
+  if (out) status(g ? t("{who}: in group {group}", { who: k.name, group: g }) : t("{who}: in no group", { who: k.name }), "ok");
+}
+function gatewayGroupPick(k, anchor) {
+  const own = k.group || "";
+  const opts = [{ v: "", name: "No group", note: "" },
+    ...gatewayKeyGroups().map((g) => ({ v: g, name: g, note: "", literalName: true })),
+    { v: -1, name: "New group…", note: "" }];
+  openProtoMenu(anchor, opts, own, (v) => {
+    if (v === -1) {
+      gatewayGroupTyping = k.id;
+      return renderGatewayKeys();
+    }
+    if (v !== own) gatewayGroupSet(k, v);
+  }, "Key group", "sess-menu");
+}
+// gatewayGroupDraftPick: the group a new key is made in, offered once
+// there is a group; the key takes the group's settings
+function gatewayGroupDraftPick() {
+  const groups = gatewayKeyGroups();
+  if (!groups.length) return [];
+  if (!groups.includes(gatewayGroupDraft)) gatewayGroupDraft = "";
+  const b = el("button", "amodels key-group-draft" + (gatewayGroupDraft ? " set own-name" : ""));
+  b.type = "button";
+  b.textContent = gatewayGroupDraft || t("No group");
+  b.setAttribute("aria-label", t("Key group"));
+  b.setAttribute("aria-haspopup", "menu");
+  b.setAttribute("aria-expanded", "false");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(b, [{ v: "", name: "No group", note: "" }, ...groups.map((g) => ({ v: g, name: g, note: "", literalName: true }))], gatewayGroupDraft, (v) => {
+      gatewayGroupDraft = v;
+      b.textContent = v || t("No group");
+      b.classList.toggle("set", !!v);
+      b.classList.toggle("own-name", !!v);
+    }, "Key group", "sess-menu");
+  };
+  return [b];
+}
+
 // the service tier a key's requests go at (JackyFill on X): as they ask, or
 // standard, Fast or Ultrafast whatever they ask; a provider with no service
 // tiers is sent none
@@ -1355,7 +1468,7 @@ function gatewayRedactBadge(k) {
   const b = el("button", "amodels key-redact" + (own ? " set" : ""));
   b.type = "button";
   const s = prefs || state?.settings;
-  const now = own || (s ? (s.redact || s.redactPersonal || s.redactWords?.length ? "on" : "off") : "");
+  const now = own || (s ? (!s.maskingOff && (s.redact || s.redactPersonal || s.redactWords?.length) ? "on" : "off") : "");
   b.textContent = t(now === "on" ? "Masking on" : now === "off" ? "Masking off" : "Masking");
   b.title = t(own === "on" ? "This key's requests are always masked" : own === "off" ? "This key's requests are never masked" : "This key's requests are masked as Settings › Privacy & Security says");
   b.setAttribute("aria-label", t("Masking"));

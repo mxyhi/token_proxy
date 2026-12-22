@@ -1070,7 +1070,7 @@ function routingPage(part) {
   // has left can't be read (Unread), it says that is unknown, never that
   // it is at its cap (chen on Discord: a Raccoon account whose sign-in
   // its vendor refused read "held at its 90% usage cap")
-  const unlistedWord = (w) => w.heldOwn ? t("another account is named for this model in {group}", { group: w.heldBy }) : w.heldBy ? t("not an account {group} may use", { group: w.heldBy }) : w.held ? t("not an account the gateway key may use") : (w.capped || w.noCredits) && signedOut(w) ? t("Sign-in required") : w.noCredits ? t("held: its allowance used up, set not to spend credits") : w.capped && w.unread && !cardOf(w) ? (cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet")) : w.capped ? t("held at its {cap}% usage cap", { cap: w.capped }) : w.standIn ? t("set never to be another model's fallback") : w.barred ? t("set to serve other models, not {model}", { model: w.model }) : w.kind === "key" ? t("{name}'s list for this key has no {model}", { name: w.name, model: w.model }) : t("its plan doesn't list {model}", { model: w.model });
+  const unlistedWord = (w) => w.heldOwn ? t("another account is named for this model in {group}", { group: w.heldBy }) : w.heldBy ? t("not an account {group} may use", { group: w.heldBy }) : w.held ? t("not an account the gateway key may use") : (w.capped || w.noCredits) && signedOut(w) ? t("Sign-in required") : w.noCredits ? t(w.wallet ? "held: its allowance used up, not let spend its wallet balance" : "held: its allowance used up, set not to spend credits") : w.capped && w.unread && !cardOf(w) ? (cardError(w) ? t("Allowance unavailable — hover for why") : t("what's left not known yet")) : w.capped ? t("held at its {cap}% usage cap", { cap: w.capped }) : w.standIn ? t("set never to be another model's fallback") : w.barred ? t("set to serve other models, not {model}", { model: w.model }) : w.kind === "key" ? t("{name}'s list for this key has no {model}", { name: w.name, model: w.model }) : t("its plan doesn't list {model}", { model: w.model });
   // noURLWord: its keys are all set to a protocol its provider has no URL
   // for, so it went out on the URLs it has (#1702)
   const noURLWord = (w) => t("key set to {api} only, no {api} URL · sent on the others", { api: API[w.noURL] || w.noURL });
@@ -1476,6 +1476,8 @@ function routingPage(part) {
     ? t("{who} is left out: this request is longer than its {n} context window, so it would only refuse it. It's asked only once every one with room is out of its allowance.", { who: who(x), n: ctxShort(x.window) })
     : (x.capped || x.noCredits) && signedOut(x)
     ? t("{who} is left out: it is signed out, so what it has left can't be read. Choose Sign in again on this account under Providers.", { who: who(x) })
+    : x.noCredits && x.wallet
+    ? t("{who} is left out: a usage window is used up, and the account isn't let spend its wallet balance past the plan, so it counts as used up until that window renews.", { who: who(x) })
     : x.noCredits
     ? t("{who} is left out: a usage window is used up, and the account is set not to spend its credits, so it counts as used up until that window renews.", { who: who(x) })
     : x.capped && x.unread && !cardOf(x)
@@ -1561,6 +1563,7 @@ function routingPage(part) {
     // held back, the provider's accounts at once taken by those before it
     // in the list (01huadalang on Discord, ZCode)
     for (const x of r.order.filter((x) => x.reserve)) of(x, t("{who} is in reserve: {n} of its provider's accounts or keys take requests at once, the first in the list, so it's tried only once they have all failed.", { who: who(x), n: x.reserve }));
+    for (const x of r.order.filter((x) => x.refused)) of(x, t("{who} refused this conversation earlier, so it is tried only after the others.", { who: who(x) }));
     for (const x of r.order.filter((x) => x.aside && !x.reserve)) of(x, t("{who} is made for {api}, not {other} as the keys routed over are, so it isn't one of them: it's tried after them.", { who: who(x), api: API[x.speaks] || x.speaks || t("any API"), other: API[pooled?.speaks] || pooled?.speaks || t("any API") }));
     for (const x of r.left || []) of(x, leftWhy(x));
     return out;
@@ -1604,6 +1607,9 @@ function routingPage(part) {
       // turn after the probe's goes back to the fastest
       case "probe": return t("{who} answered this conversation last, but Speed first gives one request in five to one not measured lately, and this new turn is it: turn {n} goes to {first}, which is sent the conversation afresh.", { who: last, first: who(r.order[0]), n: a.turn });
       case "measured": return t("{who} answered the last turn as Speed first's try of it, and is measured now, so turn {n} goes back to the fastest, {first}.", { who: last, first: who(r.order[0]), n: a.turn });
+      // By weight: the one kept for its cache ran past its share
+      case "share": return t("{who} answered this conversation last, but it has taken more than its share by weight, so turn {n} goes to {first}, which is sent the conversation afresh.", { who: last, first: who(r.order[0]), n: a.turn });
+      case "refused": return t("{who} answered this conversation last, but refused it since, so the conversation goes to {first}.", { who: last, first: who(r.order[0]) });
       case "hours": return t("{who} answered this conversation last, by rule {rule}, but the rule's hours are over, so turn {n} goes where the group routes it.", { who: last, rule: r.rule?.ended, n: a.turn });
       case "no-cache": return t("{who} answered this conversation last, but the vendor then read only {r} tokens of it from its cache and wrote {w} — not worth staying for.", { who: last, r: tokens(a.cacheRead || 0), w: tokens(a.cacheWrite || 0) });
       case "cold": return t("{who} answered this conversation {d} ago, longer than the 5 minutes a vendor keeps a prompt cached — so routing decides afresh.", { who: last, d: ago });
@@ -1760,7 +1766,10 @@ function routingPage(part) {
     const c = x?.classified;
     if (!c) return x?.pick ? t("Turn {turn} reasons at {level}, as the classifier picked when it began.", { turn: x.turn, level: x.pick }) : null;
     const r = { rule: x };
-    const by = c.by || t("the classifier"), kinds = (c.intents || []).map((x) => `“${x}”`).join(", ");
+    // asked on System One, said beside its name; a chat model's is the
+    // plain name it always was (#10832)
+    const by = !c.by ? t("the classifier") : c.via === "systemone" ? t("{by} on System One", { by: c.by }) : c.by;
+    const kinds = (c.intents || []).map((x) => `“${x}”`).join(", ");
     // a group above picked the turn's reasoning, so this one's classifier
     // wasn't asked for it (#4358): the turn reasons at that pick
     const above = c.above ? t("{by} wasn't asked how hard turn {turn} is: the group above picked {level} reasoning for it.", { by, turn: r.rule.turn, level: c.above }) : "";
@@ -1823,6 +1832,7 @@ function routingPage(part) {
     if ((m = /^effort (is not|is|≤) (\w+)$/.exec(c))) return whereText({ field: "effort", op: { "is not": "not", is: "is", "≤": "lte" }[m[1]], value: m[2] });
     if ((m = /^agent (is not|is) (.+)$/.exec(c))) return whereText({ field: "agent", op: m[1] === "is" ? "is" : "not", value: m[2].split("|").join(",") });
     if (c === "subagent" || c === "not subagent") return whereText({ field: "subagent", op: c === "subagent" ? "is" : "not" });
+    if (c === "refused" || c === "not refused") return whereText({ field: "refused", op: c === "refused" ? "is" : "not" });
     if ((m = /^(message|system|last) (contains|doesn't contain|starts with|matches) (".*")$/.exec(c))) {
       let v = m[3];
       try { v = JSON.parse(v); } catch { v = v.slice(1, -1); }
@@ -3324,22 +3334,65 @@ function routingPage(part) {
     commandcode: 1, mimocode: 8, deveco: 7,
   };
   const given = new Map(); // agent → its colour
+  // An agent's colour of the reader's own (cxzlw on Discord: the one
+  // magpie gave DeepSeek Harness looked wrong, and with several agents at
+  // once the dots stay): right-click its node on the stage, Custom
+  // color (Settings' accent picker, colorPop) or Automatic color. Kept
+  // in localStorage magpie.routingAgentHues, an agent → #rrggbb. An agent
+  // magpie colours itself is never given one the reader chose for another.
+  const HUE_KEY = "magpie.routingAgentHues";
+  let chosen = {};
+  try { const v = JSON.parse(localStorage.getItem(HUE_KEY) || "{}"); if (v && typeof v === "object" && !Array.isArray(v)) chosen = v; } catch {}
+  const ownHue = (id) => typeof chosen[id] === "string" && /^#[0-9a-f]{6}$/i.test(chosen[id]) ? chosen[id].toLowerCase() : "";
   function hueOf(id, near) {
+    const own = ownHue(id);
+    if (own) return own;
     let c = given.get(id);
     if (c && !near?.has(c)) return c;
     let h = HUES[id];
     if (h == null) { h = 0; for (const ch of String(id || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0; }
-    const had = new Set(given.values()), from = (k) => PALETTE[(h + k) % PALETTE.length];
+    const had = new Set([...given.values(), ...Object.keys(chosen).map(ownHue)]), from = (k) => PALETTE[(h + k) % PALETTE.length];
     const ks = [...PALETTE.keys()];
     c = from(ks.find((k) => !had.has(from(k)) && !near?.has(from(k))) ?? ks.find((k) => !near?.has(from(k))) ?? 0);
     given.set(id, c);
     return c;
   }
-  // hues: the agents shown together, each its own colour
+  // hues: the agents shown together, each its own colour; the ones the
+  // reader chose are held first, so the others go round them
   function hues(ids) {
-    const near = new Set();
+    const near = new Set(ids.map(ownHue).filter(Boolean));
     for (const id of ids) near.add(hueOf(id, near));
   }
+  // setHue: an agent's own colour, or "" for magpie's again. An agent
+  // magpie had given that colour is given another; the stage, its wires,
+  // the list's swatches and the panel's stage take it at once
+  function setHue(id, c) {
+    if (c) chosen[id] = c.toLowerCase(); else delete chosen[id];
+    try { if (Object.keys(chosen).length) localStorage.setItem(HUE_KEY, JSON.stringify(chosen)); else localStorage.removeItem(HUE_KEY); } catch {}
+    given.delete(id);
+    if (c) for (const [k, v] of given) if (v === c.toLowerCase()) given.delete(k);
+    sync();
+    render();
+    renderHist();
+    pDraw();
+  }
+  const HUE_GLYPH = "M8 2.5s4.25 4.4 4.25 7.25a4.25 4.25 0 0 1-8.5 0C3.75 6.9 8 2.5 8 2.5Z";
+  function hueMenu(e) {
+    const n = e.target.closest?.(".rt-src[data-agent]");
+    if (!n) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = n.dataset.agent, again = agentMenu?.anchor === n || protoMenu?.anchor === n;
+    closeAgentMenu();
+    closeProtoMenu();
+    if (again) return;
+    const acts = [{ name: "Custom color", icon: HUE_GLYPH, run: () => {
+      import(new URL("appearance.js", document.baseURI).href).then(() => window.colorPop?.(n, hueOf(id), (v) => setHue(id, v)), () => {});
+    } }];
+    if (ownHue(id)) acts.push({ name: "Automatic color", icon: REAPPLY, run: () => setHue(id, "") });
+    openRowMenu(n, acts, { x: e.clientX, y: e.clientY });
+  }
+  srcs.addEventListener("contextmenu", hueMenu);
 
   // foldersOf: the folders routes say, each once, in their order;
   // lastLevel, a folder's last level ("workspace/magpie" → "magpie")
@@ -3354,6 +3407,7 @@ function routingPage(part) {
     sub.append(mdl, ef);
     node.append(ic, name, sub);
     a = { node, ic, name, sub, mdl, ef, wire: path() };
+    node.dataset.agent = id;
     node.style.setProperty("--agent", hueOf(id));
     a.wire.style.setProperty("--agent", hueOf(id));
     agents.set(id, a);
@@ -4423,7 +4477,7 @@ function routingPage(part) {
           : b === "sooner" ? rowQuota(f, "{n} used · one renewing sooner goes first", "{n} left · one renewing sooner goes first")
           : b === "own" ? rowQuota(f, "{n} used · behind by its provider's own routing ({mode})", "{n} left · behind by its provider's own routing ({mode})", { mode: t(modeOf(w.routing)[0]) })
           : soon ? rowQuota(f, "{n} used · renews in {d}", "{n} left · renews in {d}", { d: dur(soon - n) }) : rowQuota(f, "{n} used", "{n} left");
-      } else if (w.kind === "account") s = (!day && (winParts(w, card, w.model)[0]?.line || cardBalance(w) && t("{n} left", { n: cardBalance(w) }))) || (!day && cardError(w) ? t("Allowance unavailable — hover for why") : !day && !card && seatFreeModel(w) ? t("free · costs nothing") : t("what's left not known yet"));
+      } else if (w.kind === "account") s = (!day && (leadPart(winParts(w, card, w.model), card)?.line || cardBalance(w) && t("{n} left", { n: cardBalance(w) }))) || (!day && cardError(w) ? t("Allowance unavailable — hover for why") : !day && !card && seatFreeModel(w) ? t("free · costs nothing") : t("what's left not known yet"));
       // another computer's magpie not weighed here: its card as the Usage
       // page read it from there, or why it couldn't (Yi_timeL on X: its
       // ChatGPT said "one key" under a Claude with its week)
@@ -4482,8 +4536,8 @@ function routingPage(part) {
       const all = day || w.balance != null ? [] : winParts(w, card, w.model);
       const fig = figure || (mine && w.known ? v : null);
       const told = fig && (fig.usedWindow || (all.length === 1 ? all[0].x.name : ""));
-      const lead = mine && !out && !w.known && w.kind === "account" && !day;
-      const wp = all.slice(lead ? 1 : 0).filter((pt) => !gone.some((x) => x.name === pt.x.name) && pt.x.name !== told);
+      const lead = mine && !out && !w.known && w.kind === "account" && !day ? leadPart(all, card) : null;
+      const wp = all.filter((pt) => pt !== lead && !gone.some((x) => x.name === pt.x.name) && pt.x.name !== told);
       const sig = wp.map((p) => p.k + "\u0000" + p.v + "\u0000" + p.r).join("\u0001");
       if (row.wn.dataset.sig !== sig) {
         row.wn.dataset.sig = sig;
@@ -6106,18 +6160,18 @@ function routingPage(part) {
   const rowSaid = new WeakMap(); // route → { lang, shows, name, icon, cost, said, how, tr, ag, meta, metrics, title, sig }
   function rowSays(r) {
     const lang = document.documentElement.lang, shows = visibleMetrics.join();
-    const ag = agentOf(r.agent), name = agentName(r.agent), icon = ag?.icon, cost = routeCost(r);
+    const ag = agentOf(r.agent), name = agentName(r.agent), icon = ag?.icon, cost = routeCost(r), hue = hueOf(srcOf(r));
     let s = rowSaid.get(r);
-    if (s && s.lang === lang && s.shows === shows && s.name === name && s.icon === icon && s.cost === cost) { s.ag = ag; return s; }
+    if (s && s.lang === lang && s.shows === shows && s.name === name && s.icon === icon && s.cost === cost && s.hue === hue) { s.ag = ag; return s; }
     const [said, how, tr] = outcome(r);
     const meta = [];
     if (r.tries.length > 1) meta.push(t("{n} tries", { n: r.tries.length }));
     const metrics = requestMetrics(r, how);
     // all the row says, and its titles
     const title = reqTitle(r, how, tr);
-    const sig = JSON.stringify([lang, said, how, title, r.time, r.agent, name, ag?.icon, r.model, r.provider, tagKind(r), r.effort,
+    const sig = JSON.stringify([lang, said, how, title, r.time, r.agent, name, ag?.icon, hue, r.model, r.provider, tagKind(r), r.effort,
       tr?.effort, tr?.picked, tr?.fixed, tr?.fast, r.tier, tr?.tier, tr?.tierServed, tr?.done, tr?.entry, tr?.entryWhy, tr?.swapped && tr.done && tryOk(tr) ? [tr.model, tr.served] : 0, tr?.routed && tr.done && tryOk(tr) ? tr.served : 0, tr?.done && tryOk(tr) ? tr.upstream : 0, meta, metrics, cost]);
-    s = { lang, shows, name, icon, cost, said, how, tr, ag, meta, metrics, title, sig };
+    s = { lang, shows, name, icon, cost, hue, said, how, tr, ag, meta, metrics, title, sig };
     rowSaid.set(r, s);
     return s;
   }
@@ -6725,6 +6779,15 @@ function routingPage(part) {
       return shortWindow(w.name) + " " + (Number.isInteger(p) ? p : p.toFixed(1)) + "%";
     });
     return parts.length ? t(left ? "{n} left" : "{n} used", { n: parts.join(" · ") }) : "";
+  }
+  // leadPart: of a card's windows in parts (winParts), the one a row not
+  // weighed says beside its name: its bar's window (barWindow), so the
+  // words and the bar under them are one window (chet030714 on X: "Gemini
+  // · 5h 98.3% left" over the week's bar, 23.7% of it); the first with
+  // no bar. q: the card the parts are of
+  function leadPart(parts, q) {
+    const x = q && parts.length ? barWindow(familyWindows(stopping(q).windows) || []) : null;
+    return (x && parts.find((p) => p.x.name === x.name && (p.x.pool || "") === (x.pool || ""))) || parts[0] || null;
   }
   // planSeat: w as its row's bar and figure say it, the plan's window
   // (planWindow) of what the Usage page read for the account or key that
@@ -7911,7 +7974,7 @@ function routingPage(part) {
     const on = p.plan.filter((g) => playing.has(g.r.id) || (p.routes.has(g.r.id) && !p.routes.get(g.r.id).done));
     const shown_ = on.length ? on : p.plan.filter((g) => p.routes.has(g.r.id)).slice(-1);
     for (const g of p.plan) g.mark.classList.toggle("on", on.includes(g));
-    const key = shown_.map((g) => g.r.id + ":" + p.routes.get(g.r.id)?.tries.length + ":" + p.routes.get(g.r.id)?.done).join(",") + (shown_.length ? "" : "-");
+    const key = shown_.map((g) => g.r.id + ":" + p.routes.get(g.r.id)?.tries.length + ":" + p.routes.get(g.r.id)?.done + ":" + hueOf(srcOf(g.r))).join(",") + (shown_.length ? "" : "-");
     if (rWhat.dataset.key === key) return;
     rWhat.dataset.key = key;
     rWhat.replaceChildren(...(shown_.length ? shown_.map((g) => {
@@ -8733,6 +8796,7 @@ function routingPage(part) {
         return c.op === "not" ? t("not {agents}", { agents }) : agents;
       }
       case "subagent": return c.op === "not" ? t("not sent by a subagent") : t("sent by a subagent");
+      case "refused": return c.op === "not" ? t("not refused earlier in this conversation") : t("refused earlier in this conversation");
       case "message": return t("message {op} “{text}”", { op: t(MESSAGE_OPS[c.op] || c.op), text: v });
       case "system": return t("system prompt {op} “{text}”", { op: t(MESSAGE_OPS[c.op] || c.op), text: v });
       case "last": return t("last user message {op} “{text}”", { op: t(MESSAGE_OPS[c.op] || c.op), text: v });
@@ -9113,14 +9177,19 @@ function routingPage(part) {
     return ms.map((m, i) => [m, at.get(m.provider ?? m.providerName), i]).sort(([a, x, i], [b, y, j]) => x - y || (b.released || "").localeCompare(a.released || "") || i - j).map(([m]) => m);
   };
   const groupIcons = (g) => { const shown = shownMembers(g); return [...new Map((g.memberInfo || []).filter((i) => i.icon && shown.includes(i.id)).map((i) => [i.provider || i.icon, i.icon])).values()]; };
-  // classifierOptions: what a group's classifier is picked from: Jev, the
-  // routing groups but the group itself (it would ask itself), then the
-  // models; classifierName says one as a picked chip does
+  // classifierOptions: what a group's classifier is picked from: the
+  // decision models, the routing groups but the group itself (it would
+  // ask itself), then the models; classifierName says one as a picked
+  // chip does. A decision model is asked on System One and any other
+  // model in a chat request, so the decision models are a section of
+  // their own under that name, each saying its provider (#10832: under
+  // their providers' names, Jev and a chat model of one provider read
+  // alike)
   const classifierOptions = (self) => {
-    const opt = (x) => ({ value: x.id, label: x.name || x.id, note: x.providerName, icon: x.icon, group: x.providerName, ref: x.id, context: x.context, free: x.free, zero: x.zero });
+    const opt = (x, section) => ({ value: x.id, label: x.name || x.id, note: x.providerName, icon: x.icon, group: section || x.providerName, ref: x.id, context: x.context, free: x.free, zero: x.zero });
     const subs = (groups?.groups || []).filter((x) => !x.hidden && x.id !== self)
       .map((x) => ({ value: "group/" + x.id, label: x.name, note: "group/" + x.id, icons: groupIcons(x), group: ROUTING_GROUPS, ref: "group/" + x.id }));
-    return [...newestFirst(groups?.deciders || []).map(opt), ...subs, ...newestFirst(groups?.models || []).map(opt)];
+    return [...newestFirst(groups?.deciders || []).map((x) => opt(x, t("System One"))), ...subs, ...newestFirst(groups?.models || []).map((x) => opt(x))];
   };
   const classifierName = (id) => {
     const s = subOf(id), x = [...(groups?.deciders || []), ...(groups?.models || [])].find((y) => y.id === id);
@@ -14033,11 +14102,12 @@ function routingPage(part) {
               : follows ? t("Sent at the group's speed whatever the agent asks")
               : m.ownFast
               ? (on ? t("Asked for OpenAI's fast mode (service_tier \"priority\") whatever the agent asks: quicker, at a higher price, where your provider serves it. One that turns it away is asked without it") : t("Sent as the agent asks"))
+              : on && m.fastExtra ? t("Sent in its vendor's fast mode whatever the agent asks: quicker, at a higher price, billed by Anthropic as extra usage")
               : (on ? t("Sent in its vendor's fast mode whatever the agent asks: quicker, at a higher price") : t("Sent at its vendor's usual speed"));
             fb.onclick = (ev) => pickFrom(t("Speed"), fb, ev, [
               ...(d.speed ? [{ value: "", label: t("Follow the group"), note: t("the group's speed") }, { value: "standard", label: t("Standard speed"), note: t("as the agent asks") }]
                 : [{ value: "", label: t("Standard speed"), note: t("as the agent asks") }]),
-              { value: "fast", label: t("Fast"), note: t("quicker, at a higher price") },
+              { value: "fast", label: t("Fast"), note: t(m.fastExtra ? "quicker, at a higher price, billed by Anthropic as extra usage" : "quicker, at a higher price") },
               // Ultrafast where an account offers it; else its row, dimmed,
               // says why. Said on Fast's row, it read as Fast turned away
               // (an X report: "无法打开fast模式, 提示这里没有账号…提供极速")
@@ -14410,7 +14480,7 @@ function routingPage(part) {
     // owner: the form was too much at once). Open when one of them is set,
     // or as it was left while this group is being edited
     const advOf = gEdit;
-    const [adv, advIn] = advFold({ cls: "advanced rt-gadv", editor: true, keep: (open) => { advOf.adv = open; }, open: gEdit.adv ?? !!(listedOf() || d.match.length || d.unlists || d.routing || d.sink === "sink" || d.sink === "" || d.waitFull || d.firstToken || d.patience || Object.keys(d.caps).length || d.context || d.compact || d.output || d.affinity || d.review || d.effort || d.speed || d.classifyPrompt || d.classifyImage || d.levels?.length || d.keys.length || d.redact) });
+    const [adv, advIn] = advFold({ cls: "advanced rt-gadv", editor: true, keep: (open) => { advOf.adv = open; }, open: gEdit.adv ?? !!(listedOf() || d.match.length || d.unlists || d.routing || d.sink === "sink" || d.sink === "" || d.waitFull || d.firstToken || d.patience || Object.keys(d.caps).length || d.context || d.compact || d.output || d.affinity || d.review || d.effort || d.speed || d.classifyPrompt || d.classifyImage || d.intentSure != null || d.levels?.length || d.keys.length || d.redact) });
     // the id agents are given for it in a case of the user's own
     // (煮酒 on Discord: GLM-5.3-Flash for glm-5.3-flash), as a model's
     // Listed as is in its settings; a group magpie found is listed by
@@ -14763,13 +14833,14 @@ function routingPage(part) {
       ["compact", "compacting", false],
       ["agents", "Agents", true],
       ["subagent", "Subagent", false],
+      ["refused", "Refused before", false],
       ["folders", "in folder", true],
       ["exceptFolders", "not in folder", true],
       ["time", "Hours and days", true],
     ];
     // the field of a kind's conditions in the rule's where
-    const KIND_FIELD = { tokens: "tokens", effort: "effort", agents: "agent", subagent: "subagent", message: "message", system: "system", last: "last" };
-    const keepWhere = (c) => c.field === "subagent" || (String(c.value ?? "").trim() && !(c.field === "tokens" && !(+c.value > 0)));
+    const KIND_FIELD = { tokens: "tokens", effort: "effort", agents: "agent", subagent: "subagent", refused: "refused", message: "message", system: "system", last: "last" };
+    const keepWhere = (c) => c.field === "subagent" || c.field === "refused" || (String(c.value ?? "").trim() && !(c.field === "tokens" && !(+c.value > 0)));
     const condSet = (r, k) => {
       const c = KIND_FIELD[k] && whereOf(r, KIND_FIELD[k]);
       if (c && keepWhere(c)) return true;
@@ -14784,7 +14855,7 @@ function routingPage(part) {
       if (k !== "intent" && !r.intent?.trim()) openedOf(r).delete("intent");
       openedOf(r).add(k);
       if (k === "images" || k === "compact") r[k] = true;
-      if (k === "subagent") setWhere(r, "subagent", { op: "is" });
+      if (k === "subagent" || k === "refused") setWhere(r, k, { op: "is" });
       if (TEXT_FIELDS.includes(k) && !whereOf(r, k)) setWhere(r, k, { op: "contains", value: "" });
       if (k === "intent" && !d.classifier && deciders.length) d.classifier = deciders[0].id;
       focusCond = { r, k };
@@ -15133,6 +15204,21 @@ function routingPage(part) {
           wrap("subagent", sb);
           if (mine === "subagent") focus = () => sb.focus({ preventScroll: true });
         }
+        // a member turned the conversation away earlier, for its content
+        // (FremontDango on Discord): the rule sends it to one that answers
+        if (kinds.includes("refused")) {
+          const rc = whereOf(r, "refused") || (setWhere(r, "refused", { op: "is" }), whereOf(r, "refused"));
+          inPill.add(rc);
+          const name = () => rc.op === "not" ? t("not refused earlier in this conversation") : t("refused earlier in this conversation");
+          const rb = el("button", "rt-cond on rt-sub", name());
+          rb.type = "button";
+          rb.title = t("A member turned this conversation away for its content (a safety filter) in the last 6 hours");
+          rb.onclick = (ev) => pickFrom("rule-op", rb, ev, [
+            { value: "is", label: t("refused earlier in this conversation") }, { value: "not", label: t("not refused earlier in this conversation") },
+          ], (v) => { rc.op = v; rb.textContent = name(); warn(); }, rc.op);
+          wrap("refused", rb);
+          if (mine === "refused") focus = () => rb.focus({ preventScroll: true });
+        }
         // folders: the project the agent works in, as it tells its model
         // (Cario0x on X), typed comma separated; a folder inside one counts
         if (kinds.includes("folders")) {
@@ -15215,7 +15301,7 @@ function routingPage(part) {
         }
         // a condition no pill shows (a second on one field, typed in the
         // CLI): said in words, and taken off by its ×
-        for (const c of (r.where || []).filter((c) => !inPill.has(c) && (c.field === "subagent" || String(c.value ?? "").trim()))) {
+        for (const c of (r.where || []).filter((c) => !inPill.has(c) && (c.field === "subagent" || c.field === "refused" || String(c.value ?? "").trim()))) {
           const w = el("span", "rt-c");
           const x = el("button", "rt-cx");
           x.type = "button";
@@ -15488,6 +15574,35 @@ function routingPage(part) {
       infoTip(t("The classifier is told how many images the message comes with. With a small copy, one that sees images is also shown the first, 384 px on its long side, sent to its provider. Jev is told the count either way.")));
     const deciders = groups.deciders || [];
     const isJev = (id) => deciders.some((x) => x.id === id);
+    // asked on System One: a decision model, or a group of them
+    const asksSO = (id) => isJev(id) || !!subOf(id)?.decides;
+    // how sure a System One answer is before its intent counts
+    // (Group.IntentSure; gengjiawen in #10601, #10832): under Advanced,
+    // shown while a rule has an intent and a classifier is asked on
+    // System One, or the group has one set; in percent, as the trace
+    // says it. Empty is magpie's 40%
+    const isLabel = el("label", "", t("Intent confidence"));
+    const isW = el("div", "ctx-wrap rt-sure-wrap");
+    const sureIn = keys(input(d.intentSure == null ? "" : String(+(d.intentSure * 100).toFixed(1)), "40"));
+    sureIn.classList.add("ctx-in", "first-in", "rt-sure-in");
+    sureIn.inputMode = "decimal";
+    sureIn.setAttribute("aria-label", t("Intent confidence"));
+    let sureErr = "";
+    sureIn.oninput = () => {
+      const v = sureIn.value.trim().replace(",", ".").replace(/\s*%$/, "");
+      const n = /^\d+(?:\.\d+)?$/.test(v) ? +v : NaN;
+      sureErr = !v || n <= 100 ? "" : t("Intent confidence is 0 to 100%, or empty for 40%");
+      if (!v) d.intentSure = null;
+      else if (!sureErr) d.intentSure = +(n / 100).toFixed(4);
+      sureIn.setAttribute("aria-invalid", String(!!sureErr));
+      sHint.textContent = sureErr;
+      sHint.hidden = !sureErr;
+    };
+    const sHint = el("div", "hint");
+    sHint.id = "groupSureHint";
+    sHint.hidden = true;
+    sureIn.setAttribute("aria-describedby", sHint.id);
+    isW.append(sureIn, el("span", "first-unit", "%"), infoTip(t("An intent System One names less sure than this matches no rule. Empty: 40%.")), sHint);
     // the subscription a classifier asks as every turn begins, by its
     // model's name and provider: the model's own, or a group's first
     // member's (the one asked first); "" when it is none
@@ -15505,6 +15620,7 @@ function routingPage(part) {
       cls.hidden = cw.hidden = clabel.hidden = !on;
       cpLabel.hidden = cpW.hidden = !intents;
       ciLabel.hidden = ciW.hidden = !on;
+      isLabel.hidden = isW.hidden = !intents || !(clsOf(d).some(asksSO) || d.intentSure != null);
       if (!on) return;
       clabel.textContent = t(auto && !intents ? "Decided by" : "Intent told by");
       // a model, or another group: its models are asked in turn, failing
@@ -15576,15 +15692,19 @@ function routingPage(part) {
       // pick was most of the editor's words
       const how = [...(sg ? [t("A routing group classifies as any request to it goes: if its first model fails, the next is asked.")] : []),
         ...(list.length > 1 ? [t("If one fails or doesn't answer in time, the next is asked; one that answers but can't say isn't passed over.")] : []),
-        t(isJev(d.classifier) && !intents
-          ? "Jev is asked once as each turn begins, with the message and what it said of the turn before. Its calls show in the usage as magpie’s own."
-          : isJev(d.classifier)
-          ? "As a turn begins, Jev is asked once which of the intents the message is, and how hard the turn is when it picks the effort. An intent it isn't sure of matches no rule. Its calls show in the usage as magpie’s own."
+        // the first one asked: on System One, or in a chat request
+        t(asksSO(d.classifier) && !intents
+          ? "{name} is asked on System One once as each turn begins, with the message and what it said of the turn before. Its calls show in the usage as magpie’s own."
+          : asksSO(d.classifier)
+          ? "As a turn begins, {name} is asked on System One once which of the intents the message is, and how hard the turn is when it picks the effort. An intent it is less sure of than Intent confidence, under Advanced, matches no rule. Its calls show in the usage as magpie’s own."
           : auto && !intents
           ? "As a turn begins, this model is asked how hard the turn is — once; a small, fast one without reasoning is best. If it fails or can't say, the turn reasons as the agent asked. Its calls show in the usage as magpie’s own."
           : auto
-          ? "As a turn begins, this model is asked which of the intents the message is and how hard the turn is, each once; a small, fast one without reasoning is best. If it can't say, no intent matches and the turn reasons as the agent asked. Its calls show in the usage as magpie’s own."
-          : "As a turn begins, this model is asked which of the intents the message is — once; a small, fast one without reasoning is best. If it fails or can't say, no intent matches. Its calls show in the usage as magpie’s own.")];
+          ? "As a turn begins, this model is asked in a chat request which of the intents the message is and how hard the turn is, each once; a small, fast one without reasoning is best. If it can't rate the turn, the turn reasons as the agent asked. Its calls show in the usage as magpie’s own."
+          : "As a turn begins, this model is asked in a chat request which of the intents the message is — once; a small, fast one without reasoning is best. Its calls show in the usage as magpie’s own.", { name: clsName(d.classifier) }),
+        // what the turn does when none of them can say, as the gateway
+        // does it (ruleFor, #1826): one policy, said where it is picked
+        ...(intents ? [t("When no classifier can say, the turn keeps the intent the turn before had, if this turn has it too; otherwise no rule with an intent matches it.")] : [])];
       const pickRow = el("div", "rt-pickrow");
       pickRow.append(cb, infoTip(how.join(" ")));
       cls.replaceChildren(pickRow);
@@ -15623,7 +15743,7 @@ function routingPage(part) {
       drawEffort(); drawClassifier();
     }), eHint);
     drawEffort();
-    advIn.append(el("label", "", t("Effort")), ew, cpLabel, cpW, ciLabel, ciW);
+    advIn.append(el("label", "", t("Effort")), ew, cpLabel, cpW, ciLabel, ciW, isLabel, isW);
     ed.append(clabel, cw);
     drawRules();
     // the levels agents are offered: those every model has, or ones the
@@ -15638,8 +15758,8 @@ function routingPage(part) {
       chips.hidden = !own;
       lHint.textContent = own
         ? t("Agents are offered these. A model without the level asked is sent the one it has nearest.")
-        : shared?.length ? t("Agents are offered the levels every model has: {levels}.", { levels: shared.join(", ") })
-        : t("Agents are offered the levels every model has.");
+        : (shared?.length ? t("Agents are offered the levels every model has: {levels}.", { levels: shared.join(", ") })
+          : t("Agents are offered the levels every model has.")) + " " + t("Codex also gets Persistent, unless levels are named.");
     };
     for (const v of LEVELS) {
       // a toggle each, said as one (aria-pressed), as the provider
@@ -15691,7 +15811,7 @@ function routingPage(part) {
     const save = () => {
       if (addPattern(save) === null) return adv.open = true, pin.focus({ preventScroll: true }); // typed, not added: it is meant
       // a box under Advanced that doesn't read keeps its last good value: never saved as if it did
-      const bad = [[firstErr, firstIn], [ctxErr, ctxIn], [cmpErr, cmpIn], [outErr, outIn]].find(([e]) => e);
+      const bad = [[firstErr, firstIn], [ctxErr, ctxIn], [cmpErr, cmpIn], [outErr, outIn], [sureErr, sureIn]].find(([e]) => e);
       if (bad) { adv.open = true; bad[1].focus({ preventScroll: true }); return status(bad[0], "warn"); }
       if (!d.members.length && !d.match.length) { addBtn.focus({ preventScroll: true }); return status(t("A group needs a model in it"), "warn"); }
       d.rules.forEach((r) => { r.intent = (r.intent || "").trim(); });

@@ -74,8 +74,8 @@ function maskLoad(force) {
 }
 const maskSettings = () => prefs || state?.settings || {};
 // on as the masker is (masking.Wanted): your own words mask with neither
-// switch on
-const maskOn = () => { const s = maskSettings(); return !!(s.redact || s.redactPersonal || s.redactWords?.length); };
+// switch on, and masking turned off as a whole (maskingOff) masks nothing
+const maskOn = () => { const s = maskSettings(); return !s.maskingOff && !!(s.redact || s.redactPersonal || s.redactWords?.length); };
 
 function maskPageOpen() {
   if (!providers && !maskProvAsked) {
@@ -121,7 +121,7 @@ function drawMaskCard() {
   if (!box) return;
   // until the window's state is read, agents would show as their ids
   const on = maskOn(), sum = maskSumDays === maskDays && load.done ? maskSum : null;
-  const key = JSON.stringify([document.documentElement.lang, maskDays, on, !!maskSettings().redactWords?.length, sum, state?.agents?.length, (providers || maskProv)?.providers?.length]);
+  const key = JSON.stringify([document.documentElement.lang, maskDays, on, sum, state?.agents?.length, (providers || maskProv)?.providers?.length]);
   if (key === maskDrawn && box.firstChild) return;
   maskDrawn = key;
   // it moves when it first has numbers to say, and for other days: not
@@ -146,14 +146,11 @@ function drawMaskCard() {
     b.onclick = maskTurnOn;
     acts.append(b);
   } else {
-    // back to its settings (netube99 on X), unless Turn off goes there
-    if (!maskSettings().redactWords?.length) {
-      const set = el("button", "link", t("Settings") + " › " + $("#setTab-privacy").textContent);
-      set.type = "button";
-      set.onclick = (e) => openSettingsAt(e, "privacy", "#redactList .row");
-      acts.append(set);
-    }
-    acts.append(maskOffButton());
+    // back to its settings (netube99 on X), at its one switch
+    const set = el("button", "link", t("Settings") + " › " + $("#setTab-privacy").textContent);
+    set.type = "button";
+    set.onclick = (e) => openSettingsAt(e, "privacy", "#maskMasterRow");
+    acts.append(set, maskOffButton());
   }
   if (sum?.requests || maskDays === 30) acts.append(segs([["7", t("7 days")], ["30", t("30 days")]], String(maskDays), (v) => {
     maskDays = +v;
@@ -205,7 +202,7 @@ function maskOffCard(box) {
   const also = el("span", "msk-also");
   const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
-  link.onclick = (e) => openSettingsAt(e, "privacy");
+  link.onclick = (e) => openSettingsAt(e, "privacy", "#maskMasterRow");
   also.append(el("span", "", t("You can also change it in")), link);
   box.append(s, el("h2", "", t("Requests go to vendors as they are")),
     el("p", "", t("Turned on, keys, passwords and tokens become placeholders before they leave this computer, and are put back in each answer. Emails and phone numbers too once Mask personal data is on. What each request had masked shows here.")),
@@ -224,7 +221,7 @@ function maskNone() {
   box.append(el("span", "", t("Only keys, passwords and tokens are masked now, and a request that carries one shows here as it goes. Emails and phone numbers are masked once Mask personal data is on, in")));
   const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
-  link.onclick = (e) => openSettingsAt(e, "privacy");
+  link.onclick = (e) => openSettingsAt(e, "privacy", "#maskMasterRow");
   box.append(" ", link);
   return box;
 }
@@ -260,42 +257,32 @@ function maskChecked(sum) {
   return row;
 }
 // the way off, beside the way on (ZekeXiao on X: "脱敏好像只有一个打开
-// 开关，不能关？"). Both switches go off at once. Your own words mask with neither
-// on, and only Settings › Privacy & Security can take them out, so with words the
-// button opens it there, and says so, rather than leave the page
-// saying off while words still mask
+// 开关，不能关？"): masking's one switch (maskingOff), the same as Settings ›
+// Privacy & Security's Masking, turned off here, in place (hgk0x on X: with
+// their own words saved it sent them to Settings, which didn't say whether
+// masking was off). Nothing is masked then, the words neither; every
+// choice under it is kept, and Turn on masking brings it back as it was
 function maskOffButton() {
-  const words = maskSettings().redactWords?.length;
-  const b = el("button", "text action", t(words ? "Turn off in Settings" : "Turn off masking"));
+  const b = el("button", "text action", t("Turn off masking"));
   b.type = "button";
-  if (words) {
-    b.title = t("Your own masked words still mask until you take them out, in Settings › Privacy & Security");
-    b.onclick = (e) => openSettingsAt(e, "privacy");
-    return b;
-  }
   b.onclick = () => {
     b.disabled = true;
     (prefs ? Promise.resolve() : loadSettings())
-      .then(() => {
-        // turned on again from this page, it comes back as it was
-        maskWasPersonal = !!prefs.redactPersonal;
-        return savePrefs({ ...prefsKeep(prefs), redact: false, redactPersonal: false });
-      })
+      .then(() => savePrefs({ ...prefsKeep(prefs), maskingOff: true }))
       .then(() => { maskDrawn = ""; drawMaskCard(); })
       .finally(() => { b.disabled = false; });
   };
   return b;
 }
-let maskWasPersonal = false;
+// on as it was before it went off; with nothing chosen, secrets
 function maskTurnOn(e) {
   const b = e.currentTarget;
   b.disabled = true;
   (prefs ? Promise.resolve() : loadSettings())
     .then(() => {
-      const back = maskWasPersonal;
-      maskWasPersonal = false;
-      if (back) window.hideAccounts?.set(true, true);
-      return savePrefs({ ...prefsKeep(prefs), redact: true, ...(back ? { redactPersonal: true } : {}) });
+      const s = prefs;
+      if (s.redactPersonal) window.hideAccounts?.set(true, true);
+      return savePrefs({ ...prefsKeep(s), maskingOff: false, ...(s.redact || s.redactPersonal || s.redactWords?.length ? {} : { redact: true }) });
     })
     .then(() => { maskDrawn = ""; drawMaskCard(); })
     .finally(() => { b.disabled = false; });
@@ -959,6 +946,13 @@ function drawMaskOne() {
   if (!r) return void box.append(el("div", "msk-none", t("Loading…")));
 
   const info = new Map((r.values || []).map((x) => [x.p, x]));
+  // a value sent as written (Warn) is in the text as itself: once its
+  // value is read, it is marked where it stands as a masked one is
+  // (Mahiro on Discord)
+  for (const x of r.values || []) {
+    const v = x.a === "warn" ? o.vals.get(x.p) : null;
+    if (typeof v === "string" && v && !v.startsWith("{{") && !info.has(v)) info.set(v, x);
+  }
   // the request: who to whom, and what happened to it in order
   const card = el("section", "msk-req");
   const who = el("div", "msk-who");
@@ -1031,7 +1025,7 @@ function maskBlocked(r) {
   }
   const rules = el("button", "text", t("See the rules in Settings"));
   rules.type = "button";
-  rules.onclick = (e) => openSettingsAt(e, "privacy", $("#maskActList"));
+  rules.onclick = (e) => openSettingsAt(e, "privacy", maskOn() ? $("#maskActList") : "#maskMasterRow");
   tools.append(rules);
   box.append(tools);
   return box;
@@ -1046,7 +1040,13 @@ function maskInk(into, text, here, o, info) {
     if (!x) continue;
     into.append(document.createTextNode(text.slice(at, m.index)));
     let mark;
-    if (here) {
+    if (x.p !== m[0]) {
+      // sent as written: the same text in both columns
+      mark = el("mark", "msk-orig warned", m[0]);
+      mark.style.setProperty("--k", maskColor(x.k));
+      mark.tabIndex = 0;
+      maskTipOn(mark, { p: x.p, kind: x.k, by: x.b, meta: t("Sent as written"), gone: maskGone(o.r?.restarted) });
+    } else if (here) {
       const v = o.vals.get(m[0]);
       mark = el("mark", "msk-orig" + (typeof v === "string" ? "" : " gone"), typeof v === "string" ? v : maskShape(x.h, x.l));
       mark.style.setProperty("--k", maskColor(x.k));
@@ -1057,7 +1057,7 @@ function maskInk(into, text, here, o, info) {
       mark = maskPlace("msk-ph", m[0], x);
       maskTipOn(mark, { p: m[0], kind: x.k || m[0].slice(2, -2).replace(/_[^_]*$/, ""), by: x.b || "known", gone: maskGone(o.r?.restarted) });
     }
-    mark.dataset.p = m[0];
+    mark.dataset.p = x.p;
     maskActsOn(mark, x, o);
     into.append(mark);
     at = m.index + m[0].length;
@@ -1332,9 +1332,9 @@ function maskHow(r, o, info) {
   aside.append(head);
   const where = new Map();
   for (const l of o.leaves || []) for (const m of maskMatches(l.text, info)) if (info.has(m[0]) && l.path) {
-    const w = where.get(m[0]) || new Set();
+    const p = info.get(m[0]).p, w = where.get(p) || new Set();
     w.add(l.path);
-    where.set(m[0], w);
+    where.set(p, w);
   }
   const memory = o.sent || o.vals.size || r.held;
   for (const x of vs) {

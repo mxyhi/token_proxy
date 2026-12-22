@@ -103,6 +103,10 @@ type Model struct {
 	// model or its provider (provider.Entry.OutputSet): an agent that trims
 	// a vendor's figure for its own reasons hands this one on as it is.
 	OutputSet bool `json:"-"`
+	// LevelsNamed is set on a routing group whose Efforts are levels the
+	// user named on it (provider.Entry.LevelsNamed): Codex is offered no
+	// Persistent beside them, nor Ultra without max (codexcat.Levels).
+	LevelsNamed bool `json:"-"`
 	// Compact is where the user has Codex compact a conversation on this
 	// model (#876), its own or its provider's (settings.ModelCompacts), or
 	// Context itself when that is a window the user typed (#1809,
@@ -229,6 +233,10 @@ type Model struct {
 	// Tag is a plugin's own few words on the model (plugin.Model's Tag),
 	// shown beside it as written; "" is none.
 	Tag string `json:",omitempty"`
+	// Note, on a routing group of magpie's Codex catalog, is the user's
+	// own word on it (provider.Entry.Note): its entry's description, in
+	// place of its name (codexcat's madeEntry). Never stored.
+	Note string `json:"-"`
 	// Reasoning is set on a model that thinks, whether or not it takes
 	// levels: mimo-v2.6-flash thinks with a switch alone (#402).
 	Reasoning bool `json:",omitempty"`
@@ -579,6 +587,16 @@ var reasoningOffProviders = map[string]struct{}{
 	"kimi-code-plan-global": {},
 }
 
+// reasoningOffFamilies are models.dev families a provider serves with the
+// off effort although models.dev lists no toggle for them. OpenCode Go's
+// deepseek-v4.1-flash is listed with low/high/max only, yet a request with
+// reasoning_effort "none" finished with 0 reasoning tokens in OpenCode Go's
+// own request log (iwinux on Discord, 12-22); flash-fast is the same model
+// (one canonical id) with the toggle listed.
+var reasoningOffFamilies = map[string]map[string]bool{
+	"opencode-go": {"deepseek-flash": true, "deepseek-flash-fast": true},
+}
+
 // efforts are the reasoning levels models.dev says the model takes. A
 // toggle adds the off level only for providers whose APIs verified it;
 // other providers keep their listed levels because they may reject "none".
@@ -593,7 +611,8 @@ func (m mdModel) efforts(providerID string) []string {
 			out = r.Values
 		}
 	}
-	if _, ok := reasoningOffProviders[providerID]; ok && toggle && len(out) > 0 && !slices.Contains(out, "none") {
+	_, verified := reasoningOffProviders[providerID]
+	if (verified && toggle || reasoningOffFamilies[providerID][m.Family]) && len(out) > 0 && !slices.Contains(out, "none") {
 		return append([]string{"none"}, out...)
 	}
 	return out

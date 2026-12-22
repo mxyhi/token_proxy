@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/yetone/magpie/internal/edit"
 )
@@ -203,8 +204,145 @@ const (
 
 // syncProjects places the library's skills in every project as it says.
 func (l *Library) syncProjects(res *Result) {
+	l.syncProjectsWith(res, nil, false)
+}
+
+func (l *Library) findTarget(id string) *Target {
+	if l.hasSyncTargets {
+		for _, t := range l.syncTargets {
+			if t.Agent.ID == id {
+				return t
+			}
+		}
+		return nil
+	}
+	return targetByID(id)
+}
+
+func (l *Library) allEveryTarget() []*Target {
+	if l.hasSyncEveryTarget {
+		return l.syncEveryTarget
+	}
+	return everyTarget()
+}
+
+func (l *Library) projectsNeedTargets() bool {
+	hubActive := l.MCPHub && l.server(HubEntry) == nil
 	for _, p := range l.Projects {
-		l.syncProject(p, res)
+		if len(offFor(p.ServersOff, "codex")) > 0 {
+			return true
+		}
+		if hubActive && (len(p.Servers) > 0 || len(p.ServersOff) > 0 || len(p.Plugins) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Library) projectsNeedInstr() bool {
+	for _, p := range l.Projects {
+		if len(p.InstrAgents) > 0 && markersOut(strings.TrimSpace(strings.ReplaceAll(p.Instr, "\r\n", "\n"))) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Library) syncProjectsWith(res *Result, all []*Target, haveAll bool) {
+	if len(l.Projects) == 0 {
+		return
+	}
+	workers := syncWorkersFn(l.bg)
+	if haveAll {
+		l.syncTargets, l.hasSyncTargets = all, true
+		defer func() { l.syncTargets, l.hasSyncTargets = nil, false }()
+	} else if workers > 1 && l.projectsNeedTargets() {
+		l.syncTargets, l.hasSyncTargets = Targets(), true
+		defer func() { l.syncTargets, l.hasSyncTargets = nil, false }()
+	}
+	if l.projectsNeedInstr() {
+		l.syncEveryTarget, l.hasSyncEveryTarget = everyTarget(), true
+		defer func() { l.syncEveryTarget, l.hasSyncEveryTarget = nil, false }()
+	}
+	if workers <= 1 {
+		for _, p := range l.Projects {
+			l.syncProject(p, res)
+		}
+		return
+	}
+	// Pre-warm specNames (only when a project uses a spec agent) and shared
+	// library skill hashes before workers start so concurrent projects and
+	// worktrees never duplicate source skill hashing.
+	if l.projectsUseSpecAgents() {
+		l.agentNames()
+	}
+	l.prewarmProjectHashes(workers)
+
+	var groups [][]int
+	if len(l.Projects) == 1 {
+		groups = [][]int{{0}}
+	} else {
+		groups = projectRepoGroups(l.Projects)
+	}
+	sem := make(chan struct{}, workers)
+	l.syncSem = sem
+	defer func() { l.syncSem = nil }()
+
+	perProject := make([]Result, len(l.Projects))
+	if len(groups) == 1 {
+		// Single repository group: hold one slot for this goroutine so
+		// syncTrees can use the remaining workers-1 slots cleanly.
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		for _, idx := range groups[0] {
+			l.syncProject(l.Projects[idx], &perProject[idx])
+		}
+	} else {
+		ch := make(chan []int, len(groups))
+		for _, g := range groups {
+			ch <- g
+		}
+		close(ch)
+		n := workers
+		if n > len(groups) {
+			n = len(groups)
+		}
+		var (
+			wg        sync.WaitGroup
+			panicMu   sync.Mutex
+			panicked  bool
+			firstPVal any
+		)
+		wg.Add(n)
+		for range n {
+			sem <- struct{}{}
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						panicMu.Lock()
+						if !panicked {
+							panicked = true
+							firstPVal = r
+						}
+						panicMu.Unlock()
+					}
+					<-sem
+					wg.Done()
+				}()
+				for grp := range ch {
+					for _, idx := range grp {
+						l.syncProject(l.Projects[idx], &perProject[idx])
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if panicked {
+			panic(firstPVal)
+		}
+	}
+	for i := range perProject {
+		res.Problems = append(res.Problems, perProject[i].Problems...)
 	}
 }
 
@@ -263,6 +401,7 @@ func (l *Library) syncFolder(p *Project, res *Result, hubs map[string]*Server) {
 			}
 		}
 	}
+	guard := p.guard()
 	var placed []string
 	for _, e := range p.Placed {
 		if _, ok := want[e]; ok {
@@ -272,7 +411,7 @@ func (l *Library) syncFolder(p *Project, res *Result, hubs map[string]*Server) {
 		if !ours(abs, name) {
 			continue // gone, or the user's own by now: forgotten, left as it is
 		}
-		if err := p.inside(filepath.Dir(abs)); err != nil {
+		if err := guard.inside(filepath.Dir(abs)); err != nil {
 			fail(name, err)
 			placed = append(placed, e)
 			continue
@@ -291,14 +430,15 @@ func (l *Library) syncFolder(p *Project, res *Result, hubs map[string]*Server) {
 	})
 	for _, e := range entries {
 		name := want[e]
-		switch err := p.place(e, name, copies[e], as[e]); {
+		abs := filepath.Join(p.Dir, filepath.FromSlash(e))
+		switch err := p.place(e, name, copies[e], as[e], guard, l.libHash, l.untouched[abs]); {
 		case err == nil:
 			placed = append(placed, e)
 		case errors.Is(err, errForeign):
 			fail(name, fmt.Errorf("%s is in the project already and isn't magpie's: it's left as it is", e))
 		default:
 			fail(name, err)
-			if ours(filepath.Join(p.Dir, filepath.FromSlash(e)), name) {
+			if ours(abs, name) {
 				placed = append(placed, e)
 			}
 		}
@@ -344,25 +484,33 @@ var errForeign = errors.New("not magpie's")
 // place puts a skill at e in the project: a link to the library's, or a
 // copy made again whenever the library's differs from it. Given a name it
 // is a copy whose SKILL.md names it so (copyInAs).
-func (p *Project) place(e, name string, asCopy bool, named string) error {
+func (p *Project) place(e, name string, asCopy bool, named string, guard *folderGuard, libHash func(string) string, untouched bool) error {
 	asCopy = asCopy || named != ""
 	abs := filepath.Join(p.Dir, filepath.FromSlash(e))
 	// the entry is magpie's own link to the library: the folder it is in
 	// is what must be the project's
-	if err := p.inside(filepath.Dir(abs)); err != nil {
+	if err := guard.inside(filepath.Dir(abs)); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(abs); err == nil {
-		if !ours(abs, name) {
-			return errForeign
-		}
 		link := linkEntry(fi)
-		// a copy stands for a link on Windows without the right to make one
-		if !asCopy && link {
-			return nil
-		}
-		if !link {
-			current, err := copyHolds(abs, hashDir(realDir(skillDir(name))), named, false)
+		if link {
+			if !oursLink(abs, name) {
+				return errForeign
+			}
+			// a copy stands for a link on Windows without the right to make one
+			if !asCopy {
+				return nil
+			}
+		} else {
+			if !fi.IsDir() {
+				return errForeign
+			}
+			m, ok := readCopyMark(abs)
+			if !ok || !m.isOurs(name) {
+				return errForeign
+			}
+			current, err := copyHoldsWithMark(abs, libHash(name), named, untouched, m, true)
 			if err != nil {
 				return err
 			}
@@ -383,6 +531,50 @@ func (p *Project) place(e, name string, asCopy bool, named string) error {
 	return copyInAs(abs, name, named)
 }
 
+// evalSymlinks is filepath.EvalSymlinks; tests swap it to count resolutions.
+var evalSymlinks = filepath.EvalSymlinks
+
+// folderGuard caches project-root and folder containment checks within one
+// sync or read pass, so a skills folder's parent is resolved once rather
+// than once per skill.
+type folderGuard struct {
+	p    *Project
+	root string
+	rerr error
+	done bool
+	seen map[string]error
+}
+
+func (p *Project) guard() *folderGuard {
+	return &folderGuard{p: p, seen: map[string]error{}}
+}
+
+func (g *folderGuard) rootDir() (string, error) {
+	if !g.done {
+		g.root, g.rerr = evalSymlinks(g.p.Dir)
+		g.done = true
+	}
+	return g.root, g.rerr
+}
+
+func (g *folderGuard) inside(abs string) error {
+	abs = filepath.Clean(abs)
+	if err, ok := g.seen[abs]; ok {
+		return err
+	}
+	err := g.insideUncached(abs)
+	g.seen[abs] = err
+	return err
+}
+
+func (g *folderGuard) insideUncached(abs string) error {
+	root, err := g.rootDir()
+	if err != nil {
+		return err
+	}
+	return g.p.insideRoot(root, abs)
+}
+
 // inside is an error when abs, links followed, isn't in the project's
 // folder. A project is often a repository someone else wrote, and a link
 // in it (CLAUDE.md to ~/.zshrc, .claude to a folder anyone can read)
@@ -390,10 +582,14 @@ func (p *Project) place(e, name string, asCopy bool, named string) error {
 // wherever the link's author chose. A link to nothing is refused too:
 // where a write through it lands can't be told before it is made.
 func (p *Project) inside(abs string) error {
-	root, err := filepath.EvalSymlinks(p.Dir)
+	root, err := evalSymlinks(p.Dir)
 	if err != nil {
 		return err
 	}
+	return p.insideRoot(root, abs)
+}
+
+func (p *Project) insideRoot(root, abs string) error {
 	q, rest := filepath.Clean(abs), ""
 	for {
 		if _, err := os.Lstat(q); err == nil {
@@ -406,7 +602,7 @@ func (p *Project) inside(abs string) error {
 		rest = filepath.Join(filepath.Base(q), rest)
 		q = up
 	}
-	real, err := filepath.EvalSymlinks(q)
+	real, err := evalSymlinks(q)
 	if err != nil {
 		return fmt.Errorf("%s is a link to nothing: magpie leaves it as it is", p.rel(abs))
 	}
@@ -775,9 +971,10 @@ type ProjectView struct {
 }
 
 func projectViews(l *Library, problems []Problem) []ProjectView {
-	out := []ProjectView{}
+	out := make([]ProjectView, len(l.Projects))
 	userNatives := l.claudeNatives("")
-	for _, p := range l.Projects {
+	runBounded(len(l.Projects), syncWorkersFn(false), func(i int) {
+		p := l.Projects[i]
 		v := ProjectView{Dir: p.Dir, Name: filepath.Base(p.Dir), Copy: p.Copy, Skills: map[string][]string{}, Placed: append([]string{}, p.Placed...)}
 		for k, a := range p.Skills {
 			v.Skills[k] = append([]string{}, a...)
@@ -843,7 +1040,7 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 				v.Problems[strings.TrimPrefix(x.What, "project:")] = x.Error
 			}
 		}
-		out = append(out, v)
-	}
+		out[i] = v
+	})
 	return out
 }

@@ -539,7 +539,17 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   images between words, 2.1.319 drew "3" of `[Image #33]`, the helper
   waited out `pasteWait` and ended with exit status 1, a 502 to the
   client (#5654, `TestShimSeesPastesOnAPromptDrawnInPart`, a real run's
-  bytes). The transcript holds real image blocks, and
+  bytes). Claude Code 2.1.332 wraps the prompt at 98 wide characters a
+  row, in the middle of a word where it has no space (Chinese, Japanese,
+  Korean, a mark: `[Ima` and `ge #1]`), so a row's end is kept as a line
+  break (`screenText`) and the words and marks are matched with a line
+  break allowed between any two characters, or for a space of theirs
+  (`wordsIn`, `wrapped`). A space within a row is still needed: words
+  read with spaces left out would take another message's. Rows joined
+  with a space made 99 to 113 characters of Chinese wait out `pasteWait`
+  every turn, and an image after them fall back to `claude -p` (#11113,
+  `TestPromptWrappedMidWordSeenTaken`, `TestPromptSpaceAtWrapOnly`).
+  The transcript holds real image blocks, and
   Claude Code notes each one's path to the model (`[Image: source: …]`).
   The folder is removed once its message is sent (Claude Code has read
   the files by then), and when the helper ends, on SIGINT, SIGTERM and
@@ -984,6 +994,36 @@ its marks with the interactive mode on only for this
 (`serveSubscriptionAs`). `TestClaudeTUIClassifierKeepsLongMarksAsPrint`
 holds it, with and without the header.
 
+A one-shot request that marks nothing itself is the same case without
+the marks (`claude_own_marks.go`): no tools, no reply, every message the
+user's and every part that goes as the human's words a text, asked
+afresh each call with a long text grown at its end and a tail that
+changes. DeepSeek Harness's auto review is one (BoxMrChen on X, a fifth
+of a week's plan in a morning): its policy as the system, then one user
+text of the session's instructions and tool calls so far and the action
+to judge. Pasted into a fresh interactive run, or sent by `-p` with
+Claude Code's own marks, each call read only Claude Code's prompt and
+wrote the whole text again. The bridge cuts such a text into blocks
+(`ownCuts`: at a line's end 4–8KB after the last cut, else 8KB on at a
+character's start, so a cut depends on the text before it only) and
+remembers each boundary by a hash of what comes before it, seeded by the
+account, model, system and the other parts of the run's identity
+(`ownSeen`, an hour, 32,768 at most). A request that repeats a boundary
+of a recent one, at `marksPrintAt` or more of its text with the
+interactive mode on, `ownMarksAt` (4KB) when its run is `-p` anyway, is
+given magpie's own marks (`ownMarks`, four at most): on the last
+boundary an earlier run marked, which it reads; the last it repeats; and
+its own last two, which the next call reads. It then runs as a
+`clientCache` whose marks are magpie's (`clientCache.own`): `-p` with
+`DISABLE_PROMPT_CACHING=1`, `claudePrint` code `cache-marks`, the TTL
+the run's. The first long call runs as before (nothing is remembered
+yet), the second writes at the boundaries, and each one after reads all
+but the last block or two. `TestOneShotReviewsReadTheirCache` sends
+eight DSH-shaped reviews through Messages and Chat, the interactive mode
+on and off, and models Anthropic's cache over what each run was told;
+`TestOneShotOnceKeepsInteractive` holds a paste that repeats nothing
+long, and a request with tools, in the interactive mode.
+
 A JSON schema is answered through an answer tool of magpie's
 (`claude_tui_schema.go`): interactive Claude Code takes `--json-schema`
 and does nothing with it (2.1.316, a real run: its result's
@@ -1137,6 +1177,33 @@ another, is let go, the log saying why, and the turn starts a run anew
 `TestClaudeTUIEffortChangeWithoutTapStartsAnew`,
 `TestClaudeTUIEffortRefusedStartsAnew`,
 `TestTapAsksTheGuardFilesEffort`).
+
+A turn asked fast goes in Claude Code's own fast mode (k0255947 on X:
+a Claude subscription had none in magpie): an Anthropic client's
+`speed: "fast"`, a Chat or Responses client's `service_tier: "priority"`
+(Codex's Fast), or magpie's own pick (the bolt, a group member set Fast,
+the model's speed in Model settings), which `withFast` puts on the body
+as for a key (`provider.CanFast` is true for a Claude account's model
+`ClaudeFast` names: Opus 5.5, Opus 5 and Fable 5.2; Opus 4.8's was taken
+away on 11-30). `claudeRunsFast` decides it per turn: asked fast, a
+model with fast mode, and not while magpie spends no extra usage on the
+account (`provider.ClaudeExtraHeld`: Spend extra usage off, or the
+account's Usage credits cap reached), since Anthropic bills a
+subscription's fast mode to its usage credits alone; held so, the turn
+goes at the usual speed and the log says why. A run starts with
+`fastMode: true` in its `--settings` (`claudeFastRunSettings`), which
+Claude Code reads as its `/fast`, and every run sets
+`CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS=1`, so a fast-mode check
+that can't reach Anthropic doesn't turn it off. The request is real
+Claude Code's own, with its `speed` and beta; the log's tier says
+`fast` (`noteWireTier`). A later turn asking the other speed goes on in
+a `-p` run, told by `apply_flag_settings` (`setFast`); the interactive
+mode reads `fastMode` only as it starts, so its run is let go and the
+turn starts one anew (`TestClaudeRunGoesFast`,
+`TestClaudeRunFastOnlyWhereItCan`, `TestClaudeTUIRunGoesFast`,
+`TestClaudeFastPick`). Not covered: whether the account may use fast
+mode at all (usage credits on at claude.ai, and on Team or Enterprise
+an Owner's say), which only Anthropic's answer tells.
 
 A run with no `.live` file (no tap, a Claude Code not on
 `FetchSession`, or no request yet) can't be given them. Its classifier

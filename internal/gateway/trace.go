@@ -498,6 +498,10 @@ type Weighed struct {
 	// not to spend extra usage, or its extra usage is at the cap set on
 	// its Usage credits (provider.ClaudeExtraUsage)
 	ExtraUsage bool `json:"extraUsage,omitempty"`
+	// Wallet: beside NoCredits, a plugin's account held so as it isn't let
+	// spend its vendor's wallet balance past the plan, Open Design's
+	// (provider.HoldsWallet)
+	Wallet bool `json:"wallet,omitempty"`
 	// Unread: held (Capped) by a careful provider as its usage can't be
 	// told, why: not read yet, the read failed, or too old near its cap
 	// (provider.Provider.CapCareful)
@@ -521,6 +525,13 @@ type Weighed struct {
 	Budget       bool    `json:"budget,omitempty"`
 	BudgetUnread bool    `json:"budgetUnread,omitempty"`
 	SpendFlight  float64 `json:"spendFlight,omitempty"`
+	// BudgetTokens: the Budget is one of tokens (SpendCap 0): TokensUsed
+	// of BudgetTokens over SpendPeriod, TokensFlight held by requests
+	// under way, BudgetCacheReads that cache reads count
+	BudgetTokens     int64 `json:"budgetTokens,omitempty"`
+	TokensUsed       int64 `json:"tokensUsed,omitempty"`
+	TokensFlight     int64 `json:"tokensFlight,omitempty"`
+	BudgetCacheReads bool  `json:"budgetCacheReads,omitempty"`
 	// Credits: an account that goes on past its allowance on its credits
 	// (spendsCredits: a Codex account let spend them, a plugin's holding a
 	// trial's): all but used up, it still answers, and goes before those
@@ -531,6 +542,9 @@ type Weighed struct {
 	// them only after everything else (restLast), or a plugin's, after its
 	// provider's other accounts (creditsBehind)
 	CreditsLast bool `json:"creditsLast,omitempty"`
+	// SignedOut: an account its own code marks signed out
+	// (provider.SignedOut), tried after every other candidate (restLast)
+	SignedOut bool `json:"signedOut,omitempty"`
 	// Busy: the load its plugin reported for the model, a percent over
 	// the user's settings.BusyLoad, so it was tried after every ready
 	// candidate that isn't (restLast)
@@ -546,6 +560,9 @@ type Weighed struct {
 	// Aside: a key made for another protocol than the keys routed over,
 	// tried only after them
 	Aside bool `json:"aside,omitempty"`
+	// Refused: it turned this conversation away earlier (refusedConvs),
+	// so it is tried only after the others
+	Refused bool `json:"refused,omitempty"`
 	// Reserve: an account or key held back, its provider's accounts at
 	// once (provider.AtOnce, this many) taken by those before it in the
 	// user's order: tried, aside, only after they all failed

@@ -98,9 +98,11 @@ func (g Group) MemberSpeed(id string, p Provider, m string, ultra func() map[str
 // can ask for: a ChatGPT account's GPT models (Codex's Fast), Cursor's
 // models with a -fast one, an OpenAI key's GPT and o-series models on its
 // Responses API (priority processing), an Anthropic key's Opus models with
-// fast mode, and a plugin's models it says are served at priority.
-// A Claude subscription runs Claude Code itself, and a cloud (Bedrock,
-// Vertex) refuses the field, so neither is. A provider the user added by
+// fast mode, a Claude subscription's models Claude Code has fast mode on
+// (ClaudeFast: the bridge starts its Claude Code with fastMode in its
+// settings, k0255947 on X), and a plugin's models it says are served at
+// priority. A cloud (Bedrock, Vertex) refuses the field, so none of its
+// models is. A provider the user added by
 // its address (AddedByAddress) is asked for priority on a GPT model it
 // serves on an OpenAI API, when the user switches it fast themselves
 // (#1615): it is sent service_tier "priority" there, as Codex's own Fast
@@ -172,6 +174,15 @@ func (c FastCheck) Can(p Provider, model string) bool {
 	return c.byAddress && openAIFast.MatchString(modelSlug(own))
 }
 
+// FastExtra reports whether p's fast mode on model is a Claude account's:
+// Claude Code's own, which Anthropic bills to the account's usage credits
+// as extra usage, never its plan, and which is held while magpie spends
+// none (ClaudeExtraHeld). The GUI says so wherever the model is switched
+// fast (k0255947 on X).
+func FastExtra(p Provider, model string) bool {
+	return p.Account != nil && p.Account.Agent == "claude" && ClaudeFast(p.OwnModelID(model))
+}
+
 // listedFast is CanFast by what magpie knows of the vendor alone, asked by
 // the id p lists the model by.
 func listedFast(p Provider, model string) bool {
@@ -218,6 +229,11 @@ func listedFast(p Provider, model string) bool {
 	}
 	if p.Account != nil {
 		switch p.Account.Agent {
+		case "claude":
+			// Claude Code's own fast mode (its /fast, fastMode in its
+			// settings), which Anthropic bills to the account's usage
+			// credits, never its plan (code.claude.com/docs/en/fast-mode)
+			return ClaudeFast(own)
 		case "codex":
 			return strings.HasPrefix(own, "gpt-")
 		case ChatGPTAPIID:
@@ -306,8 +322,12 @@ var (
 // claudeFastModels are the Claude models with fast mode (speed "fast",
 // beta fast-mode-2026-02-01). Fable 5.2 has it from its launch
 // (2026-11-09, $16/$80 per Mtok; Claude Code 2.1.321 offers it on Fable
-// 5.2 and Mythos 5.2); Fable 5.1 and before never had it.
-var claudeFastModels = []string{"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"}
+// 5.2 and Mythos 5.2); Fable 5.1 and before never had it. Opus 4.8's
+// was taken away on 2026-11-30: Anthropic's API turns a fast request
+// for it away since (code.claude.com/docs/en/fast-mode), so it is sent
+// at the usual speed. Opus 5.6 has none yet: Claude Code runs it at the
+// usual speed when fast is asked.
+var claudeFastModels = []string{"claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"}
 
 // openAIUltraModels are the models OpenAI's API serves at service_tier
 // "ultrafast" (OoopsHh on X): GPT-6.2 Astra, GPT-6.2 Sol, GPT-6 Astra and
@@ -356,7 +376,7 @@ func cleanFast(entries []Entry, g *Group) error {
 			return fmt.Errorf("%s is a group: its models are sent as it says, so it takes no :%s", model, FastWord)
 		}
 		if p, m, ok := resolveIn(entries, model); ok && !CanFast(p, m) {
-			return fmt.Errorf("%s has no fast mode magpie can ask for (ChatGPT and OpenAI GPT models, a GPT model on a provider you added by its address, Cursor's with a fast one, a plugin's it says are served at priority, another magpie's it offers Fast on, and Claude Opus 4.8 and 5 on an Anthropic key have)", model)
+			return fmt.Errorf("%s has no fast mode magpie can ask for (ChatGPT and OpenAI GPT models, a GPT model on a provider you added by its address, Cursor's with a fast one, a plugin's it says are served at priority, another magpie's it offers Fast on, and Claude Opus 5 and 5.5 and Fable 5.2 on an Anthropic key or a Claude subscription have)", model)
 		}
 		out = append(out, f)
 	}

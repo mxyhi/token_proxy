@@ -718,8 +718,13 @@ func entriesAt(ms []catalog.Model, after int, effort string, audio bool) []any {
 // with every field Codex requires.
 func madeEntry(own map[string]map[string]any, m catalog.Model, priority int, work settings.Settings, autoReview string, v1 bool, effort string, audio bool) *model {
 	text, msgs := officialFor(own, m)
+	// a routing group's description is the user's note on it, where they
+	// wrote one (asterwyx on X: the group's description should say
+	// what Codex's catalog says of it), else its name; it still ends
+	// " via magpie", which is how its entry is told from Codex's own
+	// (catalog.MagpieAdded)
 	e := model{
-		Slug: m.ID, DisplayName: shownName(m), Description: m.Name + " via magpie",
+		Slug: m.ID, DisplayName: shownName(m), Description: cmp.Or(m.Note, m.Name) + " via magpie",
 		Instructions: text, Messages: msgs, Efforts: []level{},
 		Shell: "unified_exec", Visibility: "list", InAPI: true, Priority: priority,
 		ApplyPatch: "freeform", Tools: []string{}, Modalities: inputKinds(m, audio),
@@ -897,8 +902,16 @@ func LevelsOf(ms []catalog.Model, id string) []string {
 // Nor a model whose lead seals its subagents' tasks, which V2 Ultra needs
 // to read (a ChatGPT account's, a group one is in, a relay of the ChatGPT
 // backend: Fast, Seals, #141).
+//
+// A routing group whose levels the user named (LevelsNamed) offers Ultra
+// only with max among them, as the group's list does (the gateway sends
+// Ultra as max with agents of its own): its levels are the user's, which
+// magpie's default doesn't add to (zyh6036 on X).
 func ultraHere(m catalog.Model) bool {
 	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "ultra") || m.Fast || m.Seals || strings.HasPrefix(m.ID, "codex/") {
+		return false
+	}
+	if m.LevelsNamed && !slices.Contains(m.Efforts, "max") {
 		return false
 	}
 	return !openAIModelAs(m.ID)
@@ -928,8 +941,12 @@ const persistentWindow = 128_000
 // list gives it (provider.OffersPersistent), never added here, as with
 // Ultra, by its id or by what models.dev or the user says it is (a relay's
 // rename the user said is gpt-6.1-sol); nor a ChatGPT account's own (codex/).
+// Nor a routing group whose levels the user named (LevelsNamed): the
+// gateway sends each of its models the nearest of those, so Persistent
+// there would be the group's top level under another name (zyh6036 on X:
+// a group with its own levels was offered 持续 in Codex all the same).
 func persistentHere(m catalog.Model) bool {
-	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.Provider == "openai" {
+	if len(m.Efforts) == 0 || slices.Contains(m.Efforts, "persistent") || m.Context < persistentWindow || strings.HasPrefix(m.ID, "codex/") || m.Provider == "openai" || m.LevelsNamed {
 		return false
 	}
 	return !openAIModelAs(m.ID)
@@ -1867,7 +1884,7 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 	e := ownEntry(raw, m.ID, shownName(m), priority)
 	desc, _ := e["description"].(string)
 	// another magpie's entry ends so already: said once
-	e["description"] = cmp.Or(strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
+	e["description"] = cmp.Or(m.Note, strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
 	if c := m.Context; c > 0 {
 		// the window magpie resolves (the user's, else this entry's own),
 		// and where the user has Codex compact it, theirs alone: not

@@ -3895,8 +3895,12 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
 .accts .keys-tools .keys-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .accts .keys-tools + .acc { border-top: 0; }
 .accts > .keys-tools:first-child { border-top: 0; }
-.accts > .keys-none + .acc, .accts > .keys-rest + .acc { border-top: 1px solid var(--line-2); }
-.accts > .keys-none, .accts > .keys-rest { padding: 8px 11px; font-size: 12px; border-top: 1px solid var(--line-2); }
+.accts > .keys-none + .acc, .accts > .keys-scroll + .acc { border-top: 1px solid var(--line-2); }
+.accts > .keys-none { padding: 8px 11px; font-size: 12px; border-top: 1px solid var(--line-2); }
+/* opened, the rows scroll in a box of their own, its bar at the right
+   (keysopen.js keysScroller), a page drawn as its end comes near */
+.keys-scroll { max-height: min(440px, 56vh); overflow-y: auto; }
+.keys-rows { display: flex; flex-direction: column; }
 
 .acc .rename { font: inherit; font-weight: calc(500 + var(--ui-shift, 0)); color: inherit; background: none; border: 0; padding: 0; cursor: text; user-select: text; -webkit-user-select: text; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .acc .rename:hover { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
@@ -4198,6 +4202,12 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 #gatewayKeys .amodels.key-mcp { display: inline-block; flex: 0 1 auto; min-width: 24px; max-width: 180px; line-height: 20px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 /* long limit, excluded-account, and session badges shrink and truncate on narrow cards (#10224) */
 #gatewayKeys .amodels:is(.limit, .key-out, .key-sessions) { display: inline-block; flex: 0 1 auto; min-width: 0; max-width: 100%; line-height: 20px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+/* a key's group (Firefox on Discord), its name the user's own: cut, and
+   gives way like the models badge so the row's name and its ⋯ keep room
+   on a narrow window; the add form's pick and the name typed in place
+   the same */
+#gatewayKeys .amodels:is(.key-group, .key-group-draft) { display: inline-block; flex: 0 1 auto; min-width: 24px; max-width: 140px; line-height: 20px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+#gatewayKeys .acc .key-group-in { flex: 0 1 120px; width: 120px; min-width: 48px; }
 /* a read-only key's tag, always shown, never a button */
 #gatewayKeys .amodels.key-readonly { display: inline-block; flex: 0 1 auto; min-width: 0; line-height: 20px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 #gatewayKeys .amodels.key-readonly:hover { color: var(--accent); background: var(--accent-soft); }
@@ -4827,6 +4837,7 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .editor .acct-proxy-tools .acct-proxy-filter { flex: 1 1 auto; min-width: 0; }
 .editor .acct-proxy-tools .text { flex: none; }
 .editor .acct-proxies > .acct-proxy-more { justify-self: start; }
+.editor .acct-proxy-rows { display: grid; gap: 8px; padding: 2px; }
 /* the login of a SOCKS proxy in the rows outside Settings (#3382): the
    fields Settings' own row has, stacked under, so an account line is no
    wider; off takes no room, as the address beside the options doesn't */
@@ -5323,10 +5334,14 @@ body:is(.mac, .web) .msheet { --msheet-pad: 24px; }
    reasoning: the app menu's button, beside its speed */
 .mname .mupstream, .mname .meffortby { flex: 0 1 auto; }
 .mname .mupstream .sess-pick, .mname .meffortby .sess-pick { height: 25px; min-width: 0; font-size: 11.5px; }
-.mname .mmore { order: 1; flex: 1 1 100%; min-width: 0; font-size: 11.5px; }
-.mname .mmore summary { width: max-content; color: var(--muted); cursor: default; }
-.mname .mmore[open] summary { margin-bottom: 4px; }
+.mname :is(.mmore, .madv) { order: 1; flex: 1 1 100%; min-width: 0; font-size: 11.5px; }
+.mname :is(.mmore, .madv) summary { width: max-content; color: var(--muted); cursor: default; }
+.mname :is(.mmore, .madv)[open] summary { margin-bottom: 4px; }
 .mname .mmore .mfast { margin-top: 4px; }
+/* a model's note, under its Advanced fold: the fold's width */
+.mname .madv.prefs-more { margin: 0; }
+.mname .madv.prefs-more > summary { margin-left: 0; }
+.mname .madv .mnote { width: 100%; }
 .mname .msys { order: 1; display: flex; align-items: flex-start; gap: 6px; flex: 1 1 100%; min-width: 0; font-size: 11.5px; color: var(--muted); }
 .mname .msys span { flex: none; padding-top: 5px; }
 .editor .mname .msys textarea { flex: 1; min-width: 0; min-height: 25px; box-sizing: border-box; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 11.5px; line-height: 1.45; resize: vertical; outline: none; transition: border-color .12s ease, box-shadow .12s ease; }
@@ -6373,12 +6388,12 @@ body.panel .modal { padding: 16px 12px; }
 .cxpick.on { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: calc(500 + var(--ui-shift, 0)); }
 
 /* Account rows use the existing pointer sorter, without a visible handle. */
-.accts > [data-account-id] { user-select: text; -webkit-user-select: text; }
-.accts.reorderable > [data-account-id] { cursor: var(--grab); touch-action: pan-y; }
-.accts.reorderable > [data-account-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.accts.sorting > [data-account-id] { animation: none; transition: transform .16s cubic-bezier(.22, 1, .36, 1); }
-.accts.sorting > .dragging { position: relative; z-index: 2; background: var(--card-2); box-shadow: 0 0 0 1px var(--line); cursor: var(--grabbing); transition: none; will-change: transform; }
-.accts[aria-busy=true] > [data-account-id] { cursor: progress; }
+.keys-rows > [data-account-id], .accts > [data-account-id] { user-select: text; -webkit-user-select: text; }
+:is(.accts, .keys-rows).reorderable > [data-account-id] { cursor: var(--grab); touch-action: pan-y; }
+:is(.accts, .keys-rows).reorderable > [data-account-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:is(.accts, .keys-rows).sorting > [data-account-id] { animation: none; transition: transform .16s cubic-bezier(.22, 1, .36, 1); }
+:is(.accts, .keys-rows).sorting > .dragging { position: relative; z-index: 2; background: var(--card-2); box-shadow: 0 0 0 1px var(--line); cursor: var(--grabbing); transition: none; will-change: transform; }
+:is(.accts, .keys-rows)[aria-busy=true] > [data-account-id] { cursor: progress; }
 /* the Usage page's cards, dragged by their logos: a grip by the logo on hover.
    A grip's box holds both its columns of dots whole, 3px apart: at 5px wide
    with 3.5px between them the right column was cut in half (Hu9956, #842).
@@ -6409,7 +6424,7 @@ body.panel .modal { padding: 16px 12px; }
   transition: transform .22s cubic-bezier(.23, 1, .32, 1); animation: fade-in .15s cubic-bezier(.23, 1, .32, 1);
 }
 @media (prefers-reduced-motion: reduce) {
-  .accts.sorting > [data-account-id], #agents.sorting > .row, .subscription-usage.sorting > .subscription-card, .subscription-remote.sorting > .subscription-bound, .pq-alist.sorting > .pq-arow, .drag-slot { transition: none; }
+  :is(.accts, .keys-rows).sorting > [data-account-id], #agents.sorting > .row, .subscription-usage.sorting > .subscription-card, .subscription-remote.sorting > .subscription-bound, .pq-alist.sorting > .pq-arow, .drag-slot { transition: none; }
 }
 /* the show while the session files are indexed: the words on the left, a
    field of dots that light up as the files land on the right. The hero

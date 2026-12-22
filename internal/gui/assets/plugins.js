@@ -614,6 +614,14 @@
       return b;
     }
     if (!e) {
+      // a version an advisory calls malware: never installed (Stephen_Liam_ on X)
+      const mal = listed?.npm?.malware;
+      if (mal) {
+        b.textContent = t("Flagged as malware");
+        b.className += " bad";
+        b.disabled = true;
+        return b;
+      }
       if (listed && !listed.github && !isGit(pkg) && !listed.npm?.version && !listed.npm.u) {
         b.textContent = t("Coming soon");
         b.disabled = true;
@@ -1111,6 +1119,14 @@
   page.addEventListener("scroll", () => page.querySelector(".pm-head")?.classList.toggle("stuck", page.scrollTop > 0), { passive: true });
 
   let body = null;
+  // an installed plugin an advisory calls malware: the line over every tab
+  // and the advisory's buttons come from pluginmalware.js (Stephen_Liam_ on X)
+  const mload = () => mload.p ||= import("./pluginmalware.js").then(draw, () => {});
+  function malLine() {
+    const bad = (mine?.plugins || []).filter((e) => e.malware);
+    return bad[0] ? window.pmMalLine?.(bad, shownName) || void mload() : null;
+  }
+
   function draw() {
     vload();
     iload();
@@ -1119,7 +1135,7 @@
     body = body || el("div", "lib-body pm-body");
     // the listings' translation asked for first, over them (abouts.js)
     const ask = window.translateAskLine?.("plugins");
-    replaceKeeping(page, ask ? [head(), ask, body] : [head(), body]);
+    replaceKeeping(page, [head(), ask, malLine(), body].filter(Boolean));
     shelfKept = false;
     drawBody();
     if (!shelfKept) page.scrollTop = scroll;
@@ -1468,7 +1484,8 @@
     } else if (ask) {
       sub.textContent = t("{names} stops working while the plugin is off. Its accounts are kept.", { names });
       sub.classList.add("ask");
-    } else if (e.off) sub.textContent = t("Off");
+    } else if (e.malware) { sub.textContent = t("v{v} is flagged as malware, so magpie switched it off", { v: e.version }); sub.classList.add("bad"); }
+    else if (e.off) sub.textContent = t("Off");
     else if (e.error) { sub.textContent = t("Didn't load: {error}", { error: e.error }); sub.classList.add("bad"); sub.title = e.error; }
     else if (subs.length) {
       for (const [i, x] of subs.entries()) {
@@ -1493,7 +1510,7 @@
     // can use, which isn't known until the answer comes (#1112)
     else if (e.named) sub.textContent = t("Signs in to nothing magpie can use");
     if (sub.textContent) who.append(sub);
-    if (!ask) for (const g of clashGroups(e, clashes)) who.append(clashLine(e, g, nameOfSpec));
+    if (!ask) for (const g of clashGroups(e, clashes)) window.pmClashLine ? who.append(pmClashLine(e, g, nameOfSpec, shownName)) : kload();
     if (mw && !e.off && !ask) who.append(mwLine(mw));
     if (gw && !e.off && !ask) who.append(gatewayLine(gw));
     if (ag && !e.off && !ask) who.append(agentLine(ag));
@@ -1569,7 +1586,8 @@
       val.append(o);
     }
     const onoff = el("button", "text", t(e.off ? "Switch on" : "Switch off"));
-    onoff.disabled = !!b;
+    onoff.disabled = !!b || !!e.malware;
+    if (e.malware && window.pmMalAdvisory) val.append(pmMalAdvisory(e.malware));
     onoff.onclick = () => { if (!e.off && moved.length) { asking = { pkg, op: "off" }; draw(); } else off(); };
     const rm = el("button", "text quiet", b === "remove" ? t("Removing…") : t("Remove"));
     rm.title = moved.length ? t("{names} runs on this plugin: removed, it stops working until the plugin is installed again", { names }) : t("Removes the plugin and what it installed; its sign-ins are kept until you sign out");
@@ -1659,34 +1677,10 @@
     return out;
   }
 
-  // clashLine is the providers two installed plugins both sign in to, as
-  // either row says it. The other one goes by its name, or by where it
-  // came from when that is this row's name too (one plugin installed
-  // twice: it read as the plugin naming itself, #565)
-  function clashLine(e, g, nameOfSpec) {
-    const d = el("div", "sub pm-clash" + (g.here ? "" : " warn"));
-    const own = shownName(e);
-    const copies = g.others.filter((s) => nameOfSpec(s) === own);
-    const names = g.names.join(t(", "));
-    const many = g.names.length > 1;
-    let text;
-    if (copies.length && copies.length === g.others.length) {
-      const spec = copies.join(t(", "));
-      text = g.here
-        ? t("Another copy of this plugin ({spec}) signs in to {names} too; this copy serves them", { spec, names })
-        : t("Another copy of this plugin ({spec}) serves {names}", { spec, names });
-    } else {
-      const other = g.others.map(nameOfSpec).join(t(", "));
-      text = g.here
-        ? many ? t("{other} signs in to {names} too; this one serves them", { other, names }) : t("{other} signs in to {name} too; this one serves it", { other, name: names })
-        : many ? t("{names} are served by {other}, which signs in to them too", { other, names }) : t("{name} is served by {other}, which signs in to it too", { other, name: names });
-    }
-    d.append(el("span", "dot"), el("span", "", text));
-    d.title = g.names.map((name) => g.here
-      ? t("Two plugins sign in to {name}; magpie runs it on one. Use for {name} on the other one's row switches it", { name })
-      : t("Two plugins sign in to {name}; magpie runs it on one. Use for {name} switches it to this one, or remove the one you don't want", { name })).join("\n");
-    return d;
-  }
+  // a row's clash line (pluginclash.js) is imported the first time a row
+  // has one, so it weighs nothing on the core; the rows are drawn again
+  // when it has come
+  const kload = () => kload.p ||= import("./pluginclash.js").then(drawBody, () => {});
 
   // agentLine is the agent a plugin adds, as the Agents page lists it, or
   // why it isn't there

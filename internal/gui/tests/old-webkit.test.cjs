@@ -204,8 +204,8 @@ test("compat.js is the first of the page's own scripts", async () => {
   // passkeys.js when Settings draws Network and sharing in a browser;
   // vendor/temml/temml.min.js, by a script element mdmath.js adds when a
   // README first has math;
-  // vendor/mermaid/mermaid.min.js, by one mdmermaid.js adds when a README
-  // first has a diagram;
+  // vendor/mermaid/mermaid.min.js, by the frame mdmermaid.js draws in
+  // when a README first has a diagram;
   // the checks above
   // still read them. Resolve literal imports from the importing script,
   // and the URL-based imports of page plugins from the document root.

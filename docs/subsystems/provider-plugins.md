@@ -479,6 +479,20 @@ A literal text (a rule or instructions shared on usemagpie.ai, where
 `$HOME` is a shell's) has no math. `plugin-readme-math.test.cjs` and
 `pluginmd-bounded.test.cjs`.
 
+A fenced block whose info string is `mermaid` is a diagram: it is kept as
+its source in a `pre.pm-mermaid` and, when a text has one,
+[`mdmermaid.js`](../../internal/gui/assets/mdmermaid.js) is imported and
+loads Mermaid 11.17.2 (MIT, `vendor/mermaid`, served by magpie, never from
+the network; THIRD_PARTY_NOTICES). It draws each in the window's own
+colours (Mermaid's base theme from `--card`, `--fg` and the rest) with
+`securityLevel: "strict"` and SVG text for labels, and shows the SVG as an
+`<img>`: a picture can't run a script, follow a link or load anything,
+whatever the README writes. A wide one fits the README down to 60% of its
+size and scrolls inside its own box past that. A block Mermaid can't read
+keeps its source; a literal text keeps every block as written. Mermaid 13
+colours edge labels with relative color syntax, which no engine magpie
+runs in draws, so it stays on 11. `plugin-readme-mermaid.test.cjs`.
+
 ## A git plugin's address keeps no user name or token
 
 A `git+https://token@host/...` plugin address is kept without its user
@@ -547,6 +561,8 @@ A repository tagged `magpie-plugin` shows the licence GitHub's search reads from
 A tagged repository's kind (`Tagged.Kind`, the card's chip and the GitHub strip's kind filter) comes from what its `package.json` declares. `magpie.agent` makes it an agent whether or not it has a `main` or `exports`: an agent that needs a runtime (a poller, a file watched) ships its agent file in moejs and a Bun module as `main`, and read only by the absence of `main` it was listed as a provider (miaocell/magpie-agent-deva, [magpie-community/plugins#737](https://github.com/magpie-community/plugins/issues/737)). Middleware, a page and request hooks are still a kind only when that is all the package is, since a page or a hook beside a provider's module is that provider's accessory. A package with a module of its own has that module checked as committed (its `main`, the agent's too), else the one file it declares (`TestTaggedAgentWithMain`). One card has one kind, the declared one winning; an Installed row wears every chip it has, and an agent's wears Provider only when its module serves a provider (`plugin-agent.test.cjs`).
 
 The rule is `manifestKind.kind` in [`npmkind.go`](../../internal/plugin/npmkind.go), and it is the only one: `readTagged` reads a repository's `package.json` through it, and so does a package that npm's search found with no listing or repository card (`plugin.Search`, `/api/plugins/search`). npm's search says nothing of the `magpie` field, so `npmKinds` reads each hit's `/<name>/<version>` from the registry in use. It reads 8 at once, waits 4s at most, and keeps each answer by registry and name@version, since a version is never written over (`npmKindOf`, emptied by `ReloadInfo`). A second search then asks npm nothing it asked before. A read that fails, or an answer that isn't that version's `package.json`, gives `kindUnknown`: it is kept nowhere, and its card has no kind chip and the puzzle glyph, never Provider. Before, every npm hit read Provider, liuarui's privacy plugin magpie-privacy-cn included ([magpie-community/plugins#2727](https://github.com/magpie-community/plugins/issues/2727)). Discover's shelves and kind strip are drawn from listings and tagged repositories only: npm hits show in a search, where there is no shelf. Reading every magpie package's manifest on each desktop to shelve npm-only ones is what the built `tagged.json` is there to avoid. `parseCatalog` keeps every kind this rule gives; it dropped `hooks` until 12-19, so the 11 repositories of hooks alone in `tagged.json` showed only when GitHub was asked from the desktop. Tests: `TestNPMHitCarriesItsKind` (magpie-privacy-cn 0.2.1's real bytes), `TestNPMKindReadOncePerVersion`, `TestNPMKindOnlyFromItsOwnPackageJSON`, `TestNPMKindWaitsNoLongerThanItsBudget`, `TestBuiltListKeepsEveryKind`, `plugin-npm-kind.test.cjs`.
+
+A package with a host module and the `magpie-tools` keyword is a Tools plugin unless a more specific kind has already been declared. The built list can carry `toolKind: true` instead of `kind: "tools"` so older clients keep the repository even though they do not understand this kind; `parseCatalog` translates the hint for newer clients. In search, npm hits are deduplicated only against matching cards already shown, not against every catalog entry. This keeps a search that only matches npm metadata from hiding the package.
 
 The same read keeps what the package says of itself: `magpie.name` (`ownName`) and `magpie.summary` (`ownSummary` in [`market.go`](../../internal/plugin/market.go): a language to a one-line sentence of at most 300 bytes, no control or format characters, anything else none) become `Tagged.Name` and `Summary`, and npm's copy's say them instead when the card installs from npm. `ghListing` in `plugins.js` puts them on the card in place of the repository's name and GitHub's description (which stays the English line when the package gives none), with an "Its own words" chip whose tip says nobody reviewed them; they never get the community badge and never resolve a name. A `summary` that isn't an object of strings reads as none, never as a `package.json` that doesn't parse, which would leave the repository out (MYCF711, [#3608](https://github.com/yetone/magpie/issues/3608)). `TestReadTaggedOwnWords`, `TestOwnWordsBounds`, `plugin-own-words.test.cjs`.
 

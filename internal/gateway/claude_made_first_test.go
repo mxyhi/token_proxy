@@ -58,7 +58,11 @@ func claudeMadeFirst(t *testing.T, bRefuses bool) {
 	reset := strconv.FormatInt(time.Now().Add(3*time.Hour).Unix(), 10)
 	script := `#!/bin/sh
 case "$1" in auth) exit 1;; esac
-creds="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+# usageApart sets an empty storage override: read the default sign-in
+# while Claude Code's config directory has no transcripts.
+store="${CLAUDE_SECURESTORAGE_CONFIG_DIR-${CLAUDE_CONFIG_DIR:-}}"
+creds="${store:-$HOME/.claude}/.credentials.json"
+[ -r "$creds" ] || exit 1
 if [ "$2" = "/usage" ]; then
   used=10
   grep -q tok-b "$creds" && used=100

@@ -843,10 +843,20 @@ func TestDshCheckSaysWhenNoCatalogAndAProfilesStartIsMagpies(t *testing.T) {
 // Without dsh, a round reads nothing: it built magpie's whole catalog every
 // 30 s for no patch list, ~34 MB a minute of garbage in a magpie at rest.
 func TestDshRoundWithoutDshBuildsNoCatalog(t *testing.T) {
-	_, dir, _ := dshRouteHome(t)
-	os.RemoveAll(dir)
-	if n := testing.AllocsPerRun(5, func() { dshWiredOnce() }); n > 50 {
-		t.Fatalf("a round without dsh made %.0f allocations", n)
+	home, dir, _ := dshRouteHome(t)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("DS_BOT_HOME", filepath.Join(home, ".ds-bot"))
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	// Looking up missing profiles allocates differently on Windows. Count
+	// actual catalog builds, as in TestDshRoundBuildsTheCatalogOnce.
+	before := provider.EntriesBuilt()
+	if trouble := dshWiredOnce(); trouble != "" {
+		t.Fatal(trouble)
+	}
+	if n := provider.EntriesBuilt() - before; n != 0 {
+		t.Fatalf("a round without dsh built the catalog %d times", n)
 	}
 }
 

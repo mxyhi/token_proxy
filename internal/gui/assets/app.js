@@ -9755,7 +9755,7 @@ function drawEditor(p, presetID) {
     : pr
       ? { id: pr.id, name: pr.name, preset: pr.id, key: "", chosen: [], extra: [], headers: [] }
       : { id: "", name: "", preset: "", chat: "", responses: "", anthropic: "", decide: "", catalog: "", key: "", api: "openai", chosen: [], extra: [], headers: [], icon: "" });
-  const ed = el("div", "editor roomy" + (isNew ? " new" : ""));
+  const ed = el("div", "editor roomy" + (isNew ? " new" : "")), owner = draft;
   ed.onclick = (e) => e.stopPropagation();
 
   {
@@ -10013,8 +10013,8 @@ function drawEditor(p, presetID) {
   // each caller's import("./x.js") is written out, as old-webkit's list of
   // scripts loaded on demand reads them
   const advImport = (tag, load, fn) => {
-    const at = advIn.appendChild(new Comment(tag)), d = draft;
-    load.then(() => draft === d && fn(at), statusErr);
+    const at = advIn.appendChild(new Comment(tag));
+    load.then(() => draft === owner && fn(at), statusErr);
   };
 
   if (p?.account) {
@@ -10534,7 +10534,7 @@ function drawEditor(p, presetID) {
     // reads as enough (big_yooooo on X: Token Plan 个人版 asked for a
     // SecretId and SecretKey it has no use for)
     advIn.prepend(...rows);
-    if (aws) import("./awstoken.js").then(() => { if (draft === certDraft && rows.at(-1).isConnected) dropToken = awsToken(rows.at(-1), access, draft); }, () => {});
+    if (aws) import("./awstoken.js").then(() => { if (draft === owner && rows.at(-1).isConnected) dropToken = awsToken(rows.at(-1), access, draft); }, () => {});
     // the plan at some regions only (Tencent's 企业版)
     const at = pr?.accessKeyRegions;
     if (at?.length) {
@@ -10707,7 +10707,7 @@ function drawEditor(p, presetID) {
     mu.hidden = 1;
     inner.append(mu);
     // an editor put away before it loads has no draft to draw from
-    import("./moreurls.js").then(() => draft === certDraft && mu.isConnected && draft && mu.replaceWith(...moreURLFields(p)), () => {});
+    import("./moreurls.js").then(() => draft === owner && mu.isConnected && mu.replaceWith(...moreURLFields(p)), () => {});
     const cat = input(draft.catalog, t("models.dev ids, e.g. openai, deepseek"));
     cat.oninput = () => { draft.catalog = cat.value; };
     inner.append(...field(t("Catalog"), cat, t("Display names, reasoning levels and list prices for the models; for a gateway that serves several vendors, list them all, first match wins")));
@@ -10720,7 +10720,7 @@ function drawEditor(p, presetID) {
     // its GET or POST goes before it, from quotagroups.js
     const balAsk = el("div", "pair bal-ask");
     balAsk.append(bal);
-    if (p && !draft.balanceURL) import("./balfound.js").then(() => draft === certDraft && balAsk.isConnected && balFound(balAsk, p, draft, bal, () => balPath), () => {});
+    if (p && !draft.balanceURL) import("./balfound.js").then(() => draft === owner && balAsk.isConnected && balFound(balAsk, p, draft, bal, () => balPath), () => {});
     balSlot.append(...field(t("Balance URL"), balAsk, t("Where the vendor tells what is left on the key, asked with it like a chat request; {key} in it or in a header is each key's own, for a vendor that takes the key in the URL (…?key={key}); shown on the Usage page")));
     const balPath = input(draft.balancePath, balanceFieldOf(draft.balanceURL));
     balPath.classList.add("bal-path");

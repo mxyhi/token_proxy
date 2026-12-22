@@ -10448,7 +10448,7 @@ function drawEditor(p, presetID) {
     if (custom) {
       balFix = el("div", "bal-fix");
       wrap.append(balFix);
-      import("./balfound.js").then(() => balanceFix(p, balFix), () => {});
+      import("./balfound.js").then(() => draft === owner && balFix.isConnected && balanceFix(p, balFix), () => {});
       // whatever is typed may make it or unmake it, but the User ID keeps its place
       ed.addEventListener("input", (e) => { if (!e.target.closest?.(".bal-uid")) balFix.refresh?.(); });
     }
@@ -10734,7 +10734,7 @@ function drawEditor(p, presetID) {
     const qg = el("i");
     qg.hidden = 1;
     balSlot.append(qg);
-    import("./quotagroups.js").then(() => { if (qg.isConnected && draft) { balanceMethodSeg(draft, bal); balanceEveryRow(draft, p, qg); if (p) balanceCheck(p, balPair); custom ? qg.replaceWith(...quotaGroupFields(p)) : qg.remove(); } }, () => {});
+    import("./quotagroups.js").then(() => { if (draft === owner && qg.isConnected) { balanceMethodSeg(draft, bal); balanceEveryRow(draft, p, qg); if (p) balanceCheck(p, balPair); custom ? qg.replaceWith(...quotaGroupFields(p)) : qg.remove(); } }, () => {});
   }
 
   const bar = el("div", "bar");

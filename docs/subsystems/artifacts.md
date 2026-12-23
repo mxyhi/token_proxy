@@ -1756,8 +1756,10 @@ usemagpie.ai, so its visitors use it together
     speech is not counted: the vendor's turn detection answers it.
   - One socket a call (a second is a 409). It ends with the call, the page's
     deletion, the gateway, and after an hour (`artifactCallMost`,
-    `TestCallVoiceEnds`). A vendor's error reaches the page as a plain
-    sentence and its code, since its own words can name the account
+    `TestCallVoiceEnds`). The handler cancels and joins both readers and its
+    watcher before releasing the call's socket or its active-session count,
+    so shutdown waits for their work to end. A vendor's error reaches the
+    page as a plain sentence and its code, since its own words can name the account
     (`TestCallVoiceErrorNamesNoAccount`).
 - **Runtime Edge APIs, `artifact_repl` & Real-Visit Telemetry
   (`internal/artifact/runtime.js`, `shell.js`, `comments_watch.go`,

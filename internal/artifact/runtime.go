@@ -19,6 +19,8 @@ var runtimeJS []byte
 
 // RuntimeConfig is what the page runtime is given about its page.
 type RuntimeConfig struct {
+	// ID is the artifact's own id, used for embed self-recursion guards.
+	ID string `json:"id,omitempty"`
 	// API is where the page's store calls go: <page's folder>_api
 	API   string `json:"api"`
 	Token string `json:"token"`
@@ -37,6 +39,11 @@ type RuntimeConfig struct {
 	// Origin is magpie's origin, as the browser names it: the viewer
 	// shell's, which the page's runtime speaks to (shell.js)
 	Origin string `json:"origin,omitempty"`
+	// Theme is magpie's theme setting ("light", "dark", or "system"),
+	// mirrored onto <html data-theme> and synced when changed
+	Theme string `json:"theme,omitempty"`
+	// Contract is the runtime contract version (e.g. "0.2.110")
+	Contract string `json:"contract,omitempty"`
 	// Blobs is where the page's assets are served, for a browser signed
 	// in to magpie web from another computer: an element or a fetch at
 	// /_blob/<id> is sent to <Blobs><id> (runtime.js)
@@ -48,8 +55,9 @@ type RuntimeConfig struct {
 }
 
 // SharedCaps are the capabilities a shared copy is served on
-// usemagpie.ai: its data, its room, and who is viewing.
-var SharedCaps = []string{"db", "room", "user"}
+// usemagpie.ai: its data, its room, who is viewing, its endpoints, and its
+// sync server.
+var SharedCaps = []string{"db", "room", "user", "endpoints", "server"}
 
 // SharedRuntime is the runtime a shared copy of version v runs (v nil: a
 // page that declares nothing): window.claude is there, so a page written
@@ -77,10 +85,13 @@ func PageRuntime(a *Artifact, n int, api string) (*RuntimeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &RuntimeConfig{API: api, Token: tok, Caps: map[string]any{}}
+	c := &RuntimeConfig{ID: a.ID, API: api, Token: tok, Caps: map[string]any{}, Contract: RuntimeContract}
 	v := a.Version(n)
 	if v != nil {
 		c.Version, c.Pinned = v.N, n > 0
+		if v.Contract != "" {
+			c.Contract = v.Contract
+		}
 		for _, name := range ServedCaps {
 			raw, ok := v.Capabilities[name]
 			if !ok {

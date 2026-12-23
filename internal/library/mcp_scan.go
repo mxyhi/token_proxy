@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -372,26 +371,21 @@ func scanServer(s *Server) *skillscan.Report {
 		return sc.Report()
 	}
 	sc.Put(skillscan.Server(skillscan.Config{Command: s.Command, Args: s.Args, Env: s.Env, URL: s.URL, Headers: s.Headers})...)
-	left, files := scanBytesMax, 0
+	r := newRead(sc)
+	r.code = true
 	for _, p := range serverPlaces(s) {
 		if p.file {
-			b := readHead(p.path, min(skillFileMax, max(left, 64)))
-			left -= len(b)
-			files++
-			sc.Add(p.shown, b)
+			r.file(p.path, p.shown)
 			continue
 		}
-		addFolder(sc, p.path, p.shown+"/", &left, &files)
+		r.folder(p.path, p.shown+"/")
 	}
-	return sc.Report()
+	return r.report()
 }
 
 // serverMemo keeps each library server's report while its settings and
 // the files it runs are as they were.
-var serverMemo = struct {
-	sync.Mutex
-	m map[string]scanEntry
-}{m: map[string]scanEntry{}}
+var serverMemo reports
 
 func serverStamp(s *Server) string {
 	b, _ := json.Marshal(struct {
@@ -415,24 +409,15 @@ func serverStamp(s *Server) string {
 	return st.String()
 }
 
-func scanLibraryServer(s *Server) *skillscan.Report {
+func scanLibraryServer(s *Server) *skillscan.Report { return memoServer(s.Name, s) }
+
+// memoServer is s's report, kept by key while its settings and the files
+// it runs are as they were.
+func memoServer(key string, s *Server) *skillscan.Report {
 	if !skillscan.On() {
 		return offReport()
 	}
-	stamp := serverStamp(s)
-	serverMemo.Lock()
-	e, ok := serverMemo.m[s.Name]
-	serverMemo.Unlock()
-	if ok && e.stamp == stamp && !e.report.Off {
-		return e.report
-	}
-	r := scanServer(s)
-	if !r.Off {
-		serverMemo.Lock()
-		serverMemo.m[s.Name] = scanEntry{stamp, r}
-		serverMemo.Unlock()
-	}
-	return r
+	return serverMemo.get(key, serverStamp(s), func() *skillscan.Report { return scanServer(s) })
 }
 
 // ScanServer is the check of the library's MCP server by its name.
@@ -463,6 +448,83 @@ func ScanServers() (map[string]ScanSummary, error) {
 		}
 		w := r.Warns()
 		out[s.Name] = ScanSummary{Warns: w, Notes: len(r.Findings) - w, Kinds: r.Kinds()}
+	}
+	return out, nil
+}
+
+// scan is the check of a server the agents have that the library
+// doesn't (Hexguu on X), before it is brought in: its settings and the
+// code it runs. A different one by its name in another agent has its
+// findings after, each by its agent, as the row is all there is of it.
+func (f Found) scan() *skillscan.Report {
+	// no server's name has a NUL, so none is a library server's key
+	r := memoServer("found\x00"+f.Server.Name, f.Server)
+	if len(f.different) == 0 || r.Off {
+		return r
+	}
+	// a copy: the kept report is every reader's
+	sum := &skillscan.Report{Findings: append([]skillscan.Finding{}, r.Findings...), More: r.More}
+	for _, s := range f.different {
+		id := s.Agents[0]
+		x := memoServer("found\x00"+s.Name+"\x00"+id, s)
+		if x.Off {
+			return x
+		}
+		name := id
+		if t := targetByID(id); t != nil {
+			name = t.Agent.Name
+		}
+		for _, one := range x.Findings {
+			one.File = name + ": " + one.File
+			sum.Findings = append(sum.Findings, one)
+		}
+		sum.More += x.More
+	}
+	return sum
+}
+
+// foundToScan are the agents' own servers the page lists (In your
+// agents): one an agent's app puts there itself isn't one to bring in.
+func foundToScan() ([]Found, error) {
+	l, err := load()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(foundServers(l), func(f Found) bool { return f.Own }), nil
+}
+
+// ScanFoundServer is the check of one of them, by its name.
+func ScanFoundServer(name string) (*skillscan.Report, error) {
+	if !skillscan.On() {
+		return offReport(), nil
+	}
+	fs, err := foundToScan()
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range fs {
+		if f.Server.Name == name {
+			return f.scan(), nil
+		}
+	}
+	return nil, fmt.Errorf("no MCP server called %s outside the library", name)
+}
+
+// ScanFoundServers is every one's check, by name: the ones with nothing
+// found are left out. The check off, no agent's settings are read for it.
+func ScanFoundServers() (map[string]ScanSummary, error) {
+	out := map[string]ScanSummary{}
+	if !skillscan.On() {
+		return out, nil
+	}
+	fs, err := foundToScan()
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range fs {
+		if r := f.scan(); len(r.Findings) > 0 {
+			out[f.Server.Name] = SummaryOf(r)
+		}
 	}
 	return out, nil
 }

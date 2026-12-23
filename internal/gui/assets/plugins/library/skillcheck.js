@@ -21,12 +21,14 @@
     secret: () => t("Reads a secret"),
     plain: () => t("Not encrypted"),
     unpinned: () => t("Version not pinned"),
+    unread: () => t("Not fully checked"),
   };
   // where a finding in a server's settings is
   const AT = { command: () => t("Command"), url: () => "URL", env: () => t("Environment"), headers: () => t("Headers") };
-  const atOf = (f) => (AT[f.file] ? AT[f.file]() : f.file) + (f.line ? ":" + f.line : "");
+  // the same of another agent's server by its name: "Cursor: env"
+  const atOf = (f) => String(f.file).replace(/^(.+: )?(command|url|env|headers)$/, (_, who, k) => (who || "") + AT[k]()) + (f.line ? ":" + f.line : "");
   // a secret in a server's settings is one it is given, not one it reads
-  const labelOf = (f) => (f.kind === "secret" && (f.file === "env" || f.file === "headers") ? t("Given a secret") : kindName(f.kind));
+  const labelOf = (f) => (f.kind === "secret" && /^(.+: )?(env|headers)$/.test(f.file) ? t("Given a secret") : kindName(f.kind));
   const kindName = (k) => (KINDS[k] ? KINDS[k]() : k);
   const findings = (r) => (Array.isArray(r?.findings) ? r.findings : []);
   const warns = (r) => findings(r).filter((f) => f.level === "warn");
@@ -71,7 +73,8 @@
       const kind = el("span", "lib-scankind", labelOf(f));
       const at = atOf(f);
       let where;
-      if (open) {
+      // a folder that wasn't read ("node_modules/") is no file to open
+      if (open && !String(f.file).endsWith("/")) {
         where = el("button", "lib-scanat mono", at);
         where.type = "button";
         where.onclick = (e) => { e.stopPropagation(); open(f.file); };
@@ -86,7 +89,9 @@
 
   // the findings of one skill: its warnings, then what is only of note,
   // folded; nothing when nothing was found
-  function section(r, { open, remove, title } = {}) {
+  // plain: under another section of the same sheet, which said the check
+  // can be wrong
+  function section(r, { open, remove, title, plain } = {}) {
     const all = findings(r);
     if (!all.length) return null;
     const ws = all.filter((f) => f.level === "warn"), notes = all.filter((f) => f.level !== "warn");
@@ -104,7 +109,7 @@
       }
       // the check matches local rules, so say plainly false positives can
       // happen and link to GitHub Issues to report them
-      box.append(head, hint(t("Local rule check — false positives can happen. Review each match.")), items(ws, open));
+      box.append(head, ...(plain ? [] : [hint(t("Local rule check — false positives can happen. Review each match."))]), items(ws, open));
     }
     if (notes.length) {
       const more = el("button", "lib-scannotes");
@@ -198,7 +203,7 @@
   // is the page's state the rows are drawn from: a new one reads again.
   // each kind's way to forget what it read (forget, below)
   const forgets = [];
-  function kind(route, param) {
+  function kind(route, param, title = tagTitle) {
     let forKey = null, sum = null;
     forgets.push(() => { sum = null; });
     const of = (key) => {
@@ -219,9 +224,23 @@
           const fs = (Array.isArray(x.kinds) ? x.kinds : []).map((kind) => ({ kind }));
           if (!fs.length) return;
           const row = typeof open !== "function" && open;
-          nm.append(opener(tagText(fs), "lib-scanrow", tagTitle(fs), row ? () => row.click() : open));
+          nm.append(opener(tagText(fs), "lib-scanrow", title(fs), row ? () => row.click() : open));
           const ls = row && nm.closest(".list");
           if (ls && !ls.previousElementSibling?.matches(".lib-scanlisthint")) ls.before(hint(tagHintText(), "lib-scanlisthint"));
+        });
+      },
+      // one row that stands for several: a tag when any of names warns,
+      // with their kinds. open gets the ones that warn; without it the tag
+      // only says so, and a click on it is the row's (a folded list's)
+      anyTag(names, key, box, open) {
+        of(key).then((m) => {
+          const hit = names.filter((n) => m[n]?.warns);
+          const fs = [...new Set(hit.flatMap((n) => (Array.isArray(m[n].kinds) ? m[n].kinds : [])))].map((kind) => ({ kind }));
+          if (!fs.length || box.querySelector(".lib-scantag")) return;
+          if (open) return box.append(opener(tagText(fs), "lib-scanrow", tagTitle(fs), () => open(hit)));
+          const b = el("span", "lib-tag warn lib-scantag", tagText(fs));
+          b.title = tagTitle(fs);
+          box.append(b);
         });
       },
       // the list: the false-positive reminder once, when a row has a tag
@@ -284,6 +303,12 @@
     // rules a skill's get
     subagents: kind("library/check/subagents", "name"),
     commands: kind("library/check/commands", "name"),
+    // the skills outside the library (library.ScanFoundSkill; Hexguu on
+    // X): a found one by its name, a same-name one by its path, a
+    // project's own by the project's folder and its place there
+    found: kind("library/check/found-skills", "name"),
+    // the MCP servers outside it (library.ScanFoundServer), by name
+    foundServers: kind("library/check/found-servers", "name", serverTitle),
     // a library skill's row: a tag when its files have warnings
     rowTag(s, lib, nm, open) {
       summaryFor(lib).then((m) => {
@@ -327,6 +352,14 @@
         under.after(list);
         b.classList.add("open");
       }));
+    },
+    // what a change left for its new warnings (library.Result.Warned):
+    // updates by name, and a new skill not added with what was found
+    heldSaid(warned) {
+      const ups = warned.filter((h) => !h.id).map((h) => h.name), parts = [];
+      if (ups.length) parts.push(t("Not updated, the update has new warnings: {names}. Update each from its row to see them.", { names: ups.join(", ") }));
+      for (const h of warned) if (h.id) parts.push(t("{name} skipped: {error}", { name: h.name, error: kindsOf(warns(h.report)).map(kindName).join(", ") }));
+      return parts.join(" · ");
     },
     // a picker whose rows carry warning tags (repoSheet, probeResult): show
     // the false-positive reminder and GitHub link once above the list before

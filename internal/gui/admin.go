@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -88,7 +89,7 @@ var adminProviderActions = []string{
 var adminKeyActions = []string{
 	"add-key", "rotate-key", "rename-key", "limit-key", "reset-limit-key",
 	"models-key", "aliases-key", "accounts-key", "mcp-key", "quotas-key", "kinds-key",
-	"concurrency-key", "sessions-key", "tier-key", "routing-key", "redact-key", "group-key", "issuer-key", "access-key",
+	"concurrency-key", "sessions-key", "skydive-key", "tier-key", "routing-key", "redact-key", "group-key", "issuer-key", "access-key",
 	"on-key", "off-key", "remove-key", "move-key",
 }
 
@@ -206,18 +207,17 @@ func adminAPI() http.Handler {
 // would set the managing key's. The body is read and put back for the
 // handler.
 func adminMayChangeKey(w http.ResponseWriter, r *http.Request) bool {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		adminError(w, http.StatusBadRequest, err.Error())
+	body, ok := adminBody(w, r)
+	if !ok {
 		return false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	var in struct {
 		Key   string `json:"key"`
 		Group string `json:"group"`
 	}
-	if json.Unmarshal(body, &in) != nil {
-		return true // a body the handler refuses itself
+	if err := json.Unmarshal(body, &in); err != nil {
+		adminError(w, http.StatusBadRequest, err.Error())
+		return false
 	}
 	action := r.PathValue("action")
 	joins := (action == "add-key" || action == "group-key") && strings.TrimSpace(in.Group) != ""
@@ -400,9 +400,10 @@ func adminError(w http.ResponseWriter, status int, msg string) {
 // adminKeepsWhereKeysGo refuses, with 403, a provider action through the
 // API that would send a saved provider's keys somewhere it doesn't send
 // them. Every provider action takes the saved provider the body names
-// (id, a copy's copyOf, detect's from) with the body's fields laid over
-// it, a blank key keeping the saved one: so a save with a Chat URL of the
-// caller's, or a test, list, models, detect or balance asked at one,
+// (id, a copy's copyOf, detect's from, or, for a save with no id, the one
+// its preset or name falls on: adminSaveID) with the body's fields laid
+// over it, a blank key keeping the saved one: so a save with a Chat URL of
+// the caller's, or a test, list, models, detect or balance asked at one,
 // would hand the caller the user's key, which the API never tells
 // ("key" is not one of its actions). A field of the body is let through
 // when it is in adminProviderFree (names, models, limits and the
@@ -413,33 +414,41 @@ func adminError(w http.ResponseWriter, status int, msg string) {
 // no saved provider is a new one with no saved keys, and goes through.
 // The body is read and put back for the handler.
 func adminKeepsWhereKeysGo(w http.ResponseWriter, r *http.Request) bool {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
+	body, ok := adminBody(w, r)
+	if !ok {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
 		adminError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(body, &raw) != nil {
-		return true // the handler refuses it the same way
-	}
-	in := map[string]json.RawMessage{}
+	in := map[string]json.RawMessage{} // no two differ by case alone (adminBody)
 	for k, v := range raw {
-		lk := strings.ToLower(k)
-		if _, twice := in[lk]; twice {
-			adminError(w, http.StatusBadRequest, "the field "+strconv.Quote(lk)+" is given twice")
-			return false
+		in[strings.ToLower(k)] = v
+	}
+	str := func(name string) (s string) {
+		_ = json.Unmarshal(in[name], &s) // the handler refuses one that isn't
+		return s
+	}
+	ids := []string{str("id"), str("copyof"), str("from")}
+	if r.PathValue("action") == "save" {
+		var beside bool
+		if _ = json.Unmarshal(in["new"], &beside); !beside {
+			ids = append(ids, adminSaveID(str))
 		}
-		in[lk] = v
 	}
 	var saved []map[string]any
-	for _, name := range []string{"id", "copyof", "from"} {
-		var id string
-		if json.Unmarshal(in[name], &id) != nil || strings.TrimSpace(id) == "" {
+	for _, id := range ids {
+		if id = strings.ToLower(strings.TrimSpace(id)); id == "" {
 			continue
 		}
-		p, err := provider.Find(strings.TrimSpace(id))
+		p, err := provider.Find(id)
 		if err != nil || p == nil {
+			if adminRemovedAccount(id) {
+				adminError(w, http.StatusForbidden, strconv.Quote(id)+" is an account removed from magpie: add it again in the app first")
+				return false
+			}
 			continue
 		}
 		low, ok := adminProviderFields(p)
@@ -456,12 +465,12 @@ func adminKeepsWhereKeysGo(w http.ResponseWriter, r *http.Request) bool {
 		if adminProviderFree[k] {
 			continue
 		}
+		// one that can't be read (1e999, which the handler skips in a field
+		// it doesn't know) isn't what the saved provider has
 		var got any
-		if json.Unmarshal(v, &got) != nil {
-			return true // the handler refuses it the same way
-		}
+		unread := json.Unmarshal(v, &got) != nil
 		for _, old := range saved {
-			if was, ok := old[k]; ok && reflect.DeepEqual(was, got) || !ok && adminZero(got) {
+			if was, ok := old[k]; !unread && (ok && reflect.DeepEqual(was, got) || !ok && adminZero(got)) {
 				continue
 			}
 			adminError(w, http.StatusForbidden, "the management API doesn't change a saved provider's "+strconv.Quote(k)+
@@ -470,6 +479,38 @@ func adminKeepsWhereKeysGo(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 	return true
+}
+
+// adminSaveID is the id a save that isn't of a new provider goes under,
+// which its body may leave out: the preset's then, which the handler looks
+// up and lays the body over as if it was given, else what provider.Save
+// makes of the name, whose provider it replaces. "" when that is a new
+// one. str reads a field of the body.
+func adminSaveID(str func(string) string) string {
+	id, name := str("id"), str("name")
+	if pr, err := provider.FromPreset(str("preset")); err == nil &&
+		str("chat") == "" && str("responses") == "" && str("anthropic") == "" && str("gemini") == "" {
+		id, name = cmp.Or(id, pr.ID), cmp.Or(name, pr.Name)
+	}
+	// a rename is saved under the id it had, a blank one too
+	if from := str("from"); from != "" {
+		id = from
+	}
+	if id = strings.TrimSpace(id); id != "" {
+		return id
+	}
+	id = provider.Slug(strings.TrimSpace(name))
+	if p, err := provider.Find(id); err == nil && p.ID != id {
+		return "" // one of that name under another id stays as it is
+	}
+	return id
+}
+
+// adminRemovedAccount is whether id is an account the user removed from
+// magpie. provider.Find doesn't find it, but what is saved under it is kept,
+// its proxies too, for when the user adds it again.
+func adminRemovedAccount(id string) bool {
+	return slices.ContainsFunc(provider.Hidden(), func(p provider.Provider) bool { return p.ID == id })
 }
 
 // adminProviderFields is a saved provider as JSON, its field names
@@ -523,7 +564,7 @@ var adminProviderFree = map[string]bool{
 	"keyweight": true, "keyplan": true,
 
 	"models": true, "model": true, "modelname": true, "efforts": true, "images": true,
-	"modelprefs": true, "outputs": true, "compacts": true, "detectmodels": true,
+	"byhand": true, "modelprefs": true, "outputs": true, "compacts": true, "detectmodels": true,
 	"picked": true, "allow": true, "offered": true, "alias": true, "typed": true,
 	"nomodels": true, "bestinfamily": true, "freeonly": true, "listoff": true,
 	"fallback": true, "accountmodels": true, "accountmodelsall": true,

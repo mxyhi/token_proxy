@@ -427,7 +427,10 @@ type Group struct {
 	// requests for every one a member weighing 1 takes. One not in it
 	// weighs 1. Kept while the group routes otherwise, for when it is by
 	// weight again.
-	Weights map[string]int `json:"weights,omitempty"`
+	// WeightTenths holds, in tenths, those with a decimal (weight.go):
+	// Weights then has the whole part.
+	Weights      map[string]int `json:"weights,omitempty"`
+	WeightTenths map[string]int `json:"weightTenths,omitempty"`
 	// Caps are, for the members (as Members spells them) held to some,
 	// how many of the group's requests each may have in flight at once
 	// (sloceanxc on X; MemberCap): one full is passed over for the next
@@ -485,7 +488,8 @@ type Group struct {
 	// shared group carries none, and in a group inside a group any RedactOn
 	// among them wins over RedactOff. Saved, "" keeps the group's
 	// (SaveGroup) and RedactFollow clears it, so a caller that doesn't
-	// know of it leaves it be.
+	// know of it leaves it be; a group made with "" starts as Settings
+	// say new ones do (settings.RedactNewGroups, newGroupRedact).
 	Redact string `json:"redact,omitempty"`
 	// Auto is set on a group magpie found: one model served by several
 	// providers. It is derived, never stored.
@@ -702,7 +706,7 @@ func cloneGroups(gs []Group) []Group {
 		g.Off, g.Levels, g.Fast, g.Ultra, g.Standard = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra), slices.Clone(g.Standard)
 		g.Accounts, g.Seen, g.Keys = slices.Clone(g.Accounts), slices.Clone(g.Seen), slices.Clone(g.Keys)
 		g.Former, g.ClassifierMore = slices.Clone(g.Former), slices.Clone(g.ClassifierMore)
-		g.Weights, g.Caps, g.GroupEfforts = maps.Clone(g.Weights), maps.Clone(g.Caps), maps.Clone(g.GroupEfforts)
+		g.Weights, g.WeightTenths, g.Caps, g.GroupEfforts = maps.Clone(g.Weights), maps.Clone(g.WeightTenths), maps.Clone(g.Caps), maps.Clone(g.GroupEfforts)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
 		if g.IntentSure != nil {
 			v := *g.IntentSure
@@ -822,7 +826,7 @@ func withoutRemoved(g Group, have map[string]bool) Group {
 	if gone(g.Review) || len(kept) < 2 {
 		g.Review = ""
 	}
-	g.Weights = renamedWeights(g.Weights, func(m string) string {
+	g.renameWeights(func(m string) string {
 		if gone(m) {
 			return ""
 		}
@@ -928,7 +932,7 @@ func (g Group) own() Group {
 	g.Keys = slices.Clone(g.Keys)
 	g.Seen = slices.Clone(g.Seen)
 	g.Former = slices.Clone(g.Former)
-	g.Weights = maps.Clone(g.Weights)
+	g.Weights, g.WeightTenths = maps.Clone(g.Weights), maps.Clone(g.WeightTenths)
 	g.Caps = maps.Clone(g.Caps)
 	g.GroupEfforts = maps.Clone(g.GroupEfforts)
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
@@ -1677,63 +1681,6 @@ func MembersOf(g Group) []Member {
 	return membersIn(entries, append(all, cloneGroup(g)), cloneGroup(g))
 }
 
-// GroupHasNative says whether the group id has a member found now that
-// speaks api natively, kept across requests while the files stay the same
-// (keptOf, a minute at most). Pi's Drift asks it of the model an agent is
-// set to on every /api/drift poll, and finding the members was ~3.4 MB a
-// poll with real accounts, four of five bytes the window allocated a minute.
-func GroupHasNative(id string, api Protocol) bool {
-	return keptOf("group native "+string(api)+" "+id, func() bool {
-		_, ms, ok := GroupFinder()(id)
-		if !ok {
-			return false
-		}
-		for _, m := range ms {
-			if m.Provider.Native(m.Model) == api {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// GroupDropsOutputCap says whether a member found now drops the reply
-// limit the client named (Provider.DropsOutputCap), kept as
-// GroupHasNative's answer is.
-func GroupDropsOutputCap(id string) bool {
-	return keptOf("group uncapped "+id, func() bool {
-		_, ms, ok := GroupFinder()(id)
-		if !ok {
-			return false
-		}
-		for _, m := range ms {
-			if m.Provider.DropsOutputCap() {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// GroupHasPlugin says whether a ready member is served by the plugin's
-// provider, whatever magpie names it. Like GroupHasNative, the answer is
-// kept while the files stay the same, so agent drift polls find no members
-// again for each entry.
-func GroupHasPlugin(id, pluginID string) bool {
-	return keptOf("group plugin "+pluginID+" "+id, func() bool {
-		_, ms, ok := GroupFinder()(id)
-		if !ok {
-			return false
-		}
-		for _, m := range ms {
-			if m.Provider.PluginProvider() == pluginID {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 // FallbackGroup is the routing group a provider's fallback entry names
 // ("group/<id>", 01huadalang on Discord), as the gateway routes it (Live),
 // with its members ready now. ok is false for an entry naming a model,
@@ -1831,10 +1778,10 @@ type GroupProviders struct {
 
 // GroupsAfterProviders is EachGroupAfter's groups for id with their
 // members' providers, kept across requests while the files stay the same
-// (keptOf, a minute at most), as GroupHasNative is. A masked request's
-// route wants only these ids, and finding every member of each group
-// (each a whole Provider) was ~60 KB of every request to a model in
-// groups of 20 members between them. Shared: only for reading.
+// (keptOf, a minute at most). A masked request's route wants only these
+// ids, and finding every member of each group (each a whole Provider) was
+// ~60 KB of every request to a model in groups of 20 members between them.
+// Shared: only for reading.
 func GroupsAfterProviders(id string) []GroupProviders {
 	return keptOf("groups after providers "+id, func() []GroupProviders {
 		var out []GroupProviders
@@ -2943,6 +2890,28 @@ func CheckGroup(g Group) (Group, error) {
 	return cleanGroup(g, f, false)
 }
 
+// newGroupRedact is how group id, saved with nothing said of masking, is
+// masked where it is being made: RedactOn with settings.RedactNewGroups
+// on (bxgz233 on X), else "". A group there is already, one magpie found
+// too, isn't being made: it keeps following its providers. One removed
+// (its hidden record) is made anew. Settings that can't be read are an
+// error, never taken for off: the group would go unmasked where the user
+// asked for the opposite.
+func newGroupRedact(id string, groups []Group, entries []Entry) (string, error) {
+	there := func(g Group) bool { return g.ID == id && !g.Hidden }
+	if slices.ContainsFunc(groups, there) {
+		return "", nil
+	}
+	s, err := settings.SharedChecked()
+	if err == nil && !s.RedactNewGroups || slices.ContainsFunc(groupsIn(entries), there) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return RedactOn, nil
+}
+
 // cleanGroup is g as it is kept beside f's groups: its lists cleaned, its
 // members, rules and classifier checked. f is read, not changed. whole
 // is saveGroup's: nothing g leaves unset is filled in from f's.
@@ -3071,6 +3040,11 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	case "":
 		if !whole {
 			g.Redact = redactWas // a caller that doesn't know of it
+			if g.Redact == "" {
+				if g.Redact, err = newGroupRedact(g.ID, f.Groups, entries); err != nil {
+					return Group{}, err
+				}
+			}
 		}
 	case RedactOn, RedactOff:
 	default:
@@ -3741,7 +3715,7 @@ func RenameGroup(from, to string) error {
 			}
 			return m
 		}
-		f.Groups[i].Weights = renamedWeights(f.Groups[i].Weights, renamed)
+		f.Groups[i].renameWeights(renamed)
 		f.Groups[i].Caps = renamedWeights(f.Groups[i].Caps, renamed)
 		f.Groups[i].GroupEfforts = renamedGroupEfforts(f.Groups[i].GroupEfforts, renamed)
 		f.Groups[i].EffortMaps = renamedEffortMaps(f.Groups[i].EffortMaps, func(m string) string {

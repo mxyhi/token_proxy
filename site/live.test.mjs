@@ -4,109 +4,12 @@
 // they were sent.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { api as shareAPI, page } from "./shares.js";
+import { api as shareAPI, page, content } from "./shares.js";
 import { api, ShareLive, mint, claimsOf, TOKEN_TTL, placeOf, MAIL_TTL, MAIL_TRIES } from "./live.js";
 import { LEVEL } from "./livedb.js";
 import { bucket } from "./r2stub.mjs";
 import { d1 } from "./d1stub.mjs";
-
-// a socket's two ends: what the object sends reaches the page's end
-class Sock {
-  constructor() {
-    this.got = [];
-    this.closed = null;
-    this.att = null;
-    this.peer = null;
-  }
-  send(text) {
-    if (this.closed) throw new Error("closed");
-    this.peer.got.push(JSON.parse(text));
-  }
-  close(code, why) {
-    this.closed = { code, why };
-    this.peer.closed = { code, why };
-  }
-  serializeAttachment(a) {
-    this.att = structuredClone(a);
-  }
-  deserializeAttachment() {
-    return structuredClone(this.att);
-  }
-}
-globalThis.WebSocketPair = function () {
-  const a = new Sock(), b = new Sock();
-  a.peer = b;
-  b.peer = a;
-  return [a, b];
-};
-
-function doStorage() {
-  const db = new DatabaseSync(":memory:");
-  return {
-    db,
-    sql: {
-      exec(q, ...b) {
-        const st = db.prepare(q);
-        const rows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(q) ? st.all(...b) : (st.run(...b), []);
-        return {
-          toArray: () => rows,
-          one() {
-            if (rows.length !== 1) throw new Error(`Expected exactly one result from SQL query, but got ${rows.length}.`);
-            return rows[0];
-          },
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync(fn) {
-      db.exec("BEGIN");
-      try {
-        const r = fn();
-        db.exec("COMMIT");
-        return r;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-    async deleteAll() {
-      for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) db.exec(`DROP TABLE "${name}"`);
-    },
-  };
-}
-
-// namespace is the LIVE binding: one object a name, made on first use
-function namespace() {
-  const objs = new Map();
-  return {
-    objs,
-    idFromName: (n) => n,
-    get(id) {
-      if (!objs.has(id)) {
-        const socks = [];
-        const ctx = {
-          storage: doStorage(),
-          acceptWebSocket: (ws, tags) => socks.push({ ws, tags }),
-          getWebSockets: (tag) => socks.filter((s) => !s.ws.closed && (tag == null || s.tags.includes(tag))).map((s) => s.ws),
-        };
-        objs.set(id, new ShareLive(ctx, {}));
-      }
-      return { fetch: (req) => objs.get(id).fetch(req) };
-    },
-  };
-}
-
-// the send_email binding: what it was given to send
-function mailer() {
-  const m = { sent: [], fail: null };
-  m.send = async (msg) => {
-    if (m.fail) throw m.fail;
-    m.sent.push(msg);
-    return { messageId: "m" + m.sent.length };
-  };
-  return m;
-}
+import { namespace, mailer } from "./livestub.mjs";
 
 function setup() {
   const env = { SHARES_DB: d1(), SHARES: bucket(), LIVE: namespace(), LIVE_KEY: "test-live-key-0123456789", SHARE_ADMIN: "admin-secret-token", EMAIL: mailer() };
@@ -153,6 +56,23 @@ async function visitor(s, name) {
 async function session(s, id, body = {}, token) {
   const r = await call(s, `/api/shares/${id}/session`, { json: body, token });
   assert.equal(r.status, 200, await r.clone().text());
+  return r.json();
+}
+// comments turns a link's comments on or off, as its owner does
+async function comments(s, sh, on) {
+  const r = await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { comments: on } });
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.equal((await r.json()).comments, on);
+}
+// say is a call the link's page makes: with its own token, not the frame's
+// (which it falls back to, as a session with comments off has no other)
+const say = (s, id, sess, c, opts) => call(s, `/api/shares/${id}/rt/comments`, { ...opts, json: { t: sess.commentToken || sess.token, ...c } });
+const listed = async (s, id, sess) => (await (await say(s, id, sess, { op: "list" })).json()).threads;
+const linkPage = async (s, id) => (await page(new Request(`https://usemagpie.ai/a/${id}`), s.env)).text();
+async function update(s, sh, meta) {
+  const r = await shareAPI(req("PUT", `/api/shares/${sh.id}`, { body: form(meta), token: sh.token }), s.env, s.ctx);
+  assert.equal(r.status, 200, await r.clone().text());
+  await s.settle();
   return r.json();
 }
 const db = (s, id, t, c) => call(s, `/api/shares/${id}/rt/db`, { json: { t, ...c } });
@@ -449,11 +369,11 @@ test("live: data that isn't taken refuses the share whole", async () => {
 
 // open is a page's socket on the share's object, as live.js's rt/live
 // hands it the viewer
-async function open(s, id, sess) {
-  const c = await claimsOf(s.env, sess.token, id);
+async function open(s, id, sess, token = sess.commentToken || sess.token) {
+  const c = await claimsOf(s.env, token, id);
   s.env.LIVE.get(id);
   const obj = s.env.LIVE.objs.get(id);
-  const ws = obj.accept({ id: c.v, name: c.n, level: c.l, guest: !!c.g, exp: c.e });
+  const ws = obj.accept({ id: c.v, name: c.n, level: c.l, guest: !!c.g, exp: c.e, comments: c.c === 1 });
   const say = (m) => obj.webSocketMessage(ws.peer, JSON.stringify(m));
   const hi = ws.got.shift();
   assert.equal(hi.t, "hi");
@@ -677,7 +597,7 @@ test("live: the link's page runs only its own script, and talks only to the site
   assert.match(csp, /default-src 'none'/);
   // it parses, and names this share
   new Function(scripts[0][2]);
-  assert.match(scripts[0][2], new RegExp(`\\)\\(\\{"id":"${sh.id}","key":"[A-Za-z0-9_-]{40,}"\\}\\)$`));
+  assert.match(scripts[0][2], new RegExp(`\\)\\(\\{"id":"${sh.id}","key":"[A-Za-z0-9_-]{40,}","main":true\\}\\)$`));
   // a new nonce each time
   const again = (await page(req("GET", `/a/${sh.id}`), s.env)).headers.get("Content-Security-Policy");
   assert.notEqual(again, csp);
@@ -784,4 +704,939 @@ test("live: sign-ins and shares are counted apart", async () => {
   const s = setup();
   for (let i = 0; i < 30; i++) await visitor(s, "V" + i);
   await share(s);
+});
+
+test("live: shared server sync persists ops idempotently, splices text, stores files, and broadcasts seq", async () => {
+  const s = setup();
+  const sh = await share(s, { server: { scope: "artifact" }, user: {} }, undefined);
+  const v = await visitor(s, "Alice");
+  const sess = await session(s, sh.id, { visitor: v.key });
+  const anonSess = await session(s, sh.id);
+
+  // Live link page enables the session shell for server-only shares
+  const html = await (await page(req("GET", `/a/${sh.id}`), s.env)).text();
+  assert.match(html, /#magpie-share=/);
+
+  // Anonymous viewer cannot mutate server state
+  const deny = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: anonSess.token, op: "sync", ops: [{ id: "op1", kind: "set", key: "k", value: 1 }] } });
+  assert.equal(deny.status, 403);
+
+  // Connect WebSocket listener to observe {t: "server", seq} broadcast
+  const A = await open(s, sh.id, sess);
+  A.take();
+
+  // Sync ops twice with same op IDs -> strictly idempotent
+  const ops = [
+    { id: "op_set_1", kind: "set", key: "count", value: 42 },
+    { id: "op_txt_1", kind: "text", key: "doc", textOp: { set: "Hello World" } },
+    { id: "op_txt_2", kind: "text", key: "doc", textOp: { index: 5, delete: 6, insert: " Magpie" } },
+  ];
+  const r1 = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "sync", sinceSeq: 0, ops } });
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.seq, 3);
+  assert.equal(j1.state.count, 42);
+  assert.equal(j1.computed.opCount, 3);
+  assert.equal(j1.texts.doc, "Hello Magpie");
+  assert.equal(j1.journal.length, 3);
+  assert.ok(A.take().some((m) => m.t === "server" && m.seq === 3), "broadcasts server seq over WebSocket");
+
+  // Re-sending the same op IDs does not increment seq or duplicate journal rows
+  const r2 = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "sync", sinceSeq: 0, ops } });
+  const j2 = await r2.json();
+  assert.equal(j2.seq, 3);
+  assert.equal(j2.journal.length, 3);
+
+  // Scoped files put / get / delete
+  const fp = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "file_put", name: "notes.txt", text: "draft 1", contentType: "text/plain" } });
+  assert.equal(fp.status, 200);
+  assert.equal((await fp.json()).file.name, "notes.txt");
+  const fg = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "get", sinceSeq: 3 } });
+  assert.equal((await fg.json()).files["notes.txt"].text, "draft 1");
+  const fd = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: sess.token, op: "file_delete", name: "notes.txt" } });
+  assert.equal((await fd.json()).deleted, true);
+});
+
+test("live: shared endpoints match OpenAPI paths, run store CRUD, strip Set-Cookie, and block undeclared routes", async () => {
+  const s = setup();
+  const epCaps = {
+    endpoints: {
+      openapi: "3.1.0",
+      paths: {
+        "/ping": { get: { "x-response": { status: 200, headers: { "X-Custom": "ok", "Set-Cookie": "evil=1" }, body: { pong: true } } } },
+        "/items": { get: {}, post: {} },
+        "/items/{id}": { get: {}, patch: {}, delete: {} },
+      },
+    },
+    user: {},
+  };
+  const sh = await share(s, epCaps, undefined);
+  const v = await visitor(s, "Bob");
+  const sess = await session(s, sh.id, { visitor: v.key });
+  const anonSess = await session(s, sh.id);
+
+  // Declarative GET works even for anonymous viewer, and Set-Cookie is stripped
+  const ping = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: "/ping" } });
+  assert.equal(ping.status, 200);
+  const pj = await ping.json();
+  assert.equal(pj.status, 200);
+  assert.equal(pj.body.pong, true);
+  assert.equal(pj.headers["x-custom"], "ok");
+  assert.equal(pj.headers["set-cookie"], undefined);
+
+  // Undeclared route is refused
+  const bad = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "GET", path: "/secret" } });
+  assert.equal(bad.status, 404);
+
+  // Anonymous viewer cannot POST
+  const anonPost = await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "POST", path: "/items", body: { name: "Milk" } } });
+  assert.equal(anonPost.status, 403);
+
+  // Signed-in visitor creates, reads, patches, lists, and deletes item via OpenAPI CRUD
+  const created = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "POST", path: "/items", body: { name: "Milk", qty: 1 } } })).json();
+  assert.equal(created.status, 201);
+  assert.equal(created.body.name, "Milk");
+  const itemId = created.body.id;
+
+  const got = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: `/items/${itemId}` } })).json();
+  assert.equal(got.status, 200);
+  assert.equal(got.body.name, "Milk");
+
+  const patched = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "PATCH", path: `/items/${itemId}`, body: { qty: 3 } } })).json();
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.qty, 3);
+
+  const listed = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: anonSess.token, method: "GET", path: "/items" } })).json();
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.items.length, 1);
+  assert.equal(listed.body.items[0].qty, 3);
+
+  const del = await (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t: sess.token, method: "DELETE", path: `/items/${itemId}` } })).json();
+  assert.equal(del.status, 200);
+  assert.equal(del.body.deleted, true);
+});
+
+test("live: fine-grained ACL, invite-only gate, access requests, and one-time invite links", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const alice = await visitor(s, "Alice");
+  const bob = await visitor(s, "Bob");
+
+  // Switch share to invite-only with defaultRole "comment"
+  const patch = await call(s, `/api/shares/${sh.id}/access`, {
+    method: "PATCH",
+    token: sh.token,
+    json: { comments: true, access: "invited", defaultRole: "comment", inviteVisitor: alice.id, inviteRole: "edit" },
+  });
+  assert.equal(patch.status, 200);
+  const st = await patch.json();
+  assert.equal(st.access, "invited");
+  assert.equal(st.defaultRole, "comment");
+  assert.equal(st.acl.length, 1);
+
+  // Alice (invited as edit) gets session with edit role & admin level
+  const aliceSess = await session(s, sh.id, { visitor: alice.key });
+  assert.equal(aliceSess.role, "edit");
+  assert.equal(aliceSess.permissions.canEdit, true);
+  assert.equal(aliceSess.permissions.canComment, true);
+
+  // Bob (uninvited) gets 403 access_required
+  const bobDeny = await call(s, `/api/shares/${sh.id}/session`, { json: { visitor: bob.key } });
+  assert.equal(bobDeny.status, 403);
+  const denyBody = await bobDeny.json();
+  assert.equal(denyBody.error, "access_required");
+  assert.equal(denyBody.canRequest, true);
+
+  // Bob submits an access request, owner approves with role "comment"
+  const reqRes = await call(s, `/api/shares/${sh.id}/requests`, { json: { visitor: bob.key, note: "Please let me review" } });
+  assert.equal(reqRes.status, 201);
+  const reqObj = await reqRes.json();
+  const appr = await call(s, `/api/shares/${sh.id}/requests/${reqObj.id}`, { token: sh.token, json: { decision: "approve", role: "comment" } });
+  assert.equal(appr.status, 200);
+
+  const bobSess = await session(s, sh.id, { visitor: bob.key });
+  assert.equal(bobSess.role, "comment");
+  assert.equal(bobSess.permissions.canComment, true);
+  assert.equal(bobSess.viewer.level, "view");
+
+  // One-time invite link (maxUses: 1): works once, rejected on second use
+  const linkRes = await call(s, `/api/shares/${sh.id}/links`, { token: sh.token, json: { role: "interact", maxUses: 1 } });
+  assert.equal(linkRes.status, 201);
+  const link = await linkRes.json();
+  assert.match(link.url, new RegExp(`#invite=${link.token}$`));
+
+  const carol = await visitor(s, "Carol");
+  const carolSess = await session(s, sh.id, { visitor: carol.key, invite: link.token });
+  assert.equal(carolSess.role, "interact");
+
+  const dave = await visitor(s, "Dave");
+  const daveDeny = await call(s, `/api/shares/${sh.id}/session`, { json: { visitor: dave.key, invite: link.token } });
+  assert.equal(daveDeny.status, 403, "one-time invite link cannot be redeemed twice");
+});
+
+test("live: shared comments enforce role permissions and broadcast updates", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const alice = await visitor(s, "Alice");
+  const aliceSess = await session(s, sh.id, { visitor: alice.key });
+  const anonSess = await session(s, sh.id);
+
+  // Connect WebSocket to verify {t: "comments"} broadcast
+  const A = await open(s, sh.id, aliceSess);
+  A.take();
+
+  // Anonymous view-only user cannot post comments
+  const anonDeny = await say(s, sh.id, anonSess, { op: "create", text: "nope" });
+  assert.equal(anonDeny.status, 403);
+
+  // Signed-in visitor creates thread, replies, resolves, and lists
+  const created = await say(s, sh.id, aliceSess, { op: "create", text: "Great chart!" });
+  assert.equal(created.status, 200);
+  const cObj = await created.json();
+  assert.ok(A.take().some((m) => m.t === "comments"), "broadcasts comments update");
+
+  const rep = await say(s, sh.id, aliceSess, { op: "reply", thread: cObj.threadId, text: "Agreed" });
+  assert.equal(rep.status, 200);
+
+  const resv = await say(s, sh.id, aliceSess, { op: "resolve", thread: cObj.threadId, resolved: true });
+  assert.equal(resv.status, 200);
+
+  const threads = await listed(s, sh.id, anonSess);
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].resolved, true);
+  assert.equal(threads[0].comments.length, 2);
+});
+
+// every op a link's comments have, on a thread there is
+const OPS = (thread) => [{ op: "list" }, {}, { op: "create", text: "x" }, { op: "reply", thread, text: "x" }, { op: "resolve", thread, resolved: true }, { op: "delete", thread }, { op: "purge", author: "x" }];
+
+test("live: a link takes comments only while its owner has asked for them", async () => {
+  for (const caps of [{}, CAPS]) {
+    const s = setup();
+    const sh = await share(s, caps, undefined);
+    assert.equal(sh.comments, false);
+    assert.doesNotMatch(await linkPage(s, sh.id), /class="cmt-/, "no Comments button, and no list");
+    const ann = await visitor(s, "Ann");
+    const code = await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json();
+    const refused = async (why) => {
+      const sess = await session(s, sh.id, { visitor: ann.key }), mine = await session(s, sh.id, { owner: ownerKey });
+      for (const x of [sess, mine]) {
+        assert.equal(x.comments, false, why);
+        assert.equal(x.permissions.canComment, false, why);
+        for (const op of OPS("t")) {
+          const r = await say(s, sh.id, x, op);
+          assert.equal(r.status, 403, why + ": " + JSON.stringify(op));
+          assert.equal((await r.json()).error.code, "comments_off");
+        }
+      }
+      for (const op of ["create", "reply"]) assert.equal((await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op, thread: "t", text: "x" } })).status, 403, why);
+    };
+    const { ownerKey } = await session(s, sh.id, { code: code.code });
+    await refused("never asked for");
+    // only the owner asks: a visitor can't
+    const theirs = await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: ann.key, json: { comments: true } });
+    assert.equal(theirs.status, 403);
+    assert.equal((await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { comments: "yes" } })).status, 400);
+    await refused("still not");
+
+    await comments(s, sh, true);
+    assert.match(await linkPage(s, sh.id), /class="cmt-btn"[^>]* hidden><\//);
+    const sess = await session(s, sh.id, { visitor: ann.key });
+    assert.equal(sess.comments, true);
+    assert.equal(sess.permissions.canComment, true);
+    // one with no name reads them, and hears of new ones, on a plain page too
+    const nameless = await session(s, sh.id);
+    assert.equal(nameless.socket, true);
+    assert.equal(nameless.permissions.canComment, false);
+    // (node can't make the 101 the route answers with, so its socket is counted)
+    await call(s, `/api/shares/${sh.id}/rt/live?t=${nameless.token}`, { method: "GET", ip: "203.0.113.9", headers: { Upgrade: "websocket" } }).catch(() => {});
+    assert.equal(s.env.LIVE.objs.get(sh.id).ctx.getWebSockets("at:" + (await placeOf(req("GET", "/", { ip: "203.0.113.9" })))).length, 1);
+    const W = await open(s, sh.id, nameless);
+    W.take();
+    const made = await (await say(s, sh.id, sess, { op: "create", text: "The title is off" })).json();
+    assert.deepEqual(W.take(), [{ t: "comments", thread: made.thread }]);
+    assert.equal((await listed(s, sh.id, nameless)).length, 1);
+
+    // stopped: a page that was open is told, and the session it has is
+    // refused as a new one is
+    await comments(s, sh, false);
+    assert.deepEqual(W.take(), [{ t: "comments", on: false }]);
+    for (const op of OPS(made.threadId)) assert.equal((await say(s, sh.id, sess, op)).status, 403, JSON.stringify(op));
+    await refused("stopped");
+    assert.doesNotMatch(await linkPage(s, sh.id), /class="cmt-/);
+    // the owner's magpie still reads what was written
+    const kept = await (await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op: "list" } })).json();
+    assert.equal(kept.threads[0].comments[0].text, "The title is off");
+    await comments(s, sh, true);
+    assert.deepEqual(W.take(), [{ t: "comments", on: true }]);
+    assert.equal((await (await say(s, sh.id, sess, { op: "list" })).json()).threads.length, 1);
+  }
+});
+
+test("live: a link made before comments were asked for keeps the button it had, and a plain one gets none", async () => {
+  // before: rows with no answer, as one made by the site before the switch
+  const before = async (caps, access) => {
+    const s = setup();
+    const sh = await share(s, caps, undefined);
+    if (access) await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { access } });
+    // the table as it was: the column comes with the next request
+    s.env.SHARES_DB.raw.exec("ALTER TABLE shares DROP COLUMN comments");
+    s.env.SHARES_DB = { ...s.env.SHARES_DB };
+    return { s, sh };
+  };
+  const takes = async ({ s, sh }) => {
+    const has = /class="cmt-btn"/.test(await linkPage(s, sh.id));
+    const ann = await visitor(s, "Ann");
+    const st = await (await call(s, `/api/shares/${sh.id}/access`, { method: "GET", token: sh.token })).json();
+    if (st.access === "invited") await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { inviteVisitor: ann.id } });
+    const r = await say(s, sh.id, await session(s, sh.id, { visitor: ann.key }), { op: "create", text: "hi" });
+    assert.equal(r.status, has ? 200 : 403, "the button and the server say the same");
+    assert.equal(st.comments, has);
+    return has;
+  };
+  assert.equal(await takes(await before(CAPS)), true, "a live page");
+  assert.equal(await takes(await before({}, "invited")), true, "an invited one");
+  assert.equal(await takes(await before({})), false, "a plain one");
+
+  // what a link had stays when its page changes, whichever way
+  let x = await before(CAPS);
+  assert.equal((await update(x.s, x.sh, {})).comments, true);
+  assert.equal(await takes(x), true, "a live page updated to a plain one");
+  x = await before({}, "invited");
+  await call(x.s, `/api/shares/${x.sh.id}/access`, { method: "PATCH", token: x.sh.token, json: { access: "anyone" } });
+  assert.equal(await takes(x), true, "an invited one opened to anyone");
+  x = await before({});
+  assert.equal((await update(x.s, x.sh, { capabilities: CAPS, owner: OWNER_ID })).comments, false);
+  assert.equal(await takes(x), false, "a plain page updated to a live one");
+  x = await before({});
+  await call(x.s, `/api/shares/${x.sh.id}/access`, { method: "PATCH", token: x.sh.token, json: { access: "invited" } });
+  assert.equal(await takes(x), false, "a plain page made invite-only");
+  // and its owner's word is over it, both ways
+  x = await before(CAPS);
+  await comments(x.s, x.sh, false);
+  assert.equal(await takes(x), false);
+  x = await before({});
+  await comments(x.s, x.sh, true);
+  assert.equal(await takes(x), true);
+});
+
+test("live: a version can ask for comments with it, and one that says nothing leaves them as they are", async () => {
+  const s = setup();
+  const made = await (await shareAPI(req("POST", "/api/shares", { body: form({ comments: true }) }), s.env, s.ctx)).json();
+  assert.equal(made.comments, true);
+  assert.match(await linkPage(s, made.id), /class="cmt-btn"/);
+  // the plain page's open links are told of a new version
+  const W = await open(s, made.id, await session(s, made.id));
+  W.take();
+  assert.equal((await update(s, made, {})).comments, true);
+  assert.deepEqual(W.take(), [{ t: "version", n: 2 }]);
+  assert.equal((await update(s, made, { comments: false })).comments, false);
+  assert.equal((await update(s, made, {})).comments, false);
+  assert.equal((await update(s, made, { comments: true })).comments, true);
+  for (const bad of ["yes", 1, {}]) assert.equal((await shareAPI(req("POST", "/api/shares", { body: form({ comments: bad }) }), s.env, s.ctx)).status, 400);
+  // a plain page asked for comments gets those alone
+  const html = await linkPage(s, made.id);
+  assert.doesNotMatch(html, /class="(remix|qr)-btn"/);
+});
+
+test("live: the site says whether it takes comments", async () => {
+  const s = setup();
+  const ask = async () => (await shareAPI(req("GET", "/api/shares"), s.env, s.ctx)).json();
+  assert.deepEqual(await ask(), { comments: true, pins: true });
+  // a site with nowhere to keep them, asked for them anyway, has no button
+  const made = await (await shareAPI(req("POST", "/api/shares", { body: form({ comments: true }) }), s.env, s.ctx)).json();
+  delete s.env.LIVE_KEY;
+  assert.deepEqual(await ask(), { comments: false, pins: false });
+  assert.doesNotMatch(await linkPage(s, made.id), /class="cmt-/);
+  s.env.LIVE_KEY = "k";
+  delete s.env.LIVE;
+  assert.deepEqual(await ask(), { comments: false, pins: false });
+});
+
+const code = async (r) => [r.status, (await r.json()).error?.code];
+
+test("live: a page's own scripts can't read or write its comments as its viewer", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const { ownerKey } = await session(s, sh.id, { code: (await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json()).code });
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  const mine = await session(s, sh.id, { owner: ownerKey });
+  const tid = (await (await say(s, sh.id, ann, { op: "create", text: "hi" })).json()).threadId;
+  for (const who of [ann, mine]) {
+    // the frame holds token, and nothing else
+    assert.notEqual(who.token, who.commentToken);
+    for (const op of OPS(tid)) assert.deepEqual(await code(await call(s, `/api/shares/${sh.id}/rt/comments`, { json: { t: who.token, ...op } })), [403, "not_permitted"], JSON.stringify(op));
+    // from a frame (no origin) or another site's page not even with the
+    // link's page's own
+    for (const Origin of ["null", "https://a.usemagpie.ai", "https://evil.example"])
+      for (const op of OPS(tid)) assert.deepEqual(await code(await say(s, sh.id, who, op, { headers: { Origin } })), [403, "not_permitted"], Origin + JSON.stringify(op));
+    const r = await say(s, sh.id, who, { op: "list" }, { headers: { Origin: "https://usemagpie.ai" } });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("Access-Control-Allow-Origin"), null, "and no other origin reads the answer");
+    // the other way round the comments' token opens nothing of the page's
+    for (const [what, json] of [["db", { op: "get", path: "config/c" }], ["profiles", { ids: [] }], ["server", { op: "get" }], ["endpoints", { method: "GET", path: "/" }]])
+      assert.equal((await call(s, `/api/shares/${sh.id}/rt/${what}`, { json: { t: who.commentToken, ...json } })).status, 403, what);
+  }
+  // nor does the frame's socket hear them
+  const frame = await open(s, sh.id, ann, ann.token), wrap = await open(s, sh.id, ann);
+  frame.take(), wrap.take();
+  for (const op of OPS(tid)) await say(s, sh.id, mine, op);
+  assert.deepEqual(frame.take().filter((m) => m.t === "comments"), []);
+  assert.equal(wrap.take().filter((m) => m.t === "comments").length, 4);
+  // what it is told: that they are on, or stopped
+  await comments(s, sh, false);
+  assert.deepEqual(frame.take(), [{ t: "comments", on: false }]);
+  assert.equal((await session(s, sh.id, { owner: ownerKey })).commentToken, undefined);
+});
+
+test("live: the owner is who the site says, never who a name says", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const own = await visitor(s, "Lena");
+  const { ownerKey } = await session(s, sh.id, { visitor: own.key, code: (await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json()).code });
+  const mine = await session(s, sh.id, { visitor: own.key, owner: ownerKey });
+  const like = await session(s, sh.id, { visitor: (await visitor(s, "Lena")).key });
+  const W = await open(s, sh.id, like);
+  W.take();
+  await say(s, sh.id, mine, { op: "create", text: "mine" });
+  // whatever a visitor sends along with it
+  const r = await (await say(s, sh.id, like, { op: "create", text: "hers", owner: true, author: mine.viewer.id, authorId: mine.viewer.id, viewer: { owner: "x" }, role: "owner" })).json();
+  await say(s, sh.id, like, { op: "reply", thread: r.threadId, text: "hers too", owner: true });
+  // the owner's magpie answers there as the owner
+  const agent = await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op: "reply", thread: r.threadId, text: "from magpie" } });
+  assert.equal(agent.status, 200);
+  const flat = (ts) => ts.flatMap((t) => [[t.owner, "thread"], ...t.comments.map((c) => [c.owner, c.text, c.authorName])]);
+  assert.deepEqual(flat(await listed(s, sh.id, like)), [[true, "thread"], [true, "mine", "Lena"], [false, "thread"], [false, "hers", "Lena"], [false, "hers too", "Lena"], [true, "from magpie", "Lena"]]);
+  // and so do the messages
+  assert.deepEqual(W.take().map((m) => (m.thread ? m.thread.owner : m.reply.owner)), [true, false, false, true]);
+});
+
+test("live: the owner's magpie answers on a link nobody has opened as its owner", async () => {
+  const s = setup();
+  const sh = await share(s, {}, undefined);
+  s.env.SHARES_DB.raw.exec("UPDATE shares SET owner_id = NULL");
+  await comments(s, sh, true);
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  const { threadId } = await (await say(s, sh.id, ann, { op: "create", text: "hi" })).json();
+  assert.equal((await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op: "reply", thread: threadId, text: "thanks" } })).status, 200);
+  const [t] = await listed(s, sh.id, ann);
+  assert.deepEqual(t.comments.map((c) => c.owner), [false, true]);
+  const { viewer } = await session(s, sh.id, { code: (await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json()).code });
+  assert.equal(viewer.id, t.comments[1].authorId, "the same owner opens it later");
+});
+
+test("live: a comment is on a spot, as far as it is one, and only ever text", async () => {
+  const s = setup();
+  const sh = await share(s, {}, undefined);
+  await comments(s, sh, true);
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  const post = async (c) => {
+    const r = await say(s, sh.id, ann, { op: "create", text: "x", ...c });
+    return r.status === 200 ? (await r.json()).thread : r.status;
+  };
+  const at = { path: "body > h1:nth-of-type(1)", x: 0.5, y: 0.25 };
+  let t = await post({ anchor: { ...at, w: 0.1, h: 0.2, more: "x" }, label: "h1  The\ntitle", quote: "The title", extra: 1 });
+  assert.deepEqual([t.anchor, t.label, t.quote], [{ ...at, w: 0.1, h: 0.2 }, "h1 The title", "The title"]);
+  assert.deepEqual((await listed(s, sh.id, ann))[0], t);
+  t = await post({ anchor: at, label: "l".repeat(500), quote: "q".repeat(5000) });
+  assert.deepEqual([t.label.length, t.quote.length], [80, 512]);
+  // none is the page as a whole
+  t = await post({ label: "l", quote: "q" });
+  assert.deepEqual([t.anchor, t.label, t.quote], [undefined, undefined, undefined]);
+  for (const bad of ["p", 1, {}, { ...at, path: "" }, { ...at, path: "a\nb" }, { ...at, path: "a\u202eb" }, { ...at, path: "p".repeat(1025) }, { ...at, x: "0.5" }, { ...at, x: -0.1 }, { ...at, y: 1.1 }, { ...at, x: null }, { ...at, w: 2 }, { ...at, h: "1" }])
+    assert.equal(await post({ anchor: bad }), 400, JSON.stringify(bad));
+  // what is typed comes back as it was typed: markup and links are letters
+  const html = `<img src=x onerror="alert(1)"> [a](javascript:alert(1)) https://evil.example/?a=1&b=2`;
+  assert.equal((await post({ text: html })).comments[0].text, html);
+  assert.equal((await post({ text: " a\r\nb\tc\n\nd " })).comments[0].text, "a\nb\tc\n\nd");
+  // nothing that hides or turns what is read; an emoji's joiner stays
+  assert.equal((await post({ text: "a\u0000\u001b[31m\u202eevil\u2066\u200b\ufeffb 👩‍💻" })).comments[0].text, "a[31mevilb 👩‍💻");
+  for (const none of ["", " \n ", "\u200b\u202e", 1, null, undefined, ["x"]]) assert.equal(await post({ text: none }), 400, JSON.stringify(none));
+  assert.equal((await post({ text: "y".repeat(5000) })).comments[0].text.length, 2000);
+  // cut inside a pair, a half isn't kept
+  assert.equal((await post({ text: "y".repeat(1999) + "😀" })).comments[0].text, "y".repeat(1999));
+});
+
+test("live: a comment is on the version it was written on, by the artifact's own count too", async () => {
+  const s = setup();
+  const made = await (await shareAPI(req("POST", "/api/shares", { body: form({ comments: true, artifactVersion: 4 }) }), s.env, s.ctx)).json();
+  let ann = await session(s, made.id, { visitor: (await visitor(s, "Ann")).key });
+  assert.equal(ann.version, 1);
+  const post = (c) => say(s, made.id, ann, { op: "create", ...c });
+  await post({ text: "on 4", version: 1 });
+  const here = async () => (await listed(s, made.id, ann)).map((t) => [t.comments[0].text, t.here, t.version]);
+  assert.deepEqual(await here(), [["on 4", true, 4]]);
+  // one from before the site kept it stays with the page
+  s.env.LIVE.objs.get(made.id).sql.exec("INSERT INTO share_comments (id, parent, author_id, author_name, text, resolved, created) VALUES ('old', '', 'x', 'Bo', 'before', 0, 1)");
+  await update(s, made, { artifactVersion: 5 });
+  assert.deepEqual(await here(), [["before", true, 0], ["on 4", false, 4]]);
+  // its writer still had 4 on screen
+  assert.deepEqual(await code(await post({ text: "late", version: 1 })), [409, "changed"]);
+  assert.equal((await post({ text: "on 5", version: 2 })).status, 200);
+  // a reply goes on in its thread, whichever that is on
+  const on4 = (await listed(s, made.id, ann))[1].id;
+  assert.equal((await say(s, made.id, ann, { op: "reply", thread: on4, text: "still true", version: 1 })).status, 200);
+  assert.deepEqual(await here(), [["before", true, 0], ["on 4", false, 4], ["on 5", true, 5]]);
+  // the same version up again, as when comments are asked for, keeps its own
+  await update(s, made, { artifactVersion: 5 });
+  assert.deepEqual((await here()).at(-1), ["on 5", true, 5]);
+  // a magpie that doesn't say the version leaves the link's own count
+  await update(s, made, {});
+  await post({ text: "unnumbered", version: 4 });
+  assert.deepEqual(await here(), [["before", true, 0], ["on 4", false, 4], ["on 5", false, 5], ["unnumbered", true, 0]]);
+  await update(s, made, {});
+  assert.deepEqual((await here()).at(-1), ["unnumbered", false, 0]);
+  for (const bad of ["5", 1.5, -1, {}]) assert.equal((await shareAPI(req("POST", "/api/shares", { body: form({ artifactVersion: bad }) }), s.env, s.ctx)).status, 400);
+});
+
+test("live: who may delete a comment, resolve a thread and clear a visitor's", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const { ownerKey } = await session(s, sh.id, { code: (await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json()).code });
+  const mine = await session(s, sh.id, { owner: ownerKey });
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key }), bo = await session(s, sh.id, { visitor: (await visitor(s, "Bo")).key });
+  const write = async (who, c) => (await say(s, sh.id, who, c)).json();
+  const a = (await write(ann, { op: "create", text: "a" })).threadId, b = (await write(bo, { op: "create", text: "b" })).threadId;
+  const a2 = (await write(ann, { op: "reply", thread: b, text: "a2" })).id, b2 = (await write(bo, { op: "reply", thread: a, text: "b2" })).id;
+  await write(mine, { op: "reply", thread: b, text: "o" });
+  const W = await open(s, sh.id, ann);
+  W.take();
+  const all = async () => (await listed(s, sh.id, ann)).map((t) => t.comments.map((c) => c.text).join(" "));
+  assert.deepEqual(await all(), ["a b2", "b a2 o"]);
+  for (const c of [{ op: "delete", thread: b }, { op: "delete", thread: b2 }, { op: "resolve", thread: b, resolved: true }, { op: "purge", author: bo.viewer.id }]) assert.deepEqual(await code(await say(s, sh.id, ann, c)), [403, "not_permitted"], JSON.stringify(c));
+  assert.equal((await say(s, sh.id, ann, { op: "resolve", thread: a2, resolved: true })).status, 404, "a reply isn't resolved");
+  assert.equal((await say(s, sh.id, ann, { op: "delete", thread: a2 })).status, 200);
+  assert.deepEqual(await all(), ["a b2", "b o"]);
+  assert.equal((await say(s, sh.id, ann, { op: "resolve", thread: a, resolved: true })).status, 200);
+  assert.equal((await say(s, sh.id, mine, { op: "resolve", thread: a, resolved: false })).status, 200);
+  // all of one visitor's, with what was said under it
+  assert.equal((await say(s, sh.id, mine, { op: "purge", author: mine.viewer.id })).status, 400);
+  assert.deepEqual(await write(mine, { op: "purge", author: bo.viewer.id }), { deleted: 3 });
+  assert.deepEqual(await all(), ["a"]);
+  assert.deepEqual(W.take(), [{ t: "comments", gone: a2 }, { t: "comments", id: a, resolved: true }, { t: "comments", id: a, resolved: false }, { t: "comments", purged: bo.viewer.id }]);
+});
+
+test("live: the owner's magpie is told whether the link takes comments, and reads them only when one changed", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  const { threadId } = await (await say(s, sh.id, ann, { op: "create", text: "one" })).json();
+  const ask = async (seq) => (await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op: "list", seq } })).json();
+  const first = await ask();
+  assert.deepEqual([first.on, first.same, first.threads.length], [true, undefined, 1]);
+  assert.deepEqual(await ask(first.seq), { seq: first.seq, on: true, same: true });
+  const heard = async (what) => {
+    const { seq } = await ask();
+    await what();
+    assert.equal((await ask(seq)).same, undefined, String(what));
+  };
+  await heard(() => say(s, sh.id, ann, { op: "reply", thread: threadId, text: "two" }));
+  await heard(() => say(s, sh.id, ann, { op: "resolve", thread: threadId, resolved: true }));
+  await heard(() => say(s, sh.id, ann, { op: "delete", thread: threadId }));
+  const last = await ask();
+  await comments(s, sh, false);
+  assert.deepEqual(await ask(last.seq), { seq: last.seq, on: false, same: true });
+});
+
+test("live: a link is taken down only with every comment copied", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  await say(s, sh.id, ann, { op: "create", text: "one" });
+  const copy = async () => (await call(s, `/api/shares/${sh.id}/rt/comments`, { token: sh.token, json: { op: "list" } })).json();
+  const down = (seq) => shareAPI(req("DELETE", `/api/shares/${sh.id}?comments=${seq}`, { token: sh.token }), s.env, s.ctx);
+  const { seq } = await copy();
+  await say(s, sh.id, ann, { op: "create", text: "two" });
+  for (const old of [seq, "", "x", -1]) assert.equal((await down(old)).status, 409, String(old));
+  assert.equal((await listed(s, sh.id, ann)).length, 2, "the link is still up, with both");
+  // from the last look to the end none is taken
+  const now = await copy();
+  assert.equal(now.threads.length, 2);
+  const obj = s.env.LIVE.objs.get(sh.id);
+  assert.equal((await obj.fetch(new Request("https://live/seal", { method: "POST", body: JSON.stringify({ seq: now.seq }) }))).status, 200);
+  assert.deepEqual(await code(await say(s, sh.id, ann, { op: "create", text: "three" })), [403, "comments_off"]);
+  // a link that stayed up after all takes them again
+  obj.sql.exec("UPDATE live_meta SET v = '1' WHERE k = 'sealed'");
+  assert.equal((await say(s, sh.id, ann, { op: "create", text: "three" })).status, 200);
+  assert.equal((await down((await copy()).seq)).status, 200);
+  await s.settle();
+  assert.equal((await linkPage(s, sh.id)).includes('class="cmt-'), false);
+});
+
+test("live: comments kept before they had a spot or a version are read as they were", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await comments(s, sh, true);
+  // the object as the site before had it
+  s.env.LIVE.get(sh.id);
+  const obj = s.env.LIVE.objs.get(sh.id);
+  obj.sql.exec("DROP TABLE share_comments");
+  obj.sql.exec("CREATE TABLE share_comments (id TEXT PRIMARY KEY, parent TEXT NOT NULL DEFAULT '', author_id TEXT NOT NULL, author_name TEXT NOT NULL, text TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)");
+  obj.sql.exec("INSERT INTO share_comments (id, parent, author_id, author_name, text, resolved, created) VALUES ('t', '', 'x', 'Bo', 'before', 0, 1), ('r', 't', 'x', 'Bo', 'and this', 0, 2)");
+  s.env.LIVE.objs.set(sh.id, new ShareLive(obj.ctx, {}));
+  s.env.LIVE.objs.set(sh.id, new ShareLive(obj.ctx, {}));
+  const ann = await session(s, sh.id, { visitor: (await visitor(s, "Ann")).key });
+  const [t] = await listed(s, sh.id, ann);
+  assert.deepEqual([t.here, t.version, t.anchor, t.comments.map((c) => c.text)], [true, 0, undefined, ["before", "and this"]]);
+  assert.equal((await say(s, sh.id, ann, { op: "reply", thread: "t", text: "now" })).status, 200);
+});
+
+test("live: an invited share says nothing of its page to who isn't invited", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await s.env.SHARES_DB.prepare("UPDATE shares SET title = 'Payroll plan', description = 'Who earns what' WHERE id = ?1").bind(sh.id).run();
+  const at = (path, headers) => content(new Request("https://a.usemagpie.ai" + path, { headers }), s.env);
+  const html = async () => (await page(req("GET", `/a/${sh.id}/sub/two.html?x=1`), s.env)).text();
+  const og = async () => (await page(req("GET", `/a/${sh.id}/og.svg`), s.env)).text();
+  const alice = await visitor(s, "Alice");
+  // shared with anyone: named, and in the frame
+  assert.match(await html(), /Payroll plan[\s\S]*<iframe src="https:\/\/a\.usemagpie\.ai\//);
+  assert.match(await og(), /Payroll plan/);
+  const bare = await at(`/${sh.id}/1/`);
+  assert.equal(bare.status, 200);
+  assert.match(bare.headers.get("Cache-Control"), /^public/);
+  assert.equal((await session(s, sh.id)).content, undefined);
+
+  const set = await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { access: "invited", inviteVisitor: alice.id, inviteRole: "view" } });
+  assert.equal(set.status, 200);
+  const got = await html();
+  assert.doesNotMatch(got, /Payroll|earns|<iframe[^>]* src=/);
+  assert.match(got, new RegExp(`\\)\\(\\{"id":"${sh.id}","key":"[A-Za-z0-9_-]{40,}","path":"sub/two\\.html\\?x=1"\\}\\)</script>`));
+  assert.doesNotMatch(await og(), /Payroll|earns|>db</);
+  // the content's address without the key, or with another, is no page
+  for (const p of [`/${sh.id}/1/`, `/${sh.id}/1/index.html`, `/${sh.id}/1-${"A".repeat(32)}/`]) {
+    const r = await at(p);
+    assert.equal(r.status, 404, p);
+    assert.equal(r.headers.get("Cache-Control"), "no-store");
+  }
+  // the invited one's session says it
+  const sess = await session(s, sh.id, { visitor: alice.key });
+  assert.equal(sess.title, "Payroll plan");
+  const u = new URL(sess.content);
+  assert.match(u.pathname, new RegExp(`^/${sh.id}/1-[A-Za-z0-9_-]{32}/$`));
+  const ok = await at(u.pathname);
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), PAGE);
+  assert.match(ok.headers.get("Cache-Control"), /^private/);
+  // another invited share's key isn't this one's
+  const other = await share(s);
+  await call(s, `/api/shares/${other.id}/access`, { method: "PATCH", token: other.token, json: { access: "invited" } });
+  assert.equal((await at(u.pathname.replace(sh.id, other.id))).status, 404);
+  // a site that can't tell who is asking shows nothing
+  for (const k of ["LIVE", "LIVE_KEY"]) {
+    const env = { ...s.env, [k]: undefined };
+    assert.equal((await page(req("GET", `/a/${sh.id}`), env)).status, 404, k);
+  }
+  assert.equal((await content(new Request("https://a.usemagpie.ai" + u.pathname), { ...s.env, LIVE_KEY: undefined })).status, 404);
+});
+
+test("live: access taken away ends the sessions and the addresses given before", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const at = async (sess) => (await content(new Request(sess.content), s.env)).status;
+  const access = async (json) => {
+    const r = await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json });
+    assert.equal(r.status, 200, await r.clone().text());
+    return r.json();
+  };
+  const reads = async (sess) => (await db(s, sh.id, sess.token, { op: "get", path: "config/c" })).status;
+  const alice = await visitor(s, "Alice"), bob = await visitor(s, "Bob");
+  // open to anyone, then to those invited: who came before is out
+  const before = await session(s, sh.id, { visitor: bob.key });
+  const old = await open(s, sh.id, before);
+  assert.equal(await reads(before), 200);
+  await access({ access: "invited", inviteVisitor: alice.id, inviteRole: "edit" });
+  assert.equal(old.ws.closed?.code, 4000);
+  assert.equal(await reads(before), 401);
+  assert.equal((await call(s, `/api/shares/${sh.id}/rt/live?t=${before.token}`, { method: "GET", headers: { Upgrade: "websocket" } })).status, 401);
+
+  // giving more ends nothing
+  let a = await session(s, sh.id, { visitor: alice.key });
+  await access({ inviteVisitor: bob.id, inviteRole: "view" });
+  assert.equal(await reads(a), 200);
+  assert.equal(await at(a), 200);
+  // a role lowered
+  const page1 = await open(s, sh.id, a);
+  await access({ inviteVisitor: alice.id, inviteRole: "view" });
+  assert.equal(page1.ws.closed?.code, 4000);
+  assert.equal(await reads(a), 401);
+  assert.equal(await at(a), 404);
+  a = await session(s, sh.id, { visitor: alice.key });
+  assert.equal(a.role, "view");
+  assert.equal(await at(a), 200);
+  // removed
+  await access({ remove: "visitor:" + alice.id });
+  assert.equal(await reads(a), 401);
+  assert.equal(await at(a), 404);
+  assert.equal((await call(s, `/api/shares/${sh.id}/session`, { json: { visitor: alice.key } })).status, 403);
+  // the default role lowered
+  await access({ access: "anyone", defaultRole: "edit" });
+  const wide = await session(s, sh.id, { visitor: alice.key });
+  assert.equal(wide.role, "edit");
+  await access({ defaultRole: "view" });
+  assert.equal(await reads(wide), 401);
+  // an invite link revoked: who opened it with no name has nothing left
+  await access({ access: "invited" });
+  const link = await (await call(s, `/api/shares/${sh.id}/links`, { token: sh.token, json: { role: "view", maxUses: 2 } })).json();
+  const nobody = await session(s, sh.id, { invite: link.token });
+  assert.equal(await reads(nobody), 200);
+  assert.equal((await call(s, `/api/shares/${sh.id}/links`, { method: "DELETE", token: sh.token, json: { id: link.id } })).status, 200);
+  assert.equal(await reads(nobody), 401);
+  assert.equal(await at(nobody), 404);
+});
+
+test("live: an invite link opened, or a request approved, never lowers a role", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const alice = await visitor(s, "Alice");
+  await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { access: "invited", inviteVisitor: alice.id, inviteRole: "admin" } });
+  const link = await (await call(s, `/api/shares/${sh.id}/links`, { token: sh.token, json: { role: "view" } })).json();
+  assert.equal((await session(s, sh.id, { visitor: alice.key, invite: link.token })).role, "admin");
+  assert.equal((await session(s, sh.id, { visitor: alice.key })).role, "admin");
+  const asked = await (await call(s, `/api/shares/${sh.id}/requests`, { json: { visitor: alice.key } })).json();
+  assert.equal((await call(s, `/api/shares/${sh.id}/requests/${asked.id}`, { token: sh.token, json: { decision: "approve" } })).status, 200);
+  assert.equal((await session(s, sh.id, { visitor: alice.key })).role, "admin");
+});
+
+test("live: access requests: one a visitor, so many from one place, so many a share", async () => {
+  const s = setup();
+  const sh = await share(s);
+  const alice = await visitor(s, "Alice");
+  const ask = (ip) => call(s, `/api/shares/${sh.id}/requests`, { ip, json: { visitor: alice.key, note: "me" } });
+  const kept = () => s.env.SHARES_DB.raw.prepare("SELECT COUNT(*) AS n FROM share_requests").get().n;
+  for (let i = 0; i < 20; i++) assert.equal((await ask("203.0.113.9")).status, 201);
+  assert.equal(kept(), 1);
+  assert.equal((await ask("203.0.113.9")).status, 429);
+  const put = s.env.SHARES_DB.raw.prepare("INSERT INTO share_requests (id, share, visitor, name, note, status, created) VALUES (?, ?, ?, '', '', 'pending', ?)");
+  for (let i = 0; i < 700; i++) put.run("r" + i, sh.id, "v" + i, i);
+  assert.equal((await ask("203.0.113.10")).status, 201);
+  assert.equal(kept(), 500);
+  assert.equal(s.env.SHARES_DB.raw.prepare("SELECT COUNT(*) AS n FROM share_requests WHERE visitor = ?").get(alice.id).n, 1);
+});
+
+test("live: an invite link's bundle spends one of its uses", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { access: "invited" } });
+  const link = await (await call(s, `/api/shares/${sh.id}/links`, { token: sh.token, json: { role: "view", maxUses: 2 } })).json();
+  const get = async (q, headers) => (await shareAPI(req("GET", `/api/shares/${sh.id}/bundle${q}`, { headers }), s.env, s.ctx)).status;
+  assert.equal(await get("", { "X-Magpie-Invite": link.token }), 200);
+  assert.equal(await get(`?invite=${link.token}`), 200);
+  assert.equal(await get("", { "X-Magpie-Invite": link.token }), 403);
+  assert.equal((await call(s, `/api/shares/${sh.id}/session`, { json: { invite: link.token } })).status, 403);
+});
+
+test("live: comments: so many from one place, from one visitor, and on a share", async () => {
+  const s = setup();
+  const sh = await share(s, {}, undefined);
+  await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { defaultRole: "comment", comments: true } });
+  const by = async (name) => session(s, sh.id, { visitor: (await visitor(s, name)).key });
+  const ann = await by("Ann"), bo = await by("Bo");
+  const post = (sess, ip, json) => say(s, sh.id, sess, json, { ip });
+  const code = async (r, status) => {
+    assert.equal(r.status, status, await r.clone().text());
+    return (await r.json()).error.code;
+  };
+  for (let i = 0; i < 200; i++) assert.equal((await post(ann, "203.0.113.9", { op: "create", text: "c" + i })).status, 200, String(i));
+  // replies count as well, and so does nothing but her own
+  assert.equal(await code(await post(ann, "203.0.113.9", { op: "create", text: "more" }), 429), "limit_reached");
+  assert.equal(await code(await post(ann, "203.0.113.9", { op: "reply", thread: (await listed(s, sh.id, ann))[0].id, text: "more" }), 429), "limit_reached");
+  for (let i = 202; i < 300; i++) assert.equal((await post(bo, "203.0.113.9", { op: "create", text: "c" + i })).status, 200, String(i));
+  assert.equal(await code(await post(bo, "203.0.113.9", { op: "create", text: "more" }), 429), "rate_limited");
+  // reading isn't counted
+  assert.equal((await listed(s, sh.id, bo)).length, 298);
+  const sql = s.env.LIVE.objs.get(sh.id).sql;
+  for (let i = 298; i < 1000; i++) sql.exec("INSERT INTO share_comments (id, parent, author_id, author_name, text, resolved, created) VALUES (?, '', 'x', '', 'c', 0, ?)", "x" + i, Date.now());
+  assert.equal(await code(await post(bo, "203.0.113.10", { op: "create", text: "more" }), 429), "limit_reached");
+  assert.equal((await listed(s, sh.id, bo)).length, 1000);
+});
+
+test("live: server holds so much, and no more", async () => {
+  const s = setup();
+  const sh = await share(s, { server: {} }, undefined);
+  const ann = await visitor(s, "Ann");
+  const { token: t } = await session(s, sh.id, { visitor: ann.key });
+  const srv = async (json) => {
+    const r = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t, ...json } });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const set = (key, value, id) => ({ id: id || "o" + key, kind: "set", key, value });
+  // a text
+  const long = await srv({ op: "sync", ops: [{ id: "t1", kind: "text", key: "n", textOp: { set: "x".repeat(200 << 10) } }, { id: "t2", kind: "text", key: "n", textOp: { index: 0, insert: "y".repeat(100 << 10) } }] });
+  assert.equal(long.status, 413);
+  assert.equal(long.error.code, "limit_reached");
+  // refused whole
+  assert.deepEqual((await srv({ op: "get" })).texts, {});
+  // all of it together
+  const mb = "v".repeat(1000 << 10);
+  let i = 0;
+  for (; i < 20; i++) if ((await srv({ op: "sync", ops: [set("k" + i, mb)] })).status !== 200) break;
+  assert.equal(i, 8);
+  assert.equal((await srv({ op: "file_put", name: "f.txt", text: "z".repeat(400 << 10) })).status, 413);
+  assert.equal((await srv({ op: "sync", ops: [{ id: "d", kind: "delete", key: "k0" }] })).status, 200);
+  assert.equal((await srv({ op: "file_put", name: "f.txt", text: "z".repeat(400 << 10) })).status, 200);
+  // the journal keeps the newest, and the state is whole
+  const now = await srv({ op: "get" });
+  assert.equal(Object.keys(now.state).length, 7);
+  assert.ok(JSON.stringify(now.journal).length < 5 << 20);
+  assert.equal(now.journal.at(-1).id, "d");
+  assert.equal(now.seq, 9);
+  assert.equal((await srv({ op: "sync", ops: Array.from({ length: 1001 }, (_, i) => set("m", i, "m" + i)) })).status, 400);
+  // more than the 128 a sync once kept, in silence
+  assert.equal((await srv({ op: "sync", ops: Array.from({ length: 200 }, (_, i) => set("m", i, "n" + i)) })).state.m, 199);
+  // a key is only a word
+  assert.deepEqual(JSON.parse(JSON.stringify((await srv({ op: "sync", ops: [set("__proto__", { a: 1 })] })).state)).a, undefined);
+  assert.ok(Object.hasOwn((await srv({ op: "get" })).state, "__proto__"));
+});
+
+test("live: server's state is everyone's, so a page that asks for its own gets none", async () => {
+  const s = setup();
+  for (const scope of ["viewer", "room"]) {
+    const sh = await share(s, { server: { scope } }, undefined);
+    const r = await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t: (await session(s, sh.id)).token, op: "get" } });
+    assert.equal(r.status, 403);
+    assert.equal((await r.json()).error.code, "not_granted");
+  }
+});
+
+test("live: shared-page sample capability respects declaration, env config, role gate, rate limit, and returns NDJSON", async () => {
+  const s = setup();
+  const shNoSample = await share(s, { db: {} }, undefined);
+  const sh = await share(s, { sample: {} }, undefined);
+  const v = await visitor(s, "Sam");
+
+  // Without SHARE_SAMPLE_URL/KEY, session reports no sampleEnabled and rt/sample answers 503.
+  const sessOff = await session(s, sh.id, { visitor: v.key });
+  assert.equal(sessOff.sampleEnabled, undefined);
+  assert.equal((await call(s, `/api/shares/${sh.id}/rt/sample`, { json: { t: sessOff.token, prompt: "hi" } })).status, 503);
+
+  // Configure upstream env and mock global fetch.
+  s.env.SHARE_SAMPLE_URL = "https://llm.example/v1/chat/completions";
+  s.env.SHARE_SAMPLE_KEY = "sk-share-test";
+  s.env.SHARE_SAMPLE_MODEL = "mock-fast";
+  const origFetch = globalThis.fetch;
+  let seenBody = null;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === s.env.SHARE_SAMPLE_URL) {
+      seenBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({ model: "mock-fast", choices: [{ message: { content: "Hello from shared AI" } }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    // Share without sample declared is denied 403.
+    const noSess = await session(s, shNoSample.id, { visitor: v.key });
+    assert.equal(noSess.sampleEnabled, undefined);
+    assert.equal((await call(s, `/api/shares/${shNoSample.id}/rt/sample`, { json: { t: noSess.token, prompt: "hi" } })).status, 403);
+
+    // Anonymous viewer (level=view) is denied 403.
+    const anonSess = await session(s, sh.id);
+    assert.equal(anonSess.sampleEnabled, true);
+    const anonRes = await call(s, `/api/shares/${sh.id}/rt/sample`, { json: { t: anonSess.token, prompt: "hi" } });
+    assert.equal(anonRes.status, 403);
+
+    // Signed-in visitor succeeds and gets NDJSON lines.
+    const visSess = await session(s, sh.id, { visitor: v.key });
+    assert.equal(visSess.sampleEnabled, true);
+    const okRes = await call(s, `/api/shares/${sh.id}/rt/sample`, {
+      ip: "203.0.113.55",
+      json: { t: visSess.token, system: "Be brief", messages: [{ role: "user", content: "Say hello" }], maxTokens: 128 },
+    });
+    assert.equal(okRes.status, 200, await okRes.clone().text());
+    assert.match(okRes.headers.get("Content-Type"), /application\/x-ndjson/);
+    const lines = (await okRes.text()).trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(lines[0].text, "Hello from shared AI");
+    assert.equal(lines[1].end.stop, "end_turn");
+    assert.equal(lines[1].end.model, "mock-fast");
+    assert.equal(seenBody.model, "mock-fast");
+    assert.equal(seenBody.messages[0].role, "system");
+    assert.equal(seenBody.messages[1].content, "Say hello");
+
+    // Hourly rate limit (20/hr per IP) rejects the 21st call with 429.
+    for (let i = 1; i < 20; i++) {
+      const r = await call(s, `/api/shares/${sh.id}/rt/sample`, { ip: "203.0.113.55", json: { t: visSess.token, prompt: "p" + i } });
+      assert.equal(r.status, 200, `call ${i}`);
+    }
+    const over = await call(s, `/api/shares/${sh.id}/rt/sample`, { ip: "203.0.113.55", json: { t: visSess.token, prompt: "over" } });
+    assert.equal(over.status, 429);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("live: owner session X-Owner-Key can fetch an invite-only share's bundle for Source/Download", async () => {
+  const s = setup();
+  const sh = await share(s);
+  await call(s, `/api/shares/${sh.id}/access`, { method: "PATCH", token: sh.token, json: { access: "invited" } });
+  const got = await (await call(s, `/api/shares/${sh.id}/owner`, { token: sh.token })).json();
+  const os = await session(s, sh.id, { code: got.code });
+  assert.ok(os.ownerKey);
+  assert.equal((await shareAPI(req("GET", `/api/shares/${sh.id}/bundle`), s.env, s.ctx)).status, 403);
+  const ok = await shareAPI(req("GET", `/api/shares/${sh.id}/bundle`, { headers: { "X-Owner-Key": os.ownerKey } }), s.env, s.ctx);
+  assert.equal(ok.status, 200);
+});
+
+test("live: server OT transforms concurrent text splices by baseSeq and endpoints filter/sort/validate", async () => {
+  const s = setup();
+  const caps = {
+    server: {},
+    endpoints: {
+      openapi: "3.1.0",
+      paths: {
+        "/tasks": {
+          get: {},
+          post: {
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["title", "prio"],
+                    properties: { title: { type: "string" }, prio: { type: "integer" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const sh = await share(s, caps, undefined);
+  const v = await visitor(s, "Ada");
+  const { token: t } = await session(s, sh.id, { visitor: v.key });
+  const srv = async (json) => (await call(s, `/api/shares/${sh.id}/rt/server`, { json: { t, ...json } })).json();
+
+  const s1 = await srv({ op: "sync", ops: [{ id: "o1", kind: "text", key: "doc", textOp: { set: "Hello World" } }] });
+  assert.equal(s1.seq, 1);
+  // Concurrent edits both at baseSeq 1
+  await srv({ op: "sync", ops: [{ id: "o2", kind: "text", key: "doc", textOp: { index: 6, delete: 0, insert: "Kind ", baseSeq: 1 } }] });
+  const s3 = await srv({ op: "sync", ops: [{ id: "o3", kind: "text", key: "doc", textOp: { index: 11, delete: 0, insert: "!", baseSeq: 1 } }] });
+  assert.equal(s3.texts.doc, "Hello Kind World!");
+
+  // OpenAPI requestBody schema validation + query filter/sort/limit
+  const ep = async (body) => (await call(s, `/api/shares/${sh.id}/rt/endpoints`, { json: { t, ...body } })).json();
+  const badMissing = await ep({ method: "POST", path: "/tasks", body: { title: "Missing prio" } });
+  assert.equal(badMissing.status, 400);
+  const badType = await ep({ method: "POST", path: "/tasks", body: { title: "Bad prio", prio: "high" } });
+  assert.equal(badType.status, 400);
+
+  await ep({ method: "POST", path: "/tasks", body: { title: "A", status: "open", prio: 1 } });
+  await ep({ method: "POST", path: "/tasks", body: { title: "B", status: "done", prio: 3 } });
+  await ep({ method: "POST", path: "/tasks", body: { title: "C", status: "open", prio: 2 } });
+
+  const filtered = await ep({ method: "GET", path: "/tasks", query: { status: "open", _sort: "-prio", _limit: "1" } });
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.body.total, 2);
+  assert.equal(filtered.body.items.length, 1);
+  assert.equal(filtered.body.items[0].title, "C");
 });

@@ -120,11 +120,13 @@ type Account struct {
 	// unusable is set on a Copilot account: whether a model its list offers
 	// is one the account was refused (copilot_refused.go); and on a ZCode
 	// account on the Start Plan: whether it is one only the Coding Plan has.
+	// A pick of one isn't offered, unless the user typed it in (ByHand).
 	unusable func(model string) bool
-	// listedOnly is set on a ChatGPT account: the backend serves none of
-	// the models its list leaves out ("The 'gpt-5.5' model is not
-	// supported when using Codex with a ChatGPT account", #4772), so a
-	// pick the fetched list doesn't have isn't offered.
+	// listedOnly is set on a ChatGPT account: the backend refused a model
+	// its list had dropped ("The 'gpt-5.5' model is not supported when
+	// using Codex with a ChatGPT account", #4772), so a pick the fetched
+	// list doesn't have isn't offered, unless the user typed it in while
+	// the list lacked it (ByHand) or the list has it hidden (keptPick).
 	listedOnly bool
 	// explain adds what the user can do about a refusal the account's
 	// backend answered, "" when there is nothing to add (factory.go).
@@ -1492,14 +1494,14 @@ func codexProvider(acct *Account) Provider {
 	acct.models = catalog.Codex
 	acct.listedOnly = true
 	acct.fetch = func(ctx context.Context) ([]catalog.Model, error) {
-		ms, ver, err := codexModelsAsked(ctx, acct.sign)
+		l, err := codexModelsAsked(ctx, acct.sign)
 		if err != nil {
 			return nil, err
 		}
-		catalog.SaveLiveAsked(accountModels("codex", acct.User), CodexBase, ver, ms)
+		l.save(acct.User)
 		codexFetchSaved(ctx)
-		ms = codexPoolModels(ms)
-		return ms, catalog.SaveLive("codex", CodexBase, ms)
+		ms := codexPoolModels(l.models)
+		return ms, catalog.SaveLiveHiding("codex", CodexBase, "", ms, codexPoolHidden(ms, l.hidden))
 	}
 	return Provider{ID: "codex", Name: "ChatGPT", Icon: "codex-color", Responses: CodexBase, Website: "https://chatgpt.com/codex", Account: acct}
 }

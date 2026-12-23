@@ -33,6 +33,9 @@ type Result struct {
 	// Gone are, for an update of skills, the ones their sources no longer
 	// have: removed there, not failed (skill_gone.go)
 	Gone []string `json:"gone,omitempty"`
+	// Warned are, for an update of skills, the ones not updated, or not
+	// added, for the warnings that would bring (skill_update_check.go)
+	Warned []HeldUpdate `json:"warned,omitempty"`
 	// Unimported are, for skills, servers or hooks brought in together,
 	// the ones that couldn't be (What is skill:<name>, mcp:<name> or
 	// hook:<key>)
@@ -758,6 +761,9 @@ type ServerView struct {
 	// set them up while a Remote magpie's router is in the Library: the
 	// router gives its copy of them (deadOwn), and its row says so
 	Dead []string `json:"dead,omitempty"`
+	// Past are the agents given it that reach it with no magpie between
+	// them: its tools' defaults aren't filled in for those (reachesItself)
+	Past []string `json:"past,omitempty"`
 }
 
 // SkillView is a library skill as the page shows it.
@@ -1178,6 +1184,10 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 		return m
 	}
 	bridged := slices.ContainsFunc(l.MCP, func(s *Server) bool { return s.Bridge != "" })
+	onHub := map[string]bool{}
+	for _, a := range v.Agents {
+		onHub[a.ID] = l.MCPHub && a.Hub == "on"
+	}
 	for _, s := range l.MCP {
 		// one on no agent yet has none, not null, for the page to look in
 		if s.Agents == nil {
@@ -1200,6 +1210,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 						sv.Problems = map[string]string{}
 					}
 					sv.Problems[t.Agent.ID] = err.Error()
+				}
+				if reachesItself(s, t, onHub[t.Agent.ID], sv.SignIn != nil && sv.SignIn.SignedIn) {
+					sv.Past = append(sv.Past, t.Agent.ID)
 				}
 			}
 		}
@@ -1339,6 +1352,9 @@ func SaveServer(old string, s Server) (*Result, error) {
 			// the tools turned off stay, the editor not sending them
 			if s.DisabledTools == nil {
 				s.DisabledTools = l.MCP[i].DisabledTools
+			}
+			if s.ToolDefaults == nil {
+				s.ToolDefaults = l.MCP[i].ToolDefaults
 			}
 			// so do the accounts, which have calls of their own
 			if s.Accounts == nil && s.Account == "" {

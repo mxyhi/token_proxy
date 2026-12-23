@@ -100,8 +100,10 @@ type Provider struct {
 	// for: a relay that hands out one key for Anthropic and another for
 	// OpenAI (see KeyAccount.Protocol).
 	KeyProtocol Protocol `json:"keyProtocol,omitempty"`
-	// KeyWeight is the first key's weight (see KeyAccount.Weight).
-	KeyWeight int `json:"keyWeight,omitempty"`
+	// KeyWeight is the first key's weight, KeyWeightTenths one with a
+	// decimal (see KeyAccount.Weight).
+	KeyWeight       int `json:"keyWeight,omitempty"`
+	KeyWeightTenths int `json:"keyWeightTenths,omitempty"`
 	// KeyPlan is the first key's plan (see KeyAccount.Plan).
 	KeyPlan string `json:"keyPlan,omitempty"`
 
@@ -298,7 +300,10 @@ type Provider struct {
 	// Weighted routing, by its name in lower case (rubbzha on X: a Max
 	// account and a Pro one shared by how much more one allows); one not
 	// in it weighs 1. A key's weight is its own (KeyAccount.Weight).
-	AccountWeights map[string]int `json:"accountWeights,omitempty"`
+	// AccountWeightTenths holds, in tenths, those with a decimal
+	// (weight.go).
+	AccountWeights      map[string]int `json:"accountWeights,omitempty"`
+	AccountWeightTenths map[string]int `json:"accountWeightTenths,omitempty"`
 	// QueueLimit is how many requests may wait for a slot of each key or
 	// account at once (#892); one more is turned away as the queue being
 	// full. 0 is no bound.
@@ -818,7 +823,7 @@ type Provider struct {
 	// (see key_rate.go).
 	KeyPriceRates map[string]float64 `json:"keyPriceRates,omitempty"`
 	// TopUpRate is, for a relay built on sub2api, what one of its dollars
-	// cost the user (@YIXIE233 on X: ¥7 for $100 is 0.07): each key's
+	// cost the user, in US dollars (¥7 for $100 is about 0.01): each key's
 	// group rate is read from the relay (key_rate_read.go) and the key
 	// bills at that times this, unless it has a rate in KeyPriceRates.
 	// 0 is none: no group rate is read.
@@ -992,6 +997,15 @@ type Provider struct {
 	// (maxleebeta on Discord). Zero, while some pick is still in Models, or
 	// for picks set aside before it was kept.
 	DelistedAt time.Time `json:"delistedAt,omitzero"`
+	// ByHand are the Models the user typed in while the account's list
+	// didn't have them, on an account offered only what its list has
+	// (Account.listedOnly, Account.unusable): they are offered all the same,
+	// where a pick made from the list that dropped it since isn't (#4772).
+	// ChatGPT answers for some models it offers nobody (sleepy_bin_cat
+	// on X: gpt-5.6-sol, hidden in its list). Whoever saves the picks says
+	// which were typed; byHandWith keeps those the list lacks. See
+	// by_hand.go.
+	ByHand []string `json:"byHand,omitempty"`
 	// RefreshEvery, for a provider of the user's own, is how often the
 	// gateway fetches its model list by itself ("6h", "1d"; none, only when
 	// asked), as Fetch models does (#2135). See autolist.go.
@@ -1385,6 +1399,7 @@ func (p Provider) clone() Provider {
 	p.Match = slices.Clone(p.Match)
 	p.PickedFrom = slices.Clone(p.PickedFrom)
 	p.Delisted = slices.Clone(p.Delisted)
+	p.ByHand = slices.Clone(p.ByHand)
 	p.AutoInclude = slices.Clone(p.AutoInclude)
 	p.Headers = maps.Clone(p.Headers)
 	p.ExtraBody = maps.Clone(p.ExtraBody)
@@ -1418,7 +1433,7 @@ func (p Provider) clone() Provider {
 		p.AccountWindowAmounts = m
 	}
 	p.AccountConcurrency = maps.Clone(p.AccountConcurrency)
-	p.AccountWeights = maps.Clone(p.AccountWeights)
+	p.AccountWeights, p.AccountWeightTenths = maps.Clone(p.AccountWeights), maps.Clone(p.AccountWeightTenths)
 	p.Contexts = maps.Clone(p.Contexts)
 	p.MaxImages = maps.Clone(p.MaxImages)
 	p.AccountModelsAll = maps.Clone(p.AccountModelsAll)
@@ -1594,7 +1609,7 @@ func withPicks(a, pk Provider) Provider {
 // back but never written, and its rests out of quota and after failures
 // written but never read back.
 func accountSettings(a, pk Provider) Provider {
-	a.PickedFrom, a.Delisted, a.DelistedAt = pk.PickedFrom, pk.Delisted, pk.DelistedAt
+	a.PickedFrom, a.Delisted, a.DelistedAt, a.ByHand = pk.PickedFrom, pk.Delisted, pk.DelistedAt, pk.ByHand
 	a.Models, a.Unlisted, a.Off, a.Fallback, a.Routing, a.Affinity, a.KeepLogin, a.KeepLoginAs, a.Contexts, a.Family = pk.Models, pk.Unlisted, pk.Off, pk.Fallback, pk.Routing, pk.Affinity, pk.KeepLogin, pk.KeepLoginAs, pk.Contexts, pk.Family
 	a.OffUntil = pk.OffUntil // a timed stop (provider_off_until.go)
 	a.SwitchOnly, a.RestartApp, a.AutoSwitch, a.AutoSwitchSet = pk.SwitchOnly, pk.RestartApp, pk.AutoSwitch, pk.AutoSwitchSet
@@ -1627,7 +1642,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.MaxConcurrency, a.PinUpstream = pk.MaxConcurrency, pk.PinUpstream
 	a.MaxAccounts = pk.MaxAccounts
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait, a.NoQueue = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait, pk.NoQueue
-	a.AccountWeights = pk.AccountWeights
+	a.AccountWeights, a.AccountWeightTenths = pk.AccountWeights, pk.AccountWeightTenths
 	a.MaxRPM = pk.MaxRPM
 	a.MaxSessions = pk.MaxSessions
 	a.MaxImages = pk.MaxImages
@@ -2002,6 +2017,7 @@ func save(p Provider, picked bool, stamps stampMode) error {
 	p.PickedFrom = listedWith(p, was, picked)
 	p.Delisted = delistedWith(p, was)
 	p.DelistedAt = delistedAtWith(p, was)
+	p.ByHand = byHandWith(p, was)
 	if was != nil {
 		if p.Was == nil {
 			p.Was = was.Was
@@ -2263,7 +2279,7 @@ func AddCopy(p Provider, from string) (string, error) {
 		return "", fmt.Errorf("%s is a signed-in account, which can't be copied", src.Name)
 	}
 	if p.Key == "" {
-		p.Key, p.KeyName, p.KeyProtocol, p.KeyWeight, p.KeyPlan = src.Key, src.KeyName, src.KeyProtocol, src.KeyWeight, src.KeyPlan
+		p.setFirst(src.first())
 		p.Keys = slices.Clone(src.Keys)
 		p.Routing, p.Sink, p.Affinity = src.Routing, src.Sink, src.Affinity
 		// the balance token belongs to the account the keys sign in to, so it
@@ -2581,6 +2597,13 @@ func ownNetwork(hostport string) bool {
 // and Responses'), which a base given whole is cut of (openAIBase).
 var openAIEndpoints = [...]string{"/chat/completions", "/responses"}
 
+// DecisionsBaseOf is u, a Decisions URL typed in an editor, as a save
+// keeps it: the base /decisions is asked under, so a test before the save
+// asks where a request will after it.
+func DecisionsBaseOf(u string) string {
+	return decisionsBase(strings.TrimRight(WithScheme(u, "https"), "/"))
+}
+
 // decisionsBase is u, a Decisions base, without the /decisions a user may
 // have pasted with it (…/v1/decisions is …/v1), so the endpoint is asked
 // once; any case, a trailing slash or none.
@@ -2750,7 +2773,7 @@ func normalize(p Provider) Provider {
 		// hand are dropped. It has one key, or none.
 		p.Chat, p.Responses, p.Decisions, p.Anthropic, p.Gemini, p.Decide, p.MediaURL = "", "", "", "", "", "", ""
 		p.Key = strings.TrimSpace(p.Key)
-		p.KeyName, p.Keys, p.KeyProtocol, p.KeyWeight, p.KeyPlan = "", nil, "", 0, ""
+		p.KeyName, p.Keys, p.KeyProtocol, p.KeyWeight, p.KeyWeightTenths, p.KeyPlan = "", nil, "", 0, 0, ""
 		if p.Key == "" && p.Vertex != nil && p.Vertex.BaseURL != "" {
 			// no key to go with it: Google's token must not go there
 			v := *p.Vertex
@@ -2783,7 +2806,7 @@ func normalize(p Provider) Provider {
 	if !p.IsRemoteMagpie() {
 		p.customAddresses() // against its base URL as written above
 	}
-	p.Models = cleanList(p.Models)
+	p.Models, p.ByHand = cleanList(p.Models), cleanList(p.ByHand)
 	if p.ID == "devin" {
 		// picked from the built-in's list before its API was served
 		// (ce8d0e065), which had Adaptive and Fusion: Devin's chat API
@@ -2862,7 +2885,7 @@ func normalize(p Provider) Provider {
 		p.MaxAccounts = &v
 	}
 	p.AccountConcurrency = normalAccountConcurrency(p.AccountConcurrency)
-	p.AccountWeights = normalAccountWeights(p.AccountWeights)
+	p.AccountWeights, p.AccountWeightTenths = normalAccountWeights(p.AccountWeights, p.AccountWeightTenths)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
 	p.MaxSessions = min(max(p.MaxSessions, 0), MaxSessionsLimit)

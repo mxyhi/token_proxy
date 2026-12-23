@@ -41,6 +41,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/skydive"
 	"github.com/yetone/magpie/internal/termsafe"
 	"github.com/yetone/magpie/internal/tuitools"
 	// the settings MCP server's tools (gateway.SettingsMCP)
@@ -201,6 +202,7 @@ const usage = `Token Proxy — one place to pick every agent's model
   magpie gateway-key kinds <id> [all|chat]   whether a key's /v1/models lists its image, video, embedding and rerank models too
   magpie gateway-key concurrency <id> [<n>|off] [no-queue|queue]   at most n of a key's requests at once; the rest wait their turn, or with no-queue are turned away at once
   magpie gateway-key sessions <id> [<n>|off]   at most n of a key's conversations at once; a new one past them is turned away until one has been idle 30 minutes
+  magpie gateway-key skydive <id> [<minutes>|off]   how many minutes a day a key's Skydive sessions may go on; a key with a token or cost limit has none until it is given some
   magpie gateway-key mcp <id> [all|none|<server>|<server>/<tool> ...]   the MCP servers and tools a key may use
   magpie gateway-key key-group <id> [<name>|none]   put a key in a group: the keys of a group share their models, accounts, MCP servers, limits and request settings, and each counts its own usage
   magpie gateway-key access <id> [read-only|full]   read-only: the key reads quotas and usage (GET /, /v1/magpie/quotas, /v1/magpie/usage) and uses no model, MCP server or write
@@ -282,6 +284,11 @@ func Main(v string) {
 		// internal: a run_code script, in a process of its own; it reads
 		// and writes no file of magpie's
 		os.Exit(coderun.Main())
+	}
+	if len(os.Args) > 1 && os.Args[1] == skydive.EngineCommand {
+		// internal: the engine of a Skydive session, which the app starts
+		// (skydive.Client). It needs none of magpie's files or settings
+		os.Exit(skydive.Main())
 	}
 	if len(os.Args) > 1 && os.Args[1] == tuihelper.Command {
 		// internal: a plugin's terminal for an agent's interactive mode. It
@@ -672,6 +679,9 @@ func run(args []string) error {
 	// serves as Desktop starts, and when its menu named a model magpie
 	// serves no more (fishstar on Discord)
 	gateway.DesktopListCheck = agent.SyncCatalogSoon
+	// and, while Desktop's profile lists its models, each one's row in
+	// /v1/models by the name Desktop looks it up by (lixiaoshuang15 on X)
+	gateway.DesktopListApplied = agent.DesktopListApplied
 	// a bare name an agent asks for goes to its own subscription, unless
 	// magpie set the agent to the group magpie found by that name
 	gateway.SetToGroup = agent.SetToGroup

@@ -68,6 +68,21 @@ sideways scroll. MCP and Skills, every language, Chromium and WebKit;
 `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS`
 and `WIDTHS` narrow a run.
 
+`library-mcp-tool-defaults.test.cjs` checks a tool's default arguments
+(rigentei on X), folded beside the tool's name in a server's tool list.
+Folded it names those set, never a value, and one that isn't filled in is
+amber. Opened, each argument of the tool's schema has a field, or the app's
+menu where it takes a few values; a field saves when it is left, one
+request for one argument, Escape puts it back, and a page drawn anew under
+the typing sends nothing half-typed. The tool's own default is the field's
+hint and said to be that, and a tool with nothing set has its chevron
+without the pointer over it. A default the tool no longer has, or of the
+wrong type, says so where it is edited, a save refused keeps the text, and
+the agents connected to the server directly are named. Every
+language at 980px and 420px, Chromium and WebKit; `MAGPIE_ASSETS` selects
+older assets to see it fail, `BROWSER` and `LANGS` narrow a run, and
+`SHOTS` names a folder for pictures in both themes.
+
 `library-mcp-health-late.test.cjs` checks that a server shown as not
 working is asked about again (李飞 on Discord: a local server another app
 starts after magpie stayed "connection refused" until a restart). While
@@ -247,6 +262,15 @@ the real switch request, in all five languages at 980px and 420px on
 Chromium and WebKit. It covers hooks, service, both and pure pages, with
 and without reads, in the sidebar and replacing a built-in page. All APIs
 are fixtures; no plugin host or local service runs.
+
+`plugin-panel-ground.test.cjs` reads the pixels of a plugin's panel in
+Settings › Plugins and in a provider's editor: what the panel draws nothing
+on is its card's colour (Gray's "Connecting to Gray plugin…" was a grey
+block in the white card), a ground the panel sets itself is kept, and a
+plugin's page still has the window's ground. All five languages, light and
+dark, at 1280px and 420px, on Chromium and WebKit. `MAGPIE_ASSETS` and
+`MAGPIE_BRIDGE` select an older window and bridge to see it fail, and
+`ARTIFACT_DIR` keeps the screenshots.
 
 `plugin-page-busy.test.cjs` checks the header pill for a plugin page at work
 that the reader left (chen on Discord: a chat left mid-answer). The page
@@ -547,6 +571,17 @@ Off saves false, no click moves the page, and the row goes while masking is
 switched off. Every language at 900
 and 380 wide, in Chromium and WebKit, with the API faked.
 
+`redact-new-groups.test.cjs` checks how a new routing group starts masked
+(bxgz233 on X): New routing groups under Settings › Privacy & Security's
+Advanced, in the group editor's words with no description, saving
+`redactNewGroups` and nothing else of the page, gone while nothing is masked
+or routing groups are off, and opening Advanced once set; the new-group
+editor with Always masked already chosen, saved so untouched, Follow
+providers saved when picked, nothing said with the setting off, a group there
+is still following, and no unsaved change from the default alone. The row in
+every language, the editor in en, zh and zh-TW, at 1100 and 420 wide, in
+Chromium and WebKit, with the API faked.
+
 `local-address.test.cjs` checks the Address of a local server's provider
 (Ollama, LM Studio, oMLX, MLX-Serve): under the key in a Server address
 section, folded unless the provider is away from the preset's default or an address typed or
@@ -741,6 +776,15 @@ English and Chinese, Chromium and WebKit.
 `plugin-updates.test.cjs` checks the dot on Plugins while a plugin's update
 waits for the reader, gone once it's updated, and the "Auto-updated" chip on a
 plugin magpie updated by itself.
+
+`plugin-off-update.test.cjs` checks that a plugin turned off isn't offered in
+Installed's "newer version" banner nor counted by its Update all (swang20201
+on X). With updates out only for ones that are off there is no banner and no
+dot, and their rows keep "v1.3.8 out", "New commits" and What's new, after an
+Update all too; with one that is on behind as well, the banner names that one
+alone. Switching one on brings it back in. Every language, 980 and 420 wide,
+Chromium and WebKit; `BROWSER` narrows a run, `ARTIFACT_DIR` keeps
+screenshots.
 
 `plugin-signin.test.cjs` checks a provider an OpenCode plugin signs in to:
 the add sheet lists it under "From plugins"; its sign-in asks the way, the
@@ -2233,13 +2277,27 @@ nothing; its own button posts every skill's name to
 nothing; Chromium and WebKit, in English and Chinese, with `/api/plugins`
 faked.
 
-`header-centre.test.cjs` sweeps a Windows window from 1100 to 560 points at
+`header-centre.test.cjs` sweeps a Windows window from 1270 to 560 points at
 text size 100, 110 and 125%, with an Update pill waiting (emo172, #442): the
 header's tabs never touch the buttons; whenever they aren't in the row
 they're in the middle of the window, and the closer-together tabs are tried
 there before the row; in the row they have as much room either side, give or
 take the header's padding against the gap before the buttons; Chromium and
 WebKit, in English and Chinese, with `/api/plugins` faked.
+
+`header-fewer-tabs.test.cjs` leaves three pages out of a Windows window 826px
+wide from Settings' own menu (煮酒 on Discord): the header is fitted again, so
+the six tabs left stand in the middle, and all of them back stand as they
+did; and at each width from 1000 to 560 tabs left out or put back, a
+plugin's page's among them, stand as a fresh fit stands them; Windows and
+Linux, Chromium and WebKit, in English and Chinese.
+
+`header-mark.test.cjs` lets Update's arrow and a page's busy mark come and go
+at each width from 1000 to 560 (煮酒 on Discord): the tabs stay in the middle
+of the window or in the row, where they were, and in the row move by no more
+than half of what came; both marks at once may still take them from the
+middle. With every tab and with three left out; Windows, Linux and a Mac,
+Chromium and WebKit, in English and Chinese.
 
 `library-row-open-scroll.test.cjs` opens the Default set of Library →
 Instructions, wheels down to the foot of the agents' list and clicks an
@@ -4190,4 +4248,15 @@ and 420px; `BROWSER`, `LANGS` and `WIDTHS` narrow a run:
 
 ```sh
 node --test internal/gui/tests/gateway-lan-fold.test.cjs
+```
+
+`provider-replay-thinking.test.cjs` checks a provider's Thinking tick under
+Advanced (mx_albert on Discord): off by default and posted once ticked; one
+saved on opens with Advanced open; left alone, a Save sends none; it shows
+only with a Chat address, as the address is typed or its API picked, and a
+signed-in account has none. Every language, Chromium and WebKit, at 1100px
+and 420px; `BROWSER` narrows a run:
+
+```sh
+node --test internal/gui/tests/provider-replay-thinking.test.cjs
 ```

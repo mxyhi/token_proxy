@@ -239,10 +239,17 @@ var cliForRoute = map[string]string{
 	"POST /api/settings/update-mirror":     "magpie update mirror",
 	"POST /api/sync":                       "magpie sync",
 	"GET /api/artifacts":                   "magpie artifacts",
+	"POST /api/artifacts/meta":             "magpie artifacts rename",
+	"POST /api/artifacts/duplicate":        "magpie artifacts duplicate",
+	"POST /api/artifacts/clear":            "magpie artifacts clear",
 	"POST /api/artifacts/delete":           "magpie artifacts delete",
 	"POST /api/artifacts/share":            "magpie artifacts share",
 	"POST /api/artifacts/unshare":          "magpie artifacts unshare",
 	"POST /api/artifacts/owner-link":       "magpie artifacts open-shared",
+	"POST /api/artifacts/new":              "magpie artifacts new",
+	"POST /api/artifacts/import":           "magpie artifacts import",
+	"POST /api/artifacts/share-site":       "magpie artifacts share-site",
+	"POST /api/artifacts/share-access":     "magpie artifacts share-access",
 	"GET /api/davsync":                     "magpie webdav",
 	"POST /api/backup/export":              "magpie backup",
 	"POST /api/backup/import":              "magpie restore",
@@ -542,6 +549,8 @@ var notYet = map[string]string{
 	"GET /api/library/check/plugins":             L,  // library.go: the plugin check's findings (gandli on X); no command yet
 	"GET /api/library/check/subagents":           L,  // library.go: the prompt check's findings (gandli on X); no command yet
 	"GET /api/library/check/commands":            L,  // library.go: the prompt check's findings (gandli on X); no command yet
+	"GET /api/library/check/found-skills":        L,  // library.go: the skill check of the skills outside the library (Hexguu on X); `skill take-over` says its warnings
+	"GET /api/library/check/found-servers":       L,  // library.go: the MCP server check of the ones only an agent has; no command yet
 	"POST /api/library/check/market-server":      L,  // library.go: a market MCP server's check before it is added
 	"POST /api/library/market/translate":         L,  // library.go: Discover's descriptions in the GUI's language
 	"POST /api/library/mcp-account":              L,  // library.go
@@ -599,6 +608,10 @@ var notYet = map[string]string{
 	"GET /api/omarchy/widget":                    W,  // omarchy.go
 	"POST /api/omarchy/widget":                   W,  // omarchy.go
 	"GET /api/plugin-pages":                      W,  // pluginpage.go
+	"GET /api/skydive":                           W,  // skydive.go: the use of this Mac's screen, answered to the app's own windows alone
+	"POST /api/skydive/on":                       W,  // skydive.go
+	"POST /api/skydive/prefs":                    W,  // skydive.go
+	"POST /api/skydive/do":                       W,  // skydive.go
 	"GET /api/plugin-panels":                     W,  // pluginpage.go
 	"POST /api/plugin-pages/image":               W,  // pageimage.go
 	"POST /api/image":                            W,  // pageimage.go: the window's own pictures (Routing's savings card)

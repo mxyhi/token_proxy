@@ -648,7 +648,7 @@ type providerJSON struct {
 	AccountConcurrency map[string]int `json:"accountConcurrency,omitempty"`
 	// each subscription account's weight under By weight routing, by its
 	// name in lower case; one not in it weighs 1 (provider.AccountWeights)
-	AccountWeights map[string]int `json:"accountWeights,omitempty"`
+	AccountWeights map[string]float64 `json:"accountWeights,omitempty"`
 	// how many may wait for each key or account, and for how many seconds
 	// (0: no bound)
 	QueueLimit int `json:"queueLimit,omitempty"`
@@ -738,9 +738,6 @@ type providerJSON struct {
 	// by hand (provider.DecisionIDs); those unticked are in HiddenAPIModels
 	DecisionModels []string `json:"decisionModels,omitempty"`
 	DecisionIDs    []string `json:"decisionIds,omitempty"`
-	// where they are asked, its Endpoints' Decisions row, tested with
-	// the others (provider.OpenAIDecisionsURL)
-	DecisionsURL string `json:"decisionsUrl,omitempty"`
 	// whether it has any of those kinds: the core's one test for
 	// drawing their rows (retrievalRows), which costs it no room
 	APIModels bool `json:"apiModels,omitempty"`
@@ -1121,7 +1118,7 @@ type gatewayJSON struct {
 // and tmr11235 on X: an embedding model's route was only in a tooltip in
 // its provider's editor).
 type gwMediaJSON struct {
-	Kind     string `json:"kind"`           // image, video, embedding, rerank, transcription or speech
+	Kind     string `json:"kind"`           // image, video, embedding, rerank, transcription, speech or decision
 	ID       string `json:"id"`             // provider/model, what a request names
 	Name     string `json:"name,omitempty"` // where it isn't the model's id
 	Provider string `json:"provider"`       // the provider's id
@@ -1160,6 +1157,9 @@ func gatewayMedia(p provider.Provider, info providerJSON) []gwMediaJSON {
 		add(catalog.ServesTranscription, info.TranscribeIDs, info.HiddenAPIModels, info.AudioNames)
 		add(catalog.ServesSpeech, info.SpeechIDs, info.HiddenAPIModels, info.AudioNames)
 	}
+	// an OpenAI key's Decisions models (new_niu_ma on X), Select none's
+	// too: /v1/decisions asks those ticked, whatever is ticked to chat with
+	add(gateway.KindDecision, info.DecisionModels, info.HiddenAPIModels, nil)
 	return out
 }
 
@@ -1545,7 +1545,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), PiAutoSwitch: p.PiAutoSwitch, PiPool: p.PiPool, CodexContinue: p.CodexContinue, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && !p.Picking() && !p.NoModels, FreeOnly: p.FreeOnly && !p.Picking() && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
-		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, NoQueue: p.NoQueue, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages, ImageSide: p.ImageSide,
+		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeightsShown(), QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, NoQueue: p.NoQueue, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages, ImageSide: p.ImageSide,
 		RestCap: p.RestCap,
 		Outputs: provider.OutputsOf(p.ID), Compacts: provider.CompactsOf(p.ID),
 	}
@@ -2148,7 +2148,6 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		}
 	}
 	out.DecisionModels, out.DecisionIDs = p.OpenAIDecisionModels(), p.DecisionIDs
-	out.DecisionsURL = p.OpenAIDecisionsURL()
 	out.APIModels = len(out.EmbedIDs)+len(out.RerankIDs)+len(out.TranscribeIDs)+len(out.SpeechIDs)+len(out.DecisionModels) > 0
 	for _, ids := range [][]string{out.EmbedIDs, out.RerankIDs, out.TranscribeIDs, out.SpeechIDs, out.DecisionModels} {
 		for _, id := range ids {
@@ -3120,8 +3119,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// (provider.AccountWindowAmounts)
 			Amount *float64 `json:"amount"`
 			// Weight, for accountweight: the account's share under By
-			// weight routing, 1 to provider.MaxKeyWeight (0 or 1: none)
-			Weight int `json:"weight"`
+			// weight routing, provider.MinWeight to provider.MaxKeyWeight
+			// (0 or 1: none)
+			Weight float64 `json:"weight"`
 			// Spend, for keyspendcap: the spend cap set on the key Account
 			// (its id), in USD a day, a month or in all (or in CNY, its USD
 			// worked out when it is saved); none, or an amount of 0, takes
@@ -3860,7 +3860,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.AccountCaps, in.AccountWindowCaps, in.AccountWindowAmounts = old.AccountCaps, old.AccountWindowCaps, old.AccountWindowAmounts
 					in.AccountCapsPermille, in.AccountWindowCapsPermille = old.AccountCapsPermille, old.AccountWindowCapsPermille
 					in.AccountConcurrency = old.AccountConcurrency
-					in.AccountWeights = old.AccountWeights
+					in.AccountWeights, in.AccountWeightTenths = old.AccountWeights, old.AccountWeightTenths
 					in.AccountNames = old.AccountNames     // with accountname
 					in.AgentAccounts = old.AgentAccounts   // with agentaccount
 					in.KeySpendCaps = old.KeySpendCaps     // with keyspendcap
@@ -3992,7 +3992,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 						in.MaxImages = old.MaxImages // likewise
 					}
 					if in.Key == old.Key {
-						in.KeyName, in.KeyProtocol, in.KeyWeight, in.KeyPlan = old.KeyName, old.KeyProtocol, old.KeyWeight, old.KeyPlan
+						in.KeyName, in.KeyProtocol, in.KeyWeight, in.KeyWeightTenths, in.KeyPlan = old.KeyName, old.KeyProtocol, old.KeyWeight, old.KeyWeightTenths, old.KeyPlan
 					}
 					// what the editor doesn't show, set from the CLI or the
 					// TUI, is kept: its tag, website and key page, and on a
@@ -4532,7 +4532,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					fail(rw, err)
 					return
 				}
-				q = withCerts(typed(q, in, req.Proxy, req.InsecureTLS, req.HTTP1), &q, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+				q = withCerts(typed(q, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), &q, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 				p, req.Typed = &q, false
 			} else {
 				var err error
@@ -4553,7 +4553,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 			saved := *p
 			if req.Typed {
-				q := withCerts(typed(*p, in, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+				q := withCerts(typed(*p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 				p = &q
 			}
 			// Staged per-model API picks (right-click Asked on or Model settings)
@@ -4638,7 +4638,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				}
 				p = *saved
 			}
-			p = withCerts(typed(p, in, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+			p = withCerts(typed(p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 			if strings.TrimSpace(req.Base) != "" {
 				// an API whose URL the form sent blank (the one the Base
 				// URL is typed for, which the editor leaves out) is asked
@@ -4810,7 +4810,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if old, err := provider.Find(in.ID); err == nil && in.ID != "" {
 				p = *old
 			}
-			p = withCerts(typed(p, in, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+			p = withCerts(typed(p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+			if req.MediaURL != nil {
+				p.MediaURL = *req.MediaURL
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 			defer cancel()
 			seen, err := p.PeekServerCert(ctx)
@@ -4831,7 +4834,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if p.Name == "" {
 				p.Name = cmp.Or(strings.TrimSpace(in.Name), "the vendor")
 			}
-			p = withCerts(typed(p, in, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+			p = withCerts(typed(p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), &p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 			defer cancel()
 			all, err := p.ListAll(ctx)
@@ -4890,7 +4893,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			ctx = plugin.WithTypedOptions(ctx, p.PluginProvider(), req.PluginOptions)
 			ask := *p
 			if req.Typed {
-				ask = withCerts(typed(*p, in, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
+				ask = withCerts(typed(*p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 			}
 			// the list before, for how the fetched one differs from it
 			before, had := p.ListedIDs()
@@ -5109,7 +5112,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			ID, Key, Name, Ref string
 			Refs               []string
 			Protocol           provider.Protocol
-			Weight             int
+			Weight             float64
 			Plan               string
 			// a key's own account's balance query (action balance):
 			// a blank token keeps the saved one, Clear drops both
@@ -5783,10 +5786,11 @@ func unsavedProvider(in provider.Provider, copyOf string) (provider.Provider, er
 // key above all) is the saved one's; the provider's other keys are kept. A
 // Vertex AI provider's project, location, credentials file and service
 // account are the ones typed, spelled as a Save keeps them, unless no
-// project is.
-func typed(p, in provider.Provider, proxy *string, insecureTLS, http1 *bool) provider.Provider {
+// project is. A Decisions URL emptied (decisions "") is asked at its
+// default, one left out (nil) at the saved one.
+func typed(p, in provider.Provider, decisions, proxy *string, insecureTLS, http1 *bool) provider.Provider {
 	if k := strings.TrimSpace(in.Key); k != "" && k != p.Key {
-		p.Key, p.KeyName, p.KeyProtocol, p.KeyWeight, p.KeyPlan = k, "", "", 0, ""
+		p.Key, p.KeyName, p.KeyProtocol, p.KeyWeight, p.KeyWeightTenths, p.KeyPlan = k, "", "", 0, 0, ""
 	}
 	if v := in.Vertex.Normal(); p.IsVertex() && (v != nil && v.Project != "" || in.Vertex != nil && p.Key != "") {
 		p.Vertex = v // with a key the project may be none: express mode
@@ -5794,7 +5798,7 @@ func typed(p, in provider.Provider, proxy *string, insecureTLS, http1 *bool) pro
 	for _, f := range []struct {
 		to *string
 		v  string
-	}{{&p.Chat, in.Chat}, {&p.Responses, in.Responses}, {&p.Anthropic, in.Anthropic}, {&p.Gemini, in.Gemini}, {&p.Decide, in.Decide}, {&p.ModelsURL, in.ModelsURL}, {&p.Decisions, in.Decisions}} {
+	}{{&p.Chat, in.Chat}, {&p.Responses, in.Responses}, {&p.Anthropic, in.Anthropic}, {&p.Gemini, in.Gemini}, {&p.Decide, in.Decide}, {&p.ModelsURL, in.ModelsURL}} {
 		if v := strings.TrimSpace(f.v); v != "" {
 			*f.to = v
 		}
@@ -5802,6 +5806,11 @@ func typed(p, in provider.Provider, proxy *string, insecureTLS, http1 *bool) pro
 	// a System One URL typed as the endpoint itself (…/v1/systemone) is
 	// asked as a Save keeps it, at its root (provider.DecideBase)
 	p.Decide = provider.DecideBase(provider.WithScheme(p.Decide, "https"))
+	// and a Decisions URL pasted whole (…/v1/decisions) at its base, never
+	// at /decisions/decisions
+	if decisions != nil {
+		p.Decisions = provider.DecisionsBaseOf(*decisions)
+	}
 	if in.Headers != nil {
 		p.Headers = in.Headers
 	}

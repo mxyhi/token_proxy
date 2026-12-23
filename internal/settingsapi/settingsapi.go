@@ -40,7 +40,7 @@ var Keys = []string{
 	// network
 	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
-	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
+	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict", "redactNewGroups",
 	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB", "skillCheckOff",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
@@ -281,6 +281,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["redactImagesStrict"]; !sent {
 		in.RedactImagesStrict = cur.RedactImagesStrict
 	}
+	// nor how a routing group made from now on is masked
+	if _, sent := fields["redactNewGroups"]; !sent {
+		in.RedactNewGroups = cur.RedactNewGroups
+	}
 	// nor how long an image is given to be drawn
 	// nor the video model, picked in its own row
 	if _, sent := fields["videoGen"]; !sent {
@@ -495,6 +499,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.MTLS = cur.MTLS                           // set on its own (mtls)
 	in.Tunnels = cur.Tunnels                     // set on its own (tunnels)
 	in.LocalKey = cur.LocalKey                   // set on its own (local-key)
+	in.Skydive = cur.Skydive                     // set on its own (skydive)
+	in.SkydivePrefs = cur.SkydivePrefs           // set on its own (skydive/prefs)
 	in.HTTPS = cur.HTTPS                         // set on its own (https)
 	in.FetchPrivate = cur.FetchPrivate           // in settings.json only
 	in.RouterNote = cur.RouterNote               // set on its own (the Library's servers/hub-note)

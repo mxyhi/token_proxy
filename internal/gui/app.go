@@ -4,6 +4,7 @@ package gui
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -155,6 +156,8 @@ type host struct {
 	// the quick panel's shortcut bound now, "" for none (panelkey_app.go)
 	keyMu    sync.Mutex
 	panelKey string
+
+	sky skydiveHost // the window Skydive is asked in (skydive_darwin.go)
 }
 
 // whenReady runs fn once the main window can be shown safely.
@@ -332,6 +335,7 @@ func (h *host) zoomWindows() {
 	if page == 0 {
 		page = panelStart
 	}
+	h.zoomSkydive()
 	w, ht := panelFrame(page, z, h.panelRoom())
 	h.glides.Add(1)
 	h.panelHeight = ht
@@ -344,6 +348,16 @@ func (h *host) zoomWindows() {
 		return
 	}
 	h.panel.SetSize(w, ht)
+}
+
+// appAssets serves the app's page to its own windows (ownWindow), and
+// nothing of it to a page from elsewhere (appPageOnly).
+func appAssets(page http.Handler) application.AssetOptions {
+	key := rand.Text()
+	return application.AssetOptions{
+		Handler:    ownWindow(windowPage(key, page)),
+		Middleware: func(next http.Handler) http.Handler { return appPageOnly(key, next) },
+	}
 }
 
 // windowsOptions are the app's Windows options. Portable, WebView2 keeps
@@ -485,7 +499,7 @@ func Run(version string, showMain bool, link string) error {
 		Name:           "Token Proxy",
 		Description:    "one place to pick every agent's model",
 		Icon:           appIconFor(),
-		Assets:         application.AssetOptions{Handler: ownWindow(handler)},
+		Assets:         appAssets(handler),
 		Mac:            application.MacOptions{ActivationPolicy: policy},
 		Windows:        windowsOptions(),
 		Linux:          linuxOptions(),
@@ -550,6 +564,7 @@ func Run(version string, showMain bool, link string) error {
 	if Started != nil {
 		h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { Started() })
 	}
+	h.installArtifactDesktopHost()
 
 	onDock = func(s settings.Settings) { h.dock(s, h.MainShown()) }
 	dockOnFullscreen()
@@ -748,6 +763,7 @@ func Run(version string, showMain bool, link string) error {
 	onTrayBusy = func() { go h.followTrayBusy() }
 	onTrayBusy()
 	h.startPanelKey(before)
+	h.startSkydive(before)
 	// Omarchy's bar shows magpie once: as its widget (Settings → Bar
 	// icon) or as the tray's item, not both
 	onBarIcon = h.setTrayInBar
@@ -1094,6 +1110,7 @@ func (h *host) leaveMenuBar() {
 		forgetTrayHiddenLater()
 		hideWebview(h.panel)
 		hideWebview(h.main)
+		h.leaveSkydive()
 		setDock(false, false)
 		// and its shortcut, for the new version to bind
 		go h.dropPanelKey()

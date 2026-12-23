@@ -162,7 +162,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const { page, frame, errors, lines } = await open(t, engine);
     const out = await frame.evaluate(() => window.out);
     assert.equal(out.crash, undefined);
-    assert.deepEqual([out.served, out.frozen, out.verbs], [true, true, ["active", "add", "onLine", "onPosition", "onState", "pause", "resume", "setRate", "speak", "stop", "voices"]]);
+    assert.deepEqual([out.served, out.frozen, out.verbs], [true, true, ["active", "add", "languages", "mute", "onLine", "onPosition", "onSound", "onState", "pause", "resume", "setRate", "soundButton", "speak", "stop", "voices"]]);
+    assert.equal(await frame.evaluate(() => typeof t.active()), "boolean", "active() is synchronous boolean");
+    assert.ok((await frame.evaluate(() => t.languages())).includes("en"), "languages() resolves BCP-47 tags");
     await start(frame, [{ text: "One", id: "a" }, { text: "Two", voice: "airy" }]);
     await bar(page).waitFor();
     assert.equal(await bar(page).locator(".what").textContent(), "Reading aloud");
@@ -176,7 +178,42 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(lines.map((l) => [l.t, l.text, l.voice, l.version]), [["stok", "One", "buttery", 0], ["stok", "Two", "airy", 0], ["stok", "Three", "rounded", 0]]);
     assert.equal(await frame.evaluate(() => t.active()), false);
     assert.deepEqual(await frame.evaluate(() => t.voices().then((v) => v.map((x) => x.id))), ["buttery", "airy", "glassy", "rounded"]);
+
+    // soundButton, onSound, mute, and language passthrough
+    await frame.evaluate(() => { window.__sevs = []; t.onSound((s) => window.__sevs.push(s)); });
+    const drawn = await frame.evaluate(() => t.soundButton(document.getElementById("box"), { tone: "dark" }));
+    assert.equal(drawn, true);
+    await page.locator(".soundbtn.dark").waitFor();
+    await start(frame, "Hola", { language: "es-MX" });
+    await frame.evaluate(() => window.res);
+    assert.equal(lines.at(-1).language, "es-MX");
+    await frame.evaluate(() => t.mute());
+    const sevs = await frame.evaluate(() => window.__sevs);
+    assert.equal(sevs.at(-1).on, false);
+    assert.equal(await frame.evaluate(() => t.soundButton(null)), false);
+    await page.waitForFunction(() => !document.querySelector(".soundbtn"));
     assert.deepEqual(errors, []);
+  });
+
+  test(`the page's sound button stays in the page and under what the shell draws (${engine})`, async (t) => {
+    const { page, frame } = await open(t, engine);
+    await start(frame, "long one");
+    await bar(page).waitFor();
+    const draw = (rect) => frame.evaluate((rect) => { parent.postMessage({ magpie: "artifact-shell", type: "tts-sound-button", req: 900, rect }, "*"); }, rect);
+    await draw({ x: -500, y: -500, w: 9000, h: 9000, tone: "dark" });
+    await page.locator(".soundbtn").waitFor({ state: "attached" });
+    const at = await page.evaluate(() => {
+      const s = document.querySelector(".soundbtn").getBoundingClientRect(), f = document.getElementById("page").getBoundingClientRect();
+      const b = document.querySelector(".reading button").getBoundingClientRect();
+      const top = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+      return { inside: s.left >= f.left - 1 && s.top >= f.top - 1 && s.right <= f.right + 1 && s.bottom <= f.bottom + 1, bar: !!top.closest(".reading") };
+    });
+    assert.deepEqual(at, { inside: true, bar: true });
+    // no size, or one that isn't a number: nothing to click
+    for (const rect of [{ x: 10, y: 10, w: "junk", h: 40 }, { x: 99999, y: 10, w: 40, h: 40 }]) {
+      await draw(rect);
+      await page.waitForFunction(() => { const s = document.querySelector(".soundbtn"); return !s || s.getBoundingClientRect().width === 0; });
+    }
   });
 
   test(`the viewer stops it, from the bar or with Escape (${engine})`, async (t) => {

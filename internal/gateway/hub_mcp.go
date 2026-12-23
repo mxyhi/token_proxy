@@ -17,6 +17,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/tooldefaults"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -74,6 +75,8 @@ type HubTool struct {
 	// caller (HubServer's Own, HubVisitor.Twin), "" for the Library's
 	// server; set by the gateway, never the library
 	Own string
+	// Defaults are HubServer's, for a tool of Own's
+	Defaults tooldefaults.Tools `json:"-"`
 }
 
 // HubCaller is who a call of a Roots tool is for: the folders the agent
@@ -218,6 +221,11 @@ type HubServer struct {
 	Own string
 	// Off are the tools turned off in the Library, left out of Own's
 	Off []string
+	// Defaults are the arguments the Library fills in for its tools
+	// (tooldefaults), which Own's calls are given here; the library fills
+	// in every other call itself. A value may be private: it goes to no
+	// log and no list.
+	Defaults tooldefaults.Tools `json:"-"`
 	// Client: the server receives _meta["magpie/client"] (without workspace
 	// roots): another magpie's router bridge or a PassClient server (#10906)
 	Client bool
@@ -413,6 +421,7 @@ func hubServersOf(ctx context.Context, agent string) []HubServer {
 		ok, _ := who.MCPServer(s.Name)
 		return !v.Gives(s) || !ok
 	})
+	noVideo := HubVideoRefusal(ctx) != ""
 	for i, sv := range ss {
 		// one given at the gateway's own route has the tools it lists
 		// this caller
@@ -423,6 +432,12 @@ func hubServersOf(ctx context.Context, agent string) []HubServer {
 				json.Unmarshal(t.Spec["description"], &about)
 				ss[i].Tools = append(ss[i].Tools, HubToolNote{Name: t.Tool, About: about})
 			}
+			sv = ss[i]
+		}
+		// nor is a caller told of the tool that reads a video of this
+		// computer when the router won't run it for it
+		if noVideo && slices.ContainsFunc(sv.Tools, func(n HubToolNote) bool { return IsReadVideo(sv.Own, n.Name) }) {
+			ss[i].Tools = slices.DeleteFunc(slices.Clone(sv.Tools), func(n HubToolNote) bool { return IsReadVideo(sv.Own, n.Name) })
 			sv = ss[i]
 		}
 		// a key held to some tools of a server is told of those only
@@ -1167,7 +1182,7 @@ func hubToolNamed(ctx context.Context, ts []hubTool, agent, name string) (hubToo
 			if slices.Contains(sv.Off, tool) {
 				continue
 			}
-			t.Own = sv.Own
+			t.Own, t.Defaults = sv.Own, sv.Defaults
 		}
 		for _, l := range ts {
 			if l.Server == sv.Name {

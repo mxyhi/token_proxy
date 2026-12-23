@@ -406,7 +406,7 @@ body.panel .seg { display: none; }
 .page-busy-spin { width: 9px; height: 9px; flex: none; border-radius: 50%; border: 1.5px solid var(--line); border-top-color: currentColor; animation: spin .8s linear infinite; }
 @media (hover: hover) and (pointer: fine) { .page-busy:hover { background: var(--pill-hover); color: var(--fg); } }
 .page-busy:active { transform: scale(.97); }
-.top.tight .page-busy { width: 22px; padding: 0; justify-content: center; margin-right: 4px; }
+.top.tight .page-busy { width: 22px; padding: 0; justify-content: center; margin-right: 2px; } /* as far from the icons as Update's arrow, so either takes the same room (fitTop) */
 .top.tight .page-busy span { display: none; }
 @media (prefers-reduced-motion: reduce) { .page-busy-spin { animation: none; } .page-busy:active { transform: none; } }
 /* a newer magpie is ready: a quiet pill before the header's icons. It
@@ -882,7 +882,7 @@ body.window .view { padding: var(--ring-room) max(0px, calc(16px - var(--bar, 0p
    stretch them alone edge to edge while the others sit in the middle (面条 on
    Discord): their tables and charts lay out by the room they get. Masking
    too, which stretched alone (refeccd on Discord) */
-body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #view-groups, #view-gallery, #view-gateway, #view-usage, #view-masking, #view-library, #view-artifacts, #view-plugins, #view-settings) { padding-left: max(16px, calc(50% - 600px)); padding-right: max(0px, calc(max(16px, calc(50% - 600px)) - var(--bar, 0px))); }
+body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #view-groups, #view-gallery, #view-gateway, #view-usage, #view-masking, #view-library, #view-artifacts, #view-plugins, #view-skydive, #view-settings) { padding-left: max(16px, calc(50% - 600px)); padding-right: max(0px, calc(max(16px, calc(50% - 600px)) - var(--bar, 0px))); }
 /* a view takes focus (tabIndex -1) only so the keys scroll it after a click;
    a ring round the whole list there marks nothing a reader can act on (#1601) */
 .view:focus { outline: none; }
@@ -3093,6 +3093,9 @@ body.window .foot .status:not(:empty):not(.lift) { position: fixed; left: 50%; b
    on the row under it (the Plugins page's Install at the window's foot)
    lands on the row. An error or warning stays selectable, to be copied. */
 body.window .foot .status:not(.err):not(.warn) { pointer-events: none; }
+/* nor does an error said before the open dialog: it floats over the
+   dialog's controls (#8294). One said while it is open is its own. */
+body.window .foot .status.past { pointer-events: none; }
 .status { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; transition: opacity .2s; }
 .status.ok { color: var(--green); }
 .status.err { color: var(--red); }
@@ -5088,6 +5091,15 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .ep { display: flex; align-items: center; gap: 8px; height: 24px; min-width: 0; }
 .ep .pl { flex: none; width: 64px; font-size: 11.5px; color: var(--muted); }
 .ep code { color: var(--fg-2); font-size: 11.5px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; min-width: 0; user-select: text; -webkit-user-select: text; cursor: text; }
+/* an address changed on its own row (decisionsurl.js): text as the others
+   are till its pencil is pressed, then a field whose text starts there */
+.ep-at { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.ep-at:has(input) { flex: 1; }
+/* a long refusal gives way: it was drawn over the pencil in a narrow window */
+.ep-at ~ .res.bad { flex-shrink: 1; min-width: 0; }
+.ep-at .unset { font-family: inherit; color: var(--muted); cursor: default; }
+.ep .key-edit:not(:hover) { color: var(--faint); }
+.editor .ep input { height: 24px; margin-left: -8px; padding: 0 7px; font-size: 11.5px; font-family: var(--code-font, var(--code)); }
 .imp-bal { color: var(--fg-2); font-size: 11.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .res { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-variant-numeric: tabular-nums; background: var(--pill); color: var(--muted); }
 .res:empty { display: none; }
@@ -5657,10 +5669,11 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
 /* the masking rules' add row: its words in full, then on a line of their
    own a name, prefix or regex, the match taking the room left, Add */
 .row.pref.rule-row { flex-wrap: wrap; row-gap: 8px; }
-/* three channels: the switch goes under its name when the row is narrow */
-.row.pref.update-channel-row { flex-wrap: wrap; row-gap: 8px; }
-.row.pref.update-channel-row .who { flex: 1 1 14em; min-width: 0; }
-.prefs .row.pref.update-channel-row .val { max-width: 100%; }
+/* three channels, or a new routing group's two long words: the switch goes
+   under its name, on one line, when the row is narrow */
+.row.pref:is(.update-channel-row, .new-groups-row) { flex-wrap: wrap; row-gap: 8px; }
+.row.pref:is(.update-channel-row, .new-groups-row) .who { flex: 1 1 14em; min-width: 0; }
+.prefs .row.pref:is(.update-channel-row, .new-groups-row) .val { max-width: 100%; }
 .row.pref.rule-row .who { flex: 1 1 100%; }
 .row.pref.rule-row .sub { white-space: normal; }
 /* Busy models last: six choices don't fit beside their words in a phone-wide
@@ -6255,6 +6268,8 @@ body.panel .modal { padding: 16px 12px; }
   body.web .connect .val { height: auto; min-height: 44px; }
   body.web input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   body.web textarea, body.web select { font-size: 16px; min-height: 44px; }
+  /* the row makes room for its field, which was drawn over the address above */
+  body.web .ep:has(input) { height: auto; }
   body.web { --field-h: 44px; } /* the height above, for the names beside such a field */
   /* a field beside its Off/On keeps to the switch's height, .opt's 28px
      here and the .segs' 2px round it, not the 44px above ([type] outweighs

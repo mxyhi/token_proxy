@@ -4,7 +4,7 @@
 // middle for the row, a third of the room to their left and two thirds to
 // their right. Now the closer tabs are tried in the middle first, and only
 // when they don't fit there go in the row, halfway between what is either
-// side of them. The window is swept from 1100 to 560 points at text size
+// side of them. The window is swept from 1270 to 560 points at text size
 // 100, 110 and 125% (the zoom is the webview's, so here a browser zoomed:
 // the window's points over the zoom in CSS pixels), with an Update pill
 // waiting as in the report: the tabs never touch the buttons, are in the
@@ -18,7 +18,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 
-const assets = path.resolve(__dirname, "../assets");
+const assets = process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets");
 
 function server(lang) {
   return async (route) => {
@@ -67,13 +67,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const ctx = await browser.newContext({ viewport: { width: Math.round(1100 / zoom), height: 600 }, deviceScaleFactor: zoom });
         await ctx.addInitScript((p) => { Object.defineProperty(Navigator.prototype, "platform", { get: () => p }); }, platform);
         const page = await ctx.newPage();
-        page.on("pageerror", (e) => errors.push(e.message));
+        // a stop of the sweep between fitTop's steps lays the header out twice in
+        // a frame, which WebKit alone calls an error (#3479)
+        page.on("pageerror", (e) => { if (!/^ResizeObserver loop completed with undelivered notifications/.test(e.message)) errors.push(e.message); });
         await page.route("**/*", server(lang));
         await page.goto("http://magpie.test/");
         await page.waitForSelector("#nav button.on");
         await page.waitForFunction(() => !document.querySelector("#update").hidden);
         let middle = 0, inrow = 0;
-        for (let w = 1100; w >= 560; w -= 10) {
+        // from 1270: at 125% that is 1016px, just under the sidebar's width. From
+        // 1100 (880px) the closer tabs' last widths hung on 2px of the font's
+        for (let w = 1270; w >= 560; w -= 10) {
           // wide enough for the sidebar, the pages are down it: no tabs here
           if (Math.round(w / zoom) >= 1024) continue;
           await page.setViewportSize({ width: Math.round(w / zoom), height: 600 });

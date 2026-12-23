@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { api, page, content, prune, cleanPath, RATE, MAX_BYTES, CONTENT, MAX_BLOBS, BLOB_RATE } from "./shares.js";
+import { createHash } from "node:crypto";
+import { api, page, content, prune, cleanPath, RATE, MAX_BYTES, CONTENT, MAX_BLOBS, BLOB_RATE, qrMatrix } from "./shares.js";
 import worker from "./worker.js";
 import { bucket } from "./r2stub.mjs";
 import { d1 } from "./d1stub.mjs";
@@ -83,6 +84,26 @@ test("shares: a shared page shows in the frame of its link, its files from the s
   assert.equal((await content(req("GET", `/${got.id}/1/nope.js`, { host: CONTENT, dest: "script" }), s.env)).status, 404);
 });
 
+// The hashes are of codes macOS' own reader (Core Image's CIDetector) read
+// back as these texts, one of each version; the link's QR button showed a
+// made-up pattern no phone could read.
+test("shares: the link's QR code is one a scanner reads", () => {
+  for (const [text, size, sha] of [
+    ["https://a.io/b", 21, "043851ec46a42122"],
+    ["https://a.example/a/abcdef", 25, "591559deb9b41e3e"],
+    ["https://usemagpie.ai/a/abcdefghijklmnop", 29, "756c306308508502"],
+    ["https://share.my-company.example/a/abcdefghijklmnop234567", 33, "744d61c02c643177"],
+    ["https://artifacts.internal.my-company.example/a/abcdefghijklmnop?x=" + "y".repeat(17), 37, "697323b1965d7892"],
+    ["https://usemagpie.ai/a/" + "z".repeat(83), 41, "9136d9403d8fc095"],
+    ["http://127.0.0.1:51234/a/名字", 29, "055d849111ff083e"],
+  ]) {
+    const rows = qrMatrix(text).map((r) => r.map(Number).join(""));
+    assert.equal(rows.length, size, text);
+    assert.equal(createHash("sha256").update(rows.join("\n")).digest("hex").slice(0, 16), sha, text);
+  }
+  assert.equal(qrMatrix("z".repeat(107)), null, "over 106 bytes there is none, and the address stands alone");
+});
+
 test("shares: the content host opened at the top goes to the link, with the bar", async () => {
   const s = setup();
   const got = await share(s, [["index.html", PAGE], ["docs/more.html", "<p>more"]]);
@@ -103,7 +124,7 @@ test("shares: an update shows at the same link, and the version before is served
   const got = await share(s);
   const up = await api(req("PUT", `/api/shares/${got.id}`, { token: got.token, body: form({ title: "Q3 report, v2" }, [["index.html", "<p>two"]]) }), s.env, s.ctx);
   assert.equal(up.status, 200, await up.clone().text());
-  assert.deepEqual(await up.json(), { id: got.id, url: got.url, version: 2 });
+  assert.deepEqual(await up.json(), { id: got.id, url: got.url, version: 2, comments: false });
   await s.settle();
   assert.ok(!(await page(req("GET", `/a/${got.id}`), s.env).then((r) => r.text())).includes("/1/"));
   assert.match(await page(req("GET", `/a/${got.id}`), s.env).then((r) => r.text()), /Q3 report, v2/);
@@ -165,7 +186,7 @@ test("shares: what isn't a page and its plain relative files is refused, and not
   missing.set("meta", JSON.stringify({ title: "x", files: ["index.html"] }));
   assert.equal((await api(req("POST", "/api/shares", { body: missing }), s.env, s.ctx)).status, 400);
   assert.equal((await api(req("POST", "/api/shares", { body: "not a form" }), s.env, s.ctx)).status, 400);
-  assert.equal((await api(req("GET", "/api/shares"), s.env, s.ctx)).status, 405);
+  assert.equal((await api(req("PATCH", "/api/shares"), s.env, s.ctx)).status, 405);
   assert.equal(s.env.SHARES.objs.size, 0);
   assert.equal(s.env.SHARES_DB.raw.prepare("SELECT count(*) n FROM shares").get().n, 0);
   for (const p of ["a/b.js", "img/x y.png", "日本.css"]) assert.equal(cleanPath(p), p);
@@ -338,4 +359,86 @@ test("shares: a share's assets keep to its budget and an address's hourly asks",
 
   for (let i = 0; i < BLOB_RATE; i++) await api(blobReq("DELETE", got.id, AID2, { token: got.token, ip: "203.0.113.9" }), s.env, s.ctx);
   assert.equal((await api(blobReq("DELETE", got.id, AID2, { token: got.token, ip: "203.0.113.9" }), s.env, s.ctx)).status, 429);
+});
+
+test("shares: OpenGraph preview SVG card and Remix portable bundle endpoint", async () => {
+  const s = setup();
+  const got = await share(s, [["index.html", PAGE], ["app.css", "p{color:blue}"]], { title: "Metrics <Q4>", description: "Quarterly KPIs" });
+
+  // Page includes og:image and twitter:card
+  const pg = await page(req("GET", `/a/${got.id}`), s.env);
+  const html = await pg.text();
+  assert.match(html, new RegExp(`<meta property="og:image" content="https://usemagpie\\.ai/a/${got.id}/og\\.svg">`));
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+
+  // /a/<id>/og.svg returns escaped SVG card
+  const og = await page(req("GET", `/a/${got.id}/og.svg`), s.env);
+  assert.equal(og.status, 200);
+  assert.match(og.headers.get("Content-Type"), /image\/svg\+xml/);
+  const svg = await og.text();
+  assert.match(svg, /<svg /);
+  assert.match(svg, /Metrics &lt;Q4&gt;/);
+  assert.doesNotMatch(svg, /<Q4>/);
+
+  // /api/shares/<id>/bundle serves base64 files for Remix
+  const br = await api(req("GET", `/api/shares/${got.id}/bundle`), s.env, s.ctx);
+  assert.equal(br.status, 200);
+  const bj = await br.json();
+  assert.equal(bj.title, "Metrics <Q4>");
+  assert.equal(bj.files.length, 2);
+  const idx = bj.files.find((f) => f.path === "index.html");
+  assert.equal(Buffer.from(idx.contentBase64, "base64").toString("utf8"), PAGE);
+
+  // Invite-only share blocks unauthenticated bundle fetch
+  s.env.SHARES_DB.raw.prepare("UPDATE shares SET access = 'invited' WHERE id = ?").run(got.id);
+  const denied = await api(req("GET", `/api/shares/${got.id}/bundle`), s.env, s.ctx);
+  assert.equal(denied.status, 403);
+  const okWithTok = await api(req("GET", `/api/shares/${got.id}/bundle`, { token: got.token }), s.env, s.ctx);
+  assert.equal(okWithTok.status, 200);
+});
+
+test("shares: a bundle's files come back as they went up, whatever their size", async () => {
+  const s = setup();
+  const big = Buffer.alloc(3 * 393216 + 1000);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 31 + (i >> 8)) & 255;
+  const got = await share(s, [["index.html", PAGE], ["big.bin", big], ["one\"quote.txt", "x"], ["empty.txt", ""]], { title: "Files" });
+  const r = await api(req("GET", `/api/shares/${got.id}/bundle`), s.env, s.ctx);
+  assert.equal(r.status, 200);
+  const files = Object.fromEntries((await r.json()).files.map((f) => [f.path, Buffer.from(f.contentBase64, "base64")]));
+  assert.ok(files["big.bin"].equals(big));
+  assert.equal(files["index.html"].toString(), PAGE);
+  assert.equal(files["empty.txt"].length, 0);
+});
+
+test("shares: bundles and shares an address asks for are counted by an IPv6 subscriber, not each address", async () => {
+  const s = setup();
+  const got = await share(s, [["index.html", PAGE]], { title: "Files" });
+  const ask = async (ip) => {
+    const r = req("GET", `/api/shares/${got.id}/bundle`);
+    r.headers.set("CF-Connecting-IP", ip);
+    return (await api(r, s.env, s.ctx)).status;
+  };
+  for (let i = 0; i < 120; i++) assert.equal(await ask(`2001:db8:1:2::${(i + 1).toString(16)}`), 200, String(i));
+  assert.equal(await ask("2001:db8:1:2:ffff::9"), 429);
+  assert.equal(await ask("2001:db8:1:3::1"), 200);
+  assert.equal(await ask("203.0.113.77"), 200);
+});
+
+test("shares: live shared page includes shell parity controls while static page emits zero script", async () => {
+  const s = setup();
+  // Static non-live share: zero <script>
+  const stat = await share(s, [["index.html", PAGE]], { title: "Static" });
+  const statHtml = await (await page(req("GET", `/a/${stat.id}`), s.env)).text();
+  assert.doesNotMatch(statHtml, /<script/);
+
+  // Live-enabled share: emits theme, width, source, remix, access controls & modals
+  s.env.LIVE = { get: () => ({ fetch: async () => new Response("{}") }) };
+  s.env.LIVE_KEY = "test-live-key-0123456789";
+  const liveShare = await share(s, [["index.html", PAGE]], { title: "Live App", capabilities: { db: {} } });
+  const liveHtml = await (await page(req("GET", `/a/${liveShare.id}`), s.env)).text();
+  for (const cls of ["theme-btn", "width-btn", "src-btn", "remix-btn", "access-btn", "src-modal", "remix-modal", "access-modal"]) {
+    assert.ok(liveHtml.includes(cls), `live page missing ${cls}`);
+  }
+  assert.ok(liveHtml.includes("X-Owner-Key"), "owner access drawer must authenticate with X-Owner-Key");
+  assert.equal(liveHtml.match(/<img/g).length, 1, "brand bird stays the sole <img>");
 });

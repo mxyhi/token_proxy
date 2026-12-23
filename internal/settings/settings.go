@@ -430,6 +430,12 @@ type Settings struct {
 	// such an image goes as written and the request's record says so.
 	RedactImagesOff    bool `json:"redactImagesOff,omitempty"`
 	RedactImagesStrict bool `json:"redactImagesStrict,omitempty"`
+	// RedactNewGroups makes a routing group start as Always masked
+	// (provider.RedactOn) instead of following its providers (bxgz233 on
+	// X, who makes groups often). It is read as a group is made
+	// (provider.SaveGroup) and only by one that says nothing of masking:
+	// the groups there are stay as they are, on or off.
+	RedactNewGroups bool `json:"redactNewGroups,omitempty"`
 	// ImageReaderSystem reads images with this system's own reader
 	// (Vision, Windows OCR, Tesseract; none in Docker) while a local one
 	// (PP-OCR, pii.DownloadOCR) is on disk: Settings › Privacy & Security's "Read
@@ -1984,6 +1990,67 @@ type Settings struct {
 	// while working elsewhere). This computer's own, as the window's size
 	// and place are.
 	OnTop bool `json:"onTop,omitempty"`
+	// Skydive lets a client open ChatGPT's desktop sessions through the
+	// gateway (POST /realtime/sd): the model sees a computer's screen and
+	// uses its mouse and keyboard, on the user's ChatGPT account. Off
+	// until the user turns it on, and this computer's own.
+	Skydive bool `json:"skydive,omitempty"`
+	// SkydivePrefs is how magpie's own Skydive window works, set from its
+	// page; this computer's own, as its displays and folders are.
+	SkydivePrefs SkydivePrefs `json:"skydivePrefs,omitzero"`
+}
+
+// SkydivePrefs are the choices of magpie's own Skydive window. The zero
+// value is how it comes.
+type SkydivePrefs struct {
+	// Model is "" for the default model, "fastest" for the one ChatGPT
+	// gives its largest plan.
+	Model string `json:"model,omitempty"`
+	// Account is the ChatGPT account its sessions are opened on, by its
+	// login's id (provider.LoginID); "" leaves it to magpie. One signed
+	// out since stays chosen: its sessions are refused, not opened on
+	// another's allowance.
+	Account string `json:"account,omitempty"`
+	// Speed is how the pointer and keys go: "" (balanced), "deliberate"
+	// or "fast".
+	Speed string `json:"speed,omitempty"`
+	// Display is the display shown to the model, 0 for the main one. One
+	// that is no longer connected counts as the main one.
+	Display uint32 `json:"display,omitempty"`
+	// Instructions are the user's own, given to the model as a session
+	// starts.
+	Instructions string `json:"instructions,omitempty"`
+	// Folder is where the model is told to save files; "" says nothing.
+	Folder string `json:"folder,omitempty"`
+	// SeeComposer leaves magpie's Skydive window in the picture the model
+	// is sent; it is cut out otherwise.
+	SeeComposer bool `json:"seeComposer,omitempty"`
+	// Shortcut shows the window from any app: "" for the usual one,
+	// SkydiveNoShortcut for none.
+	Shortcut string `json:"shortcut,omitempty"`
+}
+
+// SkydiveNoShortcut is SkydivePrefs.Shortcut turned off.
+const SkydiveNoShortcut = "none"
+
+// SkydiveInstructionsMost is how many bytes SkydivePrefs.Instructions
+// keeps: what a session's context takes, less what else is in it.
+const SkydiveInstructionsMost = 16 << 10
+
+// Check says what is wrong with p, for a page to show; nil when it can be
+// saved. The shortcut is the app's to judge.
+func (p SkydivePrefs) Check() error {
+	switch {
+	case p.Model != "" && p.Model != "fastest":
+		return fmt.Errorf("%q isn't a Skydive model", p.Model)
+	case p.Speed != "" && p.Speed != "deliberate" && p.Speed != "fast":
+		return fmt.Errorf("%q isn't a Skydive speed", p.Speed)
+	case len(p.Account) > 200 || strings.ContainsFunc(p.Account, func(r rune) bool { return r <= ' ' || r > '~' }):
+		return fmt.Errorf("%.40q isn't an account's id", p.Account)
+	case len(p.Instructions) > SkydiveInstructionsMost:
+		return errors.New("These instructions are too long")
+	}
+	return nil
 }
 
 // ModelPrice is the price of one model as the user states it. Each part is a
@@ -2697,6 +2764,7 @@ func (s Settings) Compact() int {
 // (ClientLooks), whether the local masking model is on
 // (it is downloaded on this computer alone), how many Claude Code processes may run (its memory),
 // whether magpie downloads Claude Code here,
+// whether Skydive may be used here,
 // whether every agent's telemetry is off (in this computer's files),
 // what the menu bar or tray shows beside magpie's icon (yoooo on
 // Discord: usage turned off on a Mac came back from a Windows box that
@@ -2721,6 +2789,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.UpdateHook, s.UpdateHookToken = cur.UpdateHook, cur.UpdateHookToken // this container's
 	s.WindowMaximised, s.KeepAwake, s.KeepAwakeDisplay = cur.WindowMaximised, cur.KeepAwake, cur.KeepAwakeDisplay
 	s.WindowAt, s.OnTop = cur.WindowAt, cur.OnTop
+	s.Skydive, s.SkydivePrefs = cur.Skydive, cur.SkydivePrefs // the use of this computer, asked for here alone
 	s.TrayUsages, s.TrayUsage, s.TrayUsageEvery, s.TrayNoLogos, s.TrayNoBird, s.TrayPace, s.TrayNoCost = cur.TrayUsages, cur.TrayUsage, cur.TrayUsageEvery, cur.TrayNoLogos, cur.TrayNoBird, cur.TrayPace, cur.TrayNoCost
 	s.TrayWindows, s.TrayNoNumber, s.TrayCurrency, s.TrayAnthropicMark = cur.TrayWindows, cur.TrayNoNumber, cur.TrayCurrency, cur.TrayAnthropicMark
 	s.TrayNoActivity = cur.TrayNoActivity
@@ -3430,6 +3499,33 @@ func SetOnTop(on bool) error {
 		return err
 	}
 	s.OnTop = on
+	return save(s, false)
+}
+
+// SetSkydive sets Skydive alone, from what the file holds now; a file that
+// can't be read is left as it is.
+func SetSkydive(on bool) error {
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.Skydive = on
+	return save(s, false)
+}
+
+// SetSkydivePrefs sets SkydivePrefs alone, from what the file holds now; a
+// file that can't be read is left as it is.
+func SetSkydivePrefs(p SkydivePrefs) error {
+	if err := p.Check(); err != nil {
+		return err
+	}
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.SkydivePrefs = p
 	return save(s, false)
 }
 

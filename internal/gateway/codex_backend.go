@@ -1281,6 +1281,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// matching provider.codexBody on /v1/responses
 		body = codexTierTakenOut(body)
 	}
+	// a turn Codex asked on another model, a routing group's name say, and
+	// magpie put on this one: its metadata names the model that goes, as
+	// on an account's. One on the model Codex asked for goes as it came.
+	moved := ""
+	if base == provider.CodexBase {
+		if strings.HasPrefix(rest, "/images/") {
+			moved = modelOf(body) // for a chat on one of magpie's names
+		} else if asked, sent := codexAskedOf(r.Context()), modelOf(body); asked != "" && asked != sent {
+			moved, body = sent, withTurnModel(body, sent)
+		}
+	}
 	// Codex's own drawing, which asks size "auto" every time, is asked at
 	// the resolution Settings set (codexAskedTier); untiered is the call
 	// as Codex sent it, asked once more should OpenAI turn that size away
@@ -1585,6 +1596,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				return
 			}
 			copyHeaders(req.Header, r.Header)
+			provider.CodexTurnModelHeader(req.Header, rest, moved)
 			// Orca's Codex as the Codex TUI, when the user asked for it
 			orcaAsTUI(req.Header)
 			if on != nil {
@@ -3046,6 +3058,23 @@ func codexMerged(own []any, cached, audio bool) []any {
 			}
 		}
 	}
+	// a model the user typed in that the list hides, as ChatGPT hides
+	// gpt-5.6-sol while it retires it, is shown: Codex offers no hidden
+	// one, and by magpie's id beside it it would lose the entry's own
+	// instructions, tool search and limits (sleepy_bin_cat on X). All else
+	// of the entry stays, the upgrade it names too, which Codex asks about
+	// once and moves nobody by itself. Every other hidden one stays hidden.
+	// Codex's last list has the entry as it was handed it: hidden again
+	// once the user took the model out.
+	see := codexVisibility(cached)
+	for _, m := range own {
+		if o, ok := m.(map[string]any); ok {
+			slug, _ := o["slug"].(string)
+			if v, _ := o["visibility"].(string); v != see(slug, v) {
+				o["visibility"] = see(slug, v)
+			}
+		}
+	}
 	// the windows the user set on the codex provider, as /v1/models says
 	// them (#674); a cached entry, which keeps what magpie handed Codex
 	// last, takes the account's own list's back when none is set
@@ -3180,6 +3209,28 @@ func codexMerged(own []any, cached, audio bool) []any {
 	// among the 100, wherever the user's order put them (maiya on Discord)
 	codexcat.FitOwn(all, usage.CodexUsed(), func(slug string) bool { return mine[slug] })
 	return all
+}
+
+// codexVisibility is the visibility magpie hands Codex a model of its own
+// with, given the one its entry has: a hidden one the user typed in is
+// listed (provider.CodexTyped). cached is for an entry read from Codex's
+// last list, which has it as magpie handed it: listed there, hidden by the
+// backend and not typed now, it is hidden again.
+func codexVisibility(cached bool) func(slug, was string) string {
+	typed := provider.CodexTyped()
+	var hides []string
+	if cached {
+		hides = provider.CodexHides()
+	}
+	return func(slug, was string) string {
+		switch {
+		case was == "hide" && typed[slug]:
+			return "list"
+		case was == "list" && !typed[slug] && slices.Contains(hides, slug):
+			return "hide"
+		}
+		return was
+	}
 }
 
 // modelsEtag is the X-Models-Etag of a backend reply as Codex should read
@@ -3400,7 +3451,26 @@ func codexInputItemChanges(it []byte, magpieModel, native bool) bool {
 
 // turnMetadataHeader is where Codex says what a request is for, as it does
 // in client_metadata's x-codex-turn-metadata too.
-const turnMetadataHeader = "X-Codex-Turn-Metadata"
+const turnMetadataHeader = provider.CodexTurnMetadata
+
+// withTurnModel is body, a Codex request, with the turn's metadata in its
+// client_metadata naming model (provider.CodexTurnModel), every other byte
+// as it was.
+func withTurnModel(body []byte, model string) []byte {
+	meta := topGet(body, "client_metadata").Get("x-codex-turn-metadata")
+	if meta.Type != gjson.String || meta.Index <= 0 {
+		return body
+	}
+	to := provider.CodexTurnModel(meta.Str, model)
+	if to == meta.Str {
+		return body
+	}
+	raw, err := marshalPlain(to)
+	if err != nil {
+		return body
+	}
+	return slices.Concat(body[:meta.Index], raw, body[meta.Index+len(meta.Raw):])
+}
 
 // localCompactionTurn is Codex's turn metadata for a compaction magpie
 // summarises itself, as Codex says it of the summary it asks a provider

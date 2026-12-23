@@ -1,0 +1,587 @@
+//go:build !nogui
+
+package gui
+
+import (
+	"maps"
+	"strings"
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/settings"
+)
+
+// Native Wails v3 standalone window host & OS bridge for `claude.use("desktop")`.
+// Each installed/launched desktop artifact opens in its own WebviewWindow and
+// exposes full window, screen, menu, tray, dock, notification, and global
+// shortcut control backed by Wails v3 and native OS APIs.
+
+type wailsArtifactWindow struct {
+	mu      sync.Mutex
+	app     *application.App
+	artID   string
+	w       *application.WebviewWindow
+	tray    *application.SystemTray
+	options map[string]any
+	bounds  map[string]any
+}
+
+// win is the window, nil once it is closed.
+func (a *wailsArtifactWindow) win() *application.WebviewWindow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.w
+}
+
+func (a *wailsArtifactWindow) SetOptions(opts map[string]any) map[string]any {
+	a.mu.Lock()
+	for k, v := range opts {
+		if _, had := a.options[k]; had || len(a.options) < 64 {
+			a.options[k] = v
+		}
+	}
+	w := a.w
+	snap := maps.Clone(a.options)
+	a.mu.Unlock()
+
+	if w != nil {
+		title, _ := opts["title"].(string)
+		top, setTop := opts["alwaysOnTop"].(bool)
+		res, setRes := opts["resizable"].(bool)
+		frame, setFrame := opts["frameless"].(bool)
+		trans, setTrans := opts["transparent"].(bool)
+		bgStr, setBG := opts["backgroundColor"].(string)
+		opacity, setOpacity := opts["opacity"].(float64)
+		minW, hasMinW := opts["minWidth"].(float64)
+		minH, hasMinH := opts["minHeight"].(float64)
+		maxW, hasMaxW := opts["maxWidth"].(float64)
+		maxH, hasMaxH := opts["maxHeight"].(float64)
+		ww, hasW := opts["width"].(float64)
+		hh, hasH := opts["height"].(float64)
+
+		application.InvokeAsync(func() {
+			if title != "" {
+				w.SetTitle(title)
+			}
+			if setTop {
+				w.SetAlwaysOnTop(top)
+			}
+			if setRes {
+				w.SetResizable(res)
+			}
+			if setFrame {
+				w.SetFrameless(frame)
+			}
+			if setTrans {
+				if trans {
+					w.SetBackgroundColour(application.NewRGBA(0, 0, 0, 0))
+				}
+				setArtifactWindowTransparent(w.NativeWindow(), trans)
+			}
+			if setBG {
+				if r, g, b, al, ok := parseHexColor(bgStr); ok {
+					w.SetBackgroundColour(application.NewRGBA(r, g, b, al))
+					if al < 255 {
+						setArtifactWindowTransparent(w.NativeWindow(), true)
+					}
+				}
+			}
+			if setOpacity {
+				setArtifactWindowOpacity(w.NativeWindow(), opacity)
+			}
+			if hasMinW || hasMinH {
+				mw, mh := int(minW), int(minH)
+				if mw <= 0 {
+					mw = 240
+				}
+				if mh <= 0 {
+					mh = 180
+				}
+				w.SetMinSize(mw, mh)
+			}
+			if hasMaxW || hasMaxH {
+				w.SetMaxSize(int(maxW), int(maxH))
+			}
+			if hasW && hasH && ww > 0 && hh > 0 {
+				w.SetSize(int(ww), int(hh))
+			}
+		})
+	}
+	return snap
+}
+
+func (a *wailsArtifactWindow) GetOptions() map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.options)
+}
+
+func (a *wailsArtifactWindow) SetBounds(b map[string]any) map[string]any {
+	a.mu.Lock()
+	maps.Copy(a.bounds, b)
+	w := a.w
+	ww, _ := a.bounds["width"].(float64)
+	hh, _ := a.bounds["height"].(float64)
+	xx, hasX := a.bounds["x"].(float64)
+	yy, hasY := a.bounds["y"].(float64)
+	snap := maps.Clone(a.bounds)
+	a.mu.Unlock()
+
+	if w != nil {
+		application.InvokeAsync(func() {
+			if ww > 0 && hh > 0 {
+				w.SetSize(int(ww), int(hh))
+			}
+			if hasX && hasY {
+				w.SetPosition(int(xx), int(yy))
+			}
+		})
+	}
+	return snap
+}
+
+// GetBounds asks the window outside the lock: the main thread takes it when
+// the window closes.
+func (a *wailsArtifactWindow) GetBounds() map[string]any {
+	w := a.win()
+	var ww, hh, xx, yy int
+	if w != nil {
+		application.InvokeSync(func() {
+			ww, hh = w.Size()
+			xx, yy = w.Position()
+		})
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w != nil {
+		// float64, as the page's own are
+		a.bounds["x"], a.bounds["y"] = float64(xx), float64(yy)
+		a.bounds["width"], a.bounds["height"] = float64(ww), float64(hh)
+	}
+	return maps.Clone(a.bounds)
+}
+
+func (a *wailsArtifactWindow) Place(pos string) {
+	w := a.win()
+	if w == nil {
+		return
+	}
+	pos = strings.TrimSpace(pos)
+	if pos == "" || strings.EqualFold(pos, "center") || strings.EqualFold(pos, "centre") {
+		application.InvokeAsync(func() { w.Center() })
+		return
+	}
+	application.InvokeAsync(func() {
+		var scr *application.Screen
+		if s, err := w.GetScreen(); err == nil && s != nil {
+			scr = s
+		} else if a.app != nil {
+			scr = a.app.Screen.GetPrimary()
+		}
+		if scr == nil {
+			w.Center()
+			return
+		}
+		ww, hh := w.Size()
+		wa := desktopRect{
+			X:      scr.WorkArea.X,
+			Y:      scr.WorkArea.Y,
+			Width:  scr.WorkArea.Width,
+			Height: scr.WorkArea.Height,
+		}
+		if wa.Width <= 0 || wa.Height <= 0 {
+			wa = desktopRect{X: scr.Bounds.X, Y: scr.Bounds.Y, Width: scr.Bounds.Width, Height: scr.Bounds.Height}
+		}
+		x, y := computeWindowPlacement(pos, wa, ww, hh)
+		w.SetPosition(x, y)
+	})
+}
+
+func (a *wailsArtifactWindow) Show() {
+	if w := a.win(); w != nil {
+		application.InvokeAsync(func() { showHere(w, true) })
+	}
+}
+
+func (a *wailsArtifactWindow) Hide() {
+	if w := a.win(); w != nil {
+		application.InvokeAsync(func() { w.Hide() })
+	}
+}
+
+func (a *wailsArtifactWindow) Print() error {
+	w := a.win()
+	if w == nil {
+		return nil
+	}
+	var err error
+	application.InvokeSync(func() {
+		err = w.Print()
+	})
+	return err
+}
+
+func (a *wailsArtifactWindow) SetIgnoreMouseEvents(ignore bool) {
+	if w := a.win(); w != nil {
+		application.InvokeAsync(func() { w.SetIgnoreMouseEvents(ignore) })
+	}
+}
+
+func (a *wailsArtifactWindow) SetVisibleOnAllWorkspaces(on bool) {
+	if w := a.win(); w != nil {
+		application.InvokeAsync(func() {
+			setArtifactWindowAllWorkspaces(w.NativeWindow(), on)
+		})
+	}
+}
+
+func (a *wailsArtifactWindow) SetDraggableRegions(regs []map[string]any) {
+	if w := a.win(); w != nil {
+		cp := make([]map[string]any, len(regs))
+		for i, r := range regs {
+			cp[i] = maps.Clone(r)
+		}
+		application.InvokeAsync(func() {
+			setArtifactWindowDragRegions(w.NativeWindow(), cp)
+		})
+	}
+}
+
+func buildWailsMenu(handleID string, items []map[string]any, emit gateway.DesktopEventSink) *application.Menu {
+	m := application.NewMenu()
+	var addItems func(target *application.Menu, list []map[string]any)
+	addItems = func(target *application.Menu, list []map[string]any) {
+		for _, it := range list {
+			typ, _ := it["type"].(string)
+			if typ == "separator" {
+				target.AddSeparator()
+				continue
+			}
+			label, _ := it["label"].(string)
+			if rawSub, ok := it["submenu"].([]any); ok && len(rawSub) > 0 {
+				sub := target.AddSubmenu(label)
+				var subMaps []map[string]any
+				for _, s := range rawSub {
+					if sm, ok := s.(map[string]any); ok {
+						subMaps = append(subMaps, sm)
+					}
+				}
+				addItems(sub, subMaps)
+				continue
+			}
+			var mi *application.MenuItem
+			switch typ {
+			case "checkbox":
+				checked, _ := it["checked"].(bool)
+				mi = target.AddCheckbox(label, checked)
+			case "radio":
+				checked, _ := it["checked"].(bool)
+				mi = target.AddRadio(label, checked)
+			default:
+				mi = target.Add(label)
+			}
+			if en, ok := it["enabled"].(bool); ok {
+				mi.SetEnabled(en)
+			}
+			if acc, _ := it["accelerator"].(string); acc != "" {
+				mi.SetAccelerator(acc)
+			}
+			if tip, _ := it["tooltip"].(string); tip != "" {
+				mi.SetTooltip(tip)
+			}
+			if cid, _ := it["click"].(string); cid != "" && emit != nil {
+				clickID := cid
+				mi.OnClick(func(*application.Context) {
+					emit(handleID, "click", map[string]any{"item": clickID, "checked": mi.Checked()})
+				})
+			}
+		}
+	}
+	addItems(m, items)
+	return m
+}
+
+func (a *wailsArtifactWindow) SetApplicationMenu(items []map[string]any) {
+	_ = a.SetApplicationMenuWithSink("", items, nil)
+}
+
+func (a *wailsArtifactWindow) SetApplicationMenuWithSink(handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
+	w := a.win()
+	if w == nil {
+		return nil
+	}
+	application.InvokeAsync(func() {
+		if len(items) == 0 {
+			w.SetMenu(nil)
+			return
+		}
+		w.SetMenu(buildWailsMenu(handleID, items, emit))
+	})
+	return nil
+}
+
+func (a *wailsArtifactWindow) PopupMenu(items []map[string]any) {
+	_ = nativePopupMenu("", items, nil)
+}
+
+func (a *wailsArtifactWindow) SetDockBadge(badge string) {
+	_ = nativeSetDockBadge(badge)
+}
+
+func (a *wailsArtifactWindow) SetTray(opts map[string]any) {
+	if a.app == nil {
+		return
+	}
+	a.mu.Lock()
+	old := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	application.InvokeAsync(func() {
+		if old != nil {
+			old.Destroy()
+		}
+		if len(opts) == 0 {
+			return
+		}
+		tr := a.app.SystemTray.New()
+		applyTrayOpts(tr, "", opts, nil)
+		tr.Run()
+		a.mu.Lock()
+		if a.w != nil {
+			a.tray = tr
+		} else {
+			tr.Destroy()
+		}
+		a.mu.Unlock()
+	})
+}
+
+func (a *wailsArtifactWindow) RemoveTray() {
+	a.mu.Lock()
+	old := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	if old != nil {
+		application.InvokeAsync(func() { old.Destroy() })
+	}
+}
+
+func (a *wailsArtifactWindow) ShowNotification(title, body string) {
+	_ = gateway.ShowDesktopOSNotification(title, body)
+}
+
+func applyTrayOpts(tr *application.SystemTray, handleID string, opts map[string]any, emit gateway.DesktopEventSink) {
+	if title, _ := opts["title"].(string); title != "" {
+		tr.SetLabel(title)
+	}
+	if tip, _ := opts["tooltip"].(string); tip != "" {
+		tr.SetTooltip(tip)
+	}
+	if iconStr, _ := opts["icon"].(string); iconStr != "" {
+		if b, ok := decodeDesktopIcon(iconStr); ok {
+			tr.SetIcon(b)
+		}
+	}
+	if rawMenu, ok := opts["menu"].([]any); ok && len(rawMenu) > 0 {
+		var items []map[string]any
+		for _, it := range rawMenu {
+			if m, ok := it.(map[string]any); ok {
+				items = append(items, m)
+			}
+		}
+		if len(items) > 0 {
+			tr.SetMenu(buildWailsMenu(handleID, items, emit))
+		}
+	}
+	if emit != nil && handleID != "" {
+		tr.OnClick(func() {
+			emit(handleID, "pressed", map[string]any{})
+		})
+	}
+}
+
+// wailsDesktopHost implements gateway.DesktopHostBridge for app-wide OS APIs
+// (displays, cursor point, notifications, global shortcuts, dock, tray, menus).
+type wailsDesktopHost struct {
+	app   *application.App
+	mu    sync.Mutex
+	trays map[string]*application.SystemTray
+}
+
+func (d *wailsDesktopHost) AllDisplays() []map[string]any {
+	if d.app == nil {
+		return nil
+	}
+	var screens []*application.Screen
+	application.InvokeSync(func() {
+		screens = d.app.Screen.GetAll()
+	})
+	if len(screens) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(screens))
+	for i, s := range screens {
+		if s == nil {
+			continue
+		}
+		scale := float64(s.ScaleFactor)
+		if scale <= 0 {
+			scale = 1
+		}
+		out = append(out, map[string]any{
+			"id":          s.ID,
+			"index":       i,
+			"name":        s.Name,
+			"bounds":      map[string]any{"x": s.Bounds.X, "y": s.Bounds.Y, "width": s.Bounds.Width, "height": s.Bounds.Height},
+			"workArea":    map[string]any{"x": s.WorkArea.X, "y": s.WorkArea.Y, "width": s.WorkArea.Width, "height": s.WorkArea.Height},
+			"scaleFactor": scale,
+			"rotation":    float64(s.Rotation),
+			"primary":     s.IsPrimary,
+		})
+	}
+	return out
+}
+
+func (d *wailsDesktopHost) CursorScreenPoint() (int, int, bool) {
+	return nativeCursorScreenPoint()
+}
+
+func (d *wailsDesktopHost) ShowNotification(title, body string) error {
+	return gateway.ShowDesktopOSNotification(title, body)
+}
+
+func (d *wailsDesktopHost) RegisterShortcut(artID, handleID, accelerator string, emit gateway.DesktopEventSink) bool {
+	return nativeRegisterShortcut(artID, handleID, accelerator, emit)
+}
+
+func (d *wailsDesktopHost) UnregisterShortcut(artID, accelerator string) {
+	nativeUnregisterShortcut(artID, accelerator)
+}
+
+func (d *wailsDesktopHost) UnregisterAllShortcuts(artID string) {
+	nativeUnregisterAllShortcuts(artID)
+}
+
+func (d *wailsDesktopHost) SetDockBadge(badge string) error {
+	return nativeSetDockBadge(badge)
+}
+
+func (d *wailsDesktopHost) SetDockIcon(icon string) error {
+	if strings.TrimSpace(icon) == "" {
+		return nativeSetDockIcon(nil)
+	}
+	b, ok := decodeDesktopIcon(icon)
+	if !ok {
+		return nil
+	}
+	return nativeSetDockIcon(b)
+}
+
+func (d *wailsDesktopHost) SetTray(artID, handleID string, opts map[string]any, emit gateway.DesktopEventSink) error {
+	if d.app == nil {
+		return nil
+	}
+	d.mu.Lock()
+	old := d.trays[artID]
+	delete(d.trays, artID)
+	d.mu.Unlock()
+
+	application.InvokeSync(func() {
+		if old != nil {
+			old.Destroy()
+		}
+		tr := d.app.SystemTray.New()
+		applyTrayOpts(tr, handleID, opts, emit)
+		tr.Run()
+		d.mu.Lock()
+		d.trays[artID] = tr
+		d.mu.Unlock()
+	})
+	return nil
+}
+
+func (d *wailsDesktopHost) RemoveTray(artID string) {
+	d.mu.Lock()
+	old := d.trays[artID]
+	delete(d.trays, artID)
+	d.mu.Unlock()
+	if old != nil {
+		application.InvokeAsync(func() { old.Destroy() })
+	}
+}
+
+func (d *wailsDesktopHost) PopupMenu(_ string, handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
+	return nativePopupMenu(handleID, items, emit)
+}
+
+func (h *host) installArtifactDesktopHost() {
+	bridge := &wailsDesktopHost{
+		app:   h.app,
+		trays: map[string]*application.SystemTray{},
+	}
+	gateway.SetDesktopHostBridge(bridge)
+
+	var mu sync.Mutex
+	wins := map[string]*wailsArtifactWindow{}
+	gateway.SetDesktopWindowOpener(func(id, title, url string, width, height int) (gateway.DesktopWindowController, error) {
+		mu.Lock()
+		existing := wins[id]
+		mu.Unlock()
+		if existing != nil && existing.win() != nil {
+			existing.Show()
+			return existing, nil
+		}
+		if width <= 0 {
+			width = 1024
+		}
+		if height <= 0 {
+			height = 720
+		}
+		aw := &wailsArtifactWindow{
+			app:     h.app,
+			artID:   id,
+			options: map[string]any{"title": title, "width": width, "height": height, "resizable": true},
+			bounds:  map[string]any{"x": 120, "y": 90, "width": width, "height": height},
+		}
+		application.InvokeSync(func() {
+			h.dockFront(settings.Load(), true, true)
+			w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+				Name:      "artifact-" + id,
+				Title:     title,
+				URL:       url,
+				Width:     width,
+				Height:    height,
+				MinWidth:  360,
+				MinHeight: 280,
+				Zoom:      h.zoom(),
+			})
+			aw.mu.Lock()
+			aw.w = w
+			aw.mu.Unlock()
+			mu.Lock()
+			wins[id] = aw
+			mu.Unlock()
+			solidFrame(w)
+			w.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+				clearArtifactWindowDragRegions(w.NativeWindow())
+				mu.Lock()
+				if wins[id] == aw {
+					delete(wins, id)
+				}
+				mu.Unlock()
+				aw.mu.Lock()
+				aw.w = nil
+				aw.mu.Unlock()
+				aw.RemoveTray()
+				bridge.RemoveTray(id)
+				bridge.UnregisterAllShortcuts(id)
+			})
+			w.Center()
+			showHere(w, true)
+		})
+		return aw, nil
+	})
+}

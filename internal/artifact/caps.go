@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,15 +23,36 @@ import (
 // the one before forward, an empty object clears it, and any other object
 // is the whole set.
 
-// Capability names as Claude's runtime contract 0.2.99 has them. Those in
+// RuntimeContract is the Claude artifact runtime contract version this
+// magpie implements.
+const RuntimeContract = "0.2.110"
+
+// Capability names as Claude's runtime contract 0.2.110 has them. Those in
 // ServedCaps are what this magpie serves; the rest are kept as declared and
 // resolve null on the page, as an unserved capability does on claude.ai.
-var capabilityNames = []string{"artifact", "assets", "comments", "db", "dictation", "downloads", "files", "mcp", "room", "sample", "self", "tts", "user"}
+var capabilityNames = []string{
+	"artifact", "assets", "call", "camera", "comments", "db", "desktop",
+	"dictation", "downloads", "embed", "endpoints", "files", "geolocation",
+	"mcp", "microphone", "midi", "motion", "network", "notifications",
+	"paste", "reads", "room", "sample", "screenshare", "self", "server",
+	"session", "speech", "trace", "tts", "ui", "user",
+}
+
+// DeviceCaps are the browser device permission capabilities: declared in
+// capabilities and governed through permissions + iframe allow delegation
+// rather than returning a claude.use() namespace object.
+var DeviceCaps = []string{"camera", "geolocation", "microphone", "midi", "motion", "screenshare", "speech"}
 
 // ServedCaps are the capabilities the page runtime gives a page that declares
 // them; permissions is built in and never declared. self is artifact's
 // former name, and resolves the same namespace.
-var ServedCaps = []string{"artifact", "assets", "comments", "db", "dictation", "downloads", "files", "mcp", "room", "sample", "self", "tts", "user"}
+var ServedCaps = []string{
+	"artifact", "assets", "call", "camera", "comments", "db", "desktop",
+	"dictation", "downloads", "embed", "endpoints", "files", "geolocation",
+	"mcp", "microphone", "midi", "motion", "network", "paste", "reads",
+	"room", "sample", "screenshare", "self", "server", "session", "speech",
+	"trace", "tts", "ui", "user",
+}
 
 // Capabilities is a version's declaration, by name.
 type Capabilities map[string]json.RawMessage
@@ -112,6 +134,51 @@ func ParseCapabilities(raw json.RawMessage) (Capabilities, error) {
 			return nil, fmt.Errorf("capability room: %w", err)
 		}
 	}
+	if v, ok := c["network"]; ok {
+		if _, err := ParseNetworkConfig(v); err != nil {
+			return nil, fmt.Errorf("capability network: %w", err)
+		}
+	}
+	if v, ok := c["reads"]; ok {
+		if _, err := ParseReadsConfig(v); err != nil {
+			return nil, fmt.Errorf("capability reads: %w", err)
+		}
+	}
+	if v, ok := c["embed"]; ok {
+		if _, err := ParseEmbedConfig(v); err != nil {
+			return nil, fmt.Errorf("capability embed: %w", err)
+		}
+	}
+	if v, ok := c["ui"]; ok {
+		if _, err := ParseUIConfig(v); err != nil {
+			return nil, fmt.Errorf("capability ui: %w", err)
+		}
+	}
+	if v, ok := c["session"]; ok {
+		if _, err := ParseSessionConfig(v); err != nil {
+			return nil, fmt.Errorf("capability session: %w", err)
+		}
+	}
+	if v, ok := c["endpoints"]; ok {
+		if _, err := ParseEndpointsConfig(v); err != nil {
+			return nil, fmt.Errorf("capability endpoints: %w", err)
+		}
+	}
+	if v, ok := c["server"]; ok {
+		if _, err := ParseServerConfig(v); err != nil {
+			return nil, fmt.Errorf("capability server: %w", err)
+		}
+	}
+	if v, ok := c["call"]; ok {
+		if _, err := ParseCallConfig(v); err != nil {
+			return nil, fmt.Errorf("capability call: %w", err)
+		}
+	}
+	if v, ok := c["desktop"]; ok {
+		if _, err := ParseDesktopConfig(v); err != nil {
+			return nil, fmt.Errorf("capability desktop: %w", err)
+		}
+	}
 	for _, name := range []string{"artifact", "self"} {
 		if v, ok := c[name]; ok {
 			if _, err := ParseArtifactConfig(v); err != nil {
@@ -165,9 +232,13 @@ func ParseAssetsConfig(raw json.RawMessage) (*AssetsConfig, error) {
 }
 
 // ArtifactConfig is the artifact capability's declaration (and self's,
-// its former name): {publish: false} keeps the page from saving itself.
+// its former name): {publish: false} keeps the page from saving itself,
+// {search: true} lets the page search artifacts, and kind names special
+// document kinds (e.g. "live_doc").
 type ArtifactConfig struct {
-	Publish *bool `json:"publish,omitempty"`
+	Publish *bool  `json:"publish,omitempty"`
+	Search  bool   `json:"search,omitempty"`
+	Kind    string `json:"kind,omitempty"`
 }
 
 // ParseArtifactConfig reads the artifact capability's declaration.
@@ -175,10 +246,28 @@ func ParseArtifactConfig(raw json.RawMessage) (*ArtifactConfig, error) {
 	a := &ArtifactConfig{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, a); err != nil {
-			return nil, errors.New("it is {} or {\"publish\": false}")
+			return nil, errors.New("it is {}, {\"publish\": false}, or {\"search\": true}")
 		}
 	}
+	if len(a.Kind) > 64 || strings.ContainsFunc(a.Kind, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, errors.New("kind is a short plain name")
+	}
 	return a, nil
+}
+
+// ArtifactSearch is whether the version's page declares artifact (or self)
+// with search: true.
+func (c Capabilities) ArtifactSearch() bool {
+	for _, name := range []string{"artifact", "self"} {
+		raw, ok := c[name]
+		if !ok {
+			continue
+		}
+		if a, err := ParseArtifactConfig(raw); err == nil && a.Search {
+			return true
+		}
+	}
+	return false
 }
 
 // CommentsConfig is the comments capability's declaration:
@@ -211,17 +300,38 @@ func CommentsComposerOnly(c Capabilities) bool {
 	return err != nil || cc.ComposerOnly
 }
 
-// SampleConfig is the sample capability's declaration: {images: true}
-// lets the page send images with its calls.
-type SampleConfig struct {
-	Images bool `json:"images,omitempty"`
+// CommentsCustomAnchors is whether the version's page declares comments
+// with customAnchors: it places the pins itself, and may stop an agent's
+// run on a thread (stopClaude).
+func CommentsCustomAnchors(c Capabilities) bool {
+	raw, ok := c["comments"]
+	if !ok {
+		return false
+	}
+	cc, err := ParseCommentsConfig(raw)
+	return err == nil && cc.CustomAnchors
 }
 
+// SampleConfig is the sample capability's declaration: {images: true}
+// lets the page send images with its calls; {webSearch: true} or
+// {webSearch: {maxSearches: N}} lets the page ask the model to search the web.
+type SampleConfig struct {
+	Images      bool            `json:"images,omitempty"`
+	WebSearch   json.RawMessage `json:"webSearch,omitempty"`
+	maxSearches int             // parsed from WebSearch (0 when disabled)
+}
+
+const (
+	sampleWebSearchDefault = 5
+	sampleWebSearchMax     = 20
+)
+
 // RoomConfig is the room capability's declaration: the event topics
-// opened below Editors (admin), each to "interact" or "admin". Presence
-// is anyone's in the room.
+// opened below Editors (admin), each to "interact" or "admin", and
+// followView: true to expose room.follow(). Presence is anyone's in the room.
 type RoomConfig struct {
-	Topics map[string]string `json:"topics,omitempty"`
+	Topics     map[string]string `json:"topics,omitempty"`
+	FollowView bool              `json:"followView,omitempty"`
 }
 
 var (
@@ -256,7 +366,27 @@ func ParseSampleConfig(raw json.RawMessage) (*SampleConfig, error) {
 	c := &SampleConfig{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, c); err != nil {
-			return nil, errors.New("it is {} or {\"images\": true}")
+			return nil, errors.New("it is {}, {\"images\": true}, or {\"webSearch\": true}")
+		}
+	}
+	if ws := bytes.TrimSpace(c.WebSearch); len(ws) > 0 && string(ws) != "null" && string(ws) != "false" {
+		if string(ws) == "true" {
+			c.maxSearches = sampleWebSearchDefault
+		} else {
+			var obj struct {
+				MaxSearches *int `json:"maxSearches"`
+			}
+			if ws[0] != '{' || json.Unmarshal(ws, &obj) != nil {
+				return nil, errors.New("webSearch is true, false, or {\"maxSearches\": 1..20}")
+			}
+			n := sampleWebSearchDefault
+			if obj.MaxSearches != nil {
+				n = *obj.MaxSearches
+				if n < 1 || n > sampleWebSearchMax {
+					return nil, fmt.Errorf("webSearch.maxSearches is 1 to %d, not %d", sampleWebSearchMax, n)
+				}
+			}
+			c.maxSearches = n
 		}
 	}
 	return c, nil
@@ -273,18 +403,36 @@ func (c Capabilities) SampleImages() bool {
 	return err == nil && s.Images
 }
 
+// SampleWebSearch reports whether the version's page may enable webSearch on
+// sample calls, and the maximum searches allowed per call.
+func (c Capabilities) SampleWebSearch() (bool, int) {
+	raw, ok := c["sample"]
+	if !ok {
+		return false, 0
+	}
+	s, err := ParseSampleConfig(raw)
+	if err != nil || s.maxSearches <= 0 {
+		return false, 0
+	}
+	return true, s.maxSearches
+}
+
 // MCPConfig is the mcp capability's declaration: the manifest of the
 // servers, and each one's tools, the page may call. A server is a
-// Library MCP server's name, or host:<name> for one on this computer,
-// which in magpie is every Library server too.
+// Library MCP server's name, host:<name> for one on this computer, or an
+// artifact-backed server (kind: "artifact" or listed in artifactServers)
+// exposing another artifact's OpenAPI endpoints as MCP tools.
 type MCPConfig struct {
-	Servers []MCPServerDecl `json:"servers"`
+	Servers         []MCPServerDecl `json:"servers"`
+	ArtifactServers []MCPServerDecl `json:"artifactServers,omitempty"`
 }
 
 // MCPServerDecl is one server of the mcp manifest.
 type MCPServerDecl struct {
-	Server string   `json:"server"`
-	Tools  []string `json:"tools"`
+	Server   string   `json:"server"`
+	Kind     string   `json:"kind,omitempty"`     // "" | "connector" | "artifact"
+	Artifact string   `json:"artifact,omitempty"` // target artifact id when Kind == "artifact"
+	Tools    []string `json:"tools"`
 }
 
 const (
@@ -311,41 +459,95 @@ func ParseMCPConfig(raw json.RawMessage) (*MCPConfig, error) {
 	if len(raw) == 0 || json.Unmarshal(raw, c) != nil {
 		return nil, shape
 	}
-	if len(c.Servers) == 0 || len(c.Servers) > mcpMostServers {
+	total := len(c.Servers) + len(c.ArtifactServers)
+	if total == 0 || total > mcpMostServers {
 		return nil, fmt.Errorf("servers lists 1 to %d servers: %w", mcpMostServers, shape)
 	}
 	seen := map[string]bool{}
-	for _, s := range c.Servers {
-		if s.Server == "" || len(s.Server) > 200 || strings.ContainsFunc(s.Server, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return nil, fmt.Errorf("server %q isn't a server's name", s.Server)
-		}
-		if seen[s.Server] {
-			return nil, fmt.Errorf("server %q is listed twice", s.Server)
-		}
-		seen[s.Server] = true
-		if len(s.Tools) == 0 || len(s.Tools) > mcpMostTools {
-			return nil, fmt.Errorf("server %q lists 1 to %d tools", s.Server, mcpMostTools)
-		}
-		tools := map[string]bool{}
-		for _, t := range s.Tools {
-			if !mcpToolName(t) {
-				return nil, fmt.Errorf("server %q: %q isn't a tool's name", s.Server, t)
+	checkList := func(list []MCPServerDecl, defaultKind string) error {
+		for i := range list {
+			s := &list[i]
+			if s.Kind == "" {
+				s.Kind = defaultKind
 			}
-			if tools[t] {
-				return nil, fmt.Errorf("server %q lists tool %q twice", s.Server, t)
+			if s.Kind != "" && s.Kind != "connector" && s.Kind != "artifact" {
+				return fmt.Errorf("server %q: kind must be connector or artifact", s.Server)
 			}
-			tools[t] = true
+			if s.Server == "" || len(s.Server) > 200 || strings.ContainsFunc(s.Server, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+				return fmt.Errorf("server %q isn't a server's name", s.Server)
+			}
+			if s.Kind == "artifact" {
+				target := s.Artifact
+				if target == "" {
+					target = s.Server
+				}
+				if !ValidID(target) {
+					return fmt.Errorf("artifact server %q must specify a valid target artifact id", s.Server)
+				}
+				s.Artifact = target
+			}
+			if seen[s.Server] {
+				return fmt.Errorf("server %q is listed twice", s.Server)
+			}
+			seen[s.Server] = true
+			if len(s.Tools) == 0 || len(s.Tools) > mcpMostTools {
+				return fmt.Errorf("server %q lists 1 to %d tools", s.Server, mcpMostTools)
+			}
+			tools := map[string]bool{}
+			for _, t := range s.Tools {
+				if !mcpToolName(t) {
+					return fmt.Errorf("server %q: %q isn't a tool's name", s.Server, t)
+				}
+				if tools[t] {
+					return fmt.Errorf("server %q lists tool %q twice", s.Server, t)
+				}
+				tools[t] = true
+			}
 		}
+		return nil
+	}
+	if err := checkList(c.Servers, ""); err != nil {
+		return nil, err
+	}
+	if err := checkList(c.ArtifactServers, "artifact"); err != nil {
+		return nil, err
 	}
 	return c, nil
 }
 
+// AllServers returns connector servers followed by artifact-backed servers.
+func (c *MCPConfig) AllServers() []MCPServerDecl {
+	if c == nil {
+		return nil
+	}
+	out := make([]MCPServerDecl, 0, len(c.Servers)+len(c.ArtifactServers))
+	out = append(out, c.Servers...)
+	out = append(out, c.ArtifactServers...)
+	return out
+}
+
+// ServerDecl returns the manifest declaration for server, or nil.
+func (c *MCPConfig) ServerDecl(server string) *MCPServerDecl {
+	if c == nil {
+		return nil
+	}
+	for i := range c.Servers {
+		if c.Servers[i].Server == server {
+			return &c.Servers[i]
+		}
+	}
+	for i := range c.ArtifactServers {
+		if c.ArtifactServers[i].Server == server {
+			return &c.ArtifactServers[i]
+		}
+	}
+	return nil
+}
+
 // Tools is the manifest's tools of server, nil if it isn't listed.
 func (c *MCPConfig) Tools(server string) []string {
-	for _, s := range c.Servers {
-		if s.Server == server {
-			return s.Tools
-		}
+	if d := c.ServerDecl(server); d != nil {
+		return d.Tools
 	}
 	return nil
 }
@@ -366,6 +568,228 @@ func (c Capabilities) MCP() *MCPConfig {
 		return nil
 	}
 	return m
+}
+
+// NetworkConfig is the network capability's declaration: the external
+// origins the page declares it reaches (disclosed in Permissions).
+type NetworkConfig struct {
+	Origins []string `json:"origins,omitempty"`
+}
+
+const networkMostOrigins = 32
+
+// ParseNetworkConfig reads and validates the network capability's declaration.
+func ParseNetworkConfig(raw json.RawMessage) (*NetworkConfig, error) {
+	c := &NetworkConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New(`it is {} or {"origins": ["https://api.example.com"]}`)
+		}
+	}
+	if len(c.Origins) > networkMostOrigins {
+		return nil, fmt.Errorf("origins lists at most %d origins", networkMostOrigins)
+	}
+	seen := map[string]bool{}
+	norm := make([]string, 0, len(c.Origins))
+	for _, rawOrigin := range c.Origins {
+		u, err := url.Parse(strings.TrimSpace(rawOrigin))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("origin %q must be an http or https origin without a path or query", rawOrigin)
+		}
+		o := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		if !seen[o] {
+			seen[o] = true
+			norm = append(norm, o)
+		}
+	}
+	c.Origins = norm
+	return c, nil
+}
+
+// ReadsConfig is the reads capability's declaration: read-only access to
+// other local artifacts' db stores, addressed by declared aliases.
+type ReadsConfig struct {
+	Aliases []string          `json:"aliases,omitempty"`
+	Sources map[string]string `json:"sources,omitempty"`
+}
+
+const readsMostAliases = 32
+
+var (
+	readsAliasRe    = lazyre.New(`^[A-Za-z0-9_-]{1,64}$`)
+	readsRefExtract = lazyre.New(`(?:^|/a/)([a-z2-7]{26})(?:@\d+)?(?:/|$)`)
+)
+
+// ParseReadsConfig reads and validates the reads capability's declaration.
+func ParseReadsConfig(raw json.RawMessage) (*ReadsConfig, error) {
+	c := &ReadsConfig{}
+	if len(raw) > 0 {
+		var obj struct {
+			Aliases []string        `json:"aliases"`
+			Sources json.RawMessage `json:"sources"`
+		}
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, errors.New(`it is {} or {"sources": {"alias": "<artifact-id>"}}`)
+		}
+		c.Aliases = obj.Aliases
+		if s := bytes.TrimSpace(obj.Sources); len(s) > 0 && string(s) != "null" {
+			c.Sources = map[string]string{}
+			if s[0] == '{' {
+				if err := json.Unmarshal(s, &c.Sources); err != nil {
+					return nil, errors.New(`sources is an object mapping alias to artifact id/URL`)
+				}
+			} else if s[0] == '[' {
+				var list []struct {
+					Alias    string `json:"alias"`
+					Artifact string `json:"artifact"`
+					ID       string `json:"id"`
+				}
+				if err := json.Unmarshal(s, &list); err != nil {
+					return nil, errors.New(`sources is an object {alias: id} or array [{alias, artifact}]`)
+				}
+				for _, item := range list {
+					ref := item.Artifact
+					if ref == "" {
+						ref = item.ID
+					}
+					c.Sources[item.Alias] = ref
+				}
+			} else {
+				return nil, errors.New(`sources is an object {alias: id} or array [{alias, artifact}]`)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var aliases []string
+	addAlias := func(a string) error {
+		if !readsAliasRe.MatchString(a) {
+			return fmt.Errorf("alias %q must match ^[A-Za-z0-9_-]{1,64}$", a)
+		}
+		if !seen[a] {
+			seen[a] = true
+			aliases = append(aliases, a)
+		}
+		return nil
+	}
+	for _, a := range c.Aliases {
+		if err := addAlias(a); err != nil {
+			return nil, err
+		}
+	}
+	for a := range c.Sources {
+		if err := addAlias(a); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(aliases)
+	if len(aliases) > readsMostAliases {
+		return nil, fmt.Errorf("reads declares at most %d aliases", readsMostAliases)
+	}
+	c.Aliases = aliases
+	return c, nil
+}
+
+// Resolve returns the target artifact ID for a declared reads alias, or "".
+func (c *ReadsConfig) Resolve(alias string) string {
+	if c == nil || !slices.Contains(c.Aliases, alias) {
+		return ""
+	}
+	ref := strings.TrimSpace(c.Sources[alias])
+	if ref == "" {
+		ref = alias
+	}
+	if m := readsRefExtract.FindStringSubmatch(ref); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// Reads returns the parsed reads config for c, or nil.
+func (c Capabilities) Reads() *ReadsConfig {
+	raw, ok := c["reads"]
+	if !ok {
+		return nil
+	}
+	rc, err := ParseReadsConfig(raw)
+	if err != nil {
+		return nil
+	}
+	return rc
+}
+
+// EmbedPin is one pinned component in the embed capability declaration.
+type EmbedPin struct {
+	UUID   string `json:"uuid,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Path   string `json:"path"`
+	Module bool   `json:"module,omitempty"`
+}
+
+// EmbedConfig is the embed capability's declaration.
+type EmbedConfig struct {
+	Pins   []EmbedPin      `json:"pins,omitempty"`
+	Frames bool            `json:"frames,omitempty"`
+	Child  json.RawMessage `json:"child,omitempty"`
+}
+
+const embedMostPins = 32
+
+// ParseEmbedConfig reads and validates the embed capability's declaration.
+func ParseEmbedConfig(raw json.RawMessage) (*EmbedConfig, error) {
+	c := &EmbedConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New(`it is {}, {"frames": true}, or {"pins": [{"uuid": "...", "path": "_dep/0/"}]}`)
+		}
+	}
+	if len(c.Pins) > embedMostPins {
+		return nil, fmt.Errorf("embed lists at most %d pins", embedMostPins)
+	}
+	for i, p := range c.Pins {
+		if p.UUID == "" && p.ID == "" {
+			return nil, fmt.Errorf("pin %d needs a uuid or id", i)
+		}
+		if p.Path == "" || strings.Contains(p.Path, "..") || strings.HasPrefix(p.Path, "/") || strings.ContainsRune(p.Path, '\\') {
+			return nil, fmt.Errorf("pin %d has an invalid relative path %q", i, p.Path)
+		}
+	}
+	return c, nil
+}
+
+// UIConfig is the ui capability's declaration.
+type UIConfig struct {
+	Composer bool `json:"composer,omitempty"`
+}
+
+// ParseUIConfig reads the ui capability's declaration.
+func ParseUIConfig(raw json.RawMessage) (*UIConfig, error) {
+	c := &UIConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New(`it is {} or {"composer": true}`)
+		}
+	}
+	return c, nil
+}
+
+// SessionConfig is the session capability's declaration.
+type SessionConfig struct {
+	Model  string `json:"model,omitempty"`
+	System string `json:"system,omitempty"`
+}
+
+// ParseSessionConfig reads the session capability's declaration.
+func ParseSessionConfig(raw json.RawMessage) (*SessionConfig, error) {
+	c := &SessionConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New(`it is {} or {"system": "..."}`)
+		}
+	}
+	if len(c.Model) > 200 || len(c.System) > 16384 {
+		return nil, errors.New("session model/system exceeds length limit")
+	}
+	return c, nil
 }
 
 // FilesConfig is the files capability's declaration. Claude's project is
@@ -567,6 +991,21 @@ func splitPath(p string) []string {
 	return strings.Split(p, "/")
 }
 
+// ParseLevel parses an access level name ("view", "interact", "admin", "owner").
+func ParseLevel(s string) (Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "view":
+		return LevelView, true
+	case "interact":
+		return LevelInteract, true
+	case "admin":
+		return LevelAdmin, true
+	case "owner":
+		return LevelOwner, true
+	}
+	return 0, false
+}
+
 // Viewer is who reaches into an artifact's data: the person viewing its
 // page, at their level, or an agent, which reaches everything.
 type Viewer struct {
@@ -690,4 +1129,128 @@ func (rs *ruleSet) can(v Viewer, segs []string, write bool) bool {
 		need = w
 	}
 	return need != LevelSelf && v.Level >= need
+}
+
+// EndpointsConfig is the endpoints capability's OpenAPI 3.1 + handler declaration.
+type EndpointsConfig struct {
+	OpenAPI string                                `json:"openapi,omitempty"`
+	Info    map[string]string                     `json:"info,omitempty"`
+	Paths   map[string]map[string]json.RawMessage `json:"paths,omitempty"`
+	Entry   string                                `json:"entry,omitempty"`
+}
+
+var endpointMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
+
+// ParseEndpointsConfig validates the endpoints capability declaration.
+func ParseEndpointsConfig(raw json.RawMessage) (*EndpointsConfig, error) {
+	c := &EndpointsConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New("it is {} or {\"openapi\": \"3.1.0\", \"paths\": {\"/items\": {\"get\": {}}}}")
+		}
+	}
+	if c.OpenAPI == "" {
+		c.OpenAPI = "3.1.0"
+	}
+	if len(c.Paths) > 64 {
+		return nil, errors.New("endpoints declares at most 64 paths")
+	}
+	for p, ops := range c.Paths {
+		if !strings.HasPrefix(p, "/") || len(p) > 200 {
+			return nil, fmt.Errorf("endpoint path %q must start with '/' and be at most 200 chars", p)
+		}
+		for m := range ops {
+			if !endpointMethods[strings.ToUpper(m)] {
+				return nil, fmt.Errorf("endpoint %s: method %q must be GET, POST, PUT, PATCH or DELETE", p, m)
+			}
+		}
+	}
+	if c.Entry != "" {
+		clean, err := CleanPath(c.Entry)
+		if err != nil {
+			return nil, fmt.Errorf("entry: %w", err)
+		}
+		c.Entry = clean
+	}
+	return c, nil
+}
+
+// ServerConfig is the server capability's local-first sync declaration.
+// Scope is only ever "artifact": one state for everyone who has the page.
+type ServerConfig struct {
+	Scope     string   `json:"scope,omitempty"`
+	Entry     string   `json:"entry,omitempty"`
+	Computed  []string `json:"computed,omitempty"`
+	TextPaths []string `json:"textPaths,omitempty"`
+	Files     bool     `json:"files,omitempty"`
+}
+
+// ParseServerConfig validates the server capability declaration.
+func ParseServerConfig(raw json.RawMessage) (*ServerConfig, error) {
+	c := &ServerConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New("it is {} or {\"entry\": \"_server.js\"}")
+		}
+	}
+	if c.Scope == "" {
+		c.Scope = "artifact"
+	}
+	if c.Scope != "artifact" {
+		// taken, a page would show each viewer what the others wrote as
+		// their own
+		return nil, fmt.Errorf("server scope %q isn't kept apart: everyone with the page has the same state, so leave scope out; what is one viewer's own goes in db, with rules", c.Scope)
+	}
+	if c.Entry != "" {
+		clean, err := CleanPath(c.Entry)
+		if err != nil {
+			return nil, fmt.Errorf("entry: %w", err)
+		}
+		c.Entry = clean
+	}
+	return c, nil
+}
+
+// CallConfig is the call capability's voice session declaration.
+type CallConfig struct {
+	Voice    string `json:"voice,omitempty"`
+	Language string `json:"language,omitempty"`
+	Model    string `json:"model,omitempty"`
+	CanShare bool   `json:"canShare,omitempty"`
+}
+
+// ParseCallConfig validates the call capability declaration.
+func ParseCallConfig(raw json.RawMessage) (*CallConfig, error) {
+	c := &CallConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New("it is {} or {\"voice\": \"buttery\", \"canShare\": true}")
+		}
+	}
+	if c.Voice != "" && !slices.Contains([]string{"buttery", "airy", "glassy", "rounded"}, c.Voice) {
+		return nil, fmt.Errorf("voice %q must be buttery, airy, glassy, or rounded", c.Voice)
+	}
+	return c, nil
+}
+
+// DesktopConfig is the desktop capability's standalone app window & OS bridge declaration.
+type DesktopConfig struct {
+	Title       string   `json:"title,omitempty"`
+	Width       int      `json:"width,omitempty"`
+	Height      int      `json:"height,omitempty"`
+	Permissions []string `json:"permissions,omitempty"`
+}
+
+// ParseDesktopConfig validates the desktop capability declaration.
+func ParseDesktopConfig(raw json.RawMessage) (*DesktopConfig, error) {
+	c := &DesktopConfig{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, c); err != nil {
+			return nil, errors.New("it is {} or {\"width\": 1000, \"height\": 700, \"permissions\": [\"app\"]}")
+		}
+	}
+	if c.Width < 0 || c.Width > 7680 || c.Height < 0 || c.Height > 4320 {
+		return nil, errors.New("desktop window dimensions must be positive and within screen bounds")
+	}
+	return c, nil
 }

@@ -42,7 +42,7 @@ const providerUsage = `usage:
   magpie provider show <id>               the same
   magpie provider add <preset> <key|->    add a preset vendor   e.g. magpie provider add deepseek sk-… (- reads the key from stdin)
                                           again, it adds another (deepseek-2); k=v pairs too: id, name, header.X-Foo
-  magpie provider add <name> k=v…         add a custom vendor   k: url, anthropic, responses, gemini, decide, key, models, catalog, icon, header.X-Foo, balance, balance.path, balance.method, balance.token, models.url, media.url, media.api, list, search, user-agent,
+  magpie provider add <name> k=v…         add a custom vendor   k: url, anthropic, responses, gemini, decide, decisions, key, models, catalog, icon, header.X-Foo, balance, balance.path, balance.method, balance.token, models.url, media.url, media.api, list, search, user-agent,
                                           access.key, access.secret (a Volcengine access key, or a Tencent Cloud SecretId and SecretKey, for its plan's windows;
                                           on Amazon Bedrock an AWS access key, which signs requests in place of an API key),
                                           access.token (a temporary AWS access key's session token)
@@ -260,6 +260,9 @@ const providerUsage = `usage:
                                     url=https://my-proxy.example.com asks a gateway that answers as Vertex AI does)
        magpie provider add "My Decider" decide=https://decide.example.com/v1 key=sk-… models=my-decision-model
                                    (a System One API, POST …/systemone: it routes groups, its models are never an agent's)
+       magpie provider set my-relay decisions=https://api.openai.com/v1
+                                   (OpenAI's Decisions API, POST …/decisions, asked there with its key, chat staying at
+                                    its url; decisions= alone asks it where chat goes again)
        magpie provider add anthropic sk-… id=anthropic-ws2 name="Anthropic WS2" header.anthropic-workspace-id=wrkspc_…
        magpie provider set my-relay models.url=https://relay.example.com/api/models catalog=
        magpie provider set my-relay media.url=https://relay.example.com/v3 media.api=ark
@@ -1050,6 +1053,7 @@ func providerCmd(args []string) error {
 			}
 			groupsByModel := routingGroupsByModel(p.ID)
 			p.Models, p.NoModels, p.BestInFamily, p.FreeOnly = picks, none, best, free
+			p.ByHand = append(p.ByHand, namedPicks(p.ID, picks, rest[1:])...)
 			if err := provider.Save(*p); err != nil {
 				return err
 			}
@@ -1277,6 +1281,10 @@ func showProviderAsking(p provider.Provider, ask bool) error {
 	kv("responses", p.Responses)
 	kv("anthropic", p.Anthropic)
 	kv("gemini", p.Gemini)
+	if p.Decide != p.Chat {
+		kv("decide", p.Decide)
+	}
+	kv("decisions", p.Decisions)
 	if p.Searches {
 		kv("search", "by itself"+muted.Render("  a client's web search goes to it as sent"))
 	}
@@ -1490,7 +1498,7 @@ func atAddress(p *provider.Provider, addr string) error {
 func applyPairs(p *provider.Provider, pairs []string) error {
 	workspace := ""
 	quotaEdits := map[string]quotaGroupEdit{}
-	compactionSet := false
+	compactionSet, decisionsSet := false, false
 	for _, kv := range pairs {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -1507,10 +1515,11 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			p.Vertex = &x
 			continue
 		}
-		if p.IsVertex() && slices.Contains([]string{"chat", "openai", "responses", "anthropic", "decide", "address"}, strings.ToLower(k)) {
+		if p.IsVertex() && slices.Contains([]string{"chat", "openai", "responses", "anthropic", "gemini", "decide", "decisions", "media.url", "address"}, strings.ToLower(k)) {
 			// asked only at the address its project and location make, so
-			// that its Google token goes nowhere else: one given here would
-			// be dropped without a word
+			// that its Google token goes nowhere else: one given here, any
+			// that Save clears for Vertex AI, would be dropped without a
+			// word (gaudimla, #11134)
 			return fmt.Errorf("%s is asked at its Google Cloud project's own address (project= and location= say where), or at url= with an API key", p.Name)
 		}
 		if len(k) > len("quota.") && strings.EqualFold(k[:len("quota.")], "quota.") {
@@ -1545,6 +1554,11 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			// a System One root (…/systemone is asked under it): the
 			// provider routes groups, its models any name (#647)
 			p.Decide = v
+		case "decisions":
+			// where OpenAI's Decisions API is asked with its key, apart
+			// from Chat's (#5749, #11134); empty is where Chat goes
+			p.Decisions = v
+			decisionsSet = strings.TrimSpace(v) != ""
 		case "workspace":
 			workspace = strings.TrimSpace(v)
 		case "project", "location", "credentials", "impersonate":
@@ -1605,6 +1619,7 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 			p.Catalog = v
 		case "models":
 			p.Models = splitIDs(v, nil)
+			p.ByHand = append(p.ByHand, p.Models...) // named here, listed or not
 		case "website":
 			p.Website = v
 		case "keys":
@@ -2032,6 +2047,11 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 	}
 	if p.Socket != "" && p.Socket != provider.SocketOff && !p.TakesSocket() {
 		return fmt.Errorf("socket=%s: %s has no Responses API of its own to speak a WebSocket to; only ChatGPT or a provider with responses= and a key can", p.Socket, p.Name)
+	}
+	if decisionsSet && !p.TakesDecisions() {
+		// told now that the other pairs are in (url= can make it Azure's):
+		// a sign-in's Save drops it, and the rest are never asked there
+		return fmt.Errorf("decisions=: %s is asked for decisions at its own address; only a provider with an API key takes another, and not Azure, a plugin's or a Remote magpie", p.Name)
 	}
 	if p.NativeCompaction && !p.CarriesCompaction() {
 		if compactionSet {
@@ -2861,8 +2881,8 @@ func accountWeightCmd(rest []string) error {
 	label := accountLabels(*p)
 	for _, r := range refs {
 		name := cmp.Or(label[r], r)
-		if w := p.AccountWeight(r); w > 1 {
-			fmt.Printf("%s · weight %d\n", name, w)
+		if w := p.AccountWeight(r); w != 1 {
+			fmt.Printf("%s · weight %s\n", name, provider.FormatWeight(w))
 		} else {
 			fmt.Println(name, muted.Render("· weight 1"))
 		}
@@ -3299,6 +3319,23 @@ func editPicks(p provider.Provider, args []string) ([]string, error) {
 		return nil, fmt.Errorf("that leaves no model exposed · to serve none of %s's models: magpie provider models %s none; to keep them for routing groups alone: magpie provider listed %s no", p.Name, p.ID, p.ID)
 	}
 	return picks, nil
+}
+
+// namedPicks are the picks args names, for Provider.ByHand: every id of a
+// whole list, and each +id of a change. Those of them a ChatGPT or Copilot
+// account's list doesn't have are offered as typed (provider.Save), where
+// a pick kept from before is not once the list drops it.
+func namedPicks(pid string, picks, args []string) []string {
+	var out []string
+	for _, a := range args {
+		if len(a) > 1 && a[0] == '+' {
+			a = strings.TrimPrefix(a[1:], pid+"/")
+		}
+		if slices.Contains(picks, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // routingGroupsByModel records the groups routing to a provider's models

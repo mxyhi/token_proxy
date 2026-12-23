@@ -194,7 +194,7 @@ function more() {
       }
       open.disabled = false;
     };
-    r.append(...(ic ? [ic] : []), el("span", "uf-more-n", pageName(v)), open);
+    r.append(...(ic ? [ic] : []), el("span", "uf-more-n page-name", pageName(v)), open);
     return r;
   });
   const adjust = el("button", "uf-more-adjust", t("Change how I use magpie…"));
@@ -267,7 +267,6 @@ self.useForSet = function (s) {
   }
   if (mode !== "window") return;
   navHides();
-  if (!sideNav()) slide($("#nav"), "nav");
   navSubsAt = "";
   navSubs();
   useForDrawn();

@@ -127,9 +127,14 @@ type State struct {
 	DreamSince time.Time `json:"dreamSince,omitzero"`
 	// the last tidy that went through: when, with which model, and what it
 	// changed, undone or not; DreamError is what stopped the last one tried
-	Dreamt     time.Time       `json:"dreamt,omitzero"`
-	DreamModel string          `json:"dreamModel,omitempty"`
-	DreamError string          `json:"dreamError,omitempty"`
+	Dreamt     time.Time `json:"dreamt,omitzero"`
+	DreamModel string    `json:"dreamModel,omitempty"`
+	DreamError string    `json:"dreamError,omitempty"`
+	// DreamSpent: DreamError is the model having said nothing (Cut), which
+	// the page says in its own words. DreamCut is how long the nightly
+	// tidy leaves such a one, nil once a tidy goes through
+	DreamSpent bool            `json:"dreamSpent,omitempty"`
+	DreamCut   *CutTidy        `json:"dreamCut,omitempty"`
 	Changes    []memory.Change `json:"changes,omitempty"`
 	Undone     bool            `json:"undone,omitempty"`
 	// Tidied is when the model was last shown each group of memories
@@ -464,13 +469,7 @@ func (r *ran) cursor(k string, c Cursor) {
 // sessions, none read).
 func listed() []sessions.Session {
 	native := sessions.List(Listed)
-	keys := map[string]bool{}
-	for _, s := range native {
-		for _, k := range sessions.GatewayKeys(s) {
-			keys[k] = true
-		}
-	}
-	all := sessions.MergeExternal(native, usage.ListedGateway(keys, Listed))
+	all := sessions.MergeExternal(native, usage.GatewayBeside(native, Listed).All())
 	return all[:min(len(all), Listed)]
 }
 
@@ -1331,17 +1330,17 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 				log.Printf("memory: %d memories found in what a program wrote, tagged %q", n, memory.Automated)
 			}
 		}
-		// switched off (the default): nothing to read, nor a model to
-		// ask. auto picks one from every provider's models, and that
+		// reading switched off (the default): nothing to read, nor a model
+		// to ask. auto picks one from every provider's models, and that
 		// loaded the whole catalog (3.6 MB) for a run that read nothing
-		if st, err := Load(); err == nil && !st.On {
-			continue
+		if st, err := Load(); err != nil || st.On {
+			if _, err := Run(ctx, auto(), complete); err != nil && !errors.Is(err, ErrRunning) {
+				log.Println("memory: reading conversations:", err) // and in the Memory tab
+			}
 		}
-		if _, err := Run(ctx, auto(), complete); err != nil && !errors.Is(err, ErrRunning) {
-			log.Println("memory: reading conversations:", err) // and in the Memory tab
-		}
-		if st, err := Load(); err == nil && Dreams(st, now()) {
-			if _, err := Dream(ctx, auto(), complete); err != nil && !errors.Is(err, ErrRunning) {
+		// the tidy has a switch of its own, reading on or off
+		if st, err := Load(); err == nil && dreamDue(st, auto, now()) {
+			if _, err := dream(ctx, auto(), complete, false); err != nil && !errors.Is(err, ErrRunning) {
 				log.Println("memory: tidying:", err)
 			}
 		}

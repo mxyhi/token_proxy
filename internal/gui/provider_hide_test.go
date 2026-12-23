@@ -39,6 +39,11 @@ func TestHideWordsAreTheUsersOwn(t *testing.T) {
 		{"a local server by its address", provider.Provider{ID: "custom-2", Name: "Mine", Chat: "http://127.0.0.1:8080/v1"}, []string{"Mine"}},
 		{"a preset pointed at the user's own server", provider.Provider{ID: "remote-magpie", Name: "Remote magpie", Preset: provider.RemoteMagpiePreset, Chat: "http://10.0.0.7:3425/v1", Addresses: []string{"http://home.example.net:3425"}},
 			[]string{"http://10.0.0.7:3425/v1", "10.0.0.7:3425", "http://home.example.net:3425", "home.example.net:3425"}},
+		// magpie's own name is on every page (chen on Discord)
+		{"another magpie, by its name", provider.Provider{ID: "magpie", Name: "magpie", Chat: "http://192.168.1.9:3425/v1"},
+			[]string{"http://192.168.1.9:3425/v1", "192.168.1.9:3425"}},
+		{"another magpie, named by the user", provider.Provider{ID: "magpie-attic", Name: "Magpie attic", Chat: "http://magpie:3425/v1"},
+			[]string{"Magpie attic", "magpie-attic", "http://magpie:3425/v1", "magpie:3425"}},
 		// a Docker service's name is a word, not an address (chen in #help)
 		{"a server by its Docker service name", provider.Provider{ID: "oc", Name: "OC", Chat: "http://opencode:4000/v1", Anthropic: "http://new-api/v1"},
 			[]string{"OC", "oc", "http://opencode:4000/v1", "opencode:4000", "http://new-api/v1"}},
@@ -92,6 +97,8 @@ func TestHideWordsKeepsPartnerPresetsInSight(t *testing.T) {
 		{"partner as it came", provider.Provider{ID: "wandapi", Name: "WandAPI", Preset: "wandapi", Chat: "https://api.wandapi.ai/v1", Gemini: "https://api.wandapi.ai", Website: "https://wandapi.ai"}, nil},
 		{"partner's second, numbered by magpie", provider.Provider{ID: "wandapi-2", Name: "WandAPI 2", Preset: "wandapi", Chat: "https://api.wandapi.ai/v1"}, nil},
 		{"partner named by the user", provider.Provider{ID: "wandapi-alice", Name: "WandAPI · alice", Preset: "wandapi", Chat: "https://api.wandapi.ai/v1"}, []string{"WandAPI · alice", "wandapi-alice"}},
+		{"partner asked for decisions at user's private host", provider.Provider{ID: "wandapi", Name: "WandAPI", Preset: "wandapi", Chat: "https://api.wandapi.ai/v1", Decisions: "https://my-decider.example.com/v1"}, []string{"https://my-decider.example.com/v1", "my-decider.example.com"}},
+		{"partner asked for decisions at OpenAI", provider.Provider{ID: "wandapi", Name: "WandAPI", Preset: "wandapi", Chat: "https://api.wandapi.ai/v1", Decisions: "https://api.openai.com/v1"}, nil},
 		{"partner pointed at user's private host", provider.Provider{ID: "wandapi", Name: "WandAPI", Preset: "wandapi", Chat: "https://my-proxy.example.com/v1"}, []string{"https://my-proxy.example.com/v1", "my-proxy.example.com"}},
 	}
 	for _, c := range cases {

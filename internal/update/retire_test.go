@@ -5,6 +5,7 @@ package update
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,13 +153,16 @@ func TestInstallFailingKeepsTheAppInPlace(t *testing.T) {
 
 // helperEnv has this test binary, copied into an app, run as the magpie
 // still running the old version (a `magpie web` beside the app).
-const helperEnv = "MAGPIE_TEST_RETIRED_RUNNING"
+const (
+	helperEnv = "MAGPIE_TEST_RETIRED_RUNNING"
+	helperUp  = "running from the old app"
+)
 
 func TestRetiredHelper(t *testing.T) {
 	if os.Getenv(helperEnv) == "" {
 		t.Skip("the process TestRetiredKeptWhileRunFrom runs from the old app")
 	}
-	os.Stdout.WriteString("ready\n")
+	fmt.Println(helperUp)
 	time.Sleep(time.Minute)
 }
 
@@ -186,7 +190,7 @@ func TestRetiredKeptWhileRunFrom(t *testing.T) {
 	defer cancel()
 	web := exec.CommandContext(ctx, exe, "-test.run=^TestRetiredHelper$")
 	web.Env = append(os.Environ(), helperEnv+"=1")
-	out, err := web.StdoutPipe()
+	said, err := web.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,10 +201,10 @@ func TestRetiredKeptWhileRunFrom(t *testing.T) {
 		web.Process.Kill()
 		web.Wait()
 	}()
-	// Start returns before the helper is ready. Move its app only once it
-	// is running, so lsof can observe the executable this test keeps alive.
-	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "ready\n" {
-		t.Fatalf("the old app did not start: %q (%v)", line, err)
+	// Wait until the process has started before moving its executable; macOS
+	// otherwise may kill it before it runs from the old app (#8046).
+	if line, err := bufio.NewReader(said).ReadString('\n'); err != nil || strings.TrimSpace(line) != helperUp {
+		t.Fatalf("the process to run from the old app said %q: %v", line, err)
 	}
 	staged := filepath.Join(stageDir(apps), stagedName)
 	app(t, staged, "new")

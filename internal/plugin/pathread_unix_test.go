@@ -69,9 +69,21 @@ func returns(t *testing.T, what string, f func()) {
 }
 
 func setPathWait(t *testing.T, d time.Duration) {
-	old := pathWait
-	pathWait = d
-	t.Cleanup(func() { pathWait = old })
+	t.Cleanup(PathWaitForTest(d))
+}
+
+// A read slower than a second is waited for in a test binary, whose machine
+// may be running other suites; the user's magpie gives up after a second.
+func TestSlowPathPluginReadIsWaitedForInATest(t *testing.T) {
+	dir, free := heldFolder(t, `{"name":"slow"}`)
+	time.AfterFunc(1300*time.Millisecond, free)
+	if b, err := readAt(dir, filepath.Join(dir, "package.json")); err != nil || string(b) != `{"name":"slow"}` {
+		t.Fatalf("a read that took 1.3s: %q, %v", b, err)
+	}
+	t.Setenv(testSandbox, "")
+	if d := waitForPath(); d != time.Second {
+		t.Fatalf("the user's magpie waits %v for a plugin's read, want 1s", d)
+	}
 }
 
 // A path plugin whose package.json can't be opened is answered as unknown

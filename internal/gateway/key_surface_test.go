@@ -51,12 +51,19 @@ var keySurfaceNeither = []string{
 	// the Claude bridge's own helper, by a token of its own, not a key
 	"POST " + claudeMCPPath + "{token}",
 	// artifacts' pages and the Magpie Browser extension
+	"GET " + ArtifactLibsPath + "{name}",
 	"GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
 	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",
-	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta",
+	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta", "POST " + ArtifactPagePath + "{ref}/_api/search",
 	"POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets",
-	"GET " + ArtifactPagePath + "{ref}/_api/shell",
+	"POST " + ArtifactPagePath + "{ref}/_api/comment-image", "GET " + ArtifactPagePath + "{ref}/_api/comment-image/{img}",
+	"GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/shell",
 	"POST " + ArtifactPagePath + "{ref}/_api/files",
+	"POST " + ArtifactPagePath + "{ref}/_api/reads", "GET " + ArtifactPagePath + "{ref}/_api/reads/events",
+	"GET " + ArtifactPagePath + "{ref}/_api/session/events",
+	"POST " + ArtifactPagePath + "{ref}/_api/endpoints",
+	"POST " + ArtifactPagePath + "{ref}/_api/server", "GET " + ArtifactPagePath + "{ref}/_api/server/events",
+	"POST " + ArtifactPagePath + "{ref}/_api/desktop", "GET " + ArtifactPagePath + "{ref}/_api/desktop/events",
 	"GET " + ArtifactPagePath + "{ref}/_api/live",
 	"GET " + artifactBlobPath + "{id}", "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath,
 }

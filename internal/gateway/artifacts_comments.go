@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -32,11 +33,15 @@ type artifactCommentCall struct {
 	Detail   string           `json:"detail"`
 	Quote    string           `json:"quote"`
 	Text     string           `json:"text"`
+	Images   []string         `json:"images,omitempty"`
 	Resolved bool             `json:"resolved"`
 	// Send: the comment goes to the agent too; Agent, to which one
 	// (commentAgentInfo's Agents), else commentSendAgent's
 	Send  bool   `json:"send"`
 	Agent string `json:"agent"`
+	// Page: the shell passes on what the page asked (stopClaude), which
+	// only a version declaring customAnchors may
+	Page bool `json:"page"`
 	// Version is the version the comment was made on
 	Version int `json:"version"`
 }
@@ -49,6 +54,13 @@ var commentPageOps = []string{"can"}
 
 // commentWrites are the calls that write as the viewer.
 var commentWrites = []string{"create", "reply", "resolve", "delete"}
+
+// pageAnchors is whether the artifact's version n declares customAnchors:
+// its page may hear which threads there are and stop an agent's run.
+func pageAnchors(a *artifact.Artifact, n int) bool {
+	v := a.Version(n)
+	return v != nil && artifact.CommentsCustomAnchors(v.Capabilities)
+}
 
 func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
@@ -120,10 +132,7 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 	case "list":
 		var ts []artifact.Thread
 		if ts, err = artifact.Threads(id); err == nil {
-			if ts == nil {
-				ts = []artifact.Thread{}
-			}
-			out = map[string]any{"threads": ts, "version": a.Latest().N, "versions": shellVersions(a), "agent": s.commentAgent(a), "me": who.ID}
+			out = map[string]any{"threads": artifact.ListThreads(a, ts, c.Version), "version": a.Latest().N, "versions": shellVersions(a), "agent": s.commentAgent(a), "me": who.ID, "customAnchors": pageAnchors(a, c.Version)}
 		}
 	case "can":
 		out = map[string]any{"can": s.commentAgent(a).Can}
@@ -135,7 +144,7 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var t artifact.Thread
-		t, err = artifact.StartThread(id, artifact.NewThread{Anchor: c.Anchor, Label: c.Label, Detail: c.Detail, Quote: c.Quote, Version: c.Version, Author: who.ID, Text: c.Text, Sent: c.Send})
+		t, err = artifact.StartThread(id, artifact.NewThread{Anchor: c.Anchor, Label: c.Label, Detail: c.Detail, Quote: c.Quote, Version: c.Version, Author: who.ID, Text: c.Text, Images: c.Images, Sent: c.Send})
 		if err == nil {
 			if c.Send {
 				err = s.sendThread(a, t.ID, ag)
@@ -154,11 +163,16 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var cm artifact.Comment
-		if cm, err = artifact.Reply(id, c.Thread, who.ID, "", c.Text, c.Send); err == nil {
+		if cm, err = artifact.ReplyWithImages(id, c.Thread, who.ID, "", c.Text, c.Send, c.Images); err == nil {
 			if c.Send {
 				err = s.sendThread(a, c.Thread, ag)
 			}
 			out = map[string]any{"threadId": c.Thread, "commentId": cm.ID}
+		}
+	case "edit":
+		var cm artifact.Comment
+		if cm, err = artifact.EditComment(id, c.Thread, c.Comment, who.ID, c.Text); err == nil {
+			out = map[string]any{"comment": cm}
 		}
 	case "send":
 		// a thread already written, to the agent: Try again
@@ -171,6 +185,12 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 			err = s.sendThread(a, c.Thread, ag)
 		}
 	case "stop":
+		if c.Page {
+			if !pageAnchors(a, c.Version) {
+				err = &artifact.CommentError{Code: "not_granted", Message: "this version of the page doesn't declare {comments: {customAnchors: true}}"}
+				break
+			}
+		}
 		err = s.stopThread(id, c.Thread)
 	case "resolve":
 		err = artifact.Resolve(id, c.Thread, c.Resolved)
@@ -201,6 +221,82 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// artifactCommentImageUpload stores one image attachment for a comment,
+// uploaded by the viewer shell with its shell token in X-Magpie-Token.
+func (s *Server) artifactCommentImageUpload(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if !artifactViewerOK(r) {
+		artifactAPIError(w, http.StatusForbidden, "unavailable", "an artifact's comments are reached from "+artifactViewerWhere())
+		return
+	}
+	id, _, ok := ArtifactRef(r.PathValue("ref"))
+	if !ok || strings.Contains(r.PathValue("ref"), "/") {
+		artifactAPIError(w, http.StatusNotFound, "not_found", "no such artifact here")
+		return
+	}
+	if !artifact.ShellTokenOK(id, r.Header.Get("X-Magpie-Token")) {
+		artifactAPIError(w, http.StatusForbidden, "not_granted", "only the viewer's shell attaches comment images")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, artifact.MaxCommentImage+1))
+	if err != nil || len(data) > artifact.MaxCommentImage {
+		artifactAPIError(w, http.StatusRequestEntityTooLarge, "invalid", fmt.Sprintf("a comment image is at most %d MiB", artifact.MaxCommentImage>>20))
+		return
+	}
+	imgID, err := artifact.SaveCommentImage(id, data, r.Header.Get("Content-Type"))
+	if err != nil {
+		var ce *artifact.CommentError
+		if errors.As(err, &ce) {
+			artifactAPIError(w, http.StatusBadRequest, ce.Code, ce.Message)
+			return
+		}
+		if errors.Is(err, artifact.ErrNotFound) {
+			artifactAPIError(w, http.StatusNotFound, "unavailable", "the artifact is gone")
+			return
+		}
+		artifactAPIError(w, http.StatusInternalServerError, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": imgID})
+}
+
+// artifactCommentImage serves one comment image to the viewer shell.
+func (s *Server) artifactCommentImage(w http.ResponseWriter, r *http.Request) {
+	if !artifactViewerOK(r) {
+		http.Error(w, "an artifact's comments are reached from "+artifactViewerWhere(), http.StatusForbidden)
+		return
+	}
+	id, _, ok := ArtifactRef(r.PathValue("ref"))
+	if !ok || strings.Contains(r.PathValue("ref"), "/") || !artifact.ShellTokenOK(id, r.URL.Query().Get("t")) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	p, ct, err := artifact.CommentImageFile(id, r.PathValue("img"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'")
+	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
 // artifactShellVersion is one version entry the shell's toolbar lists

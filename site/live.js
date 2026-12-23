@@ -60,11 +60,24 @@
 //   {t: "msg", room, topic, data, from}
 //   {t: "changed", paths}        documents this viewer can read
 //   {t: "version", n}            a new version: every view reloads
+//   {t: "comments", on}          the owner asked for comments, or stopped them
 //   {t: "error", ref?, code, message}
+//
+// Comments (POST <api>/comments) are the link's page's own, and never the
+// frame's: whoever wrote the shared page wrote its scripts, and those hold
+// the session's token. The session answers a second token for comments
+// (commentToken, the claim c), which the link's page keeps to itself. A
+// call without that claim is refused, one from another origin too, and only
+// a socket opened with it hears what is written:
+//   {t: "comments", thread}         a new one
+//   {t: "comments", id, reply}      a reply in thread id
+//   {t: "comments", id, resolved}
+//   {t: "comments", gone}           a thread's id, or a reply's
+//   {t: "comments", purged}         everything by that viewer's id
 
 import { LEVEL, parseRules, canRead, Store } from "./livedb.js";
-import { madeOnce } from "./groups.js";
-import { json, refuse, sha256, randomToken, same, held, schema, capsOf, SITE } from "./shares.js";
+import { madeOnce, callerOf } from "./groups.js";
+import { json, refuse, sha256, randomToken, same, held, schema, capsOf, SITE, CONTENT } from "./shares.js";
 
 export const TOKEN_TTL = 12 * 36e5;
 const CODE_TTL = 10 * 6e4;
@@ -105,7 +118,41 @@ const LIVE_SCHEMA = [
   // an emailed code, by its challenge: the code's HMAC, never the code,
   // and how many tries it has had
   "CREATE TABLE IF NOT EXISTS mailcodes (id TEXT PRIMARY KEY, subject TEXT NOT NULL, code TEXT NOT NULL, exp INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0)",
+  // fine-grained per-share ACL entries (visitor id or hashed email subject)
+  "CREATE TABLE IF NOT EXISTS share_acl (share TEXT NOT NULL, subject TEXT NOT NULL, role TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, PRIMARY KEY (share, subject))",
+  // visitor access requests on invite-only shares
+  "CREATE TABLE IF NOT EXISTS share_requests (id TEXT PRIMARY KEY, share TEXT NOT NULL, visitor TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS share_requests_share ON share_requests (share)",
+  // one-time or bounded-use invite links carrying a specific role
+  "CREATE TABLE IF NOT EXISTS share_links (id TEXT PRIMARY KEY, share TEXT NOT NULL, token TEXT NOT NULL UNIQUE, role TEXT NOT NULL, max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, exp INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS share_links_share ON share_links (share)",
 ];
+
+const SHARE_ROLES = {
+  view:     { level: "view",     canComment: false, canEdit: false, canManageAccess: false },
+  comment:  { level: "view",     canComment: true,  canEdit: false, canManageAccess: false },
+  interact: { level: "interact", canComment: true,  canEdit: false, canManageAccess: false },
+  edit:     { level: "admin",    canComment: true,  canEdit: true,  canManageAccess: false },
+  admin:    { level: "admin",    canComment: true,  canEdit: true,  canManageAccess: true },
+  owner:    { level: "owner",    canComment: true,  canEdit: true,  canManageAccess: true },
+};
+const VALID_ROLES = ["view", "comment", "interact", "edit", "admin"];
+const MAX_REQUESTS = 500; // access requests a share keeps
+const MAX_COMMENTS = 1000; // comments a share holds, replies among them
+const MAX_BY = 200; // of them, one visitor's
+const MAX_COMMENT = 2000; // characters in one
+const MAX_LABEL = 80, MAX_QUOTE = 512; // characters, of the spot it is on
+const MAX_ANCHOR = 1024; // bytes, an element's path
+// what server keeps for a share, as magpie does on the user's computer
+// (internal/artifact/server_sync.go): state, texts and files together, one
+// text, and the journal's newest
+const MAX_SERVER_BYTES = 8 << 20;
+const MAX_SERVER_TEXT = 256 << 10;
+const MAX_SERVER_OPS = 1000; // in a call
+const MAX_JOURNAL = 5000;
+const MAX_JOURNAL_BYTES = 4 << 20;
+const ROLE_RANK = { view: 1, comment: 2, interact: 3, edit: 4, admin: 5, owner: 6 };
+function maxRole(a, b) { return (ROLE_RANK[a] || 0) >= (ROLE_RANK[b] || 0) ? a : b; }
 const made = new WeakSet();
 const liveSchema = (db) => madeOnce(made, db, async () => {
   await schema(db);
@@ -141,7 +188,7 @@ async function hmac(env) {
 
 // mint signs a viewer's claims: s the share, v their id ("" for nobody
 // signed in), n their name, l their level, g guest, a the agent, e when
-// it ends
+// it ends, c for the link's page's own token, which comments take
 export async function mint(env, claims) {
   const body = b64u(enc(JSON.stringify(claims)));
   const sig = await crypto.subtle.sign("HMAC", await hmac(env), enc(body));
@@ -164,10 +211,48 @@ export async function claimsOf(env, token, share, now = Date.now()) {
   }
 }
 
+// contentKey is the part of an invited share's content address that only
+// a session says (shares.js content): it opens this version, until the
+// share's access is tightened. A token's signed part is base64url, with no
+// colon, so neither is ever good as the other.
+async function contentKey(env, id, row) {
+  const sig = await crypto.subtle.sign("HMAC", await hmac(env), enc(`content:${id}:${row.version}:${row.epoch || 0}`));
+  return b64u(new Uint8Array(sig)).slice(0, 32);
+}
+// opens reports whether key opens the share's content; nothing does where
+// the site has no key to sign with
+export async function opens(env, id, row, key) {
+  return !!env.LIVE_KEY && !!key && same(key, await contentKey(env, id, row));
+}
+
 function cleanName(s) {
   if (typeof s !== "string") return "";
   // no control, format or private-use characters, and a name's length
   return s.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME);
+}
+
+// cleanText is a comment as it is kept: plain text, with its lines, and
+// nothing that hides or turns around what is read
+const cleanText = (s) =>
+  typeof s === "string" ? cut(s.replace(/\r\n?/g, "\n").replace(/(?![\n\t])\p{Cc}|\p{Co}|[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu, "").trim(), MAX_COMMENT) : "";
+// cut is s's first n characters, never half of a surrogate pair
+const cut = (s, n) => s.slice(0, n).replace(/[\ud800-\udbff]$/, "");
+const cleanLine = (s, n) => cut(cleanText(s).replace(/\s+/g, " "), n);
+
+// spotOf is where on the page a new thread is: the element's path and a
+// point in it, or an area, with a few words that name it; null for the page
+// as a whole, and undefined for one that isn't a spot
+function spotOf(b) {
+  const a = b.anchor;
+  if (a == null) return null;
+  if (typeof a !== "object" || typeof a.path !== "string" || !a.path || /[\p{Cc}\p{Cf}]/u.test(a.path) || enc(a.path).length > MAX_ANCHOR) return undefined;
+  const at = { path: a.path };
+  for (const k of ["x", "y", "w", "h"]) {
+    if (a[k] == null && (k === "w" || k === "h")) continue;
+    if (typeof a[k] !== "number" || !(a[k] >= 0 && a[k] <= 1)) return undefined;
+    at[k] = a[k];
+  }
+  return { anchor: at, label: cleanLine(b.label, MAX_LABEL), quote: cleanLine(b.quote, MAX_QUOTE) };
 }
 
 const bearer = (req) => (req.headers.get("Authorization") || "").match(/^Bearer\s+(\S+)$/)?.[1] || "";
@@ -252,7 +337,14 @@ const rtError = (status, code, message) => cors(json({ error: { code, message } 
 // live answers whether a share with these capabilities has anything here
 // (user too: a page that asks who is viewing needs the session the link
 // page signs in)
-export const live = (caps) => !!(caps && (caps.db || caps.room || caps.user));
+export const live = (caps) => !!(caps && (caps.db || caps.room || caps.user || caps.endpoints || caps.server || caps.sample));
+
+// commented answers whether a share's link takes comments. Its owner says
+// so (the comments a version or PATCH /access carries), and a link made
+// without a word takes none. One from before the switch has no answer in
+// its row: it showed the Comments button when it was live or invited, and
+// keeps it; a plain page's link never did, so what it takes is nothing.
+export const commented = (row) => (row.comments == null ? live(capsOf(row)) || row.access === "invited" : !!row.comments);
 
 function stub(env, id) {
   return env.LIVE.get(env.LIVE.idFromName(id));
@@ -263,15 +355,8 @@ function stub(env, id) {
 // address Cloudflare saw, an IPv6 one by its /64 (one machine holds a
 // whole /64), "" when there is none
 export async function placeOf(req) {
-  let ip = (req.headers.get("CF-Connecting-IP") || "").trim().toLowerCase();
-  if (!ip) return "";
-  if (ip.includes(":")) {
-    const [head, tail = ""] = ip.split("::");
-    const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
-    const all = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
-    ip = all.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
-  }
-  return (await sha256("magpie-live:" + ip)).slice(0, 24);
+  const from = callerOf(req);
+  return from && (await sha256("magpie-live:" + from)).slice(0, 24);
 }
 
 function toLive(env, id, path, { viewer, caps, body, headers = {}, method = "POST" } = {}) {
@@ -295,6 +380,24 @@ export async function version(env, id, n, caps) {
   if (!env.LIVE) return;
   await toLive(env, id, "version", { caps, body: JSON.stringify({ n }) });
 }
+// restrict closes every open page: each opens again with what its viewer
+// may still see
+async function restrict(env, id) {
+  if (!env.LIVE) return;
+  await toLive(env, id, "restrict", {});
+}
+// commenting tells every open page that comments are on, or were stopped
+async function commenting(env, id, on) {
+  if (!env.LIVE) return;
+  await toLive(env, id, "commenting", { body: JSON.stringify({ on }) });
+}
+// sealed stops a link's comments just before it is taken down, so none is
+// written after its owner copied them. seq is what they were told with the
+// copy; false says something was written since.
+export async function sealed(env, id, seq) {
+  if (!env.LIVE) return true;
+  return (await toLive(env, id, "seal", { body: JSON.stringify({ seq }) })).ok;
+}
 export async function drop(env, id) {
   if (!env.LIVE) return;
   await toLive(env, id, "drop", {});
@@ -303,17 +406,80 @@ export async function drop(env, id) {
   const db = env.SHARES_DB;
   if (db)
     await db
-      .batch([db.prepare("DELETE FROM owners WHERE share = ?1").bind(id), db.prepare("DELETE FROM codes WHERE share = ?1").bind(id)])
+      .batch([
+        db.prepare("DELETE FROM owners WHERE share = ?1").bind(id),
+        db.prepare("DELETE FROM codes WHERE share = ?1").bind(id),
+        db.prepare("DELETE FROM share_acl WHERE share = ?1").bind(id),
+        db.prepare("DELETE FROM share_requests WHERE share = ?1").bind(id),
+        db.prepare("DELETE FROM share_links WHERE share = ?1").bind(id),
+      ])
       .catch(() => {});
 }
 
 async function shareRow(db, id) {
-  return db.prepare("SELECT token, caps, owner_id, owner_name FROM shares WHERE id = ?1").bind(id).first();
+  return db.prepare("SELECT token, title, version, caps, owner_id, owner_name, access, default_role, epoch, comments, artifact_version FROM shares WHERE id = ?1").bind(id).first();
 }
+// ownerOf is the id a share's owner has on it: one is made the first time
+// they open or answer it
+async function ownerOf(db, id, row) {
+  if (row.owner_id) return row.owner_id;
+  const oid = viewerID();
+  await db.prepare("UPDATE shares SET owner_id = ?1 WHERE id = ?2 AND owner_id IS NULL").bind(oid, id).run();
+  return (await shareRow(db, id))?.owner_id || oid;
+}
+// tighter is the write that ends what a share's sessions were given: the
+// tokens and the content addresses out there are of an epoch before. It
+// goes in one batch with the change it is for, so no session opened
+// between the two is of the new epoch and the old access.
+const tighter = (db, id) => db.prepare("UPDATE shares SET epoch = epoch + 1 WHERE id = ?1").bind(id);
+// aclSet gives a subject a role, in place of the one it had: only the
+// owner's own word lowers one, and an invite link opened or a request
+// approved passes the higher of the two
+function aclSet(db, id, subject, role, label, now) {
+  return db
+    .prepare("INSERT INTO share_acl (share, subject, role, label, created) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (share, subject) DO UPDATE SET role = excluded.role")
+    .bind(id, subject, role, label, now);
+}
+const aclRole = async (db, id, subject) => (await db.prepare("SELECT role FROM share_acl WHERE share = ?1 AND subject = ?2").bind(id, subject).first())?.role || "";
 async function isShareToken(env, row, token) {
   if (!token) return false;
   if (env.SHARE_ADMIN && same(token, env.SHARE_ADMIN)) return true;
   return same(await sha256(token), row.token);
+}
+
+// isManager reports whether the caller holds the share's token or an
+// owner's key (X-Owner-Key, or owner in the body). An admin by the ACL
+// isn't one: who may open the page stays the owner's to say.
+async function isManager(req, env, db, id, row, bodyOwner) {
+  if (await isShareToken(env, row, bearer(req))) return true;
+  const okKey = req.headers.get("X-Owner-Key") || bodyOwner || "";
+  if (okKey && (await db.prepare("SELECT 1 AS y FROM owners WHERE share = ?1 AND key = ?2").bind(id, await sha256(okKey)).first())) return true;
+  return false;
+}
+
+async function accessStateOf(db, id, row) {
+  const acl = (await db.prepare("SELECT subject, role, label, created FROM share_acl WHERE share = ?1 ORDER BY created ASC").bind(id).all()).results || [];
+  const requests = (await db.prepare("SELECT id, visitor, name, note, status, created FROM share_requests WHERE share = ?1 ORDER BY created DESC LIMIT 100").bind(id).all()).results || [];
+  const links = (await db.prepare("SELECT id, role, max_uses AS maxUses, uses, exp, created FROM share_links WHERE share = ?1 ORDER BY created DESC LIMIT 50").bind(id).all()).results || [];
+  return { access: row.access || "anyone", defaultRole: row.default_role || "interact", comments: commented(row), acl, requests, links };
+}
+
+// isOwner reports whether key is an owner key issued for share id.
+export async function isOwner(db, id, key) {
+  if (!key) return false;
+  await liveSchema(db);
+  return !!(await db.prepare("SELECT 1 AS y FROM owners WHERE share = ?1 AND key = ?2").bind(id, await sha256(key)).first());
+}
+
+// redeem spends one use of an invite link, and is the role it gives; ""
+// is a link there isn't, one spent, or one past its time
+export async function redeem(db, id, token, now) {
+  await liveSchema(db);
+  const got = await db
+    .prepare("UPDATE share_links SET uses = uses + 1 WHERE share = ?1 AND token = ?2 AND uses < max_uses AND (exp = 0 OR exp > ?3) RETURNING role")
+    .bind(id, await sha256(token), now)
+    .first();
+  return VALID_ROLES.includes(got?.role) ? got.role : "";
 }
 
 // api answers /api/visitors… and /api/shares/<id>/<more>, or null for
@@ -322,10 +488,10 @@ export async function api(req, env, ctx, now = Date.now()) {
   const url = new URL(req.url);
   const path = url.pathname;
   const vis = /^\/api\/visitors(\/me|\/email|\/email\/verify)?$/.test(path);
-  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|rt\/db|rt\/profiles|rt\/live)$/);
+  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|access|links|requests(?:\/[a-z2-7]+)?|rt\/db|rt\/profiles|rt\/live|rt\/server|rt\/endpoints|rt\/comments|rt\/sample)$/);
   if (!vis && !sm) return null;
   if (req.method === "OPTIONS")
-    return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE", "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Max-Age": "86400" } });
+    return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE", "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Owner-Key", "Access-Control-Max-Age": "86400" } });
   const db = env.SHARES_DB;
   if (!db || !env.LIVE || !env.LIVE_KEY) return refuse(503, "live sharing isn't set up here");
   await liveSchema(db);
@@ -452,6 +618,133 @@ export async function api(req, env, ctx, now = Date.now()) {
     return toLive(env, id, "dump", { method: "GET" });
   }
 
+  if (what === "access") {
+    if (req.method === "GET") {
+      if (!(await isManager(req, env, db, id, row))) return refuse(403, "only the share's owner may inspect access");
+      return json(await accessStateOf(db, id, row));
+    }
+    if (req.method !== "PATCH") return refuse(405, "GET reads, PATCH updates access");
+    const b = (await bodyOf(req, 8192)) || {};
+    if (!(await isManager(req, env, db, id, row, b.owner))) return refuse(403, "only the share's owner may change access");
+    let nextAccess = row.access || "anyone";
+    let nextDefault = row.default_role || "interact";
+    if (b.access !== undefined) {
+      if (b.access !== "anyone" && b.access !== "invited") return refuse(400, "access must be \"anyone\" or \"invited\"");
+      nextAccess = b.access;
+    }
+    if (b.defaultRole !== undefined) {
+      if (!VALID_ROLES.includes(b.defaultRole)) return refuse(400, "defaultRole must be view, comment, interact, edit, or admin");
+      nextDefault = b.defaultRole;
+    }
+    if (b.comments !== undefined && typeof b.comments !== "boolean") return refuse(400, "comments must be true or false");
+    // what is taken from anybody ends the sessions they have
+    const writes = [];
+    // written down with any change of access, which is what tells whether
+    // a share from before the switch takes comments
+    const had = commented(row);
+    const say = b.comments === undefined ? null : +b.comments;
+    const comments = db.prepare("UPDATE shares SET comments = COALESCE(?1, comments, ?2) WHERE id = ?3").bind(say, +had, id);
+    if (say !== null || row.comments == null) writes.push(comments);
+    let less = false;
+    if (nextAccess !== (row.access || "anyone") || nextDefault !== (row.default_role || "interact")) {
+      writes.push(db.prepare("UPDATE shares SET access = ?1, default_role = ?2 WHERE id = ?3").bind(nextAccess, nextDefault, id));
+      less = (nextAccess === "invited" && row.access !== "invited") || ROLE_RANK[nextDefault] < (ROLE_RANK[row.default_role] || ROLE_RANK.interact);
+      row.access = nextAccess;
+      row.default_role = nextDefault;
+    }
+    if (b.inviteEmail || b.inviteVisitor) {
+      const role = VALID_ROLES.includes(b.inviteRole) ? b.inviteRole : "interact";
+      const set = async (subject, label) => {
+        less ||= ROLE_RANK[role] < (ROLE_RANK[await aclRole(db, id, subject)] || 0);
+        writes.push(aclSet(db, id, subject, role, label, now));
+      };
+      if (b.inviteEmail) {
+        const addr = addressOf(b.inviteEmail);
+        if (!addr) return refuse(400, "inviteEmail is not a valid email address");
+        await set("email:" + (await subjectOf(addr)), addr.replace(/(^[^@]{2})[^@]*/, "$1***"));
+      } else if (typeof b.inviteVisitor === "string" && b.inviteVisitor.trim()) {
+        const vid = b.inviteVisitor.trim().slice(0, 64);
+        await set("visitor:" + vid, vid);
+      }
+    }
+    if (typeof b.remove === "string" && b.remove) {
+      less ||= !!(await aclRole(db, id, b.remove));
+      writes.push(db.prepare("DELETE FROM share_acl WHERE share = ?1 AND subject = ?2").bind(id, b.remove));
+    }
+    if (less) writes.push(tighter(db, id));
+    if (writes.length) await db.batch(writes);
+    row.comments = say ?? row.comments ?? +had;
+    if (less) await restrict(env, id);
+    else if (commented(row) !== had) await commenting(env, id, !had);
+    return json(await accessStateOf(db, id, row));
+  }
+
+  if (what === "links") {
+    if (req.method === "POST") {
+      const b = (await bodyOf(req, 4096)) || {};
+      if (!(await isManager(req, env, db, id, row, b.owner))) return refuse(403, "only the share's owner may create invite links");
+      const role = VALID_ROLES.includes(b.role) ? b.role : "interact";
+      const maxUses = Math.min(1000, Math.max(1, Number(b.maxUses) || 1));
+      const ttlMs = Number(b.ttlMs) > 0 ? Math.min(30 * 864e5, Number(b.ttlMs)) : 0;
+      const exp = ttlMs ? now + ttlMs : 0;
+      const lid = viewerID(), tok = randomToken();
+      await db
+        .prepare("INSERT INTO share_links (id, share, token, role, max_uses, uses, exp, created) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)")
+        .bind(lid, id, await sha256(tok), role, maxUses, exp, now)
+        .run();
+      return json({ id: lid, token: tok, url: `${SITE}/a/${id}#invite=${tok}`, role, maxUses, uses: 0, exp }, 201);
+    }
+    if (req.method === "DELETE") {
+      const b = (await bodyOf(req, 4096)) || {};
+      if (!(await isManager(req, env, db, id, row, b.owner))) return refuse(403, "only the share's owner may revoke invite links");
+      if (typeof b.id === "string" && b.id) {
+        // someone with no name who opened it has only their session, which
+        // ends with the link; a visitor is in the ACL, and stays
+        const gone = await db.prepare("DELETE FROM share_links WHERE share = ?1 AND id = ?2 RETURNING uses").bind(id, b.id).first();
+        if (gone?.uses) {
+          await tighter(db, id).run();
+          await restrict(env, id);
+        }
+      }
+      return json({ deleted: true });
+    }
+    return refuse(405, "POST creates an invite link, DELETE revokes one");
+  }
+
+  if (what === "requests" || what.startsWith("requests/")) {
+    if (req.method !== "POST") return refuse(405, "POST");
+    const b = (await bodyOf(req, 4096)) || {};
+    if (what === "requests") {
+      const vis = typeof b.visitor === "string" ? await visitorOf(db, b.visitor) : null;
+      if (!vis) return refuse(401, "sign in first to request access");
+      if (await held(db, req, now, "requests", 20)) return refuse(429, "too many requests from here this hour; try again later");
+      const rid = viewerID();
+      const note = typeof b.note === "string" ? b.note.trim().slice(0, 300) : "";
+      // a visitor has one request at a share, the last they made, and a
+      // share keeps the newest
+      await db.batch([
+        db.prepare("DELETE FROM share_requests WHERE share = ?1 AND visitor = ?2").bind(id, vis.id),
+        db.prepare("INSERT INTO share_requests (id, share, visitor, name, note, status, created) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)").bind(rid, id, vis.id, vis.name || "", note, now),
+        db.prepare("DELETE FROM share_requests WHERE share = ?1 AND id NOT IN (SELECT id FROM share_requests WHERE share = ?1 ORDER BY (status = 'pending') DESC, created DESC LIMIT ?2)").bind(id, MAX_REQUESTS),
+      ]);
+      return json({ id: rid, status: "pending" }, 201);
+    }
+    // Owner approves or denies a pending request
+    const rid = what.slice("requests/".length);
+    if (!(await isManager(req, env, db, id, row, b.owner))) return refuse(403, "only the share's owner may decide access requests");
+    const reqRow = await db.prepare("SELECT id, visitor, name FROM share_requests WHERE id = ?1 AND share = ?2").bind(rid, id).first();
+    if (!reqRow) return refuse(404, "no such access request");
+    const decision = b.decision === "approve" ? "approved" : "denied";
+    await db.prepare("UPDATE share_requests SET status = ?1 WHERE id = ?2").bind(decision, rid).run();
+    if (decision === "approved") {
+      // a request is for more than they have: approving it takes nothing
+      const subject = "visitor:" + reqRow.visitor;
+      const role = maxRole(VALID_ROLES.includes(b.role) ? b.role : row.default_role || "interact", await aclRole(db, id, subject));
+      await aclSet(db, id, subject, role, reqRow.name || reqRow.visitor, now).run();
+    }
+    return json({ id: rid, status: decision });
+  }
+
   if (what === "session") {
     if (req.method !== "POST") return refuse(405, "POST opens a session");
     const b = (await bodyOf(req, 4096)) || {};
@@ -468,43 +761,119 @@ export async function api(req, env, ctx, now = Date.now()) {
     if (!owner && typeof b.owner === "string" && b.owner)
       owner = !!(await db.prepare("SELECT 1 AS y FROM owners WHERE share = ?1 AND key = ?2").bind(id, await sha256(b.owner)).first());
     const visitor = typeof b.visitor === "string" ? await visitorOf(db, b.visitor) : null;
-    let viewer;
-    if (owner) {
-      let oid = row.owner_id;
-      if (!oid) {
-        oid = viewerID();
-        await db.prepare("UPDATE shares SET owner_id = ?1 WHERE id = ?2 AND owner_id IS NULL").bind(oid, id).run();
-        oid = (await shareRow(db, id))?.owner_id || oid;
+
+    // Evaluate fine-grained ACL & one-time invite link redemption
+    let inviteRole = "";
+    if (!owner && typeof b.invite === "string" && b.invite) {
+      inviteRole = await redeem(db, id, b.invite, now);
+      if (inviteRole && visitor) {
+        const subject = "visitor:" + visitor.id;
+        inviteRole = maxRole(inviteRole, await aclRole(db, id, subject));
+        await aclSet(db, id, subject, inviteRole, visitor.name || visitor.id, now).run();
       }
+    }
+    let role = inviteRole;
+    if (!owner && visitor) {
+      const own = await aclRole(db, id, "visitor:" + visitor.id);
+      if (VALID_ROLES.includes(own)) role = maxRole(role, own);
+      const idents = (await db.prepare("SELECT provider, subject FROM identities WHERE visitor = ?1").bind(visitor.id).all()).results || [];
+      for (const ident of idents) {
+        const theirs = await aclRole(db, id, ident.provider + ":" + ident.subject);
+        if (VALID_ROLES.includes(theirs)) role = maxRole(role, theirs);
+      }
+    }
+
+    const accessMode = row.access || "anyone";
+    if (!owner && accessMode === "invited" && !role) {
+      return json({ error: "access_required", canRequest: true, signedIn: !!visitor, access: accessMode }, 403);
+    }
+
+    let viewer, effRole, perms;
+    if (owner) {
+      const oid = await ownerOf(db, id, row);
       const name = visitor?.name || row.owner_name || "";
       if (visitor && visitor.name !== row.owner_name) await db.prepare("UPDATE shares SET owner_name = ?1 WHERE id = ?2").bind(visitor.name, id).run();
+      effRole = "owner";
+      perms = { canComment: true, canEdit: true, canManageAccess: true };
       viewer = { id: oid, name, level: "owner", guest: false, owner: true };
-    } else if (visitor) viewer = { id: visitor.id, name: visitor.name, level: "interact", guest: !visitor.signed, owner: false };
-    else viewer = { id: "", name: "", level: "view", guest: false, owner: false };
+    } else if (visitor) {
+      effRole = role || (VALID_ROLES.includes(row.default_role) ? row.default_role : "interact");
+      const spec = SHARE_ROLES[effRole] || SHARE_ROLES.interact;
+      perms = { canComment: spec.canComment, canEdit: spec.canEdit, canManageAccess: spec.canManageAccess };
+      viewer = { id: visitor.id, name: visitor.name, level: spec.level, guest: !visitor.signed, owner: false };
+    } else if (role) {
+      effRole = role;
+      const spec = SHARE_ROLES[effRole] || SHARE_ROLES.view;
+      perms = { canComment: spec.canComment, canEdit: spec.canEdit, canManageAccess: spec.canManageAccess };
+      viewer = { id: "", name: "", level: spec.level, guest: false, owner: false };
+    } else {
+      effRole = "view";
+      perms = { canComment: false, canEdit: false, canManageAccess: false };
+      viewer = { id: "", name: "", level: "view", guest: false, owner: false };
+    }
     const exp = now + TOKEN_TTL;
-    const token = await mint(env, { s: id, v: viewer.id, n: viewer.name, l: LEVEL[viewer.level], g: viewer.guest, e: exp });
-    return json({ api: `${SITE}/api/shares/${id}/rt`, token, exp, viewer, caps, mail: !!env.EMAIL, ...(ownerKey ? { ownerKey } : {}) });
+    const say = { s: id, v: viewer.id, n: viewer.name, l: LEVEL[viewer.level], r: effRole, g: viewer.guest, e: exp, k: row.epoch || 0 };
+    const token = await mint(env, say);
+    // an invited share's page says neither its title nor where its content
+    // is (shares.js page): who may see it is told here
+    const shown = accessMode === "invited" ? { title: row.title, content: `https://${CONTENT}/${id}/${row.version}-${await contentKey(env, id, row)}/` } : {};
+    const comments = commented(row);
+    perms = { ...perms, canComment: perms.canComment && comments };
+    // for the link's page alone, which never hands it to the frame
+    const commentToken = comments ? await mint(env, { ...say, c: 1 }) : undefined;
+    // a socket is for a page with something live, or a viewer the bar shows
+    const socket = live(caps) || comments || !!viewer.id;
+    const sampleEnabled = !!(caps.sample && env.SHARE_SAMPLE_URL && env.SHARE_SAMPLE_KEY);
+    return json({ ...shown, socket, api: `${SITE}/api/shares/${id}/rt`, token, commentToken, version: row.version, exp, viewer, role: effRole, permissions: perms, comments, caps, access: accessMode, defaultRole: row.default_role || "interact", mail: !!env.EMAIL, ...(sampleEnabled ? { sampleEnabled: true } : {}), ...(ownerKey ? { ownerKey } : {}) });
   }
 
   // the frame's runtime: the token in the body, or for the socket in the
-  // query; the share's own token as Bearer is the agent
+  // query; the share's own token as Bearer is the agent. A token of an
+  // epoch before the share's access was tightened is over.
+  const claims = async (t) => {
+    const c = await claimsOf(env, t, id, now);
+    return c && (c.k || 0) === (row.epoch || 0) ? c : null;
+  };
   if (what === "rt/live") {
     if (req.headers.get("Upgrade") !== "websocket") return rtError(426, "invalid_argument", "this is a WebSocket");
-    const c = await claimsOf(env, url.searchParams.get("t"), id, now);
+    const c = await claims(url.searchParams.get("t"));
     if (!c) return rtError(401, "expired", "the session ended; open the page again");
     // a signed-in viewer is in the bar's room on any page
-    if (!live(caps) && !c.v) return rtError(403, "not_granted", "the page declares none of db, room and user");
-    return toLive(env, id, "live", { method: "GET", viewer: { id: c.v, name: c.n, level: c.l, guest: !!c.g, exp: c.e, at: await placeOf(req) }, caps, headers: { Upgrade: "websocket" } });
+    if (!live(caps) && !commented(row) && !c.v) return rtError(403, "not_granted", "the page declares none of db, room and user");
+    return toLive(env, id, "live", { method: "GET", viewer: { id: c.v, name: c.n, level: c.l, guest: !!c.g, exp: c.e, at: await placeOf(req), comments: c.c === 1 }, caps, headers: { Upgrade: "websocket" } });
   }
   if (req.method !== "POST") return rtError(405, "invalid_argument", "POST");
+  // comments are the link's page's: the frame is of no origin ("null"),
+  // and another site's page has its own
+  const from = what === "rt/comments" ? req.headers.get("Origin") : null;
+  if (from != null && from !== url.origin && from !== SITE) return json({ error: { code: "not_permitted", message: "comments are written on the link's page" } }, 403);
   const b = await bodyOf(req);
   if (!b || typeof b !== "object") return rtError(400, "invalid_argument", "the body isn't JSON");
   let viewer;
-  if (await isShareToken(env, row, bearer(req))) viewer = { id: row.owner_id || "", name: "", level: LEVEL.owner, guest: false, agent: true };
+  if (await isShareToken(env, row, bearer(req))) viewer = { id: row.owner_id || "", name: "", level: LEVEL.owner, role: "owner", guest: false, agent: true };
   else {
-    const c = await claimsOf(env, b.t, id, now);
+    const c = await claims(b.t);
     if (!c) return rtError(401, "expired", "the session ended; open the page again");
-    viewer = { id: c.v, name: c.n, level: c.l, guest: !!c.g };
+    if (what === "rt/comments" && !commented(row)) return rtError(403, "comments_off", "this page doesn't take comments");
+    // each token is good for its own: the frame's writes no comment, and
+    // the link's page's reaches nothing of the page's
+    if ((what === "rt/comments") !== (c.c === 1)) return rtError(403, "not_permitted", what === "rt/comments" ? "comments are written on the link's page; open it again" : "that token is for comments");
+    viewer = { id: c.v, name: c.n, level: c.l, role: c.r || (c.l >= LEVEL.interact ? "interact" : "view"), guest: !!c.g };
+  }
+  if (what === "rt/comments") {
+    delete b.t;
+    const no = (status, code, message) => json({ error: { code, message } }, status);
+    // stopped, a link shows none and takes none. Its own token still reads
+    // what was written, and clears it; it adds nothing either.
+    if (!commented(row) && !(viewer.agent && ["list", "resolve", "delete", "purge"].includes(b.op || "list"))) return no(403, "comments_off", "this page doesn't take comments");
+    // each one written reaches every open page
+    if (!viewer.agent && (b.op || "list") !== "list" && (await held(db, req, now, "comments", 300))) return no(429, "rate_limited", "too many comments from here this hour; try again later");
+    // the owner answering from their own magpie, before they ever opened it
+    if (viewer.agent && !viewer.id && b.op === "reply") viewer.id = row.owner_id = await ownerOf(db, id, row);
+    if (viewer.agent) viewer.name = row.owner_name || "";
+    // who the owner is and which version is up are the share's row's to say
+    Object.assign(viewer, { owner: row.owner_id || "", n: row.version, v: row.artifact_version || 0, on: commented(row) });
+    return toLive(env, id, "comments", { viewer, caps, body: JSON.stringify(b) });
   }
   if (what === "rt/profiles") {
     const ids = Array.isArray(b.ids) ? b.ids.filter((x) => typeof x === "string" && x.length <= 64).slice(0, 200) : [];
@@ -523,6 +892,54 @@ export async function api(req, env, ctx, now = Date.now()) {
       if (names && row.owner_id && profiles[row.owner_id]) profiles[row.owner_id].name = row.owner_name || "";
     }
     return cors(json({ profiles }));
+  }
+  if (what === "rt/server") {
+    if (!caps.server) return rtError(403, "not_granted", "the page doesn't declare server");
+    // a page that asks for each viewer's or room's own would have it seen
+    // by everyone
+    if ((caps.server.scope || "artifact") !== "artifact") return rtError(403, "not_granted", "server's scope can only be artifact: everyone with the page has the same state");
+    delete b.t;
+    return cors(await toLive(env, id, "server", { viewer, caps, body: JSON.stringify(b) }));
+  }
+  if (what === "rt/endpoints") {
+    if (!caps.endpoints) return rtError(403, "not_granted", "the page doesn't declare endpoints");
+    delete b.t;
+    return cors(await toLive(env, id, "endpoints", { viewer, caps, body: JSON.stringify(b) }));
+  }
+  if (what === "rt/sample") {
+    if (!caps.sample) return rtError(403, "not_granted", "the page doesn't declare sample");
+    if (!env.SHARE_SAMPLE_URL || !env.SHARE_SAMPLE_KEY) return rtError(503, "sampling_disabled", "shared AI sampling is not configured on this server");
+    if (!viewer.agent && viewer.level < LEVEL.interact) return rtError(403, "not_permitted", "sign in to use AI on this shared page");
+    if (!viewer.agent && (await held(db, req, now, "sample", 20))) return rtError(429, "rate_limited", "at most 20 AI requests an hour on shared pages; try again later");
+    const turns = Array.isArray(b.messages) ? b.messages : [];
+    const prompt = typeof b.prompt === "string" ? b.prompt : "";
+    const msgs = [];
+    if (typeof b.system === "string" && b.system.trim()) msgs.push({ role: "system", content: b.system.slice(0, 8192) });
+    for (const m of turns.slice(-16)) {
+      if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+      const txt = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.filter((c) => c && c.type === "text").map((c) => String(c.text || "")).join("\n") : "";
+      if (txt) msgs.push({ role: m.role, content: txt.slice(0, 16384) });
+    }
+    if (prompt && !msgs.some((m) => m.role === "user")) msgs.push({ role: "user", content: prompt.slice(0, 16384) });
+    if (!msgs.length) return rtError(400, "invalid_request", "a prompt or messages array is required");
+    const maxTokens = Math.min(2048, Math.max(16, Number(b.maxTokens) || 1024));
+    const model = String(env.SHARE_SAMPLE_MODEL || b.model || "gpt-4o-mini");
+    let up;
+    try {
+      up = await fetch(String(env.SHARE_SAMPLE_URL), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + String(env.SHARE_SAMPLE_KEY) },
+        body: JSON.stringify({ model, max_tokens: maxTokens, messages: msgs }),
+      });
+    } catch (e) {
+      return rtError(502, "upstream_error", "sampling upstream failed: " + String(e && e.message || e));
+    }
+    if (!up.ok) return rtError(up.status === 429 ? 429 : 502, up.status === 429 ? "rate_limited" : "upstream_error", "sampling upstream answered " + up.status);
+    let data;
+    try { data = await up.json(); } catch { return rtError(502, "upstream_error", "sampling upstream returned invalid JSON"); }
+    const text = String(data?.choices?.[0]?.message?.content ?? data?.content?.find?.((x) => x.type === "text")?.text ?? "");
+    const ndjson = JSON.stringify({ text }) + "\n" + JSON.stringify({ end: { stop: "end_turn", stopReason: "end_turn", model: data?.model || model, tier: typeof b.tier === "string" ? b.tier : "default" } }) + "\n";
+    return cors(new Response(ndjson, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } }));
   }
   if (!caps.db) return rtError(403, "not_granted", "the page doesn't declare db");
   delete b.t;
@@ -543,6 +960,8 @@ function depthOf(v, d = 0) {
 const bytes = (v) => enc(JSON.stringify(v)).length;
 const plain = (v) => v && typeof v === "object" && !Array.isArray(v);
 
+class ServerFull extends Error {}
+
 export class ShareLive {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -551,6 +970,16 @@ export class ShareLive {
     this.store = new Store(this.sql, (fn) => ctx.storage.transactionSync(fn));
     this.sql.exec("CREATE TABLE IF NOT EXISTS live_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS live_members (sid TEXT NOT NULL, room TEXT NOT NULL, presence TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (sid, room))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS server_ops (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, k TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, by_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS server_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS server_texts (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS server_files (name TEXT PRIMARY KEY, content_type TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL, updated INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS share_comments (id TEXT PRIMARY KEY, parent TEXT NOT NULL DEFAULT '', author_id TEXT NOT NULL, author_name TEXT NOT NULL, text TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)");
+    // where a thread is, and on which version: the link's own count (n) and
+    // the artifact's (v, 0 when its magpie didn't say). A comment from
+    // before has none of them.
+    const has = new Set(this.sql.exec("PRAGMA table_info(share_comments)").toArray().map((c) => c.name));
+    for (const [c, t] of [["anchor", "TEXT"], ["label", "TEXT"], ["quote", "TEXT"], ["n", "INTEGER"], ["v", "INTEGER"]]) if (!has.has(c)) this.sql.exec(`ALTER TABLE share_comments ADD COLUMN ${c} ${t}`);
     // pages whose socket went while this object was away are gone
     const open = ctx.getWebSockets().map((ws) => ws.deserializeAttachment()?.sid).filter(Boolean);
     this.sql.exec("DELETE FROM live_members WHERE sid NOT IN (SELECT value FROM json_each(?))", JSON.stringify(open));
@@ -571,6 +1000,15 @@ export class ShareLive {
     this.capsText = text;
     this.rulesFor = null;
     this.sql.exec("INSERT INTO live_meta (k, v) VALUES ('caps', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", text);
+  }
+  meta(k, v) {
+    if (v === undefined) return this.sql.exec("SELECT v FROM live_meta WHERE k = ?", k).toArray()[0]?.v;
+    this.sql.exec("INSERT INTO live_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
+  }
+  // commentSeq counts what was written to the comments, so a copy of them
+  // knows whether it is still all of them
+  commentSeq() {
+    return +(this.meta("comments") || 0);
   }
   // held: the page's data was seeded here, so the share keeps it
   held() {
@@ -611,6 +1049,12 @@ export class ShareLive {
           if (res.changed && res.changed.length) this.changed(res.changed);
           return new Response(JSON.stringify(res.body), { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8" } });
         }
+        case "server":
+          return this.handleServer(viewer, await req.json());
+        case "endpoints":
+          return this.handleEndpoints(viewer, await req.json());
+        case "comments":
+          return this.handleComments(viewer, await req.json());
         case "live":
           return this.open(viewer);
         case "seed": {
@@ -627,6 +1071,22 @@ export class ShareLive {
         case "version": {
           const { n } = await req.json();
           this.closeAll({ t: "version", n }, 4000, "a new version");
+          return json({ ok: true });
+        }
+        case "restrict":
+          this.closeAll({ t: "error", code: "expired", message: "who may see the page changed" }, 4000, "access changed");
+          return json({ ok: true });
+        case "commenting": {
+          const { on } = await req.json();
+          this.everyone({ t: "comments", on: !!on });
+          return json({ ok: true });
+        }
+        case "seal": {
+          const { seq } = await req.json();
+          if (seq !== this.commentSeq()) return json({ error: { code: "changed", message: "a comment was written since" } }, 409);
+          // for a minute: a link that wasn't taken down after all takes
+          // comments again
+          this.meta("sealed", String(Date.now() + 60_000));
           return json({ ok: true });
         }
         case "drop":
@@ -657,7 +1117,7 @@ export class ShareLive {
     if (viewer.id) tags.push("v:" + viewer.id);
     if (viewer.at) tags.push("at:" + viewer.at);
     this.ctx.acceptWebSocket(pair[1], tags);
-    pair[1].serializeAttachment({ sid, id: viewer.id || "", n: cleanName(viewer.name), o: viewer.level >= LEVEL.owner, level: viewer.level | 0, guest: !!viewer.guest, exp: viewer.exp || 0 });
+    pair[1].serializeAttachment({ sid, id: viewer.id || "", n: cleanName(viewer.name), o: viewer.level >= LEVEL.owner, level: viewer.level | 0, guest: !!viewer.guest, exp: viewer.exp || 0, c: !!viewer.comments });
     pair[1].send(JSON.stringify({ t: "hi", sid }));
     return pair[0];
   }
@@ -673,6 +1133,17 @@ export class ShareLive {
     this.sql.exec("DELETE FROM live_members");
   }
 
+  // everyone sends msg to every open page, or to those that hear comments
+  everyone(msg, comments) {
+    const text = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (comments && !ws.deserializeAttachment()?.c) continue;
+      try {
+        ws.send(text);
+      } catch {}
+    }
+  }
+
   // changed tells each page the documents it can read that were written
   changed(paths) {
     const rules = this.rules();
@@ -685,6 +1156,367 @@ export class ShareLive {
           ws.send(JSON.stringify({ t: "changed", paths: mine }));
         } catch {}
     }
+  }
+
+  broadcastServer(seq) {
+    this.everyone({ t: "server", seq });
+  }
+
+  // handleComments is the link's comments. Who wrote one, whether they are
+  // the owner, and the version it is about are the server's word; the rest
+  // is what a stranger typed, and is only ever text.
+  handleComments(viewer, body) {
+    const op = String(body?.op || "list");
+    const role = viewer?.agent ? "owner" : (viewer?.role || (viewer?.level >= LEVEL.interact ? "interact" : "view"));
+    const canComment = !!SHARE_ROLES[role]?.canComment;
+    const isAdmin = role === "admin" || role === "owner";
+    const no = (status, code, message) => json({ error: { code, message } }, status);
+    const tell = (msg) => {
+      this.meta("comments", String(this.commentSeq() + 1));
+      this.everyone({ t: "comments", ...msg }, true);
+    };
+    if (op !== "list" && Date.now() < +(this.meta("sealed") || 0)) return no(403, "comments_off", "the page is being taken down");
+    const count = (where, ...of) => this.sql.exec("SELECT COUNT(*) AS n FROM share_comments" + where, ...of).one().n;
+    const commentOf = (r) => ({ id: r.id, authorId: r.author_id, authorName: r.author_name, owner: !!viewer.owner && r.author_id === viewer.owner, text: r.text, at: r.created });
+    const threadOf = (r) => {
+      const { text, at, ...who } = commentOf(r);
+      const th = { ...who, resolved: !!r.resolved, created: r.created, here: r.n == null || r.n === viewer.n || (!!viewer.v && r.v === viewer.v), version: r.v || 0, comments: [commentOf(r)] };
+      if (r.anchor) Object.assign(th, { anchor: JSON.parse(r.anchor), label: r.label || "", quote: r.quote || "" });
+      return th;
+    };
+    if (op === "list") {
+      // the owner's magpie asks each minute, with the seq it has
+      const said = { seq: this.commentSeq(), on: !!viewer.on };
+      if (body.seq === said.seq) return json({ ...said, same: true });
+      const threads = [], byId = new Map();
+      for (const r of this.sql.exec("SELECT * FROM share_comments ORDER BY created ASC, rowid ASC LIMIT ?", MAX_COMMENTS).toArray()) {
+        if (r.parent) byId.get(r.parent)?.comments.push(commentOf(r));
+        else {
+          const th = threadOf(r);
+          byId.set(r.id, th);
+          threads.push(th);
+        }
+      }
+      return json({ ...said, threads });
+    }
+    if (op === "create" || op === "reply") {
+      if (!canComment || !viewer?.id) return no(403, "not_permitted", "comment role required");
+      const text = cleanText(body.text);
+      if (!text) return no(400, "invalid_argument", "comment text is required");
+      const parent = op === "reply" ? String(body.thread || "") : "";
+      if (op === "reply" && !this.sql.exec("SELECT 1 FROM share_comments WHERE id = ? AND parent = ''", parent).toArray().length) return no(404, "not_found", "thread not found");
+      // a spot is on the page its writer saw
+      if (!parent && body.version != null && body.version !== viewer.n) return no(409, "changed", "the page has a new version; open it again");
+      const spot = parent ? null : spotOf(body);
+      if (spot === undefined) return no(400, "invalid_argument", "an anchor is an element's path and a point in it, each 0 to 1");
+      if (count("") >= MAX_COMMENTS) return no(429, "limit_reached", `a shared page holds ${MAX_COMMENTS} comments at most; delete some first`);
+      if (!isAdmin && count(" WHERE author_id = ?", viewer.id) >= MAX_BY) return no(429, "limit_reached", `one visitor has ${MAX_BY} comments on a page at most`);
+      const cid = viewerID(), now = Date.now();
+      this.sql.exec(
+        "INSERT INTO share_comments (id, parent, author_id, author_name, text, resolved, created, anchor, label, quote, n, v) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+        cid, parent, viewer.id, cleanName(viewer.name), text, now, spot && JSON.stringify(spot.anchor), spot && spot.label, spot && spot.quote, viewer.n ?? null, viewer.v || 0,
+      );
+      const row = this.sql.exec("SELECT * FROM share_comments WHERE id = ?", cid).one();
+      const said = parent ? { id: parent, reply: commentOf(row) } : { thread: threadOf(row) };
+      tell(said);
+      return json({ ...said, id: cid, threadId: parent || cid });
+    }
+    if (op === "resolve" || op === "delete") {
+      const tid = String(body.thread || "");
+      const row = this.sql.exec("SELECT author_id, parent FROM share_comments WHERE id = ?", tid).toArray()[0];
+      if (!row || (op === "resolve" && row.parent)) return no(404, "not_found", op === "resolve" ? "thread not found" : "comment not found");
+      if (!isAdmin && row.author_id !== viewer?.id) return no(403, "not_permitted", `only the author or owner may ${op}`);
+      if (op === "resolve") {
+        this.sql.exec("UPDATE share_comments SET resolved = ? WHERE id = ?", body.resolved ? 1 : 0, tid);
+        tell({ id: tid, resolved: !!body.resolved });
+        return json({ resolved: !!body.resolved });
+      }
+      this.sql.exec("DELETE FROM share_comments WHERE id = ? OR parent = ?", tid, tid);
+      tell({ gone: tid });
+      return json({ deleted: true });
+    }
+    // everything one visitor wrote, and what was said under it
+    if (op === "purge") {
+      const who = String(body.author || "");
+      if (!isAdmin) return no(403, "not_permitted", "only the owner may delete a visitor's comments");
+      if (!who || who === viewer.owner) return no(400, "invalid_argument", "author is a visitor's id");
+      const had = count("");
+      this.sql.exec("DELETE FROM share_comments WHERE author_id = ?1 OR parent IN (SELECT id FROM share_comments WHERE author_id = ?1)", who);
+      const deleted = had - count("");
+      if (deleted) tell({ purged: who });
+      return json({ deleted });
+    }
+    return no(400, "invalid_argument", "unknown comments op");
+  }
+
+  // serverWrite makes a write to server's tables, all of it or none: one
+  // that leaves them holding more than they may is undone, and what comes
+  // back is the refusal to answer with. One that makes them smaller stands.
+  serverWrite(write) {
+    const size = () =>
+      this.sql.exec("SELECT (SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64), 0) FROM server_kv) + (SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64), 0) FROM server_texts) + (SELECT COALESCE(SUM(LENGTH(CAST(name AS BLOB)) + size + 64), 0) FROM server_files) AS n").one().n;
+    try {
+      this.ctx.storage.transactionSync(() => {
+        const before = size();
+        write();
+        const after = size();
+        if (after > MAX_SERVER_BYTES && after > before) throw new ServerFull(`a shared page's server data is at most ${MAX_SERVER_BYTES >> 20} MiB`);
+      });
+    } catch (e) {
+      if (!(e instanceof ServerFull)) throw e;
+      return json({ error: { code: "limit_reached", message: e.message } }, 413);
+    }
+    return null;
+  }
+
+  handleServer(viewer, body) {
+    const op = String(body?.op || "get");
+    const now = Date.now();
+    const canWrite = viewer && (viewer.agent || viewer.level >= LEVEL.interact);
+    if (op === "file_put") {
+      if (!canWrite) return json({ error: { code: "not_permitted", message: "sign in to write server files" } }, 403);
+      const name = String(body.name || "").trim();
+      if (!name || name.length > 200 || name.includes("..") || name.startsWith("/") || name.includes("\\"))
+        return json({ error: { code: "invalid_argument", message: "invalid file name" } }, 400);
+      const text = String(body.text || "");
+      const ct = String(body.contentType || "text/plain").slice(0, 200);
+      if (enc(text).length > 512 << 10) return json({ error: { code: "invalid_argument", message: "file exceeds 512 KiB" } }, 413);
+      const over = this.serverWrite(() => this.sql.exec("INSERT INTO server_files (name, content_type, body, size, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET content_type=excluded.content_type, body=excluded.body, size=excluded.size, updated=excluded.updated", name, ct, text, enc(text).length, now));
+      if (over) return over;
+      return json({ file: { name, contentType: ct, text, size: enc(text).length, updated: new Date(now).toISOString() } });
+    }
+    if (op === "file_delete") {
+      if (!canWrite) return json({ error: { code: "not_permitted", message: "sign in to delete server files" } }, 403);
+      const name = String(body.name || "").trim();
+      const had = this.sql.exec("SELECT 1 FROM server_files WHERE name = ?", name).toArray().length > 0;
+      if (had) this.sql.exec("DELETE FROM server_files WHERE name = ?", name);
+      return json({ deleted: had });
+    }
+    const ops = Array.isArray(body?.ops) ? body.ops : [];
+    if (ops.length > MAX_SERVER_OPS) return json({ error: { code: "invalid_argument", message: `at most ${MAX_SERVER_OPS} ops a sync` } }, 400);
+    let advanced = false;
+    if ((op === "sync" || op === "push") && ops.length) {
+      if (!canWrite) return json({ error: { code: "not_permitted", message: "sign in to sync server operations" } }, 403);
+      const over = this.serverWrite(() => {
+        for (const item of ops) {
+          if (!item || typeof item !== "object") continue;
+          const oid = String(item.id || viewerID()).slice(0, 128);
+          if (this.sql.exec("SELECT 1 FROM server_ops WHERE id = ?", oid).toArray().length) continue;
+          const kind = String(item.kind || "set").slice(0, 32);
+          const k = String(item.key || "").slice(0, 200);
+          if (kind === "text" && k && item.textOp && typeof item.textOp === "object") {
+            let cur = this.sql.exec("SELECT v FROM server_texts WHERE k = ?", k).toArray()[0]?.v || "";
+            let effTextOp = item.textOp;
+            if (typeof item.textOp.set === "string") cur = item.textOp.set;
+            else {
+              let idx = Math.max(0, item.textOp.index | 0);
+              let del = Math.max(0, item.textOp.delete | 0);
+              const baseSeq = Number(item.textOp.baseSeq) || 0;
+              if (baseSeq > 0) {
+                const prior = this.sql.exec("SELECT payload FROM server_ops WHERE kind = 'text' AND k = ? AND seq > ? ORDER BY seq ASC", k, baseSeq).toArray();
+                for (const pr of prior) {
+                  let po = null;
+                  try { po = JSON.parse(pr.payload)?.textOp; } catch {}
+                  if (!po || typeof po.set === "string") continue;
+                  const pIdx = Math.max(0, po.index | 0);
+                  const pDel = Math.max(0, po.delete | 0);
+                  const pIns = [...String(po.insert || "")].length;
+                  const pEnd = pIdx + pDel;
+                  const myEnd = idx + del;
+                  if (pEnd <= idx) idx += pIns - pDel;
+                  else if (pIdx >= myEnd) {}
+                  else if (pIdx <= idx && pEnd >= myEnd) { idx = pIdx + pIns; del = 0; }
+                  else if (pIdx < idx) { del = Math.max(0, del - (pEnd - idx)); idx = pIdx + pIns; }
+                  else { del = Math.max(0, del - (Math.min(myEnd, pEnd) - pIdx)); }
+                }
+              }
+              const runes = [...cur];
+              idx = Math.max(0, Math.min(runes.length, idx));
+              del = Math.max(0, Math.min(runes.length - idx, del));
+              const ins = String(item.textOp.insert || "");
+              cur = runes.slice(0, idx).join("") + ins + runes.slice(idx + del).join("");
+              effTextOp = { ...item.textOp, index: idx, delete: del, insert: ins };
+            }
+            if (enc(cur).length > MAX_SERVER_TEXT) throw new ServerFull(`a text is at most ${MAX_SERVER_TEXT >> 10} KiB`);
+            this.sql.exec("INSERT INTO server_ops (id, kind, k, payload, by_id, at) VALUES (?, ?, ?, ?, ?, ?)", oid, kind, k, JSON.stringify({ ...item, textOp: effTextOp }), viewer.id || "", now);
+            advanced = true;
+            this.sql.exec("INSERT INTO server_texts (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, cur);
+            continue;
+          }
+          this.sql.exec("INSERT INTO server_ops (id, kind, k, payload, by_id, at) VALUES (?, ?, ?, ?, ?, ?)", oid, kind, k, JSON.stringify(item), viewer.id || "", now);
+          advanced = true;
+          if (kind === "set" && k) {
+            this.sql.exec("INSERT INTO server_kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, JSON.stringify(item.value ?? null));
+          } else if (kind === "delete" && k) {
+            this.sql.exec("DELETE FROM server_kv WHERE k = ?", k);
+          }
+        }
+        this.sql.exec("DELETE FROM server_ops WHERE seq <= (SELECT MAX(seq) FROM server_ops) - ?", MAX_JOURNAL);
+        // the newest that come to MAX_JOURNAL_BYTES
+        this.sql.exec("DELETE FROM server_ops WHERE seq IN (SELECT seq FROM (SELECT seq, SUM(LENGTH(payload)) OVER (ORDER BY seq DESC) AS held FROM server_ops) WHERE held > ?) AND seq < (SELECT MAX(seq) FROM server_ops)", MAX_JOURNAL_BYTES);
+      });
+      if (over) return over;
+    }
+    const since = Math.max(0, Number(body?.sinceSeq) || 0);
+    const maxSeq = this.sql.exec("SELECT COALESCE(MAX(seq), 0) AS m FROM server_ops").one().m;
+    const rows = this.sql.exec("SELECT seq, id, kind, k, payload, by_id, at FROM server_ops WHERE seq > ? ORDER BY seq ASC LIMIT 500", since).toArray();
+    const journal = rows.map((r) => {
+      let p = {};
+      try { p = JSON.parse(r.payload); } catch {}
+      return { ...p, id: r.id, seq: r.seq, kind: r.kind, key: r.k, by: r.by_id, at: new Date(r.at).toISOString() };
+    });
+    // no prototype: a key may be any word, __proto__ among them
+    const state = Object.create(null);
+    for (const r of this.sql.exec("SELECT k, v FROM server_kv").toArray()) {
+      try { state[r.k] = JSON.parse(r.v); } catch { state[r.k] = null; }
+    }
+    const texts = Object.create(null);
+    for (const r of this.sql.exec("SELECT k, v FROM server_texts").toArray()) texts[r.k] = r.v;
+    const files = Object.create(null);
+    for (const r of this.sql.exec("SELECT name, content_type, body, size, updated FROM server_files").toArray()) {
+      files[r.name] = { name: r.name, contentType: r.content_type, text: r.body, size: r.size, updated: new Date(r.updated).toISOString() };
+    }
+    const computed = { ...state, opCount: maxSeq };
+    if (advanced) this.broadcastServer(maxSeq);
+    return json({ seq: maxSeq, state, computed, texts, files, journal });
+  }
+
+  handleEndpoints(viewer, body) {
+    const cfg = this.caps().endpoints;
+    if (!plain(cfg)) return json({ error: { code: "not_granted", message: "endpoints not declared" } }, 403);
+    const method = String(body?.method || "GET").toUpperCase();
+    const reqPath = String(body?.path || "");
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method) || !reqPath.startsWith("/")) {
+      return json({ error: { code: "invalid_request", message: "invalid method or path" } }, 400);
+    }
+    const paths = plain(cfg.paths) ? cfg.paths : {};
+    let params = {}, matched = Object.keys(paths).length === 0, matchedOp = null;
+    const clean = reqPath.length > 1 && reqPath.endsWith("/") ? reqPath.slice(0, -1) : reqPath;
+    const segs = clean.slice(1).split("/");
+    for (const [tmpl, ops] of Object.entries(paths)) {
+      if (!tmpl.startsWith("/") || !plain(ops)) continue;
+      const opSpec = ops[method.toLowerCase()] ?? ops[method];
+      if (opSpec === undefined) continue;
+      const tc = tmpl.length > 1 && tmpl.endsWith("/") ? tmpl.slice(0, -1) : tmpl;
+      const ts = tc.slice(1).split("/");
+      if (ts.length !== segs.length) continue;
+      const p = {};
+      let ok = true;
+      for (let i = 0; i < ts.length; i++) {
+        if (ts[i].startsWith("{") && ts[i].endsWith("}") && ts[i].length > 2) {
+          if (!segs[i]) { ok = false; break; }
+          p[ts[i].slice(1, -1)] = segs[i];
+        } else if (ts[i] !== segs[i]) { ok = false; break; }
+      }
+      if (ok) { params = p; matched = true; matchedOp = opSpec; break; }
+    }
+    if (!matched) {
+      return json({ error: { code: "invalid_request", message: `no endpoint for ${method} ${reqPath}` } }, 404);
+    }
+    const minLevel = method === "GET" ? LEVEL.view : LEVEL.interact;
+    if (!viewer.agent && viewer.level < minLevel) {
+      return json({ error: { code: "not_permitted", message: "sign in to call mutating endpoints" } }, 403);
+    }
+    // Strip forbidden headers helper
+    const cleanHeaders = (raw) => {
+      const out = { "content-type": "application/json" };
+      if (plain(raw)) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === "string" && !/^set-cookie2?$/i.test(k) && !/[\r\n\0]/.test(v)) out[k.toLowerCase()] = v;
+        }
+      }
+      return out;
+    };
+    // Declarative static response if operation spec declares x-response
+    if (plain(matchedOp) && plain(matchedOp["x-response"])) {
+      const r = matchedOp["x-response"];
+      return json({ status: Number(r.status) || 200, headers: cleanHeaders(r.headers), body: r.body ?? null });
+    }
+    // Validate OpenAPI requestBody JSON schema (required + primitive property types) when declared
+    if ((method === "POST" || method === "PUT" || method === "PATCH") && plain(matchedOp?.requestBody?.content?.["application/json"]?.schema)) {
+      const schema = matchedOp.requestBody.content["application/json"].schema;
+      const bVal = body.body;
+      if (schema.type === "object" && !plain(bVal)) {
+        return json({ status: 400, headers: cleanHeaders(), body: { error: "invalid_request", message: "request body must be a JSON object" } });
+      }
+      if (Array.isArray(schema.required) && plain(bVal)) {
+        for (const reqField of schema.required) {
+          if (bVal[reqField] === undefined) {
+            return json({ status: 400, headers: cleanHeaders(), body: { error: "invalid_request", message: `missing required field: ${reqField}` } });
+          }
+        }
+      }
+      if (plain(schema.properties) && plain(bVal)) {
+        for (const [pk, ps] of Object.entries(schema.properties)) {
+          if (bVal[pk] === undefined || !plain(ps) || !ps.type) continue;
+          const v = bVal[pk];
+          const okType =
+            (ps.type === "string" && typeof v === "string") ||
+            (ps.type === "number" && typeof v === "number") ||
+            (ps.type === "integer" && Number.isInteger(v)) ||
+            (ps.type === "boolean" && typeof v === "boolean") ||
+            (ps.type === "array" && Array.isArray(v)) ||
+            (ps.type === "object" && plain(v));
+          if (!okType) {
+            return json({ status: 400, headers: cleanHeaders(), body: { error: "invalid_request", message: `field ${pk} must be ${ps.type}` } });
+          }
+        }
+      }
+    }
+    // Store-backed OpenAPI REST dispatch over ShareLive SQLite Store (ep_<collection>/<id>)
+    const col = "ep_" + (segs[0] || "root").replace(/[^A-Za-z0-9_-]/g, "_");
+    const docId = segs.length >= 2 ? segs.slice(1).join("_").replace(/[^A-Za-z0-9_.-]/g, "_") : "";
+    const rules = parseRules({ rules: [{ path: col, read: "view", write: "interact" }] });
+    const who = { id: viewer.id || "", level: viewer.agent ? LEVEL.owner : viewer.level, agent: !!viewer.agent };
+    const now = Date.now();
+    if (method === "GET") {
+      if (docId) {
+        const res = this.store.call(who, rules, { op: "get", path: `${col}/${docId}` }, now);
+        if (!res.body?.doc) return json({ status: 404, headers: cleanHeaders(), body: { error: "not_found", params } });
+        return json({ status: 200, headers: cleanHeaders(), body: { id: docId, ...res.body.doc.data } });
+      }
+      const res = this.store.call(who, rules, { op: "query", collection: col }, now);
+      let items = (res.body?.docs || []).map((d) => ({ id: d.id, ...d.data }));
+      const q = plain(body.query) ? body.query : {};
+      for (const [qk, qv] of Object.entries(q)) {
+        if (qk.startsWith("_")) continue;
+        items = items.filter((it) => String(it[qk] ?? "") === String(qv));
+      }
+      if (typeof q._sort === "string" && q._sort) {
+        const desc = q._sort.startsWith("-");
+        const field = desc ? q._sort.slice(1) : q._sort;
+        items.sort((a, b) => {
+          const av = a[field] ?? "", bv = b[field] ?? "";
+          return (av < bv ? -1 : av > bv ? 1 : 0) * (desc ? -1 : 1);
+        });
+      }
+      const total = items.length;
+      const offset = Math.max(0, parseInt(q._offset, 10) || 0);
+      const limit = Math.max(0, parseInt(q._limit, 10) || 0);
+      if (offset > 0 || limit > 0) items = limit > 0 ? items.slice(offset, offset + limit) : items.slice(offset);
+      return json({ status: 200, headers: cleanHeaders(), body: { items, total, query: q, params } });
+    }
+    if (method === "POST") {
+      const id = docId || viewerID();
+      const data = plain(body.body) ? body.body : { value: body.body ?? null };
+      const res = this.store.call(who, rules, { op: "set", path: `${col}/${id}`, data }, now);
+      if (res.status >= 400) return json({ status: res.status, headers: cleanHeaders(), body: res.body });
+      return json({ status: 201, headers: cleanHeaders(), body: { id, ...data } });
+    }
+    if (method === "PUT" || method === "PATCH") {
+      if (!docId) return json({ status: 400, headers: cleanHeaders(), body: { error: "document id required" } });
+      const data = plain(body.body) ? body.body : { value: body.body ?? null };
+      const opName = method === "PUT" ? "set" : "update";
+      const res = this.store.call(who, rules, { op: opName, path: `${col}/${docId}`, data }, now);
+      if (res.status >= 400) return json({ status: res.status, headers: cleanHeaders(), body: res.body });
+      return json({ status: 200, headers: cleanHeaders(), body: { id: docId, ...data } });
+    }
+    if (method === "DELETE") {
+      if (!docId) return json({ status: 400, headers: cleanHeaders(), body: { error: "document id required" } }, 400);
+      this.store.call(who, rules, { op: "delete", path: `${col}/${docId}` }, now);
+      return json({ status: 200, headers: cleanHeaders(), body: { deleted: true, id: docId } });
+    }
+    return json({ status: 405, headers: cleanHeaders(), body: { error: "method_not_allowed" } });
   }
 
   socket(sid) {

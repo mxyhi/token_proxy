@@ -46,6 +46,8 @@ type artifactPublishCall struct {
 	Base  int                        `json:"base"`
 	HTML  *string                    `json:"html"`
 	Files map[string]json.RawMessage `json:"files"`
+	Edits []artifact.FileEdit        `json:"edits,omitempty"`
+	Label string                     `json:"label,omitempty"`
 }
 
 type artifactFileCall struct {
@@ -138,11 +140,30 @@ func (s *Server) artifactPublish(w http.ResponseWriter, r *http.Request) {
 		artifactAPIError(w, http.StatusForbidden, "not_granted", "the artifact declares artifact with publish: false")
 		return
 	}
-	p := artifact.Publish{ID: a.ID, Agent: artifact.PageAgent, Base: c.Base}
+	p := artifact.Publish{ID: a.ID, Agent: artifact.PageAgent, Base: c.Base, Label: c.Label}
+	modes := 0
+	if c.HTML != nil {
+		modes++
+	}
+	if c.Files != nil {
+		modes++
+	}
+	if len(c.Edits) > 0 {
+		modes++
+	}
 	switch {
-	case (c.HTML == nil) == (c.Files == nil):
-		artifactAPIError(w, http.StatusBadRequest, "invalid_content", "publish takes the page's html or its files")
+	case modes != 1:
+		artifactAPIError(w, http.StatusBadRequest, "invalid_content", "publish takes the page's html, its files, or edits")
 		return
+	case len(c.Edits) > 0:
+		page, files, base, err := artifact.ApplyEdits(a.ID, c.Base, c.Edits)
+		if err != nil {
+			artifactAPIError(w, http.StatusBadRequest, "invalid_content", err.Error())
+			return
+		}
+		p.Page = page
+		p.Files = files
+		p.Base = base
 	case c.HTML != nil:
 		if !artifact.Whole([]byte(*c.HTML)) {
 			artifactAPIError(w, http.StatusBadRequest, "invalid_content", "the page must be a whole document, <!doctype html> first")
@@ -223,13 +244,14 @@ func (s *Server) artifactPublish(w http.ResponseWriter, r *http.Request) {
 	}
 	// the user shared it: its link shows each new version
 	if sh, err := artifact.Shared(art.ID); err == nil && sh != nil {
-		go func(id string) {
+		id := art.ID
+		artifactWork.Go("the shared link's update of "+id, func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			if _, err := artifact.ShareLatest(ctx, id); err != nil {
 				log.Printf("artifact %s: its shared link still shows version %d: %v", id, sh.Version, err)
 			}
-		}(art.ID)
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -397,6 +419,69 @@ func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": out})
+}
+
+// artifactSearch searches artifacts on this computer for a page declaring
+// {artifact: {search: true}} (or {self: {search: true}}).
+func (s *Server) artifactSearch(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	body, err := io.ReadAll(io.LimitReader(r.Body, artifactAPIBody+1))
+	if err != nil || len(body) > artifactAPIBody {
+		artifactAPIError(w, http.StatusBadRequest, "invalid_argument", "a call is at most 1 MiB")
+		return
+	}
+	var c struct {
+		Token  string `json:"t"`
+		Query  string `json:"query"`
+		Type   string `json:"type"`
+		Cursor string `json:"cursor"`
+	}
+	if err := json.Unmarshal(body, &c); err != nil {
+		artifactAPIError(w, http.StatusBadRequest, "transform_error", "the call isn't JSON: "+err.Error())
+		return
+	}
+	a, n, ok := artifactAPIOpen(w, r, c.Token, "artifact", "self")
+	if !ok {
+		return
+	}
+	v := a.Version(n)
+	if v == nil || !v.Capabilities.ArtifactSearch() {
+		artifactAPIError(w, http.StatusForbidden, "not_granted", "this version of the page doesn't declare {artifact: {search: true}}")
+		return
+	}
+	if len(c.Query) > 100 {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}})
+		return
+	}
+	list, _ := artifact.List()
+	q := strings.ToLower(strings.TrimSpace(c.Query))
+	var matched []map[string]any
+	for _, it := range list {
+		if q != "" && !strings.Contains(strings.ToLower(it.Title), q) && !strings.Contains(strings.ToLower(it.Description), q) && !strings.Contains(strings.ToLower(it.ID), q) {
+			continue
+		}
+		matched = append(matched, map[string]any{"id": it.ID, "title": it.Title, "type": nil})
+	}
+	const pageSize = 20
+	offset := 0
+	if c.Cursor != "" {
+		if o, err := strconv.Atoi(c.Cursor); err == nil && o >= 0 {
+			offset = o
+		}
+	}
+	if offset > len(matched) {
+		offset = len(matched)
+	}
+	end := min(offset+pageSize, len(matched))
+	entries := matched[offset:end]
+	if entries == nil {
+		entries = []map[string]any{}
+	}
+	out := map[string]any{"entries": entries}
+	if end < len(matched) {
+		out["cursor"] = strconv.Itoa(end)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // artifactLinked is the artifact id a page names: the id itself, or a

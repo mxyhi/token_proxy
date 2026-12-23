@@ -97,6 +97,7 @@ func servedCandidate(c candidate, tokens int) {
 	routed.answered[c.p.ID] = time.Now()
 	routed.Unlock()
 	provider.NoteServed(c.p, time.Now())
+	noteHas(c, time.Now())
 	provider.Unretire(c.p.ID, c.model) // back in service, if it was said retired
 	if id := c.restID(); id != c.restKey() {
 		routed.Lock()
@@ -649,7 +650,8 @@ const (
 	failOverflow = "overflow"
 	// failRoom: the window held the prompt but not the reply asked for
 	// with it — the same one is asked again for the reply the window has
-	// left, and nobody rests
+	// left, and nobody rests — or the reply asked for had no room for more
+	// than its reasoning, and it is asked again for more (voidTurn)
 	failRoom = "room"
 	// failSlow: the member hadn't begun its reply when its group's
 	// FirstToken ran out, nothing of it sent — the next is asked. Once,

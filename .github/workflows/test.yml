@@ -141,7 +141,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
 
       # A step cap: on 0dbdc7481's macOS run internal/library printed
       # nothing for 44 minutes past go test's own -timeout 30m (no panic, no
@@ -181,6 +181,12 @@ jobs:
         run: |
           bun --version
           go test -v -count=1 ./internal/plugin/ -run '^(TestHostStartsPastAnOverlongStderrLine|TestDrainStderrKeepsTheChildGoing)$'
+
+      # PowerShell runs what follows -Command, and a page writes its own
+      # notifications: only the real one says whether their words are run.
+      - name: Desktop notifications (Windows)
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 ./internal/gateway -run '^TestDesktopNotification'
 
       - name: Production plugin flow
         if: runner.os == 'Linux' && matrix.part == ''

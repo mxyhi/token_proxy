@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"github.com/yetone/magpie/internal/catalog"
 )
 
@@ -52,16 +53,14 @@ func codexSavedStandIn() (Provider, bool) {
 	a.models = catalog.Codex
 	a.listedOnly = true
 	a.fetch = func(ctx context.Context) ([]catalog.Model, error) {
-		ms, ver, err := codexModelsAsked(ctx, a.sign)
+		live, err := codexModelsAsked(ctx, a.sign)
 		if err != nil {
 			return nil, err
 		}
-		if err := catalog.SaveLiveAsked(accountModels("codex", user), CodexBase, ver, ms); err != nil {
-			return nil, err
-		}
+		live.save(user)
 		codexFetchSaved(ctx)
-		ms = codexPoolModels(ms)
-		return ms, catalog.SaveLive("codex", CodexBase, ms)
+		ms := codexPoolModels(live.models)
+		return ms, catalog.SaveLiveHiding("codex", CodexBase, "", ms, codexPoolHidden(ms, live.hidden))
 	}
 	return Provider{ID: "codex", Name: "Codex", Icon: "codex-color", Responses: CodexBase, Website: "https://chatgpt.com/codex", Account: a}, true
 }

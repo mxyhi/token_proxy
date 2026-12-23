@@ -325,26 +325,6 @@ func (p Provider) testDecisions(ctx context.Context) Result {
 	return r
 }
 
-// OpenAIDecisionsURL is where p's Decisions models are asked (POST), as
-// its editor's Endpoints shows it; "" for a provider with no OpenAI
-// Decisions API or one that is a decision API itself (its own row).
-func (p Provider) OpenAIDecisionsURL() string {
-	if p.Decides() || p.OpenAIDecisionModels() == nil {
-		return ""
-	}
-	q, ok := p.OpenAIDecider(OpenAIDecision)
-	if !ok {
-		// gpt-6-luna unticked: the base is the same for every model
-		base, _ := p.openAIDecisionsAt()
-		q, q.Decide = p, base
-	}
-	u, err := q.DecideURL(context.Background())
-	if err != nil {
-		return ""
-	}
-	return u
-}
-
 // tiny is the smallest request for model on proto's endpoint, streamed as
 // the gateway asks it unless the provider is held whole (StreamOff). A
 // Gemini API whose headers for the model ctx names (WithModel) carry the
@@ -357,6 +337,9 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 		// /embeddings or /rerank (heatonz on Discord: a relay serving
 		// only those detected nothing, asked on /chat/completions; #10274:
 		// a Responses-only custom provider uses its Responses base)
+		if q.DashScopeEmbeds(model) {
+			return q.tinyDashScopeEmbed(model) // as the gateway asks it
+		}
 		if base := q.OpenAIBase(); base != "" {
 			return tinyRetrieval(base, kind, model)
 		}

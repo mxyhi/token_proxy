@@ -554,6 +554,19 @@ func ownRoute(s *Server) string {
 	return ""
 }
 
+// readsVideo is whether tool on s is magpie's own read_video, whether s
+// is the program that passes calls on to the gateway's route or is given
+// as that route's address.
+func readsVideo(s *Server, tool string) bool {
+	route := ownRoute(s)
+	if s.Remote() {
+		if u, err := url.Parse(s.URL); err == nil {
+			route = strings.TrimRight(u.Path, "/")
+		}
+	}
+	return gateway.IsReadVideo(route, tool)
+}
+
 // wantsCaller is whether a call of tool on s is made with the calling
 // agent's roots and name (imageMeta): magpie's image and memory servers,
 // and Magpie Artifacts' publish, which keeps who published a version and
@@ -561,11 +574,13 @@ func ownRoute(s *Server) string {
 // agent's session. The router runs `magpie mcp artifacts` once, in
 // magpie's own folder, so its bridge names neither (czr on Discord: a
 // page Pi published through the router was sent to Claude Code, in the
-// user's home). Its other tools read no folder and keep no agent.
+// user's home). Its read, data and check tools read and write files in
+// the agent's folder (file_path, out_dir), never in magpie's. Its others
+// touch no folder and keep no agent.
 // Magpie Mailbox's post keeps the agent that posted and its folder, as
 // publish does; reading keeps nothing.
 func wantsCaller(s *Server, tool string) bool {
-	return isSelf(s) || isMemory(s) || (serverKey(s) == artifactsKey && tool == artifactPublish) || (isMailbox(s) && tool == "post")
+	return isSelf(s) || isMemory(s) || (serverKey(s) == artifactsKey && slices.Contains(artifactsInFolder, tool)) || (isMailbox(s) && tool == "post")
 }
 
 // visitorServers are ss without those the hub's caller of ctx isn't
@@ -607,11 +622,16 @@ func (theHub) Tools(ctx context.Context, agentID string) []gateway.HubTool {
 			}
 			listed[i] = true
 			noteCard(s, says, ts)
+			d := toolDefaultsOf(s)
 			for _, t := range ts {
 				var name string
 				if json.Unmarshal(t["name"], &name) != nil || name == "" || slices.Contains(s.DisabledTools, name) {
 					continue
 				}
+				if readsVideo(s, name) && gateway.HubVideoRefusal(ctx) != "" {
+					continue
+				}
+				t = d.Relax(name, t)
 				lists[i] = append(lists[i], gateway.HubTool{Server: s.Name, Tool: name, Spec: t, Roots: wantsCaller(s, name), Client: wantsClient(s), Wait: s.callWait()})
 			}
 		}()
@@ -655,6 +675,13 @@ func (theHub) Call(ctx context.Context, agentID, server, tool string, args json.
 	if slices.Contains(s.DisabledTools, tool) {
 		return nil, errors.New("the tool is turned off in magpie's Library")
 	}
+	// the router asks the gateway for it as this computer's own, so who
+	// asked is judged here, where every way to the router's tools passes
+	if readsVideo(s, tool) {
+		if why := gateway.HubVideoRefusal(ctx); why != "" {
+			return nil, errors.New(why)
+		}
+	}
 	var meta map[string]any
 	if wantsCaller(s, tool) {
 		meta = imageMeta(gateway.HubCallerOf(ctx))
@@ -683,6 +710,8 @@ func (theHub) Call(ctx context.Context, agentID, server, tool string, args json.
 			meta[gateway.HubClientMeta] = c.Client
 		}
 	}
+	// a header its server takes an argument in too is made from args after
+	args, _ = toolDefaultsOf(s).Fill(ctx, tool, args)
 	if s.Plugin != "" {
 		return pluginHubCall(ctx, gateway.HubAgentOf(agentID), s, tool, args)
 	}
@@ -786,7 +815,7 @@ var hubPool = struct {
 func hubKey(s *Server) string {
 	// with the opt-outs it is started with: turning them off starts it again
 	c := *noTrack(s.live())
-	c.Agents, c.DisabledTools, c.Accounts, c.Account = nil, nil, nil, ""
+	c.Agents, c.DisabledTools, c.ToolDefaults, c.Accounts, c.Account = nil, nil, nil, nil, ""
 	b, _ := json.Marshal(c)
 	// the sign-in in use too: another account is another to start
 	in := s.Transport == "http" && mcpauth.SignedIn(s.Name, s.URL)

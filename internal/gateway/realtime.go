@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -41,8 +43,9 @@ import (
 // session opened with a key ends when the key is no longer on.
 //
 // A provider's realtime address is its OpenAI-style base's: DashScope's
-// (…/compatible-mode/v1) at /api-ws/v1/realtime on the same host, any
-// other at base + /realtime (OpenAI's /v1/realtime).
+// (…/compatible-mode/v1) at /api-ws/v1/realtime on the same host,
+// OpenRouter's at /api/alpha/realtime, any other at base + /realtime
+// (OpenAI's /v1/realtime).
 
 var (
 	// realtimeDial bounds the upstream handshake
@@ -148,6 +151,10 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, provider.Chat, http.StatusUpgradeRequired, "the Realtime API is a WebSocket: open GET /v1/realtime?model=<provider>/<model> with Upgrade: websocket")
 		return
 	}
+	if _, call := r.Context().Value(voiceCallCtx{}).(string); call {
+		s.codexVoice(w, r) // Codex joining a voice call it is having
+		return
+	}
 	s.realtimes.enter()
 	defer s.realtimes.leave()
 	start := time.Now()
@@ -230,6 +237,11 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		u, why := realtimeURL(try.p, try.model)
 		var err error
 		code := http.StatusBadRequest
+		if why == "" && isOpenRouter(try.p) {
+			if u, err = openRouterOptions(u, r, try.unmasked()); err != nil {
+				why, code = err.Error(), maskStatus(err)
+			}
+		}
 		if why != "" {
 			err = errors.New(why)
 		} else {
@@ -252,7 +264,8 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		if len(skipped) > 0 {
 			msg += " (tried first: " + call.Fallback + ")"
 		}
-		refuse(code, msg)
+		code, err = agentLeft(r, code, errors.New(msg))
+		refuse(code, err.Error())
 		return
 	}
 	call.Fallback = strings.Join(skipped, "; ")
@@ -261,19 +274,47 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 
 	// what goes out is masked, unless the provider is set to go unmasked;
 	// fails closed before the client is answered
-	var mask *realtimeMask
-	if !c.unmasked() {
-		mctx, m, err := maskingFor(r.Context())
-		if err != nil {
-			up.Close(websocket.StatusGoingAway, "")
-			refuse(maskStatus(err), err.Error())
-			return
-		}
-		if m != nil {
-			mask = &realtimeMask{ctx: mctx, m: m}
-		}
+	mask, err := realtimeMaskFor(r, c.unmasked())
+	if err != nil {
+		up.Close(websocket.StatusGoingAway, "")
+		refuse(maskStatus(err), err.Error())
+		return
 	}
+	sess := &realtimeSession{to: c.p.ID, host: provider.HostOf(c.p.OpenAIBase()), asked: asked, mask: mask}
+	sess.done = func(status int, u Usage) { recordRealtime(r, c, asked, status, u) }
+	if allowed := keyHeldAt(r, c.p); allowed != nil {
+		sess.hold = &realtimeHold{key: access.Caller(r.Context()).KeyName, to: c.p.ID, upstream: c.model, allowed: allowed}
+	}
+	status, why := s.relayRealtime(ctx, w, r, up, sess)
+	if status == 0 {
+		return
+	}
+	call.Status, call.Millis, call.Usage = status, time.Since(start).Milliseconds(), sess.total
+	call.Error = cmpOr(why, sess.lastErr)
+	s.record(call)
+}
 
+// realtimeMaskFor masks a session's frames as the settings, or its key's
+// own, say; nil for one that goes unmasked. An error is masking wanted
+// and not to be had: the session is opened for nobody then.
+func realtimeMaskFor(r *http.Request, unmasked bool) (*realtimeMask, error) {
+	if unmasked {
+		return nil, nil
+	}
+	ctx, m, err := maskingFor(r.Context())
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return &realtimeMask{ctx: ctx, m: m}, nil
+}
+
+// relayRealtime answers the client's upgrade and passes frames between it
+// and up, the session opened upstream, until one side ends, magpie does,
+// or the key it was opened with may no longer be used. It gives the
+// session's status and, for one that broke, why; 0 for one magpie ended
+// before it began, as it was ending itself. The client has been answered
+// in every case.
+func (s *Server) relayRealtime(ctx context.Context, w http.ResponseWriter, r *http.Request, up *websocket.Conn, sess *realtimeSession) (status int, why string) {
 	var accept []string
 	if sp := up.Subprotocol(); sp != "" {
 		accept = []string{sp}
@@ -283,16 +324,14 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: accept})
 	if err != nil {
 		up.Close(websocket.StatusGoingAway, "")
-		call.Status, call.Error, call.Millis = http.StatusBadRequest, "the client's WebSocket handshake failed: "+err.Error(), time.Since(start).Milliseconds()
-		s.record(call)
-		return
+		return http.StatusBadRequest, "the client's WebSocket handshake failed: " + err.Error()
 	}
 	defer client.CloseNow()
 	client.SetReadLimit(realtimeReadLimit)
 	if !s.realtimes.add(client) {
 		client.Close(websocket.StatusGoingAway, "magpie is restarting")
 		up.Close(websocket.StatusGoingAway, "")
-		return
+		return 0, ""
 	}
 	defer s.realtimes.remove(client)
 
@@ -308,17 +347,15 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 					return
 				case <-t.C:
 					if !access.Current(keyWho) {
-						log.Printf("realtime: the gateway key %s is no longer on, so its session to %s is closed", keyWho.KeyName, c.p.ID)
-						go up.Close(websocket.StatusPolicyViolation, "")
-						client.Close(websocket.StatusPolicyViolation, "the gateway key this session was opened with is no longer on")
+						log.Printf("realtime: the gateway key %s is no longer on, so its session to %s is closed", keyWho.KeyName, sess.to)
+						sess.stop(client, up, "the gateway key this session was opened with is no longer on")
 						return
 					}
 					if keyWho.Limited() {
-						release, err := reserveFor(keyWho, 0, asked, limitClock())
+						release, err := reserveFor(keyWho, 0, sess.asked, limitClock())
 						if err != nil {
-							log.Printf("realtime: the gateway key %s can't spend more (%v), so its session to %s is closed", keyWho.KeyName, err, c.p.ID)
-							go up.Close(websocket.StatusPolicyViolation, "")
-							client.Close(websocket.StatusPolicyViolation, trimReason(err.Error()))
+							log.Printf("realtime: the gateway key %s can't spend more (%v), so its session to %s is closed", keyWho.KeyName, err, sess.to)
+							sess.stop(client, up, trimReason(err.Error()))
 							return
 						}
 						release()
@@ -327,18 +364,14 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-
-	sess := &realtimeSession{s: s, r: r, c: c, asked: asked, mask: mask}
-	status, why := sess.pipe(ctx, client, up)
-	call.Status, call.Millis, call.Usage = status, time.Since(start).Milliseconds(), sess.total
-	call.Error = cmpOr(why, sess.lastErr)
-	s.record(call)
+	return sess.pipe(ctx, client, up)
 }
 
-// realtimeUpgrade: r opens a realtime session, a GET that spends as a
-// chat does, so a key's limits and slots hold it (keyLimited, keySlots).
+// realtimeUpgrade: r opens a realtime session, or joins Codex's voice call
+// (codexVoice), a GET that spends as a chat does, so a key's limits and
+// slots hold it (keyLimited, keySlots).
 func realtimeUpgrade(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/v1/realtime" || r.URL.Path == "/realtime") && wantsSocket(r)
+	return r.Method == http.MethodGet && (r.URL.Path == "/v1/realtime" || r.URL.Path == "/realtime" || r.URL.Path == voiceLivePath) && wantsSocket(r)
 }
 
 // sameOriginSocket: the upgrade has no Origin (a program's client), or
@@ -424,15 +457,56 @@ func realtimeURL(p provider.Provider, model string) (string, string) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", p.Name + "'s address isn't one a WebSocket is opened at"
 	}
-	if dashScopeBase(base) {
+	switch {
+	case dashScopeBase(base):
 		u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/compatible-mode/v1") + "/api-ws/v1/realtime"
-	} else {
+	case isOpenRouter(p):
+		// not beside its /api/v1, where /realtime is a 404
+		// (openrouter.ai/docs/guides/overview/multimodal/realtime)
+		u.Path = "/api/alpha/realtime"
+	default:
 		u.Path = strings.TrimRight(u.Path, "/") + "/realtime"
 	}
 	q := u.Query()
 	q.Set("model", model)
 	u.RawQuery = q.Encode()
 	return u.String(), ""
+}
+
+// openRouterOptions is u with the client's own query parameters:
+// OpenRouter serves some realtime models in their vendor's protocol, and
+// ElevenLabs' and AssemblyAI's take the language and the sample rate
+// there. They are masked as a frame is. One that names a model stays
+// out, since the key was checked for the session's model alone, and so
+// does what was meant for magpie.
+func openRouterOptions(u string, r *http.Request, unmasked bool) (string, error) {
+	asked := r.URL.Query()
+	for k := range asked {
+		if name := strings.ToLower(k); strings.Contains(name, "model") || slices.Contains([]string{"key", "api_key", "token", SelfParam}, name) {
+			delete(asked, k)
+		}
+	}
+	if len(asked) == 0 {
+		return u, nil
+	}
+	mask, err := realtimeMaskFor(r, unmasked)
+	if err != nil {
+		return "", err
+	}
+	if mask != nil {
+		b, err := json.Marshal(asked)
+		if err != nil {
+			return "", err
+		}
+		if b, err = mask.out(b); err != nil {
+			return "", err
+		}
+		asked = nil
+		if err := json.Unmarshal(b, &asked); err != nil {
+			return "", err
+		}
+	}
+	return u + "&" + asked.Encode(), nil
 }
 
 // dialRealtime opens the session at the provider's realtime address,
@@ -532,45 +606,99 @@ func (rm *realtimeMask) in(b []byte) []byte {
 // audioFrame: a frame that carries base64 audio and nothing else, which
 // isn't masked (a run of base64 can look like a key) or read for values.
 func audioFrame(typ string) bool {
-	return typ == "input_audio_buffer.append" || strings.HasSuffix(typ, "audio.delta")
+	return typ == "input_audio_buffer.append" || strings.HasSuffix(typ, "input_audio.append") || strings.HasSuffix(typ, "audio.delta")
 }
 
 type realtimeSession struct {
-	s     *Server
-	r     *http.Request
-	c     candidate
-	asked string
+	to    string // who serves it, for the log
+	host  string // and where, for what the client is told
+	asked string // the model the client named
 	mask  *realtimeMask
+	hold  *realtimeHold // for a gateway key held to some models
+	// done takes a response's usage as it ends; nil for a session whose
+	// usage isn't counted
+	done func(status int, u Usage)
+
+	// stopped is why magpie ended the session itself (stop); nil while it
+	// hasn't
+	stopped atomic.Pointer[string]
 
 	mu      sync.Mutex
 	total   Usage
 	lastErr string
 }
 
+// stop ends the session for a reason of magpie's own, which only the
+// client is told.
+func (rs *realtimeSession) stop(client, up *websocket.Conn, reason string) {
+	rs.stopped.Store(&reason)
+	go up.Close(websocket.StatusPolicyViolation, "")
+	client.Close(websocket.StatusPolicyViolation, reason)
+}
+
+// realtimeEndWait is how long a side that couldn't be written to has to
+// say how it ended: what it sent before it went is read first.
+var realtimeEndWait = 5 * time.Second
+
 // pipe passes frames both ways until one side ends, then closes the
 // other with the same code; it gives the session's status and, for one
 // that broke, why.
+//
+// Which side ended is told by whose connection the error is from, not by
+// which copy met it. A side that closes stops taking frames a moment
+// before its own reader says so, so the copy writing to it can end first:
+// a client that hung up as the vendor spoke was recorded as the vendor's
+// 502, and the vendor told 1011 (#11238).
 func (rs *realtimeSession) pipe(ctx context.Context, client, up *websocket.Conn) (int, string) {
 	type end struct {
-		fromClient bool
+		fromClient bool // the client ended it, else the vendor
+		unsent     bool // known by a frame it didn't take, which never says why
 		err        error
 	}
 	ends := make(chan end, 2)
-	go func() { ends <- end{true, rs.copy(ctx, client, up, true)} }()
-	go func() { ends <- end{false, rs.copy(ctx, up, client, false)} }()
-	e := <-ends
+	run := func(from, to *websocket.Conn, fromClient bool) {
+		err := rs.copy(ctx, from, to, fromClient)
+		var un realtimeUnsent
+		if errors.As(err, &un) {
+			ends <- end{!fromClient, true, un.err}
+			return
+		}
+		ends <- end{fromClient, false, err}
+	}
+	go run(client, up, true)
+	go run(up, client, false)
+	e, left := <-ends, 1
+	if e.unsent {
+		wait := time.NewTimer(realtimeEndWait)
+		defer wait.Stop()
+		select {
+		case other := <-ends:
+			left = 0
+			if !other.unsent { // that side's own close, with its code
+				e = other
+			}
+		case <-wait.C:
+		}
+	}
 	code, reason := websocket.CloseStatus(e.err), ""
 	var ce websocket.CloseError
 	if errors.As(e.err, &ce) {
 		reason = ce.Reason
 	}
 	status, why := http.StatusOK, ""
-	host := provider.HostOf(rs.c.p.OpenAIBase())
+	host := rs.host
 	var held realtimeHeld
+	stopped := rs.stopped.Load()
 	switch {
+	case stopped != nil:
+		// magpie's own end, which each side only answers
+		code, reason = websocket.StatusPolicyViolation, *stopped
 	case errors.As(e.err, &held):
-		// a frame masking held back: the session ends, nothing of it sent
+		// a frame held back: the session ends, nothing of it sent
 		status, why = maskStatus(held.err), held.err.Error()
+		if errors.Is(held.err, errRealtimeNotJSON) {
+			status = http.StatusBadRequest
+		}
 		code, reason = websocket.StatusPolicyViolation, trimReason(why)
 	case code == -1 || code == websocket.StatusNoStatusRcvd || code == websocket.StatusAbnormalClosure || code == websocket.StatusTLSHandshake:
 		if e.fromClient {
@@ -582,13 +710,19 @@ func (rs *realtimeSession) pipe(ctx context.Context, client, up *websocket.Conn)
 	case !e.fromClient && code != websocket.StatusNormalClosure && code != websocket.StatusGoingAway:
 		status, why = http.StatusBadGateway, fmt.Sprintf("%s closed the session %d %s", host, code, reason)
 	}
+	forVendor := reason
+	if stopped != nil {
+		forVendor = ""
+	}
 	// both closed at once: each waits for its peer's close frame
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); client.Close(code, reason) }()
-	go func() { defer wg.Done(); up.Close(code, reason) }()
+	go func() { defer wg.Done(); up.Close(code, forVendor) }()
 	wg.Wait()
-	<-ends
+	for ; left > 0; left-- {
+		<-ends
+	}
 	return status, why
 }
 
@@ -609,18 +743,70 @@ func trimReason(s string) string {
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
-// realtimeHeld is a client's frame masking wouldn't let go.
+// realtimeHold keeps a session opened with a gateway key held to some
+// models to them: an event of the client's may name more of them than the
+// session was opened for (session.update's own model, the one that writes
+// down what is said), which the vendor would run on the user's account.
+type realtimeHold struct {
+	key, to  string // for the log
+	upstream string // the session's model, as the vendor knows it
+	allowed  func(model string) bool
+	told     bool
+}
+
+// errRealtimeNotJSON ends a held key's session: what can't be read can't
+// be held.
+var errRealtimeNotJSON = errors.New("a gateway key held to some models sends JSON events only in a realtime session")
+
+// out is a client's frame without the models its key may not use
+// (heldFrame), or the error to hold it back for. An event in a binary
+// frame is read as one in a text frame; any other is audio.
+func (rh *realtimeHold) out(typ websocket.MessageType, b []byte) ([]byte, error) {
+	h := &heldNames{upstream: rh.upstream, allowed: func(model string) bool {
+		if rh.allowed(model) {
+			return true
+		}
+		if !rh.told {
+			rh.told = true
+			log.Printf("realtime: the gateway key %s may not use %.200q, so it is left out of its session to %s", rh.key, model, rh.to)
+		}
+		return false
+	}}
+	kept, ok := heldFrame(h, b)
+	switch {
+	case ok:
+		return kept, nil
+	case typ == websocket.MessageBinary:
+		return b, nil
+	}
+	return nil, errRealtimeNotJSON
+}
+
+// realtimeHeld is a client's frame that masking, or the key's models,
+// wouldn't let go.
 type realtimeHeld struct{ err error }
 
 func (h realtimeHeld) Error() string { return h.err.Error() }
 
-// copy passes from's frames to to, masking a client's and counting the
-// vendor's usage, until from ends.
+// realtimeUnsent is a frame that couldn't be passed on: the side it was
+// for is gone, whichever side sent it.
+type realtimeUnsent struct{ err error }
+
+func (u realtimeUnsent) Error() string { return u.err.Error() }
+
+// copy passes from's frames to to, holding a client's to its key's models,
+// masking it and counting the vendor's usage, until from ends or to takes
+// no more (realtimeUnsent).
 func (rs *realtimeSession) copy(ctx context.Context, from, to *websocket.Conn, fromClient bool) error {
 	for {
 		typ, b, err := from.Read(ctx)
 		if err != nil {
 			return err
+		}
+		if fromClient && rs.hold != nil {
+			if b, err = rs.hold.out(typ, b); err != nil {
+				return realtimeHeld{err}
+			}
 		}
 		if typ == websocket.MessageText {
 			kind := topGet(b, "type").String()
@@ -638,13 +824,13 @@ func (rs *realtimeSession) copy(ctx context.Context, from, to *websocket.Conn, f
 			}
 		}
 		if err := to.Write(ctx, typ, b); err != nil {
-			return err
+			return realtimeUnsent{err}
 		}
 	}
 }
 
-// heard counts a vendor event: a response.done's usage is recorded as a
-// call of its own in the usage ledger, an error kept for the record.
+// heard reads a vendor event: a response.done's usage is counted (done),
+// an error kept for the record.
 func (rs *realtimeSession) heard(kind string, b []byte) {
 	switch kind {
 	case "error":
@@ -653,7 +839,7 @@ func (rs *realtimeSession) heard(kind string, b []byte) {
 		rs.mu.Unlock()
 	case "response.done":
 		u := topGet(b, "response").Get("usage")
-		if !u.Exists() {
+		if rs.done == nil || !u.Exists() {
 			return
 		}
 		in, out := int(u.Get("input_tokens").Int()), int(u.Get("output_tokens").Int())
@@ -668,18 +854,23 @@ func (rs *realtimeSession) heard(kind string, b []byte) {
 		rs.total.Output += out
 		rs.total.CacheRead += cached
 		rs.mu.Unlock()
-		c := rs.c
-		keyID, keyName := "", ""
-		if c.p.Account == nil && c.p.Key != "" {
-			keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
-		}
-		who := callerOf(rs.r)
 		status := http.StatusOK
 		if st := topGet(b, "response").Get("status").String(); st == "failed" {
 			status = http.StatusBadGateway
 		}
-		appendUsage(rs.r, usage.Record{Operation: "realtime", Time: time.Now(), Agent: who.agent, Via: who.via, Provider: c.p.ID, Host: c.p.Where(), Model: c.model, Requested: rs.asked,
-			ProviderKeyID: keyID, ProviderKeyName: keyName, ProviderAccount: accountOf(c.p),
-			Input: in, Output: out, CacheRead: cached, Status: status, Session: sessionOf(rs.r.Header)})
+		rs.done(status, Usage{Input: in, Output: out, CacheRead: cached})
 	}
+}
+
+// recordRealtime counts one response of r's session on c as a call of its
+// own in the usage ledger.
+func recordRealtime(r *http.Request, c candidate, asked string, status int, u Usage) {
+	keyID, keyName := "", ""
+	if c.p.Account == nil && c.p.Key != "" {
+		keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
+	}
+	who := callerOf(r)
+	appendUsage(r, usage.Record{Operation: "realtime", Time: time.Now(), Agent: who.agent, Via: who.via, Provider: c.p.ID, Host: c.p.Where(), Model: c.model, Requested: asked,
+		ProviderKeyID: keyID, ProviderKeyName: keyName, ProviderAccount: accountOf(c.p),
+		Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, Status: status, Session: sessionOf(r.Header)})
 }

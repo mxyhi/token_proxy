@@ -70,7 +70,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         };
       });
       const page = await context.newPage(), f = fixture(lang), errors = [];
-      page.setDefaultTimeout(5000);
+      page.setDefaultTimeout(20000);
       page.setDefaultNavigationTimeout(60000);
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", f.route);
@@ -120,6 +120,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
 
+    // the redraw gives the focus to the name in the box's place, and this
+    // same Enter pressed it: the box was open again
+    test(`${engine} ${lang}: Enter on the name as it was closes the box`, async (t) => {
+      const { page, errors } = await open(t);
+      await rename(page);
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator(".editor .accts .rename-in").count(), 0, "Enter opened the box again");
+      assert.equal(await name(page).textContent(), "Key 1");
+      assert.equal(await renames(page), 0);
+      assert.deepEqual(errors, []);
+    });
+
     test(`${engine} ${lang}: Enter again before the save answers sends nothing more`, async (t) => {
       const { page, f, errors } = await open(t);
       let answer;
@@ -137,3 +150,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   }
 }
+
+// Ten boxes typed in in place (names, weights, caps, a gateway key's group)
+// each had their own Enter; only boxKeys (app.js) keeps that Enter from
+// pressing what the redraw focuses, so none handles it alone.
+test("every box typed in in place ends through boxKeys", async () => {
+  const files = ["app.js"];
+  for (const p of await fs.readdir(path.join(assets, "plugins"), { withFileTypes: true })) {
+    if (!p.isDirectory()) continue;
+    for (const f of await fs.readdir(path.join(assets, "plugins", p.name))) if (f.endsWith(".js")) files.push(path.join("plugins", p.name, f));
+  }
+  let shared = 0;
+  const alone = [];
+  for (const f of files) {
+    const src = await fs.readFile(path.join(assets, f), "utf8");
+    shared += (src.match(/onkeydown = boxKeys\(/g) || []).length;
+    src.split("\n").forEach((l, i) => {
+      if (/onkeydown = .*"Enter"\) \{?.*\(true\).*"Escape"\) \w+\(false\)/.test(l)) alone.push(`${f}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(alone, []);
+  assert.ok(shared >= 10, `${shared} boxes use boxKeys`);
+});

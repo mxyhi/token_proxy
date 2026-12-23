@@ -23,6 +23,10 @@ func TestDecisionsURLNormalized(t *testing.T) {
 		if got := normalize(Provider{ID: "test", Decisions: in}).Decisions; got != want {
 			t.Errorf("normalize(%q).Decisions = %q, want %q", in, got, want)
 		}
+		// typed in an editor and tested before a Save, it is the same base
+		if got := DecisionsBaseOf(in); got != want {
+			t.Errorf("DecisionsBaseOf(%q) = %q, want %q", in, got, want)
+		}
 	}
 	// Vertex is asked at its project's address alone
 	v := normalize(Provider{ID: "v", Vertex: &Vertex{Project: "p", Location: "global"}, Decisions: "https://api.openai.com/v1"})
@@ -118,5 +122,32 @@ func TestDecisionsURLDecider(t *testing.T) {
 	}
 	if _, ok := p.OpenAIDecider("gpt-6-sol"); ok {
 		t.Fatal("another model is asked at the Decisions URL")
+	}
+}
+
+// OpenAI's own host, given bare or with the endpoint pasted, is asked
+// under its /v1 by every caller: the editor's Test and a classifier
+// (DecideURL) asked /v1/decisions there, and /v1/decisions
+// (DecisionsBase) asked /decisions, which OpenAI doesn't have, so a Test
+// passed for an address the requests failed at.
+func TestDecisionsOpenAIBareHost(t *testing.T) {
+	for name, p := range map[string]Provider{
+		"the chat address":   {ID: "o", Key: "k", Chat: "https://api.openai.com"},
+		"the Decisions URL":  {ID: "o", Key: "k", Chat: "https://relay.example/v1", Decisions: "api.openai.com"},
+		"one pasted whole":   {ID: "o", Key: "k", Chat: "https://relay.example/v1", Decisions: "https://api.openai.com/v1/decisions/"},
+		"pasted without /v1": {ID: "o", Key: "k", Chat: "https://api.openai.com/v1", Decisions: "https://api.openai.com/decisions"},
+	} {
+		p = normalize(p)
+		if got := p.DecisionsBase(); got != "https://api.openai.com/v1" {
+			t.Errorf("%s: /v1/decisions asks under %q", name, got)
+		}
+		d, ok := p.OpenAIDecider(OpenAIDecision)
+		if !ok {
+			t.Errorf("%s: no decider", name)
+			continue
+		}
+		if u, err := d.DecideURL(context.Background()); err != nil || u != p.DecisionsBase()+"/decisions" {
+			t.Errorf("%s: a classifier and Test ask %q (%v), /v1/decisions %s/decisions", name, u, err, p.DecisionsBase())
+		}
 	}
 }

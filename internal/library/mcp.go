@@ -28,6 +28,7 @@ import (
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/imagemcp"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/tooldefaults"
 )
 
 // Server is one MCP server: a command magpie's agents start, or a URL they
@@ -47,6 +48,10 @@ type Server struct {
 	// names the server gives them, written in each agent's own way where
 	// it has one (mcp_tools_off.go)
 	DisabledTools []string `json:"disabledTools,omitempty"`
+	// ToolDefaults are the arguments magpie fills in where a call leaves
+	// them out, by tool and argument (rigentei on X), for a call that goes
+	// through magpie: no agent has such a setting (mcp_tool_defaults.go)
+	ToolDefaults tooldefaults.Tools `json:"toolDefaults,omitempty"`
 	// OAuth is an OAuth app of the user's own that magpie signs in to the
 	// server as, for one whose sign-in doesn't let magpie register itself
 	// (GitHub's, 新v学员 on Discord). It is magpie's alone: the agents are
@@ -248,6 +253,11 @@ func (s *Server) check() error {
 			delete(s.Headers, k)
 		}
 	}
+	d, err := s.ToolDefaults.Clean()
+	if err != nil {
+		return fmt.Errorf("%s: %w", s.Name, err)
+	}
+	s.ToolDefaults = d
 	return s.checkAccounts()
 }
 
@@ -2633,6 +2643,9 @@ type Found struct {
 	// (Codex's node_repl and cua_repl): it isn't one to bring in, and
 	// taking it out doesn't last.
 	Own bool `json:"own,omitempty"`
+	// different are the Others' servers, each with its agent, for the
+	// check (ScanFoundServer): the row is all there is of them
+	different []*Server
 }
 
 // appOwned is whether a server runs from inside the agent's own app
@@ -2709,6 +2722,8 @@ func foundServersOf(l *Library, targets []*Target) []Found {
 				f.Server.Agents = append(f.Server.Agents, t.Agent.ID)
 			default:
 				f.Others = append(f.Others, t.Agent.ID)
+				s.Agents = []string{t.Agent.ID}
+				f.different = append(f.different, s)
 			}
 		}
 	}

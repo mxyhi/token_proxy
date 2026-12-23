@@ -1194,7 +1194,7 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 		// OpenRouter's asked because it is the only base there is is asked
 		// after all, and refused with what it answers
 		// (openRouterNamespacedErr).
-		if proto == Anthropic && p.skipOpenRouterAnthropic(protoBase) {
+		if proto == Anthropic && (p.skipOpenRouterAnthropic(protoBase) || p.skipMessagesListless(protoBase)) {
 			continue
 		}
 		asked[protoBase] = true
@@ -1277,7 +1277,7 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 	}
 	out = p.withOllamaWindows(ctx, base, out)
 	return fetched{
-		catalog.WithDrawers(p.planModels(out), catalog.PublicDrawers(ctx, base)),
+		catalog.WithDrawers(p.withDashScopeEmbedders(ctx, p.planModels(out)), catalog.PublicDrawers(ctx, base)),
 		base,
 		parts,
 		answered,
@@ -1333,6 +1333,30 @@ func (p Provider) skipOpenRouterAnthropic(base string) bool {
 		return false
 	}
 	return strings.TrimSpace(p.Chat) != "" || strings.TrimSpace(p.Responses) != ""
+}
+
+// messagesListless are the Messages bases that have no model list at all:
+// Bailian's and its Token Plan's, and Tencent TokenHub's plan. Each was
+// asked without a key on 2026-12-23: every URL catalog asks a list at was
+// answered 404 for it, as a path made up under it was, while its /v1/messages
+// and the /models of the vendor's Chat base asked for a key. Asking them
+// was four failed requests every fetch, and not one model (#11236).
+var messagesListless = map[string]bool{
+	"https://dashscope.aliyuncs.com/apps/anthropic":                  true,
+	"https://dashscope-intl.aliyuncs.com/apps/anthropic":             true,
+	"https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic": true,
+	"https://token-plan.maas.qianwenaiapi.com/apps/anthropic":        true,
+	"https://tokenhub.tencentmaas.com/plan/anthropic":                true,
+	"https://tokenhub-intl.tencentmaas.com/plan/anthropic":           true,
+}
+
+// skipMessagesListless reports whether the Anthropic base at base has no
+// list (messagesListless) and the provider asks at another base, which has
+// one. A provider with that base alone asks it all the same: it has no
+// other to take, and is told what the vendor answers.
+func (p Provider) skipMessagesListless(base string) bool {
+	return messagesListless[strings.TrimRight(strings.TrimSpace(base), "/")] &&
+		(strings.TrimSpace(p.Chat) != "" || strings.TrimSpace(p.Responses) != "")
 }
 
 // sidesOf is what each base listed, for the fetch to be saved with. A base
@@ -2211,19 +2235,21 @@ func (p Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 		return out
 	}
 	picks := p.Models
-	if _, _, ok := p.live(); ok && p.Account != nil && (p.Account.unusable != nil || p.Account.listedOnly) {
+	if _, _, ok := p.live(); ok && p.listBinds() {
 		// A Copilot account is served what its list offers it, less what
 		// it was refused: a pick its list doesn't have (#371: gpt-6-luna,
 		// not in a Student plan's) or that it was refused is left out;
 		// with none left, as if none were picked. A ChatGPT account's
 		// too: a pick made while its list had gpt-5.5 stayed offered after
 		// the list dropped it, and the backend refused every request for
-		// it (#4772). It comes back when the list has it again.
-		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := at[id]; return !ok })
+		// it (#4772). It comes back when the list has it again. One the
+		// user typed in while the list lacked it is offered (ByHand), and
+		// so is one the list still has but hides (keptPick).
+		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := at[id]; return !ok && !p.keptPick(id) })
 	} else if p.Account != nil && p.Account.unusable != nil {
 		// with no list fetched, a pick the account can't be served (a
 		// ZCode Start Plan account's GLM-5.3) is left out all the same
-		picks = slices.DeleteFunc(slices.Clone(picks), p.Account.unusable)
+		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { return p.Account.unusable(id) && !p.typedByHand(id) })
 	}
 	if len(picks) > 0 || len(p.Match) > 0 {
 		// with patterns (Match), the models they match after the picks,
@@ -3163,11 +3189,13 @@ func (r Pricer) Prices(s settings.Settings, model string) (list catalog.Price, l
 type priceCats struct {
 	raw, priced       []string
 	kimi, cline, kilo bool
+	// a base model is being priced (basePriceIn)
+	base bool
 }
 
 func (p Provider) priceCatsOf() priceCats {
 	raw := p.priceCatalogsOf()
-	return priceCats{raw, priceCatalogs(raw), p.kimiCodeMember(), p.IsCline(), p.IsKilo()}
+	return priceCats{raw: raw, priced: priceCatalogs(raw), kimi: p.kimiCodeMember(), cline: p.IsCline(), kilo: p.IsKilo()}
 }
 
 // listPrice is ListPrice, and where it found the price.
@@ -3179,26 +3207,56 @@ func (p Provider) listPrice(model string) (catalog.Price, bool, int) {
 // Argon at Antigravity's original price on an Antigravity route, and under
 // its own ids anywhere (antigravityOriginal).
 func (p Provider) listPriceIn(c priceCats, model string) (catalog.Price, bool, int) {
+	if own := p.OwnModelID(model); own != model {
+		// a model listed by an id the user gave it is priced as the
+		// provider's own id of it first, then as the id it is listed by
+		if pr, ok, from := p.ownListPriceIn(c, own); ok {
+			return p.atOriginal(model, pr), true, from
+		}
+	}
+	return p.ownListPriceIn(c, model)
+}
+
+// ownListPriceIn is listPriceIn of model as the provider's own id, the one
+// its vendor is asked for, not as an id the user lists another of its
+// models by: the own id a listed model is priced as, and the model another
+// is priced from (factoryFastPrice, grokFastPrice, openDesignSamePrice,
+// mythosFable). Read as a listed id, deepseek-v4.1-flash, which Open
+// Design's deepseek-v4.1-flash-eco is priced from, was -eco itself where
+// the user lists -eco by it, priced so round and round until the stack
+// ran out (#8962, Lstions). A look at the vendor's own list (liveByID)
+// still reads it as a listed id; that prices nothing, so it doesn't go
+// round.
+func (p Provider) ownListPriceIn(c priceCats, model string) (catalog.Price, bool, int) {
 	pr, ok, from := p.listPriceBase(c, model)
 	if ok {
-		if p.servedByAntigravity() {
-			pr = atLeastOriginal(model, pr)
-		} else {
-			pr = agyScoped(model, pr)
-		}
+		pr = p.atOriginal(model, pr)
 	}
 	return pr, ok, from
 }
 
-// listPriceBase is listPriceIn before Antigravity's original prices.
-func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool, int) {
-	if own := p.OwnModelID(model); own != model {
-		// a model listed by an id the user gave it is priced as the
-		// provider's own id of it first, then as the id it is listed by
-		if pr, ok, from := p.listPriceIn(c, own); ok {
-			return pr, true, from
-		}
+// basePriceIn is the price of base, the model of the vendor's own another
+// is priced from (factoryFastPrice, grokFastPrice, openDesignSamePrice,
+// mythosFable), read as itself and never from a third model: a listed id
+// goes to the provider's own id once and that to its base once, so no
+// table and no setting can send a price round in a circle.
+func (p Provider) basePriceIn(c priceCats, base string) (catalog.Price, bool, int) {
+	c.base = true
+	return p.ownListPriceIn(c, base)
+}
+
+// atOriginal is pr, a price found for model, at Antigravity's original
+// price where model names Gemini 4 Carbon or Argon: on an Antigravity
+// route, and under its own ids anywhere (agyScoped).
+func (p Provider) atOriginal(model string, pr catalog.Price) catalog.Price {
+	if p.servedByAntigravity() {
+		return atLeastOriginal(model, pr)
 	}
+	return agyScoped(model, pr)
+}
+
+// listPriceBase is ownListPriceIn before Antigravity's original prices.
+func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool, int) {
 	if pr, ok := p.remotePrice(model); ok {
 		return pr, true, pricedOwn
 	}
@@ -3212,14 +3270,16 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 	if pr, ok := p.cursorFastPrice(model); ok {
 		return pr, true, pricedOwn
 	}
-	if pr, ok := p.factoryFastPrice(model); ok {
-		return pr, true, pricedOwn
-	}
-	if pr, ok := p.grokFastPrice(model); ok {
-		return pr, true, pricedOwn
-	}
-	if pr, ok := p.openDesignSamePrice(model); ok {
-		return pr, true, pricedOwn
+	if !c.base {
+		if pr, ok := p.factoryFastPrice(c, model); ok {
+			return pr, true, pricedOwn
+		}
+		if pr, ok := p.grokFastPrice(c, model); ok {
+			return pr, true, pricedOwn
+		}
+		if pr, ok := p.openDesignSamePrice(c, model); ok {
+			return pr, true, pricedOwn
+		}
 	}
 	// the names on the stack: made for each model priced, they were
 	// 1.5 MB of forty Providers asks
@@ -3248,8 +3308,8 @@ func (p Provider) listPriceBase(c priceCats, model string) (catalog.Price, bool,
 	if p.pluginFree(model) {
 		return catalog.Price{}, true, pricedOwn
 	}
-	if f, ok := mythosFable(model); ok {
-		return p.listPriceIn(c, f)
+	if f, ok := mythosFable(model); ok && !c.base {
+		return p.basePriceIn(c, f)
 	}
 	return catalog.Price{}, false, pricedOwn
 }
@@ -3434,7 +3494,7 @@ var grokBuildFast = lazyre.New(`^(grok-[0-9][0-9.]*)-build-fast(?:@[0-9]+k?)?$`)
 // Grok's Grok 4.7 fast sent to Grok was unpriced, and the group's cost
 // left out half its calls (TradingLife on Discord, after cbc96b599 priced
 // Cursor's half). Only on a Grok account: no other vendor serves the id.
-func (p Provider) grokFastPrice(model string) (catalog.Price, bool) {
+func (p Provider) grokFastPrice(c priceCats, model string) (catalog.Price, bool) {
 	if p.Account == nil || p.Account.Agent != "grok" && p.PluginProvider() != "grok" {
 		return catalog.Price{}, false
 	}
@@ -3442,7 +3502,7 @@ func (p Provider) grokFastPrice(model string) (catalog.Price, bool) {
 	if !ok {
 		return catalog.Price{}, false
 	}
-	pr, ok := p.ListPrice(base)
+	pr, ok, _ := p.basePriceIn(c, base)
 	if !ok {
 		return catalog.Price{}, false
 	}
@@ -3461,7 +3521,7 @@ var openDesignSame = map[string]string{"deepseek-v4.1-flash-eco": "deepseek-v4.1
 // openDesignSamePrice is an Open Design model's price as the model it is
 // the same as (openDesignSame), on the Open Design plugin only: elsewhere
 // an -eco id is another vendor's to price.
-func (p Provider) openDesignSamePrice(model string) (catalog.Price, bool) {
+func (p Provider) openDesignSamePrice(c priceCats, model string) (catalog.Price, bool) {
 	if p.PluginProvider() != "opendesign" {
 		return catalog.Price{}, false
 	}
@@ -3471,7 +3531,8 @@ func (p Provider) openDesignSamePrice(model string) (catalog.Price, bool) {
 	if !ok {
 		return catalog.Price{}, false
 	}
-	return p.ListPrice(base)
+	pr, ok, _ := p.basePriceIn(c, base)
+	return pr, ok
 }
 
 // GrokFastTimes is how many times its model's price xAI sells a Grok
@@ -3524,7 +3585,7 @@ func (p Provider) servedByFactory() bool {
 // factoryFastPrice is a Factory Fast Mode model's list price: its base
 // model's at factoryFastTimes, tiers and cache included, on a Factory
 // account only. Elsewhere a "-fast" id is a model of its own.
-func (p Provider) factoryFastPrice(model string) (catalog.Price, bool) {
+func (p Provider) factoryFastPrice(c priceCats, model string) (catalog.Price, bool) {
 	if !p.servedByFactory() {
 		return catalog.Price{}, false
 	}
@@ -3533,7 +3594,7 @@ func (p Provider) factoryFastPrice(model string) (catalog.Price, bool) {
 	if !ok || times == 0 {
 		return catalog.Price{}, false
 	}
-	pr, ok := p.ListPrice(base)
+	pr, ok, _ := p.basePriceIn(c, base)
 	if !ok {
 		return catalog.Price{}, false
 	}

@@ -2093,7 +2093,9 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 				s.Source, s.Gone = &moved, ""
 				forgetCheck(s.Name)
 			}
-			if s.Calls == nil && sameRepo(s.Source, src) {
+			// one added before calls were kept takes them now, from its
+			// repository or, linked, the folder it is in
+			if s.Calls == nil && (sameRepo(s.Source, src) || src.Kind == "folder" && s.Source != nil && s.Source.Kind == "folder") {
 				s.Calls = p.calls[c.Path]
 			}
 			in.had = append(in.had, s.Name)
@@ -2289,8 +2291,16 @@ func createSkill(name, description string, agents []string, body string, files m
 // UpdateSkill fetches a skill from GitHub again, in place: the agents'
 // links go on pointing at it. One changed here since it was fetched is
 // an *EditedError unless replace is set, and then the changed version is
-// kept with the backups (#1449).
+// kept with the backups (#1449). One whose update has new warnings is a
+// *WarnedError (skill_update_check.go).
 func UpdateSkill(name string, replace bool) (*Result, error) {
+	return UpdateSkillSeen(name, replace, "")
+}
+
+// UpdateSkillSeen is UpdateSkill asked for with the new warnings seen:
+// seen is the Seen of the *WarnedError, or HeldUpdate, that showed them,
+// and the update is made as long as it brings those and no others.
+func UpdateSkillSeen(name string, replace bool, seen string) (*Result, error) {
 	mu.Lock()
 	l, err := load()
 	mu.Unlock()
@@ -2316,6 +2326,10 @@ func UpdateSkill(name string, replace bool) (*Result, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if up.check(s); up.held != nil && up.held.Seen != seen {
+		holdUpdate(up.held)
+		return nil, &WarnedError{*up.held}
 	}
 	same := false
 	res, err := change(func(l *Library) error {
@@ -2344,7 +2358,8 @@ func UpdateSkill(name string, replace bool) (*Result, error) {
 // UpdateSkills fetches again every skill that came from GitHub, each
 // repository once, and writes the agents once. A skill that couldn't be
 // fetched is said in Unupdated, as is one changed here since it was
-// fetched, which is left as it is; the others are updated all the same.
+// fetched, which is left as it is; one whose update has new warnings is
+// left too, said in Warned; the others are updated all the same.
 // A skill added since to a folder the user took whole is taken in
 // (takesAll), said in Installed.
 func UpdateSkills() (*Result, error) { return updateSkills(nil, lookInWhole) }
@@ -2404,6 +2419,9 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			up, err := f.prepare(s)
+			if err == nil {
+				up.check(s)
+			}
 			pmu.Lock()
 			defer pmu.Unlock()
 			var g *GoneError
@@ -2424,6 +2442,7 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 	var (
 		adds  *newAdds
 		taken []NewSkill
+		held  []HeldUpdate
 	)
 	if take != nil {
 		taken = take(l, f)
@@ -2434,6 +2453,8 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 			for _, n := range taken {
 				failed = append(failed, Problem{What: "skill:" + n.Name, Error: err.Error()})
 			}
+		} else {
+			held = adds.holdWarned(taken)
 		}
 	}
 	sort.Slice(failed, func(i, j int) bool { return failed[i].What < failed[j].What })
@@ -2449,11 +2470,20 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 		l.setGone(names, nil)
 		targets := Targets()
 		for _, up := range ups {
-			if s := l.skill(up.name); s != nil {
+			s := l.skill(up.name)
+			waits := up.waits(s)
+			if waits {
+				holdUpdate(up.held)
+			}
+			if s != nil {
 				if edited, _ := l.editState(s, targets); edited {
 					failed = append(failed, Problem{What: "skill:" + up.name, Error: editedError(s).Error()})
 					continue
 				}
+			}
+			if waits {
+				held = append(held, *up.held)
+				continue
 			}
 			if err := up.apply(l, targets); err != nil {
 				failed = append(failed, Problem{What: "skill:" + up.name, Error: err.Error()})
@@ -2463,7 +2493,7 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 		if adds != nil {
 			if err := adds.install(l, in); err != nil {
 				for _, n := range taken {
-					if !slices.Contains(in.added, n.Name) {
+					if !slices.Contains(in.added, n.Name) && !slices.ContainsFunc(held, func(h HeldUpdate) bool { return h.ID == n.ID }) {
 						failed = append(failed, Problem{What: "skill:" + n.Name, Error: err.Error()})
 					}
 				}
@@ -2477,12 +2507,15 @@ func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Re
 	res.Installed, res.Skipped = in.added, in.skipped
 	res.Updated = []string{}
 	for _, up := range ups {
-		if !slices.ContainsFunc(failed, func(p Problem) bool { return p.What == "skill:"+up.name }) {
+		if !slices.ContainsFunc(failed, func(p Problem) bool { return p.What == "skill:"+up.name }) &&
+			!slices.ContainsFunc(held, func(h HeldUpdate) bool { return h.Name == up.name && h.ID == "" }) {
 			res.Updated = append(res.Updated, up.name)
 		}
 	}
 	sort.Strings(res.Updated)
 	res.Unupdated = failed
+	sort.Slice(held, func(i, j int) bool { return held[i].Name < held[j].Name })
+	res.Warned = held
 	for _, g := range gone {
 		res.Gone = append(res.Gone, g.Name)
 	}
@@ -2588,7 +2621,9 @@ type skillUpdate struct {
 	src    *Source
 	adopt  bool
 	from   string
-	commit string // the commit a git repository was fetched at
+	commit string      // the commit a git repository was fetched at
+	hash   string      // of what was fetched, once check read it
+	held   *HeldUpdate // the new warnings it would bring (check)
 }
 
 func (f *fetcher) prepare(s *Skill) (*skillUpdate, error) {
@@ -3164,8 +3199,11 @@ type FoundSkill struct {
 	// by hand (or left by a library.json that lost it): brought in, it is
 	// listed where it is (#595)
 	Library string `json:"library,omitempty"`
+	Path    string `json:"path"` // the entry in the first folder it was found in
 	real    string
-	at      string // the entry in the first agent's folder
+	// otherAt are the entries of the others by its name, for the skill
+	// check to read them too (skill_scan_found.go)
+	otherAt []string
 	// entries are the agents' entries (Agents, Copies) that are in a
 	// category folder (skill_nested.go), by agent; the others are by
 	// its name in the agent's skills folder
@@ -3272,7 +3310,7 @@ func foundSkills(l *Library) []FoundSkill {
 			r := realDir(p)
 			switch {
 			case f == nil:
-				f = &FoundSkill{Name: name, Description: m.Description, FrontmatterError: m.FrontmatterError, Manual: m.Manual, Agents: []string{}, real: r, at: p}
+				f = &FoundSkill{Name: name, Description: m.Description, FrontmatterError: m.FrontmatterError, Manual: m.Manual, Agents: []string{}, real: r, Path: p}
 				switch {
 				case pl.lib:
 					f.Library = p
@@ -3297,11 +3335,15 @@ func foundSkills(l *Library) []FoundSkill {
 			case pl.agent == "":
 				// another by that name in the shared folder than the one in
 				// the library's: no agent's, and left as it is
-			case sameTreeIn(seen, p, f.at):
+				if !sameTreeIn(seen, p, f.Path) {
+					f.otherAt = append(f.otherAt, p)
+				}
+			case sameTreeIn(seen, p, f.Path):
 				f.Copies = append(f.Copies, pl.agent)
 				f.addEntry(pl.agent, name, p, pl.dir)
 			default:
 				f.Others = append(f.Others, pl.agent)
+				f.otherAt = append(f.otherAt, p)
 			}
 		}
 	}
@@ -3423,7 +3465,7 @@ func importSkill(l *Library, found []FoundSkill, name string) error {
 	// (lockRepo), kept as From so an edit made later leaves it grouped
 	tr := &tracer{}
 	from := tr.folder(f.real)
-	if from == "" && f.Library == "" && f.Link == "" && !linked(f.at) {
+	if from == "" && f.Library == "" && f.Link == "" && !linked(f.Path) {
 		from = tr.lockRepo(name, f.real)
 	}
 	src := &Source{Kind: "folder", Dir: f.real}
@@ -3442,7 +3484,7 @@ func importSkill(l *Library, found []FoundSkill, name string) error {
 		// it ends today: an app that keeps its skills in a versioned
 		// folder points its own link at the new one when it updates
 		// (iomect's ego lite, #2635), and the library follows
-		via := linkVia(f.at, f.real)
+		via := linkVia(f.Path, f.real)
 		if err := dirLink(via, skillDir(name)); err != nil {
 			return err
 		}

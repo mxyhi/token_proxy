@@ -86,8 +86,8 @@ type groupsJSON struct {
 	// none
 	GatewayKeys []groupKeyJSON `json:"gatewayKeys"`
 	// Defaults: what every group follows when it sets no value of its own
-	// (settings.GroupSink, GroupFirstToken, GroupPatience), and how the
-	// groups magpie finds route and stay (FoundRouting, FoundAffinity)
+	// (settings.GroupSink, GroupFirstToken, GroupPatience), how found groups
+	// route and stay (FoundRouting, FoundAffinity), and new-group masking.
 	Defaults groupDefaultsJSON `json:"defaults"`
 	// JSRoutings: the routings JS gateway plugins serve now, as in the
 	// state, read again each time the page is shown: one installed since
@@ -127,10 +127,10 @@ type groupDefaultsJSON struct {
 	Sink       bool `json:"sink"`
 	FirstToken int  `json:"firstToken"`
 	Patience   int  `json:"patience"`
-	// how the groups magpie finds route and stay (settings.FoundRouting,
-	// FoundAffinity), each found group's own routing and Stays
+	// how found groups route and stay (settings.FoundRouting, FoundAffinity)
 	Routing  string `json:"routing"`
 	Affinity string `json:"affinity"`
+	Redact   bool   `json:"redact"`
 }
 
 type skippableJSON struct {
@@ -250,6 +250,10 @@ type memberJSON struct {
 	// chat (provider.MakesOnly): "image" or "video". A chat sent to the
 	// group never reaches it, which the Routing page says on its row.
 	Makes string `json:"makes,omitempty"`
+	// Serves is the API that is no chat its model is made for, when it
+	// makes no images or videos: catalog.ServesEmbedding, ServesRerank,
+	// ServesSpeech or ServesTranscription (gateway.MediaMember).
+	Serves string `json:"serves,omitempty"`
 	// Decides is true when this member is a decision model (System One /
 	// Decisions API), kept on memberInfo so a member whose provider is
 	// switched off or whose model is unexposed is still recognised as a
@@ -507,7 +511,7 @@ func groupsState() groupsJSON {
 	out.Names = provider.NamesListed("")
 	out.Links, out.From = groupshare.Shared(), groupshare.Sources()
 	def := settings.Load()
-	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience, Routing: def.FoundRouting, Affinity: def.FoundAffinity}
+	out.Defaults = groupDefaultsJSON{Sink: def.GroupSink, FirstToken: def.GroupFirstToken, Patience: def.GroupPatience, Routing: def.FoundRouting, Affinity: def.FoundAffinity, Redact: def.RedactNewGroups}
 	for i := range out.Templates {
 		if out.Templates[i].Group.Members == nil {
 			out.Templates[i].Group.Members = []string{} // one that can't be made has none
@@ -731,6 +735,15 @@ func groupsState() groupsJSON {
 					}
 				}
 				m.Makes = provider.MakesOnly(p, model, outputs)
+				if outputs == nil {
+					// a provider's models that chat nowhere, "routing
+					// only" (Unlisted), resolve all the same
+					if s := gateway.MediaKind(p, model); s != provider.KindVideo {
+						m.Serves = s
+					}
+				} else if s := p.ServesOf(model); s == catalog.ServesEmbedding || s == catalog.ServesRerank {
+					m.Serves = s // listed among p's chats all the same
+				}
 				m.Decides = effort == "" && p.DecidesModel(model) && (gj.Decides || !p.ChatsToo(model))
 				gj.Ready = gj.Ready || !g.IsOff(id)
 			} else if drawn, ok := draws[of]; ok && effort == "" {
@@ -743,6 +756,21 @@ func groupsState() groupsJSON {
 				m.ModelTest = testWhy(p)
 				// no chat reaches it: it isn't one of p's (unpicked)
 				m.Makes = cmp.Or(provider.MakesOnly(p, model, nil), provider.KindImage)
+				gj.Ready = gj.Ready || !g.IsOff(id)
+			} else if p, model, kind, ok := gateway.MediaMember(of); ok && effort == "" {
+				// a model made for another API, in no chat list: that
+				// API's route asks it (gateway.mediaMembers)
+				_, who := onOf(p)
+				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
+				if m.Account != "" {
+					m.On = 1 // its own account alone
+				}
+				m.ModelTest = testWhy(p)
+				if kind == provider.KindVideo {
+					m.Makes = kind
+				} else {
+					m.Serves = kind
+				}
 				gj.Ready = gj.Ready || !g.IsOff(id)
 			} else if pid, model, ok := strings.Cut(of, "/"); ok {
 				if p, err := provider.Find(pid); err == nil {

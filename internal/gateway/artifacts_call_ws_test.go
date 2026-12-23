@@ -179,6 +179,9 @@ func callVoiceServe(t *testing.T, say func(string) []string) *callVoicePage {
 	if v.tok, err = artifact.ShellToken(a.ID); err != nil {
 		t.Fatal(err)
 	}
+	was := artifactSamples
+	artifactSamples = newMinuteLimit(artifactSampleMost)
+	t.Cleanup(func() { artifactSamples = was })
 	v.s, v.ts = sockServer(t)
 	t.Cleanup(func() {
 		v.s.realtimes.end()
@@ -186,9 +189,6 @@ func callVoiceServe(t *testing.T, say func(string) []string) *callVoicePage {
 		defer cancel()
 		v.s.realtimes.wait(ctx)
 	})
-	was := artifactSamples
-	artifactSamples = newMinuteLimit(artifactSampleMost)
-	t.Cleanup(func() { artifactSamples = was })
 	return v
 }
 
@@ -537,7 +537,6 @@ func TestCallVoiceEnds(t *testing.T) {
 	t.Cleanup(func() { artifactCallCheck = was })
 	for name, end := range map[string]func(*testing.T, *callVoicePage){
 		"the call ended": func(t *testing.T, v *callVoicePage) {
-			artifactCallCheck = time.Hour // at once, not when next looked at
 			if rr := postLocalJSON(t, v.ts.Config.Handler, "/a/"+v.art+"/_api/call", map[string]any{"t": v.tok, "op": "end", "callId": v.callID}); rr.Code != http.StatusOK {
 				t.Fatalf("end: %d %s", rr.Code, rr.Body)
 			}
@@ -553,7 +552,7 @@ func TestCallVoiceEnds(t *testing.T) {
 			artifactCallCheck = 20 * time.Millisecond
 			v := callVoiceServe(t, callVoiceOpenAISays)
 			if name == "the call ended" {
-				artifactCallCheck = time.Hour
+				artifactCallCheck = time.Hour // ends at once, not when next looked at
 			}
 			c := v.open(t, callVoiceOpenAI, nil)
 			if _, res, err := v.dial(t, v.tok); err == nil || res == nil || res.StatusCode != http.StatusConflict {

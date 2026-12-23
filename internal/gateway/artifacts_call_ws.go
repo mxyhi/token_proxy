@@ -482,6 +482,16 @@ func (s *Server) artifactCallWS(w http.ResponseWriter, r *http.Request) {
 	go func() { ended <- b.fromModel() }()
 	go func() { ended <- b.watch(r) }()
 	err = <-ended
+	defer func() {
+		// The socket stays active until every reader and its watcher have
+		// stopped. Returning early would let shutdown or the next call
+		// reuse state that these goroutines still access.
+		cancel()
+		client.CloseNow()
+		up.CloseNow()
+		<-ended
+		<-ended
+	}()
 	if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
 		// held back by the masking's rules or a key's: which is in the log
 		_ = b.sendClient(map[string]any{"type": "error", "code": "not_granted", "message": "Magpie ended the call: something in it may not be sent"})

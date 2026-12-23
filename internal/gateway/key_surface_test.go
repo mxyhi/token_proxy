@@ -25,7 +25,6 @@ var keySurfaceNeither = []string{
 	"GET /v1/magpie/usage", "GET /v1/magpie/usage/requests", "POST /v1/magpie/usage/requests",
 	"GET /v1/magpie/limit", "GET /v1/magpie/concurrency", "GET /v1/magpie/library",
 	"GET " + SkillsArchivePath, "GET " + SkillsPullPath,
-	"POST " + ArtifactPagePath + "{ref}/_api/telemetry", "GET " + ArtifactPagePath + "{ref}/_api/call/ws",
 	// another computer's magpie telling its agents and their models: it
 	// uses no model and is told nothing back (agent_reports.go)
 	"POST " + provider.RemoteAgentReportPath,
@@ -59,6 +58,7 @@ var keySurfaceNeither = []string{
 	"POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets",
 	"POST " + ArtifactPagePath + "{ref}/_api/comment-image", "GET " + ArtifactPagePath + "{ref}/_api/comment-image/{img}",
 	"GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/shell",
+	"POST " + ArtifactPagePath + "{ref}/_api/telemetry",
 	"POST " + ArtifactPagePath + "{ref}/_api/files",
 	"POST " + ArtifactPagePath + "{ref}/_api/reads", "GET " + ArtifactPagePath + "{ref}/_api/reads/events",
 	"GET " + ArtifactPagePath + "{ref}/_api/session/events",

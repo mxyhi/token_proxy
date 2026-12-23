@@ -1711,22 +1711,54 @@ usemagpie.ai, so its visitors use it together
     `SHARE_SAMPLE_KEY` are configured.
   - Work › Artifacts includes a full "Manage access…" dialog (`DecideShareRequest`,
     `RevokeShareInviteLink`) in all 6 languages.
-- **`endpoints` In-Process `moejs` Sandbox (`env.json`) & `server` OT / Sub-modules
-  (`internal/artifact/endpoints.go`, `endpoints_env.go`, `server_sync.go`, `runtime.js`,
+- **`endpoints` In-Process `moejs` Sandbox (`eventloop` + `webapi` + `env.json`) & `server` OT / Sub-modules
+  (`internal/artifact/endpoints.go`, `endpoints_webapi.go`, `endpoints_env.go`, `server_sync.go`, `runtime.js`,
   `site/live.js`)**:
   - `_endpoints.js` and `run_script` execute strictly inside Magpie's
-    in-process `moejs` engine (no host Node/Bun runtime or module imports),
-    exposing `db` access and per-artifact secrets `ctx.env`
-    (`<artifact>/env.json` mode `0600`, managed via `list_env`/`set_env`/`delete_env`).
+    in-process `moejs` engine (`moejs/eventloop` + `moejs/webapi`, zero host
+    Node/Bun runtime or module imports), exposing `db`, per-artifact secrets
+    `ctx.env` (`<artifact>/env.json` mode `0600`), timers (`setTimeout`/`setInterval`),
+    Web Crypto (`crypto.randomUUID`/`getRandomValues`/`subtle.digest` & HMAC
+    `sign`/`verify`), `URL`/`URLSearchParams`/`TextEncoder`/`TextDecoder`/`atob`/`btoa`,
+    and SSRF-safe `fetch` restricted strictly to declared `capabilities.network.origins`
+    and public addresses: `internal/netguard`'s rule, as for the gateway's
+    image downloads, so an IPv4 address inside an IPv6 one (NAT64, 6to4,
+    Teredo) is refused too. A fake-IP resolver's answer (Clash's TUN) is
+    dialled; the same address written in the URL is not. Each redirect is
+    judged again. An `env.json` that can't be read fails the call.
   - `server` supports `baseSeq` Operational Transformation for concurrent text
     splices (local + Cloudflare ShareLive), plus `server.lazy`, `server.digest`,
     `server.capture`, and `server.follow`. Shared `rt/endpoints` adds query
     filtering/sorting/pagination and OpenAPI `requestBody` schema validation.
 - **Full-Duplex Realtime WebSocket Voice (`internal/gateway/artifacts_call_ws.go`,
-  `internal/artifact/shell.js`)**:
-  - `GET /a/{ref}/_api/call/ws` (ShellToken-gated) bridges browser PCM16 24kHz
-    audio and barge-in cancellation directly to OpenAI/Qwen/OpenRouter Realtime
-    or Gemini Live `BidiGenerateContent`, falling back seamlessly to `mode: "pipeline"`.
+  `internal/artifact/shell.js`, `internal/artifact/runtime.js`)**:
+  - `GET /a/{ref}/_api/call/ws` (ShellToken-gated, classified under `keyModelRoutes`)
+    turns the shell's PCM16 24kHz audio (preferring `AudioWorkletNode` with
+    `ScriptProcessorNode` fallback), continuous `call.share` screen/camera/canvas
+    JPEG frame streaming (1 fps deduplicated), `holdTurn`/`endTurn` VAD toggling,
+    text and barge-in into the events of OpenAI/Qwen/OpenRouter Realtime
+    or Gemini Live `BidiGenerateContent`; a call with no such model is
+    `mode: "pipeline"`.
+  - It dials no provider itself. `callUpstream` opens the session at this
+    gateway's own `/v1/realtime`, in process, so a page's voice is
+    [a Realtime session](gateway-routing.md#a-realtime-session) like any
+    client's: models and providers turned off (`callRealtimeTarget` offers
+    none of them either), account rests, the provider's proxy and rate limit,
+    the usage ledger, and privacy masking that fails closed. Gemini Live is
+    known by `geminiLive(ctx)`, which only a call sets: its frames are masked
+    too, all but one that is microphone audio and nothing else (`liveAudio`),
+    and a Google sign-in isn't sent there (`geminiLiveURL`).
+    `TestCallVoiceMasked`, `TestCallVoiceModelOff`, `TestCallVoiceUsage`.
+  - A page's turn (text, a tool's result, `commit`) counts in the 60 AI calls
+    a minute an artifact may make (`artifactSamples`); frames and notes have
+    limits of their own, and each message a size (`callBridge.refused`,
+    `TestCallVoiceTurnsAreCounted`, `TestCallVoiceSizes`). The viewer's own
+    speech is not counted: the vendor's turn detection answers it.
+  - One socket a call (a second is a 409). It ends with the call, the page's
+    deletion, the gateway, and after an hour (`artifactCallMost`,
+    `TestCallVoiceEnds`). A vendor's error reaches the page as a plain
+    sentence and its code, since its own words can name the account
+    (`TestCallVoiceErrorNamesNoAccount`).
 - **Runtime Edge APIs, `artifact_repl` & Real-Visit Telemetry
   (`internal/artifact/runtime.js`, `shell.js`, `comments_watch.go`,
   `internal/gateway/artifacts_{self,pagemcp_artifact,telemetry,repl_mcp,check_mcp}.go`)**:
@@ -1735,10 +1767,12 @@ usemagpie.ai, so its visitors use it together
     `mcp.artifactServers` (`kind: "artifact"` exposing another artifact's
     `endpoints` as MCP tools) and per-tool MCP approval (`Always allow <tool>`).
   - Non-always-loaded `artifact_repl` MCP tool (`eval`, `query`, `click`,
-    `type`, `state`) running against live read-only DB, `/_blob/` assets, and
-    `/a/_libs/*`; persistent `artifact_comments` `unwatch`/`resume_replies`;
-    real-visit error telemetry (`POST /a/{ref}/_api/telemetry`) surfaced in
-    `artifact_check`; and `publish_artifact` `force`/`overwrite_unread`.
+    `type`, `state`, `close`) backed by a bounded stateful CDP browser session
+    pool (up to 4 tabs, 5m idle TTL, version-bump invalidation, `reset: true`)
+    running against live read-only DB, `/_blob/` assets, and `/a/_libs/*`;
+    persistent `artifact_comments` `unwatch`/`resume_replies`; real-visit error
+    telemetry (`POST /a/{ref}/_api/telemetry`) surfaced in `artifact_check`;
+    and `publish_artifact` `force`/`overwrite_unread`.
 
 ## Verification
 

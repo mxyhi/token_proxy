@@ -70,8 +70,11 @@ type callSession struct {
 	replies        string
 	tools          []callToolDef
 	history        []map[string]any
-	realtimeTarget *realtimeCallTarget
-	lastAt         time.Time // under callSessMu, as callSess is
+	version        int                 // the page's, that started it
+	held           bool                // page held auto-turn detection via holdTurn(true)
+	realtimeTarget *realtimeCallTarget // set before the call is kept, and never after
+	hangUp         context.CancelFunc  // ends the call's voice socket; nil with none open
+	lastAt         time.Time           // under callSessMu, as callSess is
 }
 
 var (
@@ -319,6 +322,7 @@ func (s *Server) artifactCall(w http.ResponseWriter, r *http.Request) {
 		cs := &callSession{
 			id:       newCallID(),
 			artID:    a.ID,
+			version:  ver,
 			prompt:   c.Prompt,
 			voice:    voice,
 			language: lang,
@@ -344,7 +348,7 @@ func (s *Server) artifactCall(w http.ResponseWriter, r *http.Request) {
 		}
 		cs.history, _ = callTrimmed(cs.history)
 		if cs.replies != "text" {
-			cs.realtimeTarget = artifactCallRealtimeProbe(r, cs.model)
+			cs.realtimeTarget = callRealtimeTarget(r, cs.model)
 		}
 		keepCallSession(cs)
 
@@ -525,10 +529,16 @@ func (s *Server) artifactCall(w http.ResponseWriter, r *http.Request) {
 
 	case "end":
 		callSessMu.Lock()
-		if cs := callSess[c.CallID]; cs != nil && cs.artID == a.ID {
+		cs := callSess[c.CallID]
+		if cs != nil && cs.artID == a.ID {
 			delete(callSess, c.CallID)
+		} else {
+			cs = nil
 		}
 		callSessMu.Unlock()
+		if cs != nil {
+			cs.endSocket()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ended": true})
 
 	default:

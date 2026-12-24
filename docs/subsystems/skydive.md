@@ -34,6 +34,14 @@ environment is stripped of keys (`TestSpawnKeepsKeysOut`). It is a process of
 its own since macOS reads the Screen Recording grant once a process, and a
 hung capture can then be ended without the app.
 
+Whoever starts the engine holds its stdin, and with it the screen and the
+keys. So it runs only where macOS holds another process responsible for it
+(`proc.AnswersForItself`), as the app is for its own: it then has that one's
+grants and no more. Opened through macOS (`open magpie.app --args
+skydive-engine`) or started to answer for itself, it would have magpie's
+grants, and it ends at once (`TestEngineTakesNoOrdersOnItsOwn`). A trial by
+hand is started from a terminal or by the app, not through `open`.
+
 `/api/skydive…` answers only the app's own windows (`skydiveDesk.from`,
 `appPageOnly`): not a browser's page, `magpie web` or another computer
 (`TestSkydiveOnlyInItsWindow`).
@@ -420,7 +428,9 @@ other is asked, and the window says to choose another.
 - The session ends when the Mac is locked, sleeps or goes to another user
   (`Away`).
 - At half of the account's fuller window it is paused until the user says to
-  go on (`usagePause`).
+  go on (`usagePause`). What they do before the pause shows doesn't call it
+  off: words wait, and the voice is paused again (`Client.pausing`,
+  `TestClientPauseOnItsWay`).
 - One that waits is ended: 1 minute with the window hidden, 5 with it shown,
   10 while it listens or is paused (`skydiveIdle`). The engine's process stays
   1 minute with no session.

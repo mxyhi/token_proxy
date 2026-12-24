@@ -459,6 +459,16 @@ claude -p "run the test suite" --permission-mode dontAsk --allowedTools "Bash(np
 
 Allow only commands you’d run without looking. A deny or ask rule of yours still comes before an allow rule. [Claude Code’s permissions page](https://code.claude.com/docs/en/permissions) has the rules in full.
 
+### Have a model of yours check in Manual mode
+
+Rather than write rules for everything, you can have the model at Auto mode answer some of Claude Code’s questions. Open that square on the Claude Code row, pick one provider’s model (not a routing group or a Claude model) and turn on Check actions in Manual mode. It is off until you do, and works with the Claude Code on this computer, 2.1.337 or later.
+
+- **What it finds clearly safe runs..** You are asked about the rest as usual, and `claude -p` doesn’t run the rest. An error, no answer within 25 seconds or an unclear one never counts as safe.
+- **Your deny and ask rules still win..** The check never overrules them.
+- **Each check is a request to that model’s provider, on your account there..** It sends what you typed, what the agent did before and the action, not what commands printed. Every edit Claude Code would ask you about is checked too.
+
+This is weaker than Anthropic’s own check. The model can be wrong about what a command does, it doesn’t see what is inside a script, and a persuasive command, written by an agent that has read a hostile page, can fool it. Keep deny rules for what must never run, and leave it off where a wrong yes would cost you.
+
 ## FAQ
 
 ### Do I set `ANTHROPIC_BASE_URL` myself?
@@ -9213,7 +9223,7 @@ Yes. Add them to the same Claude subscription; once Routing shows in its editor,
 
 ### What happens when an API key is rate limited (429)?
 
-It rests as long as the vendor asks and requests go to the provider's other keys; with Goes to the back it goes behind the others, so the load goes round.
+It rests as long as the vendor asks and requests go to the provider's other keys; with Goes to the back it goes behind the others, so the load goes round. From a custom provider or a relay, a limit that does not say whose it is rests only the model that met it; the key rests once a second model is refused too.
 
 ### Can another model take over when DeepSeek is down?
 
@@ -10907,7 +10917,7 @@ curl -s -X POST $B/skills/install -H "Authorization: Bearer $KEY" -d '{"source":
 curl -s -X POST $B/skills/auto-update -H "Authorization: Bearer $KEY" -d '{"on":true}'
 ```
 
-Routes: `GET instructions`, `POST instructions/save`, `GET skills`, and `POST skills/{install,update,update-all,remove,auto-update}`. A skill is installed only from a repository over https (GitHub’s `owner/repo` or an `https://` git address), never from a folder on this computer or over SSH. The answers never carry the MCP servers or their keys.
+Routes: `GET instructions`, `POST instructions/save`, `GET skills`, and `POST skills/{install,update,update-all,remove,auto-update}`. A skill is installed only from a repository over https (GitHub’s `owner/repo` or an `https://` git address), never from a folder on this computer or over SSH. An update asked for here downloads the same way, without your sign-ins, and so does every later update of a skill installed here, until you install it in magpie yourself. A removed skill always goes to the backups. An instruction set kept in a file of yours is managed in magpie: here it is listed by its name, with `"managed": true`, and isn’t changed, and a set is added with a text of its own, not linked to a file. The answers never carry the MCP servers or their keys.
 
 ## Memory from other computers
 

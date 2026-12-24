@@ -111,6 +111,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
     await t.test("nothing kept out: no note", async () => {
       const page = await open("en", clis());
+      const layout = () => page.locator(`${row} .ag-cli`).evaluate((box) =>
+        [getComputedStyle(box.parentElement).flexWrap, getComputedStyle(box).display]);
+      const before = await layout();
+      await page.evaluate((c) => { cliInfo.omp = c; paintCLI("omp"); }, clis({ max: true }).omp);
+      await page.locator(`${row} .ag-ompold`).waitFor();
+      assert.deepEqual(await layout(), ["wrap", "contents"]);
+      await page.evaluate((c) => { cliInfo.omp = c; paintCLI("omp"); }, clis().omp);
+      assert.deepEqual(await layout(), before);
       assert.equal(await page.locator(".ag-ompold").count(), 0);
       assert.equal(await page.locator(`${row} .ag-ver`).textContent(), "19.8.14");
       await page.close();

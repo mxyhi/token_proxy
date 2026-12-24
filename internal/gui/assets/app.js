@@ -773,7 +773,7 @@ function renderAgents() {
         row.append(gone);
         return row;
       }
-      who.append(cliTag(a));
+      who.append(cliTag(a, who));
       const abt = hasAgentAbout(a);
       if (abt) {
         row.classList.add("has-about");
@@ -797,7 +797,7 @@ function renderAgents() {
     // an app started before magpie's last change (the panel's row)
     else if (!kind && a.appRestart) who.append(appRestart(a));
     // the CLI's version and its update (#202)
-    if (mode !== "panel") who.append(cliTag(a));
+    if (mode !== "panel") who.append(cliTag(a, who));
     if (mode !== "panel" && isHere(a)) who.append(Object.assign(el("span", "ag-missing ag-here", t(HERE_TAG)), { title: t(HERE_TIP, { agent: a.name }) }));
     // which of magpie's models its lists show, on a line under the name
     if (mode !== "panel" && a.models && !kind) {
@@ -2667,8 +2667,11 @@ function glyphBusy(b, on) {
   else if (b.held) g.replaceWith(b.held), b.held = 0;
 }
 
-function cliTag(a) {
+function cliTag(a, who) {
   const box = el("span", "ag-cli");
+  // paintCLI keeps the name column when the old-omp note comes or goes.
+  const c = cliInfo[a.id];
+  who.classList.toggle("with-omp-note", !a.cliMissing && !!c?.ompOld);
   // its settings are here, its CLI isn't: uninstalled, its folder left
   // behind (#843); Install another agent has it again
   if (a.cliMissing) {
@@ -2680,7 +2683,6 @@ function cliTag(a) {
     box.append(m);
     return box;
   }
-  const c = cliInfo[a.id];
   if (!c?.version && !c?.app && !c?.inDesktop && !c?.ompOld) return box;
   if (c.version) {
     // beside its desktop app's version, the CLI's says it is the CLI's
@@ -2756,7 +2758,7 @@ function paintCLIButton(b, c, busy) {
 function paintCLI(id) {
   const a = state?.agents?.find((x) => x.id === id);
   if (!a) return;
-  for (const old of document.querySelectorAll(`#agents .row.agent[data-id="${CSS.escape(id)}"] .ag-cli`)) old.replaceWith(cliTag(a));
+  for (const old of document.querySelectorAll(`#agents .row.agent[data-id="${CSS.escape(id)}"] .ag-cli`)) old.replaceWith(cliTag(a, old.parentElement));
 }
 
 let cliLoading = null;

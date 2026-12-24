@@ -265,7 +265,13 @@ func usageTo(out io.Writer, args []string) error {
 	}
 	if asCSV {
 		rows, _, _ := stats.Ledger(period, f)
-		return stats.WriteCSV(out, rows)
+		if err := stats.NotCounted(len(rows)); err != nil {
+			return err // the header alone says there were none
+		}
+		if err := stats.WriteCSV(out, rows); err != nil {
+			return err
+		}
+		return stats.Missing()
 	}
 	loadCostCurrency()
 	// s is the calls through magpie, d the calls the agents made on their
@@ -273,6 +279,10 @@ func usageTo(out io.Writer, args []string) error {
 	// them too (Kumo31 on Discord). Asked together, both are of one day when
 	// midnight falls while they are read.
 	s, d := stats.SummariesWhere(period, f)
+	unread := stats.Missing()
+	if s.Calls == 0 && d.Calls == 0 && unread != nil {
+		return unread // not "no calls"
+	}
 	title := map[stats.Period]string{stats.Today: "today", stats.Week: "last 7 days", stats.Month: "last 30 days", stats.All: "all time"}[s.Period]
 	if dur := s.Period.Last(); dur > 0 {
 		title = "last " + humanWindow(dur)
@@ -290,10 +300,10 @@ func usageTo(out io.Writer, args []string) error {
 	for _, a := range agent.All() {
 		names[a.ID] = a.Name
 	}
-	if s.Calls == 0 {
-		fmt.Fprintln(out, muted.Render("no calls through magpie "+title))
-	} else {
+	if s.Calls > 0 {
 		printUsage(out, s, title, names)
+	} else if unread == nil {
+		fmt.Fprintln(out, muted.Render("no calls through magpie "+title))
 	}
 	if d.Calls > 0 {
 		fmt.Fprintln(out)
@@ -301,7 +311,7 @@ func usageTo(out io.Writer, args []string) error {
 		printUsage(out, d, title, names)
 	}
 	fmt.Fprintln(out, faint.Render("  "+stats.Path()))
-	return nil
+	return unread
 }
 
 // humanWindow says a rolling window's length the way a title reads it:

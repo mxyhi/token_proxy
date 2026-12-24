@@ -14,13 +14,17 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/artifact"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -93,6 +97,11 @@ func isRealtimeVoiceModelID(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
 	return strings.Contains(low, "realtime")
 }
+
+// callNoTalk are realtime models that are none to talk with: they transcribe,
+// read aloud or translate what they are given (gpt-realtime-whisper,
+// qwen3-tts-flash-realtime, scribe-v2-realtime).
+var callNoTalk = lazyre.New(`(?i)whisper|transcri|translat|scribe|paraformer|gummy|cosyvoice|(^|[^a-z])(asr|tts|stt)($|[^a-z])`)
 
 func isGeminiLiveModelID(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
@@ -194,13 +203,17 @@ func (rs *realtimeSession) liveCounted() {
 }
 
 // callRealtimeTarget is the model a call's voice goes to: the one asked
-// for when it is a realtime one, or the first the user has, that is on and
-// that the caller may use. Nil when there is none.
+// for when it is a realtime one, or the first the user has that talks
+// (callNoTalk), that its vendor still serves (provider.ModelEnded), that is
+// on and that the caller may use. Nil when there is none.
 func callRealtimeTarget(r *http.Request, requested string) *realtimeCallTarget {
 	in := sampleInner(r, nil)
 	who, held := keyHolds(in)
+	// a session is dialled here, past the chain that keeps an agent from
+	// the providers kept to others (agentHeld)
+	barred := barredFor(heldAs(in))
 	of := func(p provider.Provider, model string) *realtimeCallTarget {
-		if !p.On() || p.DecideOnly() {
+		if !p.On() || p.DecideOnly() || slices.Contains(barred, p.ID) {
 			return nil
 		}
 		t := &realtimeCallTarget{Provider: p, Model: model, Display: p.ID + "/" + model}
@@ -239,7 +252,7 @@ func callRealtimeTarget(r *http.Request, requested string) *realtimeCallTarget {
 	for _, p := range provider.All() {
 		for _, live := range []bool{false, true} {
 			for _, m := range p.Models {
-				if isGeminiLiveModelID(m) != live {
+				if isGeminiLiveModelID(m) != live || p.ModelEnded(m) || callNoTalk.MatchString(m) {
 					continue
 				}
 				if t := of(p, m); t != nil {
@@ -249,6 +262,92 @@ func callRealtimeTarget(r *http.Request, requested string) *realtimeCallTarget {
 		}
 	}
 	return nil
+}
+
+// currentAPI: the target takes the Realtime API as OpenAI has it now, not
+// its beta. OpenAI ended the beta on 2026-05-12 and closes a session that
+// asks for it, whoever passes it on, so a relay's GPT model is spoken to
+// the same way; Azure's and OpenRouter's docs ask for it too. DashScope's
+// are of the beta's shape, and another vendor's model keeps that.
+func (t *realtimeCallTarget) currentAPI() bool {
+	p := t.Provider
+	switch {
+	case t.dashScope():
+		return false
+	case isOpenRouter(p), p.IsAzure(), provider.OpenAIHost(provider.HostOf(p.OpenAIBase())):
+		return true
+	}
+	return strings.HasPrefix(t.bareModel(), "gpt-")
+}
+
+// bareModel is the model's own name, in lower case.
+func (t *realtimeCallTarget) bareModel() string {
+	return strings.ToLower(t.Model[strings.LastIndex(t.Model, "/")+1:])
+}
+
+// dashScope: the target takes the Realtime API as DashScope has it (the
+// client events of Qwen-Omni-Realtime and Qwen-Audio-Realtime), there or
+// through another magpie, which passes a session on as it is.
+func (t *realtimeCallTarget) dashScope() bool {
+	return dashScopeBase(t.Provider.OpenAIBase()) ||
+		t.Provider.IsRemoteMagpie() && strings.HasPrefix(t.bareModel(), "qwen")
+}
+
+// micRate is the rate of the audio the model is sent, in Hz: at DashScope
+// 16 kHz is the one every model takes, and what it assumes unless told.
+func (t *realtimeCallTarget) micRate() int {
+	if t.dashScope() {
+		return 16000
+	}
+	return 24000
+}
+
+// routedVendor is whose model an OpenRouter one is, "" at any other
+// provider.
+func (t *realtimeCallTarget) routedVendor() string {
+	if !isOpenRouter(t.Provider) {
+		return ""
+	}
+	vendor, _, _ := strings.Cut(strings.ToLower(t.Model), "/")
+	return vendor
+}
+
+// voice is the vendor's name for the voice the call asks for, "" to leave
+// it to the model: OpenAI's names mean nothing to DashScope's or to the
+// other models OpenRouter has.
+func (t *realtimeCallTarget) voice(cs *callSession) string {
+	if v := t.routedVendor(); v != "" && v != "openai" || t.dashScope() {
+		return ""
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return mapRealtimeVoice(cs.voice, callProtoOpenAIRealtime)
+}
+
+// transcription is how the session is asked for the viewer's own words as
+// text, nil for not at all: the model that writes them down is one of its
+// own, which the user may have turned off.
+func (t *realtimeCallTarget) transcription() map[string]any {
+	model := "whisper-1"
+	switch vendor := t.routedVendor(); {
+	case t.dashScope():
+		if !strings.Contains(t.bareModel(), "omni") {
+			return nil // Qwen-Audio writes it down unasked
+		}
+		model = "qwen3-asr-flash-realtime" // the one it takes
+	case vendor == "openai":
+		model = "openai/gpt-transcribe"
+	case slices.Contains([]string{"x-ai", "elevenlabs", "google", "meta"}, vendor):
+		return map[string]any{} // they write it down themselves
+	case vendor != "":
+		return nil // OpenRouter refuses an update that asks for it, whole
+	case t.currentAPI() && !t.Provider.IsAzure():
+		model = "gpt-transcribe" // whisper-1 ends on 2027-02-26
+	}
+	if _, off := modelOff(t.Provider, model, t.Provider.ID+"/"+model); off {
+		return nil
+	}
+	return map[string]any{"model": strings.TrimPrefix(model, "openai/")}
 }
 
 // callUpstream opens a call's voice session at this gateway's own
@@ -266,7 +365,7 @@ func (s *Server) callUpstream(ctx context.Context, r *http.Request, t *realtimeC
 	for _, h := range []string{"Content-Type", "Accept", "anthropic-version"} {
 		in.Header.Del(h)
 	}
-	if t.Protocol == callProtoOpenAIRealtime {
+	if t.Protocol == callProtoOpenAIRealtime && !t.currentAPI() {
 		in.Header.Set("OpenAI-Beta", "realtime=v1")
 	}
 	conn, res, err := websocket.Dial(ctx, "ws://127.0.0.1"+in.RequestURI, &websocket.DialOptions{
@@ -442,7 +541,8 @@ func (s *Server) artifactCallWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	up, code, err := s.callUpstream(ctx, r, target)
+	var heldBack atomic.Bool // by the masking's rules, or a key's
+	up, code, err := s.callUpstream(context.WithValue(ctx, realtimeHeldBack{}, &heldBack), r, target)
 	if err != nil {
 		// why is in Usage and the log: a vendor's words can name the account
 		errCode := "upstream_error"
@@ -463,11 +563,11 @@ func (s *Server) artifactCallWS(w http.ResponseWriter, r *http.Request) {
 	client.SetReadLimit(artifactCallBodyLimit)
 
 	var clientMu, upMu sync.Mutex
-	b := &callBridge{ctx: ctx, cs: cs, target: target, client: client, up: up}
+	b := &callBridge{ctx: ctx, cs: cs, target: target, client: client, up: up, check: artifactCallCheck}
 	b.sendClient = func(msg map[string]any) error { return callSend(ctx, &clientMu, client, msg) }
 	b.sendUp = func(msg map[string]any) error { return callSend(ctx, &upMu, up, msg) }
 
-	if err := sendRealtimeInitialSetup(cs, target, b.sendUp); err != nil {
+	if err := b.sendUp(b.setup()); err != nil {
 		_ = b.sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": "the voice model didn't take the call"})
 		return
 	}
@@ -481,23 +581,28 @@ func (s *Server) artifactCallWS(w http.ResponseWriter, r *http.Request) {
 	go func() { ended <- b.fromShell() }()
 	go func() { ended <- b.fromModel() }()
 	go func() { ended <- b.watch(r) }()
+	left := 2
 	err = <-ended
-	defer func() {
-		// The socket stays active until every reader and its watcher have
-		// stopped. Returning early would let shutdown or the next call
-		// reuse state that these goroutines still access.
-		cancel()
-		client.CloseNow()
-		up.CloseNow()
-		<-ended
-		<-ended
-	}()
-	if websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
-		// held back by the masking's rules or a key's: which is in the log
+	if errors.Is(err, errCallUnsent) { // the model's side says how it ended
+		err = <-ended
+		left--
+	}
+	var gone callModelGone
+	switch code := websocket.CloseStatus(err); {
+	case heldBack.Load():
+		// which rule held it is in the log
 		_ = b.sendClient(map[string]any{"type": "error", "code": "not_granted", "message": "Magpie ended the call: something in it may not be sent"})
+	case !errors.As(err, &gone) || gone.told || code == websocket.StatusNormalClosure || code == websocket.StatusGoingAway:
+	default:
+		_ = b.sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": "the voice model ended the call; Magpie's Usage says why"})
 	}
 	_ = client.Close(websocket.StatusNormalClosure, "call ended")
 	_ = up.Close(websocket.StatusNormalClosure, "call ended")
+	// nothing of the call runs on once its socket is over
+	cancel()
+	for ; left > 0; left-- {
+		<-ended
+	}
 }
 
 // callDeclared: the call's page is still there and the version that
@@ -556,8 +661,11 @@ type callBridge struct {
 	cs                 *callSession
 	target             *realtimeCallTarget
 	client, up         *websocket.Conn
+	check              time.Duration // artifactCallCheck as the call began
 	sendClient, sendUp func(map[string]any) error
 	frames, asides     callPace
+	voice              string      // the vendor's name of the one asked for
+	spoke              atomic.Bool // the model said something aloud
 }
 
 // callPace counts what is sent in a minute.
@@ -576,10 +684,22 @@ func (p *callPace) allow(most int) bool {
 
 var errCallOver = errors.New("the call is over")
 
+// errCallUnsent is an event the model's side takes no more.
+var errCallUnsent = errors.New("the voice model takes no more")
+
+// callModelGone is the model's side ended, by its own reader's word.
+type callModelGone struct {
+	err  error
+	told bool // the last it said was an error, which the shell has
+}
+
+func (g callModelGone) Error() string { return g.err.Error() }
+func (g callModelGone) Unwrap() error { return g.err }
+
 // watch ends the session once its call is ended, its page is gone or its
 // viewer is no longer one.
 func (b *callBridge) watch(r *http.Request) error {
-	t := time.NewTicker(artifactCallCheck)
+	t := time.NewTicker(b.check)
 	defer t.Stop()
 	for {
 		select {
@@ -680,8 +800,8 @@ func (b *callBridge) fromShell() error {
 			events = b.geminiEvents(&m)
 		}
 		for _, ev := range events {
-			if err := b.sendUp(ev); err != nil {
-				return err
+			if b.sendUp(ev) != nil {
+				return errCallUnsent
 			}
 		}
 	}
@@ -756,14 +876,14 @@ func (b *callBridge) openAIEvents(m *callFromShell) []map[string]any {
 		b.cs.mu.Lock()
 		b.cs.held = m.Held
 		b.cs.mu.Unlock()
-		return []map[string]any{buildOpenAISessionUpdate(b.cs, b.target)}
+		return []map[string]any{b.sessionUpdate()}
 	case "commit":
 		b.cs.mu.Lock()
 		wasHeld := b.cs.held
 		b.cs.held = false
 		b.cs.mu.Unlock()
 		if wasHeld {
-			return []map[string]any{buildOpenAISessionUpdate(b.cs, b.target), {"type": "input_audio_buffer.commit"}, respond}
+			return []map[string]any{b.sessionUpdate(), {"type": "input_audio_buffer.commit"}, respond}
 		}
 		return []map[string]any{{"type": "input_audio_buffer.commit"}, respond}
 	case "interrupt":
@@ -786,7 +906,7 @@ func (b *callBridge) openAIEvents(m *callFromShell) []map[string]any {
 		}}, respond}
 	case "config":
 		b.cs.configure(m)
-		return []map[string]any{buildOpenAISessionUpdate(b.cs, b.target)}
+		return []map[string]any{b.sessionUpdate()}
 	}
 	return nil
 }
@@ -806,35 +926,85 @@ func (cs *callSession) configure(m *callFromShell) {
 	}
 }
 
-func buildOpenAISessionUpdate(cs *callSession, target *realtimeCallTarget) map[string]any {
+// setup is the first event of a session, in the model's protocol.
+func (b *callBridge) setup() map[string]any {
+	if b.target.Protocol == callProtoGeminiLive {
+		return buildGeminiLiveSetup(b.cs, b.target)
+	}
+	return b.sessionUpdate()
+}
+
+// sessionUpdate has the session as the call wants it now. OpenAI refuses
+// the whole of an update that names a voice once the model has spoken, so
+// the voice is sent when it is new, and not after that.
+func (b *callBridge) sessionUpdate() map[string]any {
+	voice := b.target.voice(b.cs)
+	if b.target.currentAPI() {
+		if voice == b.voice || b.spoke.Load() {
+			voice = ""
+		} else {
+			b.voice = voice
+		}
+	}
+	return buildOpenAISessionUpdate(b.cs, b.target, voice)
+}
+
+// buildOpenAISessionUpdate is the call's settings as a session.update, with
+// no voice when voice is "".
+func buildOpenAISessionUpdate(cs *callSession, target *realtimeCallTarget, voice string) map[string]any {
 	cs.mu.Lock()
-	prompt, voice, lang, tools, held := cs.prompt, cs.voice, cs.language, cs.tools, cs.held
+	instr, lang, tools, held := cs.prompt, cs.language, cs.tools, cs.held
 	cs.mu.Unlock()
-	instr := prompt
 	if lang != "" {
 		instr += "\nRespond in language: " + lang
 	}
-	sess := map[string]any{
-		"modalities":          []string{"text", "audio"},
-		"instructions":        instr,
-		"voice":               mapRealtimeVoice(voice, callProtoOpenAIRealtime),
-		"input_audio_format":  "pcm16",
-		"output_audio_format": "pcm16",
-	}
-	if held {
-		sess["turn_detection"] = nil
-	} else {
-		sess["turn_detection"] = map[string]any{
+	dash := target.dashScope()
+	var vad map[string]any
+	if !held {
+		vad = map[string]any{
 			"type":                "server_vad",
 			"threshold":           0.5,
-			"prefix_padding_ms":   300,
 			"silence_duration_ms": 500,
 		}
+		if !dash { // its reference doesn't list it
+			vad["prefix_padding_ms"] = 300
+		}
 	}
-	// the viewer's own words come as text from a model of its own, unless
-	// the user turned that one off
-	if _, off := modelOff(target.Provider, "whisper-1", target.Provider.ID+"/whisper-1"); !off {
-		sess["input_audio_transcription"] = map[string]any{"model": "whisper-1"}
+	heard := target.transcription()
+	var sess map[string]any
+	if target.currentAPI() {
+		pcm := map[string]any{"type": "audio/pcm", "rate": 24000}
+		in, out := map[string]any{"format": pcm, "turn_detection": vad}, map[string]any{"format": pcm}
+		if heard != nil {
+			in["transcription"] = heard
+		}
+		if voice != "" {
+			out["voice"] = voice
+		}
+		sess = map[string]any{
+			"type":              "realtime",
+			"output_modalities": []string{"audio"},
+			"instructions":      instr,
+			"audio":             map[string]any{"input": in, "output": out},
+		}
+	} else {
+		pcm := "pcm16"
+		if dash {
+			pcm = "pcm" // 16 kHz in (micRate), 24 kHz out
+		}
+		sess = map[string]any{
+			"modalities":          []string{"text", "audio"},
+			"instructions":        instr,
+			"input_audio_format":  pcm,
+			"output_audio_format": pcm,
+			"turn_detection":      vad,
+		}
+		if voice != "" {
+			sess["voice"] = voice
+		}
+		if heard != nil {
+			sess["input_audio_transcription"] = heard
+		}
 	}
 	if len(tools) > 0 {
 		outTools := make([]map[string]any, 0, len(tools))
@@ -843,12 +1013,12 @@ func buildOpenAISessionUpdate(cs *callSession, target *realtimeCallTarget) map[s
 			if schema == nil {
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
-			outTools = append(outTools, map[string]any{
-				"type":        "function",
-				"name":        td.Name,
-				"description": td.Description,
-				"parameters":  schema,
-			})
+			tool := map[string]any{"name": td.Name, "description": td.Description, "parameters": schema}
+			if dash {
+				tool = map[string]any{"function": tool}
+			}
+			tool["type"] = "function"
+			outTools = append(outTools, tool)
 		}
 		sess["tools"] = outTools
 	}
@@ -901,11 +1071,15 @@ func buildGeminiLiveSetup(cs *callSession, target *realtimeCallTarget) map[strin
 	return map[string]any{"setup": setup}
 }
 
-func sendRealtimeInitialSetup(cs *callSession, target *realtimeCallTarget, sendUp func(map[string]any) error) error {
-	if target.Protocol == callProtoGeminiLive {
-		return sendUp(buildGeminiLiveSetup(cs, target))
+// callVendorError is what the shell is told of a vendor's error. Its words
+// can name the account, so they stay in Usage and the log; its code says
+// enough to act on.
+func callVendorError(e gjson.Result) string {
+	msg := "the voice model answered with an error"
+	if code := cmpOr(e.Get("code").String(), e.Get("type").String()); sampleToolName.MatchString(code) {
+		msg += " (" + code + ")"
 	}
-	return sendUp(buildOpenAISessionUpdate(cs, target))
+	return msg
 }
 
 func emitWords(sendClient func(map[string]any) error, delta string) {
@@ -918,15 +1092,17 @@ func emitWords(sendClient func(map[string]any) error, delta string) {
 func (b *callBridge) fromModel() error {
 	sendClient := b.sendClient
 	var replyBuf strings.Builder
+	told := false
 	for {
 		_, raw, err := b.up.Read(b.ctx)
 		if err != nil {
-			return err
+			return callModelGone{err, told}
 		}
 		var ev map[string]any
 		if json.Unmarshal(raw, &ev) != nil {
 			continue
 		}
+		told = ev["type"] == "error"
 
 		if b.target.Protocol == callProtoGeminiLive {
 			if sc, ok := ev["serverContent"].(map[string]any); ok {
@@ -994,6 +1170,7 @@ func (b *callBridge) fromModel() error {
 			}
 		case "response.audio.delta", "response.output_audio.delta":
 			if b64, _ := ev["delta"].(string); b64 != "" {
+				b.spoke.Store(true)
 				_ = sendClient(map[string]any{"type": "state", "state": "speaking"})
 				_ = sendClient(map[string]any{"type": "audio", "data": b64, "sampleRate": 24000})
 			}
@@ -1028,17 +1205,14 @@ func (b *callBridge) fromModel() error {
 				_ = sendClient(map[string]any{"type": "reply", "text": final})
 			}
 			replyBuf.Reset()
+			if gjson.GetBytes(raw, "response.status").String() == "failed" {
+				// out of credit, say: no error event comes with it
+				_ = sendClient(map[string]any{"type": "error", "code": "upstream_error", "unanswered": true,
+					"message": callVendorError(gjson.GetBytes(raw, "response.status_details.error"))})
+			}
 			_ = sendClient(map[string]any{"type": "state", "state": "listening"})
 		case "error":
-			// the vendor's words can name the account, so they stay in Usage
-			// and the log; its code says enough to act on
-			msg := "the voice model answered with an error"
-			if eo, ok := ev["error"].(map[string]any); ok {
-				if code, _ := eo["code"].(string); sampleToolName.MatchString(code) {
-					msg += " (" + code + ")"
-				}
-			}
-			_ = sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": msg})
+			_ = sendClient(map[string]any{"type": "error", "code": "upstream_error", "message": callVendorError(gjson.GetBytes(raw, "error"))})
 		}
 	}
 }

@@ -176,9 +176,14 @@ func bailianWorkspace(region string) string {
 // deepseek-v4.1-flash-1214 ("deepseek-v4.1-flash 已更新至1214版本"), in
 // both plans and every Agent Plan tier. The pages' notes still name
 // deepseek-v4.1-flash, so a user's own pick of it is still asked as
-// written. Until 12-10 the Agent Plan listed the same models; see
-// arkAgentPlanModels.
-var arkPlanModels = []string{"ark-code-latest", "doubao-seed-evolving", "doubao-seed-2.1-pro", "doubao-seed-2.1-lite",
+// written. On 12-24 (XYenon, both pages updated 12-24 14:41 +08:00)
+// doubao-seed-2.2-turbo, coze-2.2-turbo and kimi-k3.2-flash came to both
+// plans and every Agent Plan tier. deepseek-v4-flash, glm-5.3 and
+// kimi-k2.8-preview are marked 即将下线 and still in the tables, so they
+// stay until they leave. Until 12-10 the Agent Plan listed the same
+// models; see arkAgentPlanModels.
+var arkPlanModels = []string{"ark-code-latest", "doubao-seed-2.2-turbo", "coze-2.2-turbo", "kimi-k3.2-flash",
+	"doubao-seed-evolving", "doubao-seed-2.1-pro", "doubao-seed-2.1-lite",
 	"doubao-seed-2.0-mini", "glm-5.4", "glm-5.3-flash", "glm-5.3", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-economy", "deepseek-v4-flash", "deepseek-v4-pro",
 	"kimi-k3.1-pro", "kimi-k2.8-preview"}
 
@@ -191,23 +196,26 @@ var arkPlanModels = []string{"ark-code-latest", "doubao-seed-evolving", "doubao-
 // Large tier and up then); since 12-18 both 套餐概览 tables name it, in
 // every tier, in place of deepseek-v4.1-flash (see arkPlanModels).
 var arkAgentPlanModels = []string{"ark-code-latest", "doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "deepseek-v4-flash", "glm-5.3-flash",
+	"doubao-seed-2.2-turbo", "coze-2.2-turbo", "kimi-k3.2-flash",
 	"doubao-seed-2.1-pro", "doubao-seed-evolving", "minimax-m4", "glm-5.4", "glm-5.3", "kimi-k2.8-preview", "deepseek-v4-pro",
 	"kimi-k3.1-pro", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-economy"}
 
 // arkPlanImages are which of the plans' models (arkPlanModels and
 // arkAgentPlanModels) take images, as Ark's plan docs say (Coding Plan
-// 套餐概览 docs/82379/1925114, Agent Plan 2366394, read 12-18), never the
+// 套餐概览 docs/82379/1925114, Agent Plan 2366394, read 12-24), never the
 // plans' /models: its input_modalities aren't the plans' models (#1216),
 // and 10c85e1fe took them from it and marked glm-5.3-flash and
 // deepseek-v4.1-flash(-economy) text-only, so their images went to another
 // model to be described (XYenon). Both tables give each model's 输入模态,
 // and where both name a model they agree: 图片 for the Doubao Seed models,
-// glm-5.4, glm-5.3-flash, deepseek-v4.1-flash-1214 and -economy,
-// kimi-k3.1-pro, kimi-k2.8-preview and the Agent Plan's minimax-m4
+// coze-2.2-turbo, glm-5.4, glm-5.3-flash, deepseek-v4.1-flash-1214 and
+// -economy, kimi-k3.2-flash, kimi-k3.1-pro, kimi-k2.8-preview and the
+// Agent Plan's minimax-m4
 // (文本、图片); 文本 alone for glm-5.3, deepseek-v4-flash and
 // deepseek-v4-pro. ark-code-latest's is "以实际调用模型为准", so it is
 // left to models.dev, as are the models the tables no longer name.
 var arkPlanImages = map[string]bool{
+	"doubao-seed-2.2-turbo": true, "coze-2.2-turbo": true, "kimi-k3.2-flash": true,
 	"doubao-seed-evolving": true, "doubao-seed-2.1-pro": true, "doubao-seed-2.1-lite": true, "doubao-seed-2.0-mini": true,
 	"glm-5.4": true, "glm-5.3-flash": true, "deepseek-v4.1-flash-1214": true, "deepseek-v4.1-flash-economy": true,
 	"kimi-k3.1-pro": true, "kimi-k2.8-preview": true, "minimax-m4": true,
@@ -632,11 +640,20 @@ var presets = []PresetDef{
 	// /anthropic/v1/messages and the other models on chat completions at
 	// /openai/v1, and OpenAI's GPT models (not gpt-oss) on the Responses
 	// API there too, each in the region picked. It has no list to ask, so the
-	// models are given: Claude and GPT-6 as their global. inference
+	// models are given, and the ones AWS launched since are found beside them
+	// (bedrock_new.go): Claude and GPT-6 as their global. inference
 	// profiles, which every commercial region routes (GPT-6 has no in-region
 	// id there), then the in-region ids of the others, which not every
 	// region serves (gpt-oss isn't in ap-southeast-1); one kept in a
-	// geography (us., eu., apac., jp., au.) is typed in by hand.
+	// geography (us., eu., apac., jp., au.) is typed in by hand, and the
+	// found ones are then of that geography. Each new id
+	// is the Global inference ID its AWS model card gives (Opus 5.6, Sonnet
+	// 5.6, Haiku 5.5, GPT-6.3 Astra and GPT-6.2 Sol, read 2026-12-24), at
+	// every region below. Opus 5.5 stays first: an agent given no model of
+	// its own takes the first, and AWS refuses Opus 5.6 until the account's
+	// data retention mode is changed (NeedsAWSReview). No more than
+	// manyModels are listed: with none picked that many are served, and one
+	// past it would leave the agents.
 	{ID: "bedrock", Name: "Amazon Bedrock", Icon: "bedrock-color", Kind: KindVendor,
 		Chat: bedrockChat("us-east-1"), Responses: bedrockChat("us-east-1"), Anthropic: bedrockAnthropic("us-east-1"),
 		Note:    "Bedrock API key",
@@ -644,10 +661,11 @@ var presets = []PresetDef{
 		Regions: bedrockRegions("us-east-1", "us-east-2", "us-west-2", "eu-central-1", "eu-west-1", "eu-west-3",
 			"ap-northeast-1", "ap-southeast-1", "ap-southeast-2", "ap-south-1"),
 		NoList: true,
-		Models: []string{"global.anthropic.claude-opus-5-5", "global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5", "global.anthropic.claude-opus-5",
+		Models: []string{"global.anthropic.claude-opus-5-5", "global.anthropic.claude-opus-5-6", "global.anthropic.claude-sonnet-5-6",
+			"global.anthropic.claude-haiku-5-5", "global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5", "global.anthropic.claude-opus-5",
 			"global.anthropic.claude-fable-5-2", "global.anthropic.claude-fable-5-1", "global.anthropic.claude-opus-4-8", "global.anthropic.claude-opus-4-7",
 			"global.anthropic.claude-haiku-4-5-20251001-v1:0",
-			"global.openai.gpt-6-astra", "global.openai.gpt-6-sol", "global.openai.gpt-6-luna",
+			"global.openai.gpt-6.3-astra", "global.openai.gpt-6.2-sol", "global.openai.gpt-6-astra", "global.openai.gpt-6-sol", "global.openai.gpt-6-luna",
 			"openai.gpt-oss-120b-1:0", "openai.gpt-oss-20b-1:0", "qwen.qwen3-coder-480b-a35b-v1:0", "deepseek.v3.2",
 			"moonshotai.kimi-k2.5", "zai.glm-5", "minimax.minimax-m2.5"}},
 	// Amazon Bedrock's Mantle endpoint (@marktoown on X), with the same

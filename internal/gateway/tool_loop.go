@@ -55,11 +55,11 @@ const toolLoopWho = "Tool loop stopped"
 
 // toolResultMarks are what each API's tool result is written with, for a
 // body with fewer than toolLoopRepeats of them to be let by unparsed.
-var toolResultMarks = map[provider.Protocol][][]byte{
-	provider.Responses: {[]byte(`_output"`)}, // function_call_output, custom_tool_call_output, …
-	provider.Chat:      {[]byte(`"tool_call_id"`)},
-	provider.Anthropic: {[]byte(`"tool_result"`)},
-	provider.Gemini:    {[]byte(`"functionResponse"`), []byte(`"function_response"`)},
+var toolResultMarks = map[provider.Protocol][]string{
+	provider.Responses: {`_output"`}, // function_call_output, custom_tool_call_output, …
+	provider.Chat:      {`"tool_call_id"`},
+	provider.Anthropic: {`"tool_result"`},
+	provider.Gemini:    {`"functionResponse"`, `"function_response"`},
 }
 
 // toolLoopGuard is body as r goes on, with the model told of the tool
@@ -82,6 +82,7 @@ func (s *Server) toolLoopGuard(w http.ResponseWriter, r *http.Request, from prov
 		// model was told first
 	}
 	why := loop.why()
+	req.toMagpie = magpieAsks(r)
 	s.answeredHere(r, from, body, toolLoopWho, why, func() {
 		writeLocalText(w, from, req, loop.notice(conversationLang(from, body)))
 	})
@@ -118,7 +119,7 @@ func loopIn(from provider.Protocol, body []byte) (_ *Request, _ toolLoop, ok boo
 func mayLoop(from provider.Protocol, body []byte) bool {
 	n := 0
 	for _, m := range toolResultMarks[from] {
-		n += bytes.Count(body, m)
+		n += bodyCount(body, m, toolLoopRepeats-n)
 	}
 	return n >= toolLoopRepeats
 }
@@ -200,6 +201,28 @@ func tailOfIn(from provider.Protocol, body []byte, keep int, bare bool) (_ []byt
 	if !list.IsArray() || list.Index <= 0 {
 		return body, true
 	}
+	head, rest := body[:list.Index], body[list.Index+len(list.Raw):]
+	if bare {
+		head, rest = append(append([]byte(`{"`), conversationKey[from]...), `":`...), []byte("}")
+	}
+	talk := body[list.Index : list.Index+len(list.Raw)]
+	if ends, ok := talkEndsOf(talk); ok {
+		n := ends.len()
+		if n <= keep {
+			return body, true
+		}
+		out := make([]byte, 0, len(head)+len(talk)-ends.at(n-keep-1)+2+len(rest))
+		out = append(append(out, head...), '[')
+		ends.each(talk, n-keep, func(el []byte) bool {
+			if out[len(out)-1] != '[' {
+				out = append(out, ',')
+			}
+			out = append(out, el...)
+			return true
+		})
+		out = append(out, ']')
+		return append(out, rest...), false
+	}
 	// the newest tailItems items, in a ring: a list of every item was
 	// some 90 KB a 1,000-item Codex input, made on every agent turn
 	type item struct {
@@ -218,10 +241,6 @@ func tailOfIn(from provider.Protocol, body []byte, keep int, bare bool) (_ []byt
 	}
 	first, last := ring[n%keep], ring[(n-1)%keep]
 	items := last.index + len(last.raw) - first.index + 2
-	head, rest := body[:list.Index], body[list.Index+len(list.Raw):]
-	if bare {
-		head, rest = append(append([]byte(`{"`), conversationKey[from]...), `":`...), []byte("}")
-	}
 	// a slice made to its size, not a bytes.Buffer: under -race the
 	// Buffer's Grow allocates its slice twice
 	out := make([]byte, 0, len(head)+items+len(rest))

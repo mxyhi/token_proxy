@@ -74,7 +74,7 @@
   // made. It says hello even when it needs no session, since the link's page
   // may take comments on it.
   var linked = !!C.shared && window.parent !== window;
-  var waitsSession = linked && !!(C.caps.db || C.caps.room || C.caps.user || C.caps.endpoints || C.caps.server || C.caps.sample);
+  var waitsSession = linked && !!(C.caps.db || C.caps.room || C.caps.user || C.caps.endpoints || C.caps.server || C.caps.sample || C.caps.reads);
   function adopt(s) {
     if (!s || typeof s.api !== "string" || typeof s.token !== "string" || !s.viewer || typeof s.viewer !== "object") return;
     C.api = s.api;
@@ -83,8 +83,8 @@
     session = s;
     if (!first) return;
     var caps = s.caps && typeof s.caps === "object" ? s.caps : {};
-    C.caps = Object.assign({}, C.caps, { db: caps.db, room: caps.room, user: caps.user, endpoints: caps.endpoints, server: caps.server, sample: caps.sample });
-    ["db", "room", "user", "endpoints", "server", "sample"].forEach(function (k) { if (!C.caps[k]) delete C.caps[k]; });
+    C.caps = Object.assign({}, C.caps, { db: caps.db, room: caps.room, user: caps.user, endpoints: caps.endpoints, server: caps.server, sample: caps.sample, reads: caps.reads });
+    ["db", "room", "user", "endpoints", "server", "sample", "reads"].forEach(function (k) { if (!C.caps[k]) delete C.caps[k]; });
     C.viewer = { id: typeof s.viewer.id === "string" ? s.viewer.id : "", name: typeof s.viewer.name === "string" ? s.viewer.name : "", owner: !!s.viewer.owner, guest: !!s.viewer.guest };
     level = LEVELS[s.viewer.level] != null ? LEVELS[s.viewer.level] : LEVELS.view;
     served.db = !!C.caps.db;
@@ -94,6 +94,8 @@
     served.endpoints = !!C.caps.endpoints;
     served.server = !!C.caps.server;
     served.sample = !!C.caps.sample && !!s.sampleEnabled;
+    served.reads = !!C.caps.reads;
+    syncReadsAliases();
     whoAmI();
     sessionWait.splice(0).forEach(function (f) { f(); });
   }
@@ -362,6 +364,86 @@
     return l;
   }
 
+  // -- offline db write queue (IndexedDB with in-memory fallback) ---------
+  var dbOfflineQueue = [], dbFlushing = false, dbIDBName = "magpie-dbq-" + (C.id || "local");
+  function openQueueIDB() {
+    return new Promise(function (resolve) {
+      try {
+        if (typeof indexedDB === "undefined" || !indexedDB || !indexedDB.open) return resolve(null);
+        var req = indexedDB.open(dbIDBName, 1);
+        req.onupgradeneeded = function () {
+          if (!req.result.objectStoreNames.contains("ops")) req.result.createObjectStore("ops", { keyPath: "qid", autoIncrement: true });
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function persistOfflineQueue() {
+    openQueueIDB().then(function (idb) {
+      if (!idb) return;
+      try {
+        var tx = idb.transaction("ops", "readwrite"), st = tx.objectStore("ops");
+        st.clear();
+        dbOfflineQueue.forEach(function (item) { st.add(item); });
+      } catch (e) {}
+    });
+  }
+  function enqueueOfflineDB(op, body) {
+    if (dbOfflineQueue.length >= 200) throw dbError("limit_reached", "offline write queue is full (200 ops)");
+    dbOfflineQueue.push({ op: op, body: body, at: Date.now() });
+    pendingDocs.set(body.path, (pendingDocs.get(body.path) || 0) + 1);
+    persistOfflineQueue();
+  }
+  function flushOfflineDB() {
+    if (dbFlushing || !dbOfflineQueue.length) return Promise.resolve({ flushed: 0, remaining: dbOfflineQueue.length });
+    dbFlushing = true;
+    var flushed = 0;
+    function step() {
+      if (!dbOfflineQueue.length) {
+        dbFlushing = false;
+        persistOfflineQueue();
+        return Promise.resolve({ flushed: flushed, remaining: 0 });
+      }
+      var next = dbOfflineQueue[0];
+      return call(next.op, next.body).then(function () {
+        dbOfflineQueue.shift();
+        flushed++;
+        var p = next.body.path;
+        var n = (pendingDocs.get(p) || 1) - 1;
+        if (n > 0) pendingDocs.set(p, n); else pendingDocs.delete(p);
+        heard([p]);
+        return step();
+      }, function (err) {
+        dbFlushing = false;
+        persistOfflineQueue();
+        if (err && err.code === "unavailable") return { flushed: flushed, remaining: dbOfflineQueue.length };
+        throw err;
+      });
+    }
+    return step();
+  }
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("online", function () { flushOfflineDB().catch(function () {}); });
+    openQueueIDB().then(function (idb) {
+      if (!idb) return;
+      try {
+        var req = idb.transaction("ops", "readonly").objectStore("ops").getAll();
+        req.onsuccess = function () {
+          var rows = Array.isArray(req.result) ? req.result : [];
+          if (!rows.length) return;
+          rows.forEach(function (r) {
+            if (r && r.op && r.body && r.body.path) {
+              dbOfflineQueue.push({ op: r.op, body: r.body, at: r.at || Date.now() });
+              pendingDocs.set(r.body.path, (pendingDocs.get(r.body.path) || 0) + 1);
+            }
+          });
+          if (typeof navigator === "undefined" || navigator.onLine !== false) flushOfflineDB().catch(function () {});
+        };
+      } catch (e) {}
+    });
+  }
+
   // -- refs ---------------------------------------------------------------
   var pendingDocs = new Map(); // path → count of this page's writes in flight
   function written(path, p) {
@@ -378,7 +460,7 @@
     var id = path.slice(path.lastIndexOf("/") + 1);
     var self;
     var optimistic = new Set();
-    function write(op, data) {
+    function write(op, data, opts) {
       if (op !== "delete" && (data === null || typeof data !== "object" || Array.isArray(data))) {
         return Promise.reject(dbError("invalid_argument", "a document's body is a JSON object"));
       }
@@ -387,7 +469,17 @@
         try { body.data = JSON.parse(JSON.stringify(data)); } catch (e) { return Promise.reject(dbError("transform_error", e.message)); }
       }
       optimistic.forEach(function (f) { f(op, body.data); });
-      return written(path, call(op, body)).then(function () {});
+      var wantQueue = !!(opts && opts.offlineQueue);
+      if (wantQueue && typeof navigator !== "undefined" && navigator.onLine === false) {
+        try { enqueueOfflineDB(op, body); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+      }
+      return written(path, call(op, body)).then(function () {}, function (e) {
+        if (e && e.code === "unavailable" && (wantQueue || (typeof navigator !== "undefined" && navigator.onLine === false))) {
+          enqueueOfflineDB(op, body);
+          return;
+        }
+        throw e;
+      });
     }
     self = {
       id: id,
@@ -395,9 +487,9 @@
       get: function () {
         return call("get", { path: path }).then(function (j) { return docSnap(id, j.doc, false); });
       },
-      set: function (data) { return write("set", data); },
-      update: function (data) { return write("update", data); },
-      delete: function () { return write("delete"); },
+      set: function (data, opts) { return write("set", data, opts); },
+      update: function (data, opts) { return write("update", data, opts); },
+      delete: function (opts) { return write("delete", undefined, opts); },
       acquire: function (o) {
         o = o || {};
         return call("acquire", { path: path, holder: String(o.holder == null ? "" : o.holder), ttlMs: o.ttlMs | 0, data: o.data || {} })
@@ -523,10 +615,15 @@
       },
     }));
   }
-  var db = freeze({
+  var dbObj = {
     doc: function (p) { return docRef(checkPath(p, true)); },
     collection: function (p) { return collRef(checkPath(p, false)); },
+  };
+  Object.defineProperties(dbObj, {
+    pendingCount: { value: function () { return dbOfflineQueue.length; }, enumerable: false },
+    flush: { value: flushOfflineDB, enumerable: false },
   });
+  var db = freeze(dbObj);
 
   // -- user ---------------------------------------------------------------
   // on this computer the viewer is the artifact's owner, with no name or
@@ -711,7 +808,7 @@
   }
   function serializeLiveDoc() {
     var clone = document.documentElement.cloneNode(true);
-    var rm = clone.querySelectorAll("artifact-local, [data-artifact-local], style[data-magpie-sync]");
+    var rm = clone.querySelectorAll("artifact-local, [data-artifact-local], style[data-magpie-sync], [data-magpie-trace-ui]");
     for (var i = 0; i < rm.length; i++) rm[i].remove();
     var scripts = clone.querySelectorAll("script");
     for (var j = 0; j < scripts.length; j++) {
@@ -743,8 +840,29 @@
     sync: function (fn) {
       if (typeof fn !== "function") return Promise.reject(artifactError("transform_error", "sync takes a function"));
       if (!mayPublish) return Promise.resolve().then(function () { return fn(); }).then(function () { throw artifactError("not_granted", "the artifact declares artifact with publish: false"); });
+      var beforeRegions = {};
+      if (artifactKind === "live_doc") {
+        var rNodes = document.querySelectorAll("artifact-sync[id], [artifact-sync][id]");
+        for (var i = 0; i < rNodes.length; i++) {
+          var rid = rNodes[i].getAttribute("id");
+          if (rid) beforeRegions[rid] = rNodes[i].outerHTML;
+        }
+      }
       return Promise.resolve().then(function () { return fn(); }).then(function () {
         if (artifactKind === "live_doc") {
+          var edits = [];
+          var keys = Object.keys(beforeRegions);
+          for (var j = 0; j < keys.length; j++) {
+            var el = document.getElementById(keys[j]);
+            if (el && el.outerHTML !== beforeRegions[keys[j]]) {
+              edits.push({ old_str: beforeRegions[keys[j]], new_str: el.outerHTML });
+            }
+          }
+          if (edits.length > 0) {
+            return artifactNS.edit({ edits: edits, label: "sync" }).catch(function () {
+              return publish(serializeLiveDoc());
+            });
+          }
           return publish(serializeLiveDoc());
         }
         if (document.querySelector("artifact-sync, [artifact-sync]")) throw artifactError("invalid_content", "artifact-sync saves nothing: publish the page instead");
@@ -1630,6 +1748,9 @@
           break;
         case "print":
           try { window.print(); } catch (e) {}
+          break;
+        case "trace-inspect":
+          setTraceInspect(!!d.on);
           break;
         case "hot-snapshot":
           handleHotSnapshot(d);
@@ -2774,7 +2895,7 @@
   // manifest names. The shell, at magpie's origin, asks the viewer about
   // each server once and makes the calls with its own token; this keeps
   // the page's cache, its watches and their polling.
-  var MAN = (C.caps.mcp && Array.isArray(C.caps.mcp.servers) ? C.caps.mcp.servers : []).filter(function (s) { return s && typeof s.server === "string"; });
+  var MAN = [].concat(C.caps.mcp && C.caps.mcp.servers || [], C.caps.mcp && C.caps.mcp.artifactServers || []).filter(function (s) { return s && typeof s.server === "string"; });
   var mgrant = {}, mwait = {}, mreq = 0, mnotes = {}, mcache = {}, mflights = {}, mwatches = {}, mwatchN = 0;
   var MDENIALS = { not_in_manifest: 1, needs_reauth: 1, server_not_connected: 1, blocked_by_policy: 1, approval_required: 1 };
   var MREPLY = 130000, MWEEK = 604800000, MGC = 300000, MFLOOR = 30000, MWATCHES = 64, MINPUT = 1 << 20;
@@ -3131,7 +3252,33 @@
       return freeze(h);
     });
   }
-  var mcp = freeze({ callTool: callTool, watchTool: watchTool, invalidate: invalidate, listTools: listTools, server: serverOf, describeTool: describeTool });
+  function listResources(server) {
+    if (typeof server !== "string" || !server) return Promise.reject(mErr("bad_request", "server is a string"));
+    return viaMcp({ op: "list_resources", server: server, ask: true }).then(function (j) { return deepFreeze((j && j.result) || {}); });
+  }
+  function readResource(server, uri) {
+    if (typeof server !== "string" || !server || typeof uri !== "string" || !uri) return Promise.reject(mErr("bad_request", "server and uri are strings"));
+    return viaMcp({ op: "read_resource", server: server, uri: uri, ask: true }).then(function (j) { return deepFreeze((j && j.result) || {}); });
+  }
+  function listPrompts(server) {
+    if (typeof server !== "string" || !server) return Promise.reject(mErr("bad_request", "server is a string"));
+    return viaMcp({ op: "list_prompts", server: server, ask: true }).then(function (j) { return deepFreeze((j && j.result) || {}); });
+  }
+  function getPrompt(server, name, args) {
+    if (typeof server !== "string" || !server || typeof name !== "string" || !name) return Promise.reject(mErr("bad_request", "server and prompt name are strings"));
+    return viaMcp({ op: "get_prompt", server: server, prompt: name, input: args || {}, ask: true }).then(function (j) { return deepFreeze((j && j.result) || {}); });
+  }
+  var mcpObj = {
+    callTool: callTool, watchTool: watchTool, invalidate: invalidate,
+    listTools: listTools, server: serverOf, describeTool: describeTool,
+  };
+  Object.defineProperties(mcpObj, {
+    listResources: { value: listResources, enumerable: false },
+    readResource: { value: readResource, enumerable: false },
+    listPrompts: { value: listPrompts, enumerable: false },
+    getPrompt: { value: getPrompt, enumerable: false },
+  });
+  var mcp = freeze(mcpObj);
 
   // -- files --------------------------------------------------------------
   // The files of the folder the page's version names. The shell, at
@@ -3263,7 +3410,7 @@
     : [];
   var cAsks = served.comments && !composerOnly;
   var anyDevice = declaredDevices.length > 0 && framed;
-  var asksViewer = served.dictation || served.mcp || served.files || cAsks || served.paste || anyDevice || (served.network && netOrigins.length > 0) || served.desktop;
+  var asksViewer = served.dictation || served.call || served.mcp || served.files || cAsks || served.paste || anyDevice || (served.network && netOrigins.length > 0) || served.desktop;
   function mState(server) {
     if (!served.mcp || !shellUp) return "unavailable";
     if (server === null) {
@@ -3339,6 +3486,7 @@
         return viaShell("perms", {
           serves: {
             dictation: !!served.dictation,
+            call: !!served.call,
             paste: !!served.paste,
             devices: declaredDevices.slice(),
             mcp: !!served.mcp,
@@ -4185,7 +4333,9 @@
 
   // -- reads --------------------------------------------------------------
   var readsAliases = new Set();
-  (function () {
+  function syncReadsAliases() {
+    if (!readsAliases) readsAliases = new Set();
+    readsAliases.clear();
     var rc = C.caps.reads;
     if (!rc || typeof rc !== "object") return;
     if (Array.isArray(rc.aliases)) rc.aliases.forEach(function (a) { if (typeof a === "string" && a) readsAliases.add(a); });
@@ -4193,10 +4343,18 @@
       if (Array.isArray(rc.sources)) rc.sources.forEach(function (it) { if (it && typeof it.alias === "string" && it.alias) readsAliases.add(it.alias); });
       else Object.keys(rc.sources).forEach(function (k) { if (k) readsAliases.add(k); });
     }
-  })();
+  }
+  syncReadsAliases();
   var readsStreams = new Map(); // alias -> { es, poll, listeners: Set }
   function readsCall(alias, op, body) {
-    return post("reads", Object.assign({ t: C.token, alias: alias, op: op }, body), dbError, "unavailable");
+    var t = C.token;
+    return post("reads", Object.assign({ t: t, alias: alias, op: op }, body), dbError, "unavailable").catch(function (e) {
+      if (e.code !== "expired" || !C.shared) throw e;
+      return renew().then(function () {
+        if (C.token === t) throw dbError("unavailable", "the page's session ended");
+        return post("reads", Object.assign({ t: C.token, alias: alias, op: op }, body), dbError, "unavailable");
+      });
+    });
   }
   function readsListen(alias, l, error) {
     var entry = readsStreams.get(alias);
@@ -4663,6 +4821,7 @@
   });
 
   // -- trace --------------------------------------------------------------
+  var setTraceInspect = function () {};
   var trace = (function makeTrace() {
     var SYM_PLACES = Symbol.for("claude.places");
     var SYM_TRACED = Symbol.for("claude.traced");
@@ -4823,6 +4982,66 @@
       }
       return out;
     };
+    var traceTip = null, traceStyle = null, traceMove = null;
+    setTraceInspect = function (on) {
+      var root = document.documentElement;
+      if (!root) return;
+      if (!on) {
+        root.removeAttribute("data-inspecting");
+        if (traceMove) { document.removeEventListener("pointermove", traceMove, true); traceMove = null; }
+        if (traceStyle) { traceStyle.remove(); traceStyle = null; }
+        if (traceTip) { traceTip.remove(); traceTip = null; }
+        return;
+      }
+      root.setAttribute("data-inspecting", "1");
+      if (!traceStyle) {
+        traceStyle = document.createElement("style");
+        traceStyle.setAttribute("data-magpie-trace-ui", "1");
+        traceStyle.textContent = "[data-path],[data-trace-from],[data-trace-writes],[data-trace-label]{outline:1.5px dashed #0a84ff!important;outline-offset:2px!important;cursor:help!important}#__magpie_trace_tip{position:fixed;z-index:2147483647;pointer-events:none;max-width:340px;padding:8px 10px;border-radius:8px;background:rgba(18,20,24,.94);color:#f5f7fa;font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 8px 24px rgba(0,0,0,.35);white-space:pre-wrap;word-break:break-word;display:none}";
+        (document.head || root).appendChild(traceStyle);
+      }
+      if (!traceTip) {
+        traceTip = document.createElement("div");
+        traceTip.id = "__magpie_trace_tip";
+        traceTip.setAttribute("data-magpie-trace-ui", "1");
+        (document.body || root).appendChild(traceTip);
+      }
+      if (!traceMove) {
+        traceMove = function (ev) {
+          if (!traceTip) return;
+          var cur = ev.target, hit = null;
+          while (cur && cur.nodeType === 1) {
+            if (cur.trace || (cur.hasAttribute && (cur.hasAttribute("data-path") || cur.hasAttribute("data-trace-from") || cur.hasAttribute("data-trace-writes") || cur.hasAttribute("data-trace-label")))) {
+              hit = cur;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (!hit) { traceTip.style.display = "none"; return; }
+          var info = {};
+          if (hit.trace && typeof hit.trace.toJSON === "function") {
+            try { info = hit.trace.toJSON(); } catch (_) {}
+          }
+          ["data-path", "data-field", "data-trace-label", "data-trace-from", "data-trace-writes"].forEach(function (attr) {
+            var val = hit.getAttribute && hit.getAttribute(attr);
+            if (val != null && info[attr] === undefined) info[attr] = val;
+          });
+          var lines = [];
+          if (info.label || info["data-trace-label"]) lines.push("label: " + (info.label || info["data-trace-label"]));
+          if (info.path || info["data-path"]) lines.push("path: " + (info.path || info["data-path"]) + (info.field || info["data-field"] ? "." + (info.field || info["data-field"]) : ""));
+          if (info.from) lines.push("from: " + (typeof info.from === "string" ? info.from : JSON.stringify(info.from)));
+          if (info.writes) lines.push("writes: " + (typeof info.writes === "string" ? info.writes : JSON.stringify(info.writes)));
+          if (!lines.length) lines.push(JSON.stringify(info));
+          traceTip.textContent = lines.join("\n");
+          traceTip.style.display = "block";
+          var x = Math.min(window.innerWidth - 356, Math.max(8, ev.clientX + 14));
+          var y = Math.min(window.innerHeight - 140, Math.max(8, ev.clientY + 14));
+          traceTip.style.left = x + "px";
+          traceTip.style.top = y + "px";
+        };
+        document.addEventListener("pointermove", traceMove, true);
+      }
+    }
     var rootNode = new TraceNode(null, "with", 0, 0);
     return freeze({
       shows: rootNode.shows.bind(rootNode),
@@ -5762,6 +5981,8 @@
       shell: wrapMethods("shell", "openPath showItemInFolder trashItem"),
       window: wrapMethods("window", "setOptions getOptions place show hide getBounds setBounds print setIgnoreMouseEvents setVisibleOnAllWorkspaces setDraggableRegions"),
       notification: wrapMethods("notification", "show"),
+      dialog: wrapMethods("dialog", "showOpenDialog showSaveDialog"),
+      clipboard: wrapMethods("clipboard", "readText writeText clear readImage"),
       screen: wrapMethods("screen", "getCursorScreenPoint getAllDisplays"),
       install: wrapMethods("install", "state request"),
       permissions: freeze({
@@ -5849,7 +6070,8 @@
         popup: function (tpl) {
           var cbs = {}, items = packMenu(tpl, cbs);
           var id = allocHandle("menu", [["click", function (ev) { if (ev && cbs[ev.item]) cbs[ev.item](ev); }]]);
-          return rpc("Menu", "popup", id, items).finally(function () { delete handles[id]; });
+          // the choice comes over the event stream, maybe after this answer
+          return rpc("Menu", "popup", id, items).finally(function () { setTimeout(function () { delete handles[id]; }, 10000); });
         }
       }),
       app: freeze({
@@ -5943,7 +6165,7 @@
     name = String(name);
     if (!Object.prototype.hasOwnProperty.call(impls, name)) return later(function () { return null; });
     if (memo[name]) return memo[name];
-    var wait = C.shared && (name === "db" || name === "user" || name === "room" || name === "endpoints" || name === "server" || name === "sample") ? whenSession(10000) : Promise.resolve();
+    var wait = C.shared && (name === "db" || name === "user" || name === "room" || name === "endpoints" || name === "server" || name === "sample" || name === "reads") ? whenSession(10000) : Promise.resolve();
     return (memo[name] = wait.then(function () {
       return later(function () {
         if (!served[name]) return null;

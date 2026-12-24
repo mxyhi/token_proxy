@@ -51,7 +51,7 @@ var readOnlyRefused = []string{
 	"POST " + provider.RemoteCodexResetPath,
 	// an update another magpie asks for, or pushes
 	"POST " + provider.RemoteUpdatePath, "GET " + update.PushPath, "POST " + update.PushPath,
-	"GET /v1/magpie/route", "GET /v1/magpie/plan", "GET /v1/magpie/trace",
+	"GET /v1/magpie/route", "GET /v1/magpie/plan", "GET /v1/magpie/trace", "GET " + DoctorPath,
 	"GET " + ClaudeRunsPath, "GET " + HeapPath, "GET " + CPUPath, "GET " + GoroutinesPath,
 	"POST " + RestartPath,
 	AdminPath, "POST " + KeysPath, "GET " + KeysPath, "DELETE " + KeysPath + "/{id}", "POST " + OIDCKeysPath,
@@ -84,6 +84,8 @@ var readOnlyRefused = []string{
 	"PUT " + NativePath + "{provider}/{path...}", "PATCH " + NativePath + "{provider}/{path...}",
 	// MCP servers, plugins' and Codex's backends, Gemini, everything else
 	"POST " + claudeMCPPath + "{token}", "/mcp/{name}", "/mcp/run/{name}",
+	// a run on a visitor's comment, by its own secret, never with a key
+	"POST " + visitorRunPath + "{run}/v1/messages", visitorRunPath + "{run}/mcp",
 	SearchMCPPath, "POST " + FirecrawlSearchPath, FirecrawlPath + "/", VisionMCPPath, ImageMCPPath, ImageMCPFiles + "{name}",
 	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, MailboxMCPPath, ArtifactsMCPPath, "GET " + ArtifactLibsPath + "{name}", "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
 	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",

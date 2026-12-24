@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"iter"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/sctp"
@@ -16,6 +18,18 @@ const (
 	maxMessage = 16 << 20
 	// behind is how much waits for an end that is slower than the other.
 	behind = 1 << 20
+	// aside is how much of a Message.Stream waits to go out: what else is
+	// said waits behind it.
+	aside = 64 << 10
+	// most is how many channels a session has at once. A client opens one;
+	// each is a buffer and what reads it, and an end could open 65535.
+	most = 16
+)
+
+// The messages that open a channel (RFC 8832), by their first byte.
+const (
+	dcepAck  = 2
+	dcepOpen = 3
 )
 
 // channels are the data channels open, each a stream of the client's and
@@ -29,10 +43,14 @@ type channels struct {
 type channel struct {
 	client, far *sctp.Stream
 	done        chan struct{} // both ways are over
+	told        atomic.Bool   // the client is told it is open, by the Bridge
 
 	mu    sync.Mutex
 	label string
 }
+
+// errChannels ends a session of more channels than most.
+const errChannels = "it opened too many channels"
 
 // accept takes the channels e opens, until e has left: one that says so
 // here may not say it again below.
@@ -43,7 +61,11 @@ func (b *Bridge) accept(e *end) {
 			b.over(e, errLeft)
 			return
 		}
-		b.pair(e, s)
+		if b.alone {
+			b.take(s)
+		} else {
+			b.pair(e, s)
+		}
 	}
 }
 
@@ -65,6 +87,11 @@ func (b *Bridge) pair(e *end, s *sctp.Stream) {
 		case <-b.ctx.Done():
 		}
 		c.mu.Lock()
+	}
+	if len(c.on) >= most {
+		_ = s.Close()
+		b.end(nil, errChannels)
+		return
 	}
 	other := &b.client
 	if e == other {
@@ -108,6 +135,20 @@ func (b *Bridge) tell(ch *channel, up bool) {
 		from, to = to, from
 	}
 	defer to.Close()
+	stream := func(l iter.Seq[[]byte]) {
+		b.wg.Go(func() {
+			for p := range l {
+				for from.BufferedAmount() > aside {
+					if !pause(b.ctx, 5*time.Millisecond) {
+						return
+					}
+				}
+				if _, err := from.WriteSCTP(p, sctp.PayloadTypeWebRTCBinary); err != nil {
+					return
+				}
+			}
+		})
+	}
 	buf := make([]byte, 64<<10)
 	for {
 		n, kind, err := from.ReadSCTP(buf)
@@ -122,9 +163,19 @@ func (b *Bridge) tell(ch *channel, up bool) {
 		switch kind {
 		case sctp.PayloadTypeWebRTCDCEP:
 			ch.opened(p)
+			// What the client says goes after this in order either way, so
+			// it needn't wait for ChatGPT to say the channel is open.
+			if up && len(p) >= 12 && p[0] == dcepOpen && p[1] == 0 {
+				ch.told.Store(true)
+				if _, err := from.WriteSCTP([]byte{dcepAck}, kind); err != nil {
+					return
+				}
+			} else if !up && len(p) > 0 && p[0] == dcepAck && ch.told.Swap(false) {
+				continue
+			}
 		case sctp.PayloadTypeWebRTCString, sctp.PayloadTypeWebRTCBinary:
 			if b.o.Message != nil {
-				on, back := b.o.Message(Message{Up: up, Channel: ch.name(), Text: kind == sctp.PayloadTypeWebRTCString, Data: append([]byte(nil), p...)})
+				on, back := b.o.Message(Message{Up: up, Channel: ch.name(), Text: kind == sctp.PayloadTypeWebRTCString, Data: append([]byte(nil), p...), Stream: stream})
 				if len(back) > 0 {
 					if _, err := from.WriteSCTP(back, kind); err != nil {
 						return
@@ -146,7 +197,7 @@ func (b *Bridge) tell(ch *channel, up bool) {
 	}
 }
 
-// say tells the client msg on each channel, as if ChatGPT had.
+// say tells the client msg on each channel, as if the model's side had.
 func (c *channels) say(msg []byte) {
 	if len(msg) == 0 {
 		return
@@ -167,7 +218,7 @@ func (ch *channel) name() string {
 // opened reads the message that opens a channel (RFC 8832), which says how
 // its messages are to be sent, by the Bridge too.
 func (ch *channel) opened(p []byte) {
-	if len(p) < 12 || p[0] != 3 {
+	if len(p) < 12 || p[0] != dcepOpen {
 		return
 	}
 	if n := int(binary.BigEndian.Uint16(p[8:])); len(p) >= 12+n {
@@ -183,6 +234,9 @@ func (ch *channel) opened(p []byte) {
 		how = sctp.ReliabilityTypeTimed
 	}
 	for _, s := range []*sctp.Stream{ch.client, ch.far} {
+		if s == nil {
+			continue
+		}
 		s.SetReliabilityParams(p[1]&0x80 != 0, how, binary.BigEndian.Uint32(p[4:]))
 	}
 }

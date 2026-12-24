@@ -7,6 +7,7 @@
 // field, the cap held at the rate magpie last learned. app.js imports this
 // when the provider editor draws a key's row (keySpend), so it weighs
 // nothing on the core.
+import "./logunread.js";
 const spendMoney = (v, cny) => (v < 0 ? "-" : "") + (cny ? "¥" : "$") + Math.abs(v).toFixed(2);
 const SPEND_PERIODS = { day: "a day", month: "a month", total: "in all" };
 const spendClock = (r) => String(r.hour || 0).padStart(2, "0") + ":" + String(r.minute || 0).padStart(2, "0");
@@ -27,7 +28,9 @@ function keySpendPill(p, k) {
     spent: spendMoney(cny ? (sc.spent || 0) * (sc.rate || 0) : sc.spent || 0, cny),
     cap: spendMoney(cny ? sc.cny : sc.usd, cny),
   };
-  pill.textContent = !sc ? t("No spend cap") : t(sc.period === "month" ? "{spent} of {cap} this month" : sc.period === "total" ? "{spent} of {cap} in all" : "{spent} of {cap} today", v);
+  pill.textContent = !sc ? t("No spend cap")
+    : sc.unknown ? t(sc.period === "month" ? "{cap} a month · spend unknown" : sc.period === "total" ? "{cap} in all · spend unknown" : "{cap} a day · spend unknown", v)
+    : t(sc.period === "month" ? "{spent} of {cap} this month" : sc.period === "total" ? "{spent} of {cap} in all" : "{spent} of {cap} today", v);
   const schedule = sc?.monthly ? "\n" + t("Renews on day {day} at {time} ({zone}). Next reset: {next}", {
     day: sc.monthly.day, time: spendClock(sc.monthly), zone: sc.monthly.zone || t("the magpie time zone"), next: spendNext(sc) || "…",
   }) : "";
@@ -209,9 +212,10 @@ function keySpendLine(k) {
   if (!sc?.held && !sc?.monthly) return null;
   const next = spendNext(sc), zone = sc.monthly?.zone || t("the magpie time zone");
   const s = el("span", "key-rest" + (sc.held ? "" : " key-spend-next"),
-    sc.held ? (sc.reset ? t("At its spend cap · back {in}", { in: untilText(new Date(sc.reset)) }) : t("At its spend cap · until it is raised"))
+    sc.unknown ? t("Held until magpie's usage can be read") : sc.held ? (sc.reset ? t("At its spend cap · back {in}", { in: untilText(new Date(sc.reset)) }) : t("At its spend cap · until it is raised"))
       : t("Next reset {when} ({zone})", { when: next, zone }));
-  s.title = (sc.held ? t("This key has spent its cap, so the gateway passes it over and tries the next key or a fallback. With none, requests are refused with a spend-cap error") : "")
+  s.title = (sc.unknown ? t("magpie's usage can't be read right now, so the key is held rather than spend past its cap") : sc.held ? t("This key has spent its cap, so the gateway passes it over and tries the next key or a fallback. With none, requests are refused with a spend-cap error") : "")
+    + (sc.unreadFile ? "\n" + logUnreadTip(sc.unreadFile) : "")
     + (sc.monthly ? "\n" + t("Renews on day {day} at {time} ({zone}). Next reset: {next}", { day: sc.monthly.day, time: spendClock(sc.monthly), zone, next: next || "…" }) : "")
     + (sc.reset ? "\n" + resetTip(new Date(sc.reset)) : "");
   const line = el("div", "key-rest-line key-spend-line");
@@ -355,9 +359,10 @@ window.keySpendFill = function (row, p, k) {
       const h = k.capHeld, back = h.back ? Date.parse(h.back) : 0;
       // the cap holds its paid models alone: OpenCode Go's free ones,
       // which no window counts, still go to it (xzhih on X, #7773)
-      const n = h.free?.length ? el("span", "using acap-held", back ? t("Paid models at its cap · back {in}", { in: untilText(back) }) : t("Paid models at its cap"))
+      const n = h.pace ? capHeldNote({ pace: 1, name: winWord(h.window), used: h.used, cap: h.cap, back, all: !h.free?.length, some: [t("Paid models")] }, h.cap, p.keyList?.filter((x) => x.on).length > 1, "")
+        : h.free?.length ? el("span", "using acap-held", back ? t("Paid models at its cap · back {in}", { in: untilText(back) }) : t("Paid models at its cap"))
         : capHeldNote({ used: h.used, cap: h.cap, back, all: true, some: [] }, h.cap, p.keyList?.filter((x) => x.on).length > 1, "");
-      if (h.free?.length) n.title = t("A usage window is at {n}%, past this key's {cap}% cap, so magpie sends its paid models' requests to the next key or a fallback until it renews. Its free models still use this key: {models}", { n: Math.round(h.used), cap: h.cap, models: h.free.join(", ") });
+      if (h.free?.length && !h.pace) n.title = t("A usage window is at {n}%, past this key's {cap}% cap, so magpie sends its paid models' requests to the next key or a fallback until it renews. Its free models still use this key: {models}", { n: Math.round(h.used), cap: h.cap, models: h.free.join(", ") });
       const cl = el("div", "key-rest-line key-cap-line");
       cl.append(n);
       const at = afterMain();

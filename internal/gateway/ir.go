@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -176,23 +177,41 @@ type Message struct {
 // turn's parallel tool_use blocks split over two of them, answered by one
 // user message (#1275). A builder that closes a turn's calls at the next
 // assistant message would otherwise answer the first calls as interrupted
-// and lose their real results. ms is left as it is.
+// and lose their real results. ms is left as it is, and is what comes back
+// where nothing is joined.
 func joinSplitCalls(ms []Message) []Message {
-	out := make([]Message, 0, len(ms))
-	for _, m := range ms {
-		if n := len(out); n > 0 && m.Role == "assistant" && out[n-1].Role == "assistant" && hasCalls(out[n-1].Parts) {
-			out[n-1].Parts = append(out[n-1].Parts, m.Parts...)
+	at := 1
+	for at < len(ms) && !goesOn(&ms[at-1], &ms[at]) {
+		at++
+	}
+	if at >= len(ms) {
+		return ms
+	}
+	out := append(make([]Message, 0, len(ms)-1), ms[:at]...)
+	own := -1 // the message of out whose parts are its own
+	for i := at; i < len(ms); i++ {
+		n := len(out) - 1
+		if !goesOn(&out[n], &ms[i]) {
+			out = append(out, ms[i])
 			continue
 		}
-		out = append(out, Message{Role: m.Role, Parts: append([]Part(nil), m.Parts...)})
+		if own != n {
+			own, out[n].Parts = n, slices.Clip(out[n].Parts)
+		}
+		out[n].Parts = append(out[n].Parts, ms[i].Parts...)
 	}
 	return out
 }
 
+// goesOn says whether m goes on with before's turn, which made calls.
+func goesOn(before, m *Message) bool {
+	return m.Role == "assistant" && before.Role == "assistant" && hasCalls(before.Parts)
+}
+
 // hasCalls reports whether parts hold a tool call.
 func hasCalls(parts []Part) bool {
-	for _, p := range parts {
-		if p.Kind == ToolCall {
+	for i := range parts {
+		if parts[i].Kind == ToolCall {
 			return true
 		}
 	}
@@ -272,6 +291,10 @@ type Request struct {
 	// buildResponses folds it into the instructions, as the Chat and
 	// Anthropic builds do (#4632).
 	instructionsKept bool
+	// toMagpie: the client is another magpie, which is told no estimate
+	// of its prompt (startUsage); marked: and is told which of the reply's
+	// counts are estimates, and that its vendor counts no cache (toldTo)
+	toMagpie, marked bool
 	// branch, for the Claude bridge, is the session of the run whose
 	// reply made the calls this request answers after another request
 	// did: its run branches off it there (subscriptionBridge.branch).
@@ -711,6 +734,9 @@ type Usage struct {
 	// cacheUnknown: the reply said its vendor counts no cache tokens
 	// (a plugin's magpie_cache_unknown), so a CacheRead of 0 is not a miss
 	cacheUnknown bool
+	// marked: it is told to another magpie, with Estimated and
+	// cacheUnknown said (Request.marked)
+	marked bool
 	// searches: the web searches the reply says its model ran with its
 	// provider's own tool (searchTally, Claude Code's WebSearch), for the
 	// request log's Web search rows and Anthropic's server_tool_use
@@ -760,7 +786,8 @@ type Usage struct {
 	// Estimated is how much of the counts above is a plugin's estimate
 	// rather than its vendor's count (cUsage's MagpieEstimated,
 	// plugins#1615; aUsage's Estimated, its cache too, plugins#1917):
-	// told to the client, never booked (real, billed)
+	// told to the client, never booked (real, billed). Which part it is
+	// is told only to another magpie (usage_marks.go)
 	Estimated *Usage `json:"estimated,omitempty"`
 	// Credits is what the reply said the request cost in its plan's own
 	// credits, nil when it said none: WorkBuddy's usage.credit, the
@@ -1177,7 +1204,7 @@ func saidSomething(parts []Part) bool {
 
 // argsOf is a tool call's arguments as a JSON object, never empty.
 func argsOf(p Part) json.RawMessage {
-	if len(p.Args) == 0 || strings.TrimSpace(string(p.Args)) == "" {
+	if len(p.Args) == 0 || len(bytes.TrimSpace(p.Args)) == 0 {
 		return json.RawMessage("{}")
 	}
 	return p.Args

@@ -13,7 +13,7 @@ const gwParams = new URLSearchParams(location.search);
 let flavor = gwParams.get("flavor") || localStorage.getItem("magpie.flavor") || "openai"; // which API the snippets speak
 let lang = gwParams.get("lang") || localStorage.getItem("magpie.lang") || "shell";        // which snippet
 let snipOS = localStorage.getItem("magpie.snipOS") || "";                               // the shell the Shell and curl snippets are for (#1514)
-let exampleModel = localStorage.getItem("magpie.model") || "";  // the model in the snippets
+let exampleModel = localStorage.getItem("magpie.model") || "";  // the model picked for the snippets, "" none
 let decideModel = localStorage.getItem("magpie.decideModel") || ""; // the System One snippets' decision model
 // Connect folded away under its heading: folded until it is opened, as it
 // is set up once and seldom read again (the owner)
@@ -650,14 +650,10 @@ function renderConnect() {
   const f = FLAVORS[flavor] || FLAVORS.openai;
   // System One's snippets take a decision model, the others any other
   const models = f.decide ? connectDeciders() : gatewayModels().filter((m) => !decideEntry(m));
-  let model;
-  if (f.decide) {
-    if (!models.some((m) => m.id === decideModel)) decideModel = models[0]?.id || "";
-    model = decideModel || "provider/jev-latest";
-  } else {
-    if (!models.some((m) => m.id === exampleModel)) exampleModel = models[0]?.id || "";
-    model = exampleModel || "provider/model";
-  }
+  // none picked, or the pick isn't served now: the first stands in here,
+  // and isn't taken for a pick, which lit its row below (chen on Discord)
+  const picked = f.decide ? decideModel : exampleModel;
+  const model = models.some((m) => m.id === picked) ? picked : models[0]?.id || (f.decide ? "provider/jev-latest" : "provider/model");
   // no SDK speaks System One, so it has no shell variables to set
   const langs = f.baseEnv ? langs4() : langs4().filter(([id]) => id !== "shell");
   const snipLang = langs.some(([id]) => id === lang) ? lang : "curl";
@@ -702,7 +698,8 @@ function renderConnect() {
   }
   else note.textContent = t(remote ? "Local network · an enabled gateway key is required" : g.lan && gatewayKeys?.length ? "Use a gateway key to track usage" : "Loopback only · the key can be anything");
 
-  box.append(...field("API", segs(Object.entries(FLAVORS).map(([k, v]) => [k, v.name]), flavor, (id) => { flavor = id; localStorage.setItem("magpie.flavor", id); renderConnect(); }), t(f.note)));
+  // System One has a pick of its own, so the list below lights another row
+  box.append(...field("API", segs(Object.entries(FLAVORS).map(([k, v]) => [k, v.name]), flavor, (id) => { flavor = id; localStorage.setItem("magpie.flavor", id); renderConnect(); renderGatewayModels(); }), t(f.note)));
 
   const b = el("div", "val");
   if (urls.length > 1) b.append(connectPick("connectAddress", "Address", base,
@@ -1020,6 +1017,19 @@ function loadCallBodies(c, id) {
 // one agent to one model can come in the same instant
 const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 
+// paceOffAt is what a row shows to turn Keep pace off when it has no meter:
+// its reading failed, or it is a key and Usage is switched off. Then its
+// usage cap's menu does it (accountCapMenu), "" when the meter is there.
+function paceOffAt(h) {
+  const key = h.kind !== "account", own = (v) => String(v || "").trim().toLowerCase();
+  const failed = (q) => !q.from && q.error && (q.provider === h.provider || q.provider === h.agent)
+    && (q.key ? h.id === h.provider + "#" + q.key : !q.user || own(q.user) === own(h.user || h.who));
+  if (!(key && featuresOff.has("usage") || Array.isArray(quotas) && quotas.some(failed))) return "";
+  const p = provById(h.provider), at = String(h.id || "").lastIndexOf("#");
+  const cap = accountCapOf(p, !key ? h.user || h.who : at >= 0 ? h.id.slice(at + 1) : p?.keyList?.[0]?.id);
+  return cap ? t("Cap {n}%", { n: capNum(cap) }) : t("Caps by window");
+}
+
 // capHeldSaid (the Routing page's too): why magpie's own 429 held one
 // account at the cap the user set (a route's or call's capHeld, the gateway's capHeldOne), in the
 // reader's words: short for a request's row, which window, its use and the
@@ -1027,18 +1037,22 @@ const callRow = (c) => (c.id ? `#${c.id}` : `${c.time}|${c.agent}|${c.model}`);
 // with who,
 // that credits or extra usage it is set to spend come only past 100% so
 // the cap holds it before them, and where that cap is changed (zwm_vincent
-// on X: "every account at its usage cap" at 98% of a 99% cap said none)
+// on X: "every account at its usage cap" at 98% of a 99% cap said none).
+// One held as its window is kept to its pace (capPace) has the share of
+// the window's time gone by for its cap
 function capHeldSaid(h, who) {
   if (!h?.capped) return null;
   const cap = h.capShare || h.capped, whole = Number.isInteger(cap);
   const used = whole ? Math.floor(h.used || 0) : Math.floor((h.used || 0) * 10) / 10;
   const v = { window: h.capWindow ? winWord(h.capWindow) : t("A usage window"), used, cap: capNum(cap) };
-  const short = t(h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
+  const short = t(h.capPace ? "{window} at {used}%, past its pace: {cap}% of its time gone by" : h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
   const lines = [who ? t("{who} is held: {why}.", { who, why: short }) : short];
   if (h.capSpends === "credits") lines.push(t("Its credits are spent only past 100%, so this cap holds it before any are used."));
   else if (h.capSpends === "extra usage") lines.push(t("Its extra usage is spent only past 100%, so this cap holds it before any is used."));
   else if (h.capSpends === "wallet balance") lines.push(t("Its wallet balance is spent only past 100%, so this cap holds it before any is used."));
-  lines.push(h.capOwn && h.capWindow
+  const pill = h.capPace && paceOffAt(h);
+  lines.push(pill ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account's “{pill}”", { pill })
+    : h.capPace ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account → click its “{window}” meter", v) : h.capOwn && h.capWindow
     ? t("To use it now, raise or lift the cap: Providers → the account → click its “{window}” meter", v)
     : t("To use it now, raise or lift the cap: Providers → the account's “{pill}”", { pill: t("Cap {n}%", { n: capNum(cap) }) }));
   return { short, long: lines.join(" "), title: lines.join("\n") };

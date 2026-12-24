@@ -28,11 +28,11 @@ var settingFields = []string{
 	// on or off
 	"Off", "OffUntil",
 	// routing
-	"Fallback", "Routing", "Sink", "UseFirst", "NoStandIn", "Affinity", "AgentAccounts",
+	"Fallback", "Routing", "Sink", "UseFirst", "NoStandIn", "Affinity", "AgentAccounts", "OnlyAgents",
 	// limits and rests
 	"MaxConcurrency", "MaxAccounts", "AccountConcurrency", "AccountWeights", "AccountWeightTenths", "QueueLimit", "QueueWait", "NoQueue",
-	"FirstToken", "MaxRPM", "MaxSessions", "MaxImages", "ImageSide", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff", "LimitRestCap", "RetryInPlaceOff", "RetryCount", "RetryCodes", "PassCodes",
-	"AccountCaps", "AccountCapsPermille", "AccountWindowCaps", "AccountWindowCapsPermille", "AccountWindowAmounts", "CapStop", "CapCareful", "KeySpendCaps",
+	"FirstToken", "MaxRPM", "MaxSessions", "MaxImages", "ImageSide", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff", "RateRestOff", "LimitRestCap", "RetryInPlaceOff", "RetryCount", "RetryCodes", "PassCodes",
+	"AccountCaps", "AccountCapsPermille", "AccountWindowCaps", "AccountWindowCapsPermille", "AccountWindowAmounts", "AccountWindowPaces", "CapStop", "CapCareful", "KeySpendCaps",
 	"Budgets",
 	// prices and balances
 	"PriceRate", "CountFree", "Billing", "RateWindows", "KeyOwnBalances", "KeyPriceRates", "TopUpRate",

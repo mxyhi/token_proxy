@@ -22,12 +22,12 @@ import (
 // which defers every MCP tool to its ToolSearch, and omp, which mounts
 // them as xd:// devices named in a catalog, fx, and Antigravity and agy, which
 // list an MCP tool by name only and read its schema file when it is called
-// for. Any other agent sends every
-// tool it is given, with its whole inputSchema, on every request, and so
-// does one of those whose search the user turned off (HubSearchOff), so past
-// hubOnDemandOver tools it is given two in their place: find_tools, which
-// gives the tools that match what the model looks for with their
-// parameters, and call_tool, which runs one by name. find_tools' own
+// for; and OpenCode from 2 on, whose code mode searches them (hubByVersion).
+// Any other agent sends every tool it is given, with its whole inputSchema,
+// on every request, and so does one of those whose search the user turned
+// off (HubSearchOff), so past hubOnDemandOver tools it is given two in their
+// place: find_tools, which gives the tools that match what the model looks
+// for with their parameters, and call_tool, which runs one by name. find_tools' own
 // description names every server and its tools (hubFindSay), since a model
 // picks a tool by what tools/list says and not every agent shows the
 // instructions (Droid shows none); the instructions name them too
@@ -86,9 +86,17 @@ var hubSearchesItself = func() map[string]bool {
 // HubFindsItself is the agents given every tool whole because they search
 // their MCP tools themselves (hubSearchesItself), by id, in the order the
 // Library names them: one whose search the user turned off
-// (HubSearchOff) is given its tools on demand and isn't named.
+// (HubSearchOff) is given its tools on demand and isn't named. After them
+// come those that do from some version on (hubByVersion), when the one
+// installed here does.
 func HubFindsItself() []string {
-	return slices.DeleteFunc(slices.Clone(hubSearchers), hubSearchOff)
+	out := slices.DeleteFunc(slices.Clone(hubSearchers), hubSearchOff)
+	for _, id := range hubByVersion {
+		if HubFindsFrom != nil && HubFindsFrom(id, "") {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // HubOnDemandOver is hubOnDemandOver, for the Library to say.
@@ -147,6 +155,86 @@ func hubOnDemand(agent string, n int, asked bool) bool {
 var HubSearchOff func(agent string) bool
 
 func hubSearchOff(agent string) bool { return HubSearchOff != nil && HubSearchOff(agent) }
+
+// hubByVersion are the agents that search their MCP tools themselves from
+// some version on, by their id, which is the name they give themselves in
+// initialize's clientInfo too. OpenCode 2's code mode gives its model one
+// tool in place of every MCP server's: execute, whose code calls them and
+// finds them, with their signatures, by search. Given find_tools in their
+// place, that search found only the tools always listed, and any other
+// called by its own name was answered "Unknown tool … Did you mean
+// tools.magpie.find_tools?" (samwei12, #6200; OpenCode 2.5.1 and 2.6.7
+// run). OpenCode 1 sends every tool whole.
+var hubByVersion = []string{"opencode"}
+
+// HubFindsFrom says whether an agent of hubByVersion, by its id, searches
+// its MCP tools itself at the version its client gave ("" for the one
+// installed): the version does, and the user's settings leave its search
+// on. agent.HubFindsFrom, set by the cli; nil, none does.
+var HubFindsFrom func(agent, version string) bool
+
+// hubOnDemandTo is hubOnDemand for the client of r, which may search its
+// tools itself by its version (hubByVersion). One that didn't say its
+// version, or runs on another computer, where its settings can't be read,
+// is given them on demand, and so is one whose address asks for that.
+func hubOnDemandTo(r *http.Request, agent string, n int) bool {
+	if !hubOnDemand(agent, n, hubAsksOnDemand(r)) {
+		return false
+	}
+	if hubAsksOnDemand(r) || HubFindsFrom == nil || !slices.Contains(hubByVersion, hubKindOf(agent)) || !(local(r) || fromWSL(r)) {
+		return true
+	}
+	v := hubClientVersion(r)
+	return v == "" || !HubFindsFrom(HubAgentOf(agent), v)
+}
+
+// hubMarkVersion ends the session id initialize gives r's client with the
+// version the client says it is (magpie-….2.6.7), for an agent of
+// hubByVersion under its own name. The client sends the id with every
+// request after, so its tools/list is answered as its initialize was, by a
+// magpie started again since too: magpie keeps no sessions, and OpenCode
+// lists the tools again under the same id when it comes back.
+func hubMarkVersion(r *http.Request, agent string, params json.RawMessage) {
+	kind := hubKindOf(agent)
+	if !slices.Contains(hubByVersion, kind) {
+		return
+	}
+	var p struct {
+		ClientInfo struct{ Name, Version string } `json:"clientInfo"`
+	}
+	json.Unmarshal(params, &p)
+	x, _ := r.Context().Value(mcpExchangeKey{}).(*mcpExchange)
+	if x == nil || p.ClientInfo.Name != kind || !hubVersionPlain(p.ClientInfo.Version) {
+		return
+	}
+	if sid := x.w.Header().Get("Mcp-Session-Id"); sid != "" {
+		x.w.Header().Set("Mcp-Session-Id", sid+"."+p.ClientInfo.Version)
+	}
+}
+
+// hubClientVersion is the version the client of r gave at initialize
+// (hubMarkVersion), "" when it gave none.
+func hubClientVersion(r *http.Request) string {
+	sid := r.Header.Get("Mcp-Session-Id")
+	if sid == "" {
+		if x, _ := r.Context().Value(mcpExchangeKey{}).(*mcpExchange); x != nil {
+			sid = x.w.Header().Get("Mcp-Session-Id")
+		}
+	}
+	_, v, _ := strings.Cut(sid, ".")
+	if !strings.HasPrefix(sid, mcpSessionPrefix) || !hubVersionPlain(v) {
+		return ""
+	}
+	return v
+}
+
+// hubVersionPlain is whether v can stand in a session id: short, and only
+// letters, digits and a version's marks.
+func hubVersionPlain(v string) bool {
+	return v != "" && len(v) <= 40 && !strings.ContainsFunc(v, func(c rune) bool {
+		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.ContainsRune(".-+_", c))
+	})
+}
 
 // hubKindOf is the agent a hub address's agent is one of: its id without
 // a project's key, a WSL distro or a profile. A profile is the same
@@ -367,10 +455,22 @@ func hubPhraseIn(w, text string) bool {
 	return in*2 >= len(rs)-1
 }
 
+// hubQueryMax is how much of a query, in bytes, is looked for, and
+// hubNameMax the longest name a tool is looked for by in any way but as it
+// is written: MCP's names are 128 at most, and an agent's own has a word or
+// two before it. Each word asked for is compared with every tool's, and a
+// request can be 96 MB of them (hubBody): one that long kept a core busy
+// for hours, its caller long gone.
+const (
+	hubQueryMax = 2 << 10
+	hubNameMax  = 256
+)
+
 // hubKeyWords are query's words that say what is wanted: hubWords but
 // the stop words and single letters, a spaceless word as
-// hubSpacelessKeys, each once.
+// hubSpacelessKeys, each once, of its first hubQueryMax.
 func hubKeyWords(query string) []string {
+	query = cutName(query, hubQueryMax)
 	var out []string
 	add := func(w string) {
 		if !slices.Contains(out, w) {
@@ -517,23 +617,45 @@ func hubMatches(ts []hubTool, query string) []hubTool {
 	return ms
 }
 
-// hubNear are ts whose names share a word with name, most first: the
-// tools a mistyped name (create_isue) may have meant.
+// hubNear are ts whose names share a word with name, closest first: the
+// tools a mistyped name (create_isue) may have meant. A word counts less
+// the more names have it: of get_issue, a server's twenty get_ tools share
+// get and issue_read shares issue. None is near a name past hubNameMax.
 func hubNear(ts []hubTool, name string) []hubTool {
-	keys := hubKeyWords(name)
-	var out []hubMatch
-	for _, t := range ts {
-		m := hubMatchOf(t, name, keys)
-		if m.descs = 0; m.names > 0 {
-			out = append(out, m)
+	if len(name) > hubNameMax {
+		return nil
+	}
+	type near struct {
+		t     hubTool
+		score float64
+	}
+	all := make([]near, len(ts))
+	for i, t := range ts {
+		all[i].t = t
+		if hubMatchOf(t, name, nil).exact {
+			all[i].score = 100
 		}
 	}
-	slices.SortStableFunc(out, func(a, b hubMatch) int { return cmp.Compare(b.score(), a.score()) })
-	ms := make([]hubTool, len(out))
-	for i, m := range out {
-		ms[i] = m.t
+	for _, w := range hubKeyWords(name) {
+		ms, has := make([]hubMatch, len(ts)), 0
+		for i, t := range ts {
+			ms[i] = hubMatchOf(t, w, []string{w})
+			has += ms[i].names
+		}
+		for i, m := range ms {
+			if m.names > 0 {
+				all[i].score += float64(3*m.names+m.toolNames) / float64(has)
+			}
+		}
 	}
-	return ms
+	slices.SortStableFunc(all, func(a, b near) int { return cmp.Compare(b.score, a.score) })
+	var out []hubTool
+	for _, n := range all {
+		if n.score > 0 {
+			out = append(out, n.t)
+		}
+	}
+	return out
 }
 
 // hubServersSaid is the most tools hubServerCounts names of a server
@@ -691,14 +813,16 @@ func hubCallArgs(args json.RawMessage) (name string, inner json.RawMessage, err 
 
 // hubCallNamed is the tool call_tool and run_code name: as tools/call
 // finds it (hubToolNamed), else the one tool of that name on its server,
-// in any case, else the one tool the agent's own name for it ends with.
+// in any case, with hubSep before it or not (__memory_save, as the
+// instructions shorten it, hubToolsSaid), else the one tool the agent's
+// own name for it ends with.
 func hubCallNamed(ctx context.Context, ts []hubTool, agent, name string) (hubTool, bool) {
 	if t, ok := hubToolNamed(ctx, ts, agent, name); ok {
 		return t, true
 	}
 	var found []hubTool
 	for _, t := range ts {
-		if strings.EqualFold(t.name, name) || strings.EqualFold(t.Tool, name) {
+		if strings.EqualFold(t.name, name) || strings.EqualFold(t.Tool, name) || strings.EqualFold(hubToolPart(t.Server, t.name), name) {
 			found = append(found, t)
 		}
 	}
@@ -716,8 +840,12 @@ func hubCallNamed(ctx context.Context, ts []hubTool, agent, name string) (hubToo
 // magpie__cities_weather and Claude Code mcp__magpie__cities__weather,
 // and a model writing run_code's script reaches for the name it was
 // given (a real Alma run: one failed try a turn). Words are runs of
-// letters and digits, so "s__weather" is never "cities__weather".
+// letters and digits, so "s__weather" is never "cities__weather". No agent
+// names one past hubNameMax.
 func hubAgentNamed(ts []hubTool, name string) []hubTool {
+	if len(name) > hubNameMax {
+		return nil
+	}
 	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	var found []hubTool
 	for _, t := range ts {
@@ -752,5 +880,44 @@ func (s *Server) hubCallByName(r *http.Request, agent string, ts []hubTool, args
 		}
 		return toolResult(why, true)
 	}
-	return s.hubCall(r, agent, t, inner, meta)
+	return hubSayListed(s.hubCall(r, agent, t, inner, meta), ts, t)
+}
+
+// hubSayListed is res, what a call of t gave, with the tools t's server
+// lists that are close to it, or else those it lists, when t isn't one
+// of them and the call failed: the server's own "unknown tool" names
+// none, and the model guessed again (srafyhucl-cpu, #9654). It is a text
+// of its own after what the server said, which stands as it is: a server
+// still runs some tools it no longer lists, and says itself why one
+// failed. ts has none of a server's tools when its list failed, and then
+// nothing is known to say.
+func hubSayListed(res any, ts []hubTool, t hubTool) any {
+	if !t.unlisted || mcpFailure(res, nil) == "" {
+		return res
+	}
+	listed := hubOfServer(ts, t.Server)
+	if len(listed) == 0 {
+		return res
+	}
+	said := t.Server + " lists no tool called " + t.Tool + "."
+	if ms := hubNear(listed, t.Tool); len(ms) > 0 {
+		said += " Close to it:\n" + hubNameLines(ms[:min(len(ms), hubFindFull)])
+	} else {
+		all, _ := hubServerCounts(listed)
+		said += " What it lists: " + all + "."
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return res
+	}
+	var m map[string]json.RawMessage
+	var content []json.RawMessage
+	if json.Unmarshal(b, &m) != nil || len(m["content"]) > 0 && json.Unmarshal(m["content"], &content) != nil {
+		return res
+	}
+	text, _ := json.Marshal(map[string]any{"type": "text", "text": said})
+	if m["content"], err = json.Marshal(append(content, text)); err != nil {
+		return res
+	}
+	return m
 }

@@ -4906,7 +4906,7 @@ magpie.plugin("library", (ctx) => {
   // filled]; a drawn part (.dr) is 1 long, as the sidebar's.
   const PART_IC = {
     router: ["0 0 20 20", 1.8, [["", "M3 10h5l4-5h5"], ["", "M8 10l4 5h5"], ["r-hd", "M14.5 3l2.5 2-2.5 2"], ["r-hd r-h2", "M14.5 13l2.5 2-2.5 2"], ["r-dot", "M1.3 10a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0z", 0, "f"], ["r-dot r-d2", "M1.3 10a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0z", 0, "f"]]],
-    library: ["0 0 20 20", 1.8, [["", "M5 3.5h9v13H5a1.5 1.5 0 0 1 0-3h9"], ["l-pg", "M5 3.5h9v10H5", 0], ["l-pg l-pg2", "M5 3.5h9v10H5", 0]]],
+    library: ["0 0 20 20", 1.8, [["", "M15.5 13.2H6.3a1.8 1.8 0 0 0 0 3.6h9.2V3.2H6.3A1.8 1.8 0 0 0 4.5 5v10"], ["l-pg", "M4.5 5a1.8 1.8 0 0 1 1.8-1.8h9.2v10H6.3A1.8 1.8 0 0 0 4.5 15", 0], ["l-pg l-pg2", "M4.5 5a1.8 1.8 0 0 1 1.8-1.8h9.2v10H6.3A1.8 1.8 0 0 0 4.5 15", 0]]],
     found: ["0 0 16 16", 1.4, [["ag-lid", "M4 4h8v5.5H4z"], ["ag-kb", "M2.5 11.75h11"], ["ag-ln dr", "M6.25 6.75h3.5", 0]]],
     discover: ["0 0 16 16", 1.4, [["", "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"], ["ds-n", "M10.2 5.8 9 9 5.8 10.2 7 7z"]]],
   };
@@ -6155,6 +6155,20 @@ magpie.plugin("library", (ctx) => {
     const n = el("div", "sub lib-subnote", note);
     n.title = said ? note + "\n\n" + said : note;
     return n;
+  }
+
+  // The installed skills' descriptions in the app's language (abouts.js,
+  // GoldenLoaf12h on X). askAbouts asks for these skills' behind the page,
+  // came: told when some came; aboutSub is a skill's line showing its
+  // description, or its note (noteSub), with the original, and what
+  // translated it, in the tooltip
+  const askAbouts = (skills, came) => skillAbouts(skills.filter((s) => !s.missing).map((s) => s.description), came);
+  function aboutSub(sub, s) {
+    const about = s.description || "";
+    return skillAboutPut(sub, about, (p, tr) => {
+      if (!s.note) p.textContent = tr || about;
+      p.title = [s.note, tr, about, tr && translateSaid()].filter(Boolean).join("\n\n");
+    });
   }
 
   function serverRow(s, all) {
@@ -10257,7 +10271,11 @@ magpie.plugin("library", (ctx) => {
       const scanHint = el("div", "lib-scanlisthint-wrap");
       scanHint.hidden = true;
       const checkNames = lib.skills.filter((s) => !s.missing).map((s) => s.name);
-      body.append(rh, ...bundleBar("skills"), scanHint);
+      // their descriptions in the app's language, asked about over the
+      // list once; a filter finds a skill by either. The check's reminder
+      // stays next to the list, whose place it keeps
+      body.append(rh, ...bundleBar("skills"), skillAskLine(), scanHint);
+      askAbouts(skillGroups().flatMap((g) => g.skills), () => { if (skillQuery.trim() && box.isConnected) drawSkills(box, all); });
       if (checkNames.length) withCheck((c) => c.listHint(lib, scanHint, checkNames));
       drawSkills(box, all);
       body.append(box);
@@ -10449,8 +10467,8 @@ magpie.plugin("library", (ctx) => {
   const repoLabel = (r) => /^[^/]+\.[^/]+\//.test(r) ? r.split("/").slice(1).slice(-2).join("/") : r;
   const MANY = 40;   // a group bigger than this starts folded, and so do its parts
   const SPLIT = 8;   // a group bigger than this is split by folder, or by name
-  // Heights the rows are held to (library.css): a list's room is known
-  // without drawing it.
+  // Heights the rows have (library.css): a list's room is known without
+  // drawing it, but for a row its tags make taller (rowSizes).
   const ROW_H = 51, SUB_H = 36;
   // and a skill off on this computer has its tag on a line of its own
   // under the name (Tao on Discord: its description and path were cut off)
@@ -10682,7 +10700,7 @@ magpie.plugin("library", (ctx) => {
     const b = bundleOnly.skills, a = skillAgent, r = skillRoute;
     return q || b || a || r ? g.skills.filter((s) => {
       const full = a || r ? skillNamed(s.name) || s : s;
-      return (!b || s.bundle === b) && (!a || hasSkill(full, a)) && (!r || skillRouteMatch(full)) && (!q || g.text.get(s).includes(q));
+      return (!b || s.bundle === b) && (!a || hasSkill(full, a)) && (!r || skillRouteMatch(full)) && (!q || g.text.get(s).includes(q) || skillAboutOf(s.description).toLowerCase().includes(q));
     }) : g.skills;
   };
   const groupFolded = (g, q) => (q ? unfiltered.has(g.key) : folds[g.key] ?? lib.skills.length > MANY);
@@ -11406,6 +11424,12 @@ magpie.plugin("library", (ctx) => {
   // when what's left is drawn at once rather than a view a frame. A row
   // still wanted after a change (a filter, a fold) is kept as it is.
   const lists = new Set();
+  // A skill with three lines of tags or more is taller than its list
+  // counted on: the list counts again (fit), and the next one drawn starts
+  // from what each row came to, by its key.
+  const tall = new Map();
+  const rowSizes = new ResizeObserver((entries) => { for (const e of entries) e.target._fit(e.contentRect.height); });
+  ctx.onDispose(() => rowSizes.disconnect());
   let listFrame = 0;
   function syncLists() {
     cancelAnimationFrame(listFrame);
@@ -11413,7 +11437,7 @@ magpie.plugin("library", (ctx) => {
     if (page.hidden) return;
     let vp = null;
     for (const w of lists) {
-      if (!w.el.isConnected) { if (w.shown) lists.delete(w); continue; } // its page is gone; one drawn again comes back
+      if (!w.el.isConnected) { if (w.shown) { lists.delete(w); rowSizes.unobserve(w.el); } continue; } // its page is gone; one drawn again comes back
       if (!w.full()) w.sync(vp ||= page.getBoundingClientRect());
     }
   }
@@ -11530,10 +11554,33 @@ magpie.plugin("library", (ctx) => {
       const b = Math.min(items.length, to + n);
       show(Math.max(0, from - (n - (b - to))), b);
     };
-    w.set = (next) => {
-      items = next;
+    const count = () => {
       tops = [0];
       for (const it of items) tops.push(tops[tops.length - 1] + it.h);
+    };
+    // the box came to h, not what was counted: each row drawn is counted
+    // as it is, and what those above the first one wholly in view grew by
+    // is scrolled past, so what is being read stays where it is
+    box._fit = (h) => {
+      if (!h || Math.abs(h - tops[items.length]) < .5) return;
+      const k = box.getBoundingClientRect().height / h, edge = page.getBoundingClientRect().top - 1;
+      let grown = 0, past = 0;
+      for (let i = from; i < to; i++) {
+        const it = items[i], n = live.get(it.key), was = it.h;
+        it.h = parseFloat(getComputedStyle(n).height) || was;
+        if (it.h === was) continue;
+        tall.set(it.key, it.h);
+        const top = n.getBoundingClientRect().top - grown * k;
+        grown += it.h - was;
+        if (top < edge) past = grown;
+      }
+      count();
+      if (past) { page.scrollTop += past; readerLeaves(page); }
+    };
+    w.set = (next) => {
+      items = next;
+      for (const it of items) it.h = tall.get(it.key) ?? it.h;
+      count();
       // placed, what's near the view; until then the first rows, enough for one
       placed = false;
       if (box.isConnected && !page.hidden) w.sync(page.getBoundingClientRect(), true);
@@ -11542,7 +11589,7 @@ magpie.plugin("library", (ctx) => {
     };
     w.sync = (vp, fresh) => {
       w.shown = true;
-      lists.add(w);
+      enlist();
       const r = box.getBoundingClientRect();
       const total = tops[items.length];
       if (!total) { show(0, 0, fresh); return; }
@@ -11556,7 +11603,8 @@ magpie.plugin("library", (ctx) => {
       // a scroll past what's filled in: the rest, now
       if (from === to || (a < b && (a < from || b > to))) show(0, items.length, from === to);
     };
-    lists.add(w);
+    const enlist = () => { if (!lists.has(w)) { lists.add(w); rowSizes.observe(box); } };
+    enlist();
     return w;
   }
 
@@ -11633,6 +11681,7 @@ magpie.plugin("library", (ctx) => {
         : t("Give a project's agents some of these skills as the project's own: magpie links them into its .claude/skills and .agents/skills and keeps them out of git.")));
       return;
     }
+    if (kind === "skills") askAbouts(lib.skills);
     for (const p of lib.projects) body.append(projectCard(p, kind));
   }
 
@@ -11940,9 +11989,9 @@ magpie.plugin("library", (ctx) => {
     if (problem) n.append(tag(t("Not placed"), "warn", problem));
     else if (skillProblem(s)) n.append(frontmatterTag(s));
     w.append(n);
-    const sub = el("div", "sub", problem || skillProblem(s) || s.description || "");
-    sub.title = problem || skillProblem(s) || s.description || "";
-    w.append(sub);
+    const sub = el("div", "sub", problem || skillProblem(s));
+    sub.title = sub.textContent;
+    w.append(sub.textContent ? sub : aboutSub(sub, s));
     return w;
   }
 
@@ -13803,11 +13852,18 @@ magpie.plugin("library", (ctx) => {
     line.title = says.join(" ");
     return line;
   }
+  // a skill's name, cut short before its tags are, and the box it is in,
+  // which keeps the name's lines and the description's (.lib-tagroom)
+  function tagRoom(name) {
+    const who = el("div", "who lib-tagroom"), nm = el("div", "name");
+    who.dataset.name = name;
+    nm.append(el("span", "nm", name));
+    return { who, nm };
+  }
+
   function skillRow(s, all) {
     const row = el("div", "row lib-row click lib-skill" + (s.missing ? " missing" : "") + (s.offHere ? " offhere" : "") + (callsLined(s) ? " calls" : ""));
-    const who = el("div", "who");
-    const nm = el("div", "name");
-    nm.append(el("span", "nm", s.name));
+    const { who, nm } = tagRoom(s.name);
     withPlugin(nm, s, "skills");
     const c = s.check;
     const gone = isGone(s);
@@ -13868,8 +13924,8 @@ magpie.plugin("library", (ctx) => {
     if (s.pending) nm.append(tag(t("Not fetched yet"), "warn lib-pending", t("Not fetched on this computer yet: Update tries again")));
     if (skillProblem(s)) nm.append(frontmatterTag(s));
     if (s.manual) nm.append(manualTag(s.name));
-    if (!s.missing) withCheck((c) => c.rowTag(s, lib, nm, () => viewSkill(s)));
     if (lib.skillRouter && s.router === "direct" && !s.manual) nm.append(tag(t("Not through the router"), "lib-direct", t("Each agent is given it as its own skill, as with the skill router off.")));
+    if (!s.missing) withCheck((c) => c.rowTag(s, lib, nm, () => viewSkill(s)));
     // turned off on this computer alone: no agent here gets it, the ticks
     // stay what a sync carries to the others, and a sync doesn't turn it
     // on here again. A line of its own: a narrow row's name has no room
@@ -13890,9 +13946,9 @@ magpie.plugin("library", (ctx) => {
     if (hereLine) who.append(hereLine);
     const callsLine = skillCallsLine(s);
     if (callsLine) who.append(callsLine);
-    const sub = el("div", "sub", s.missing ? t("Its folder is gone from the library") : s.description || "");
+    const sub = el("div", "sub", s.missing ? t("Its folder is gone from the library") : "");
     sub.title = s.description || "";
-    who.append(s.missing ? sub : noteSub(s.note, sub, s.description || ""));
+    who.append(s.missing ? sub : aboutSub(noteSub(s.note, sub), s));
     // where it came from is in its sheet, and in the row's tooltip: a
     // third line on every row, a path or a link mostly naming the group
     // or part it sits under, made the list hard to read (YujunT46308 on X)
@@ -14302,7 +14358,9 @@ magpie.plugin("library", (ctx) => {
       ta = null;
       pick.hidden = !(cur.files?.length > 1);
       pick.replaceChildren(el("span", "", cur.file), svg(CHEV, 10, 1.7));
-      body.replaceChildren(rendered(cur));
+      const view = rendered(cur);
+      body.replaceChildren(view);
+      if (cur.about) aboutBeside(view, cur.about);
       drawCalls();
       const where = el("span", "note");
       where.append(pathLink(cur.path));
@@ -14338,6 +14396,25 @@ magpie.plugin("library", (ctx) => {
     read(file);
     withCheck((c) => c.viewSection(s.name, check, { open: (f) => swap(f), remove: () => confirmRemoveSkill(s) }));
   }
+  // SKILL.md's description translated as the list has it (abouts.js),
+  // with the file's own words a click away. The file stays as it is: Edit
+  // shows it as written
+  function aboutBeside(view, about) {
+    const dd = [...view.querySelectorAll(".lib-fm dt")].find((x) => x.textContent === "description")?.nextElementSibling;
+    if (!dd) return;
+    const own = dd.textContent;
+    let asWritten = false;
+    const draw = (p, tr) => {
+      p.title = tr && !asWritten ? translateSaid() : "";
+      if (!tr) return p.replaceChildren(own);
+      const b = el("button", "link", asWritten ? t("Show translation") : t("Show original"));
+      b.type = "button";
+      b.onclick = () => { asWritten = !asWritten; draw(p, tr); p.querySelector("button").focus({ preventScroll: true }); };
+      p.replaceChildren(asWritten ? own : tr, " ", b);
+    };
+    skillAboutPut(dd, about, draw);
+  }
+
   // a skill's file as it reads: Markdown drawn, front matter as rows
   // (name, description), anything else as its text
   function rendered(f) {
@@ -14457,8 +14534,8 @@ magpie.plugin("library", (ctx) => {
 
   function foundSkillRow(f) {
     const row = el("div", "row lib-row lib-found");
-    const who = el("div", "who");
-    const nm = el("div", "name", f.name);
+    const { who, nm } = tagRoom(f.name);
+    nm.firstChild.title = f.name;
     if (skillProblem(f)) nm.append(frontmatterTag(f));
     if (f.manual) nm.append(manualTag(f.name));
     withCheck((c) => c.found.rowTag(f.name, lib, nm, () => openFoundCheck(f.name, [foundCheck(f)])));
@@ -14499,8 +14576,8 @@ magpie.plugin("library", (ctx) => {
   // given, and is needed only then.
   function sameNameRow(f) {
     const row = el("div", "row lib-row lib-found lib-samename");
-    const who = el("div", "who");
-    const nm = el("div", "name", f.name);
+    const { who, nm } = tagRoom(f.name);
+    nm.firstChild.title = f.name;
     if (skillProblem(f)) nm.append(frontmatterTag(f));
     if (f.manual) nm.append(manualTag(f.name));
     withCheck((c) => c.found.rowTag(f.path, lib, nm, () => openFoundCheck(f.name, [{ key: f.path, path: f.path }])));

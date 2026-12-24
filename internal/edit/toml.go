@@ -14,8 +14,6 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
-
-	"github.com/yetone/magpie/internal/filememo"
 )
 
 // Whole TOML tables are treated as units: magpie owns the tables it writes
@@ -122,6 +120,34 @@ func GetTOMLTable(path, name string) (map[string]string, error) {
 	}
 	if a != nil {
 		a.setTable(name, out)
+	}
+	return out, nil
+}
+
+// TOMLTableKeys are the keys of one table as they are written, each with
+// its value's own text (Raw) and the comment after it, arrays and inline
+// tables too: what a writer puts back to leave a table as it is. None when
+// the file or table is absent; an array table with the name is an error.
+func TOMLTableKeys(path, name string) ([]KV, error) {
+	tables, err := tomlTablesOf(path)
+	if err != nil {
+		return nil, err
+	}
+	table, ok := tomlTableNamed(tables, name)
+	if !ok {
+		return nil, nil
+	}
+	if table.array {
+		return nil, fmt.Errorf("%s: line %d, column %d: %q is an array table, expected an ordinary table", path, table.from+1, table.column, name)
+	}
+	var out []KV
+	for _, kv := range table.keys {
+		key := kv.name
+		if !tomlBare.MatchString(key) {
+			// dotted, or with a part in quotes: as the file spells it
+			key = strings.TrimSpace(strings.TrimSuffix(strings.TrimRight(kv.prefix, " \t"), "="))
+		}
+		out = append(out, KV{Path: key, Value: Raw(kv.text + strings.TrimRight(kv.suffix, " \t\r"))})
 	}
 	return out, nil
 }
@@ -569,7 +595,7 @@ func tomlTablesOf(path string) ([]tomlTableSpan, error) {
 // tomlFileOf is parseTOMLFile of a file, kept as tomlTablesOf says. A missing
 // file is an empty document and no error.
 func tomlFileOf(path string) (tomlFile, error) {
-	doc, err := filememo.Read("toml file", path, func(b []byte) (tomlFile, error) {
+	doc, err := readKept("toml file", path, func(b []byte) (tomlFile, error) {
 		tomlParses.Add(1)
 		// the parser reads the file's own bytes: joining the lines back
 		// together and converting that to bytes copied the whole file

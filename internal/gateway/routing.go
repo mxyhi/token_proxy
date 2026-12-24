@@ -532,6 +532,15 @@ var (
 	// via provider upstream" (#3039, Welkon's relay), or OmniRoute's "All
 	// credentials for the requested model are cooling down"
 	modelCooling = lazyre.New(`(?i)credentials for (?:the requested )?model .{0,200}?cooling down`)
+	// poolSpent is a relay whose key router has no account left for the
+	// model, its allowance first among the reasons: a 503 "auth_unavailable:
+	// key-router: no primary or access account of user "XXX" is available
+	// for model gpt-6.2-sol (quota exhausted, cooling down or disabled)"
+	// (CyberCaius on Discord). Read as an outage, Codex was told to ask
+	// again, and did, for an allowance used up. It is the quota refusal its
+	// 429 would be (carriedStatus), and the model's alone. A pool with no
+	// account that says nothing of a quota stays an outage.
+	poolSpent = lazyre.New(`(?i)\bno (?:[^\n(]{0,200} )?accounts?\b[^\n(]{0,200}? available for model [^\s"(]{1,120} \([^)\n]{0,80}?\bquota exhausted`)
 	// clineFreeLimit: Cline's refusal of a free model whose day's allowance
 	// is used up, 429 "Daily free limit reached on model deepseek/deepseek-
 	// v4-flash. Try again in 23h 59m", as its own clients read it (cline/
@@ -905,8 +914,16 @@ var pluginGloss = []byte("while the credits route takes the same sign-in, so the
 // object names for itself comes first (#4855: a plugin's in-stream frame
 // is the only place its runtime can say one); words streamStatus doesn't
 // know (its 502) keep the 200, and read as before; any other status is
-// the reply's own.
+// the reply's own, but for a relay's 5xx saying its accounts' allowance is
+// used up (poolSpent), which is a 429, and a 400 refusing the API key
+// (keyRefused), which is a 401.
 func carriedStatus(status int, body []byte) int {
+	if status >= 500 && poolSpent.Match(wordsOf(body)) {
+		return http.StatusTooManyRequests
+	}
+	if keyRefused(status, body) {
+		return http.StatusUnauthorized
+	}
 	if status < 200 || status >= 400 {
 		return status
 	}
@@ -933,7 +950,7 @@ func failureWords(status int, raw, body []byte) string {
 	if pluginHostNoRoom(status, raw) {
 		return failLocalCapacity
 	}
-	if status == http.StatusBadGateway && (proxyDown.Match(raw) || recordWords.Match(raw) || bodyHas(raw, closedUnsentWords) || bodyHas(raw, stalledWords) || bodyHas(raw, egress.HeldWords)) {
+	if status == http.StatusBadGateway && (proxyDown.Match(raw) || recordWords.Match(raw) || bodyHas(raw, closedUnsentWords) || bodyHas(raw, stalledWords) || bodyHas(raw, egress.HeldWords) || bodyHas(raw, visitorHeldWords)) {
 		// the proxy didn't take the connection, the network closed each new
 		// one before the request was sent (errClosedUnsent), or a box
 		// between mangled the TLS stream under it (recordWords): nothing
@@ -941,7 +958,8 @@ func failureWords(status int, raw, body []byte) string {
 		// it was. Read as the account's failure, it rested ChatGPT accounts
 		// whose window was full till the window renewed, days off, shown as
 		// "502 · 失败" (dealyang_ on X). A Claude request magpie held for
-		// its way out's region (egress.Hold) never left either
+		// its way out's region (egress.Hold) never left either, nor one of a
+		// visitor's comment held from a subscription (heldFromVisitors)
 		return failProxy
 	}
 	if _, ok := provider.Verification(raw); ok && (status == 401 || status == 403) {
@@ -1495,7 +1513,9 @@ type Rest struct {
 	// "off" (no rest: its provider is set not to rest after an unknown
 	// failure, provider.RestCapOff), "once" (no rest: an account a
 	// provider keeps at once failed a 5xx the first time in a row, its
-	// failure counted; keepAtOnce), "suspended" (an Azure key that
+	// failure counted; keepAtOnce), "rate-off" (no rest: rate limited,
+	// nothing says its quota is used up, and its provider rests only for
+	// that, provider.RateRestOff), "suspended" (an Azure key that
 	// answered before refused 401: a day, or until its probe answers),
 	// "overloaded" (its vendor too busy for the model: from 30s, twice as
 	// long each spell again up to 10 minutes, Failures the spells in a
@@ -2402,6 +2422,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// as soon as the switch is off
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
+	if retentionRefused(status, body) {
+		// the account's data retention mode at Bedrock refused the model:
+		// nothing else is affected, and it answers once the mode is set
+		return Rest{Why: why, Status: status, By: "off", Until: now}
+	}
 	if s.offlineFailure(c, status, body) {
 		// this computer had no network: the provider is as good as it
 		// was, and is asked again once the network is back (offline.go)
@@ -2525,6 +2550,18 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// the vendor too busy for the request: the model's moment, not the
 	// account's fault (vendorOverloaded)
 	overloaded := why == failOther && !unserved && c.model != "" && vendorOverloaded(status, body)
+	// its provider rests only for a quota used up (rate_rest_off.go): a
+	// 429 that names none is one when a window is at 100%, spent till then,
+	// and otherwise a moment's, for which it doesn't rest
+	var spent time.Time
+	rateOff := false
+	if c.p.RestsOnlySpent() && (why == failRate || why == failOther && status == http.StatusTooManyRequests && !unserved) {
+		if spent = c.spentTill(sharedPool, now); !spent.IsZero() {
+			why, pooled = failQuota, c.spentPooled(now)
+		} else {
+			rateOff = passingRate(header, body, now)
+		}
+	}
 	said := c.p.MaskError(provider.APIError(body, http.StatusText(status)))
 	r := Rest{Why: why, Status: status, By: "cooldown", Error: clipRunes(strings.TrimSpace(said), restErrorRunes)}
 	if hint := c.p.RefusalHint(status, body); hint != "" {
@@ -2554,6 +2591,17 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// key refused, a model not served or a plain failure rests it as
 		// before
 		r.By, r.Until = "off", now
+		return r
+	}
+	if rateOff {
+		// neither rested nor counted. It still sinks where the user has
+		// the rate limited sent to the back, and its windows are read
+		// again, for the one that filled since
+		if why == failRate {
+			c.sinkRated(header, body, sharedPool, now)
+		}
+		c.rereadRated(now)
+		r.By, r.Until = "rate-off", now
 		return r
 	}
 	if why == failCredit || why == failQuota {
@@ -2655,7 +2703,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		if own > 0 {
 			d = own
 		}
-		if w := resetsAt(body, now); w > 0 {
+		if w := max(resetsAt(body, now), resetsNoted(header, now)); !spent.IsZero() && spent.Sub(now) >= w {
+			// a rate limit's own reset, sooner than the window it is
+			// out of, says nothing of the window
+			d, r.By = spent.Sub(now), "window"
+		} else if w := resetsAt(body, now); w > 0 {
 			d, r.By = w, "resets"
 		} else if w := clineBackIn(c, body); w > 0 {
 			d, r.By = w, "resets"
@@ -2701,17 +2753,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	case failRate:
 		d, r.By, r.Failures = s.rateRest(c, header, body, sharedPool, now)
 		// rate limited with quota left: to the back, where the order sinks
-		if c.full(now).IsZero() && !(c.isOpenRouterFree() && sharedPool) {
-			// a remote magpie's rest is the model's alone (caa53673, the
-			// key's own limit apart): the sink keeps the same scope, or
-			// one model's 429 would send the remote's other models, never
-			// limited, behind the others too
-			if remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) || freeRateAlone(c, failRate) {
-				sink(c.restID(), now)
-			} else {
-				sink(c.restKey(), now)
-			}
-		}
+		c.sinkRated(header, body, sharedPool, now)
 	case failRestricted:
 		// out until the vendor lifts it: an appeal, not a wait (#1849).
 		// Its words, for restrictedHeld to give again while it rests
@@ -3085,12 +3127,16 @@ func restFail(r Rest, status int, body []byte) string {
 }
 
 // modelCooledDown is a relay's refusal of one model whose pooled
-// credentials cooled down (modelCooling): out of quota, credit or rate,
+// credentials cooled down (modelCooling) or are spent (poolSpent): out of quota, credit or rate,
 // the limit is that model's on the relay, and the key's other models are
 // still asked (#3039). Its rest, its ladder and its sink are the model's,
 // as a remote magpie's are (remoteModelRest).
 func modelCooledDown(why string, body []byte) bool {
-	return (why == failQuota || why == failCredit || why == failRate) && modelCooling.Match(wordsOf(body))
+	if why != failQuota && why != failCredit && why != failRate {
+		return false
+	}
+	w := wordsOf(body)
+	return modelCooling.Match(w) || poolSpent.Match(w)
 }
 
 // modelLimited says a refusal for want of quota, credit or rate is the
@@ -3552,11 +3598,16 @@ func (s *Server) rateRest(c candidate, header http.Header, body []byte, sharedPo
 // nor is a key whose vendor goes on past its windows on a balance it
 // holds (Kimi Code's booster, #5721).
 func (c candidate) full(now time.Time) time.Time {
+	return c.fullAt(provider.SpentShareOf(c.p.Routing), now)
+}
+
+// fullAt is full with a window used up at share.
+func (c candidate) fullAt(share float64, now time.Time) time.Time {
 	a, _ := c.allowance()
 	if spendsCredits(c.p, a) || c.p.Account == nil && a.OnCredits() {
 		return time.Time{}
 	}
-	full := a.Full(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now)
+	full := a.Full(c.windowsModel(), share, now)
 	// a Claude account Claude Code said is out for the model's family
 	// alone ("You've hit your Fable limit", claude-limits.json: from the
 	// warm-up, a /usage run or a refusal it wrote) is full for that
@@ -4119,6 +4170,7 @@ type left struct {
 	// unreached: how many of soon's windows Smart passes over, as they
 	// can't be used up before they renew any more (Allowance.Unreached)
 	unreached int
+	lost      time.Time // when the first of what its windows have left is lost (Allowance.LostAt)
 	lapsing   float64   // points of used lost soon unspent (Allowance.Lapsing)
 	lapse     time.Time // when the soonest of what is left is lost (Allowance.Lapse)
 	pace      float64   // weekly pace: share of its week left per hour until it renews
@@ -4267,7 +4319,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			pc, due := a.Pace(m, now)
 			amt, of, unit := a.Count(m, now)
 			rs := a.Restarts(now)
-			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
+			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), lost: a.LostAt(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
 				restarts: rs, dueRestart: !rs.IsZero() && due.Equal(rs), credits: spendsCredits(c.p, a)} // one not known counts as unused
 			l.dueExpiry = !l.dueRestart && !l.lapse.IsZero() && due.Equal(l.lapse)
 			l.dueLeft, l.dueShort = a.PaceShort(m, now)
@@ -4308,7 +4360,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			pace = provider.FreshPace
 		}
 		seats[i] = routes.Seat{Key: c.rest, Account: c.p.Account != nil, Known: known, Learns: learns(c, wg.lefts),
-			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: routed.used[c.restKey()].now(now), Credits: l.credits, First: l.first,
+			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Lost: l.lost, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: routed.used[c.restKey()].now(now), Credits: l.credits, First: l.first,
 			Trial: l.credits && c.p.Account != nil && strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:"),
 			Left:  l.bal, LeftIn: l.balIn, Spent: spentRest(c), Lead: c.p.UseFirst}
 	}

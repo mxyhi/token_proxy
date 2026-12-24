@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/maphash"
+	"math/bits"
 	"reflect"
 	"slices"
 	"strconv"
@@ -148,6 +149,9 @@ var heldBodies struct {
 	// unq: a held body's long escaped strings as factStringView decoded
 	// them, by the body's first byte, then by where each string starts
 	unq map[*byte]map[*byte]heldString
+	// seen: what the searches of a held body found, by its first byte;
+	// every held body has one
+	seen map[*byte]*bodySeen
 }
 
 // heldString is a string value of a held body, decoded: n is its length
@@ -163,6 +167,8 @@ type heldLong struct {
 	n       int
 	valid   bool
 	members []memberSpan
+	seen    *bodySeen // for holdBodyScoped's pre: what is known of it already
+	talkRead
 }
 
 // heldBodiesMost bounds heldBodies: a body past it is decoded with copies, as
@@ -210,12 +216,20 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 	}
 	next := append(slices.Clip(cur), body)
 	heldBodies.list.Store(&next)
+	seen := &bodySeen{}
 	if pre != nil && pre.n == len(body) {
 		if heldBodies.long == nil {
 			heldBodies.long = map[*byte]heldLong{}
 		}
-		heldBodies.long[key] = *pre
+		heldBodies.long[key] = heldLong{n: pre.n, valid: pre.valid, members: pre.members, talkRead: pre.talkRead}
+		if pre.seen != nil {
+			seen = pre.seen
+		}
 	}
+	if heldBodies.seen == nil {
+		heldBodies.seen = map[*byte]*bodySeen{}
+	}
+	heldBodies.seen[key] = seen
 	heldBodies.Unlock()
 	var unchanged func()
 	if checkHeldBody != nil {
@@ -235,6 +249,7 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 		delete(heldBodies.facts, key)
 		delete(heldBodies.long, key)
 		delete(heldBodies.unq, key)
+		delete(heldBodies.seen, key)
 		next := slices.Delete(slices.Clone(cur), i, i+1)
 		heldBodies.list.Store(&next)
 	}
@@ -586,31 +601,50 @@ func fillJSONIn(raw []byte, v reflect.Value, members []memberSpan, share jsonSha
 		if raw[0] != '[' {
 			return errSlowJSON
 		}
-		var stack [8][]byte
-		elems := stack[:0]
+		// a list longer than the stack's goes to one used before (elemList)
+		var few [8][]byte
+		var many *elemList
+		n := 0
 		eachElement(raw, func(el []byte) bool {
-			elems = append(elems, el)
+			if n < len(few) {
+				few[n] = el
+			} else {
+				if many == nil {
+					many = elemLists.Get().(*elemList)
+					many.els = append(many.els, few[:]...)
+				}
+				many.els = append(many.els, el)
+			}
+			n++
 			return true
 		})
-		if len(elems) == 0 {
+		if n == 0 {
 			v.Set(reflect.MakeSlice(t, 0, 0)) // [] is an empty slice, not nil
 			return nil
 		}
 		// grown where it is, the slice takes one allocation, its array:
 		// reflect.MakeSlice boxed its header in another. A failed fill
 		// leaves it part filled; the decode that called zeroes it all
-		// (decodeValid)
-		if !v.IsNil() {
+		// (decodeValid). An emptied one's room is used again (eachDecoded)
+		if v.Len() != 0 || v.Cap() < n {
 			v.SetZero()
+			v.Grow(n)
 		}
-		v.Grow(len(elems))
-		v.SetLen(len(elems))
+		v.SetLen(n)
+		elems := few[:min(n, len(few))]
+		if many != nil {
+			elems = many.els
+		}
+		var err error
 		for i, el := range elems {
-			if err := fillJSON(el, v.Index(i), share); err != nil {
-				return err
+			if err = fillJSON(el, v.Index(i), share); err != nil {
+				break
 			}
 		}
-		return nil
+		if many != nil {
+			many.done()
+		}
+		return err
 	case reflect.Map:
 		if t.Key() != stringType {
 			return errSlowJSON
@@ -769,9 +803,16 @@ func eachMemberAt(obj []byte, f func(k0, k1, v0, v1 int) bool) {
 	}
 }
 
-// eachElement calls f with each element of arr, a valid JSON array, until
-// f returns false.
+// eachElement calls f with each element of arr, valid JSON, until f
+// returns false; with nothing for a value that isn't an array.
 func eachElement(arr []byte, f func(el []byte) bool) {
+	if len(arr) == 0 || arr[0] != '[' {
+		return
+	}
+	if ends, ok := talkEndsOf(arr); ok {
+		ends.each(arr, 0, f)
+		return
+	}
 	i := skipJSONSpace(arr, 1)
 	if arr[i] == ']' {
 		return
@@ -799,11 +840,17 @@ func elementsOf(raw []byte) []json.RawMessage {
 	if len(raw) == 0 || raw[0] != '[' {
 		return nil
 	}
-	var out []json.RawMessage
-	eachElement(raw, func(el []byte) bool {
-		out = append(out, el)
-		return true
-	})
+	l := listElements(raw)
+	defer l.done()
+	if len(l.els) == 0 {
+		return nil
+	}
+	// at its length: grown an element at a time, the list was allocated
+	// two and a half times over
+	out := make([]json.RawMessage, len(l.els))
+	for i, el := range l.els {
+		out[i] = el
+	}
 	return out
 }
 
@@ -1273,16 +1320,9 @@ func heldLongOf(data []byte) (heldLong, bool) {
 	if f := validScanned.Load(); f != nil {
 		(*f)(data)
 	}
-	if e.valid = jsonCheck(data); e.valid {
-		if raw := trimJSON(data); raw[0] == '{' {
-			if f := topSplit.Load(); f != nil {
-				(*f)(data)
-			}
-			e.members = []memberSpan{}
-			eachMemberAt(raw, func(k0, k1, v0, v1 int) bool {
-				e.members = append(e.members, memberSpan{k0, k1, v0, v1})
-				return true
-			})
+	if e.valid, e.members, e.talkRead = checkTop(data); e.members != nil {
+		if f := topSplit.Load(); f != nil {
+			(*f)(data)
 		}
 	}
 	heldBodies.Lock()
@@ -2351,14 +2391,13 @@ func getIn(body []byte, path string) gjson.Result {
 // messages, its input items): each of its items is let go once written,
 // so the built conversation, strings joined from the request's parts
 // among it, is garbage while the body fills instead of held beside it to
-// the end (#4004). A value json.Marshal refuses is refused still, and the
-// list is then left part spent.
+// the end (#4004). A value json.Marshal refuses is refused still, before
+// anything is spent.
 //
-// Past bodyKept of them, the written items aren't kept for the body
-// either: each is measured, its bytes written to no buffer, and written
-// again into the body once that is made. Kept, they were a copy of the
-// conversation beside the body at its peak; written twice costs a large
-// body's encoding once more, and a body under bodyKept nothing.
+// Every item is measured first, written to no buffer, and written once
+// the body is made: kept until then, the items were a copy of the
+// conversation beside the body. Only what jsonSize cannot measure (a key
+// json.Marshal writes another way) is written by json.Marshal and kept.
 func marshalBody(out map[string]any, spent string) ([]byte, error) {
 	keys := make([]string, 0, len(out))
 	for k := range out {
@@ -2369,50 +2408,82 @@ func marshalBody(out map[string]any, spent string) ([]byte, error) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	vals := make([][]json.RawMessage, len(keys))
-	kept := bodyKept
+	type place struct{ key, item int }
+	var kept map[place][]byte
 	n := 2
-	for i, k := range keys {
-		items, sizes, ok := marshalItems(out[k], k == spent, &kept)
+	measure := func(at place, v any) bool {
+		m, ok := jsonSize(v)
 		if !ok {
-			return json.Marshal(out)
+			b, err := json.Marshal(v)
+			if err != nil {
+				return false
+			}
+			if kept == nil {
+				kept = map[place][]byte{}
+			}
+			kept[at] = b
+			m = len(b)
 		}
-		vals[i] = items
-		n += len(k) + 4 + len(items) + sizes
+		n += m
+		return true
+	}
+	for i, k := range keys {
+		n += len(k) + 4
+		if !isSplitList(out[k]) {
+			if !measure(place{i, 0}, out[k]) {
+				return json.Marshal(out)
+			}
+			continue
+		}
+		list := reflect.ValueOf(out[k])
+		n += list.Len() + 1
+		for j := range list.Len() {
+			// by its address, as json.Marshal reaches a slice's items: a
+			// MarshalJSON on the pointer is called
+			if !measure(place{i, j}, list.Index(j).Addr().Interface()) {
+				return json.Marshal(out)
+			}
+		}
 	}
 	dst := make([]byte, 0, n)
+	write := func(at place, v any) (err error) {
+		if b, ok := kept[at]; ok {
+			dst = append(dst, b...)
+			return nil
+		}
+		dst, err = appendJSONValue(dst, v)
+		return err
+	}
 	dst = append(dst, '{')
 	for i, k := range keys {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		var ok bool
-		if dst, ok = appendJSONKey(dst, k, true); !ok {
-			return json.Marshal(out)
-		}
+		dst, _ = appendJSONKey(dst, k, true)
 		dst = append(dst, ':')
-		items := vals[i]
-		vals[i] = nil
 		if !isSplitList(out[k]) {
-			dst = append(dst, items[0]...)
+			if err := write(place{i, 0}, out[k]); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		dst = append(dst, '[')
 		list := reflect.ValueOf(out[k])
-		for j, it := range items {
+		for j := range list.Len() {
 			if j > 0 {
 				dst = append(dst, ',')
 			}
-			if it != nil {
-				dst = append(dst, it...)
-				continue
-			}
-			// measured only: written now, straight into the body
-			var err error
-			if dst, err = appendJSONValue(dst, list.Index(j).Addr().Interface()); err != nil {
+			if err := write(place{i, j}, list.Index(j).Addr().Interface()); err != nil {
 				return nil, err
 			}
 			if k == spent {
+				at := list.Index(j)
+				if at.Kind() != reflect.Interface {
+					at = at.Addr()
+				}
+				if it, ok := at.Interface().(bodyItem); ok {
+					it.spend()
+				}
 				list.Index(j).SetZero()
 			}
 		}
@@ -2421,7 +2492,7 @@ func marshalBody(out map[string]any, spent string) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-// isSplitList says whether marshalItems writes v an item at a time: a
+// isSplitList says whether marshalBody writes v an item at a time: a
 // slice of two or more that isn't bytes and doesn't write itself.
 func isSplitList(v any) bool {
 	if _, ok := v.(json.Marshaler); ok {
@@ -2431,62 +2502,11 @@ func isSplitList(v any) bool {
 	return rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() != reflect.Uint8 && rv.Len() > 1
 }
 
-// marshalItems is v as json.Marshal writes it: its items each on their
-// own for a list isSplitList takes, or one piece; false when json.Marshal
-// refuses any of it, and the bytes they come to. An item is kept while
-// *kept, the bytes left to keep, is above 0; past it an item is only
-// measured, nil among the items, and left as it was. spend sets each item
-// kept to its zero value.
-func marshalItems(v any, spend bool, kept *int) ([]json.RawMessage, int, bool) {
-	if !isSplitList(v) {
-		b, err := marshalSized(v)
-		*kept -= len(b)
-		return []json.RawMessage{b}, len(b), err == nil
-	}
-	rv := reflect.ValueOf(v)
-	items := make([]json.RawMessage, rv.Len())
-	size := 0
-	for i := range items {
-		// by its address, as json.Marshal reaches a slice's items: a
-		// MarshalJSON on the pointer is called
-		it := rv.Index(i).Addr().Interface()
-		if *kept <= 0 {
-			n, ok := jsonSize(it)
-			if !ok {
-				return nil, 0, false
-			}
-			size += n
-			continue
-		}
-		b, err := marshalSized(it)
-		if err != nil {
-			return nil, 0, false
-		}
-		items[i] = b
-		size += len(b)
-		*kept -= len(b)
-		if spend {
-			rv.Index(i).SetZero()
-		}
-	}
-	return items, size, true
-}
-
-// marshalSized is json.Marshal(v), written into one slice of its size.
-// json.Marshal grows its buffer by doubling and then copies it out, so a
-// long turn's text cost three to four times its size again on every
-// request to a Chat upstream. The maps, lists, strings, bools and ints a
-// body is built of are written here as encoding/json writes them; any
-// other value is json.Marshal's own.
-func marshalSized(v any) ([]byte, error) {
-	n, ok := jsonSize(v)
-	if !ok {
-		return json.Marshal(v)
-	}
-	return appendJSONValue(make([]byte, 0, n), v)
-}
-
-// jsonSize is how long json.Marshal(v) is; false when it fails.
+// jsonSize is how long json.Marshal(v) is; false when it fails, or when a
+// key in v is one json.Marshal writes another way. The maps, lists,
+// strings, bools and ints a body is built of are measured here, and
+// written by appendJSONValue, as encoding/json writes them; any other
+// value is json.Marshal's own.
 func jsonSize(v any) (int, bool) {
 	switch v := v.(type) {
 	case nil:
@@ -2567,6 +2587,10 @@ func jsonSize(v any) (int, bool) {
 			n += m
 		}
 		return n, true
+	case bodyItem:
+		return v.size()
+	case *joinedText:
+		return v.size(), true
 	}
 	b, err := json.Marshal(v)
 	return len(b), err == nil
@@ -2661,6 +2685,10 @@ func appendJSONValue(dst []byte, v any) ([]byte, error) {
 			}
 		}
 		return append(dst, ']'), nil
+	case bodyItem:
+		return v.appendTo(dst)
+	case *joinedText:
+		return v.appendTo(dst), nil
 	}
 	return appendMarshalled(dst, v)
 }
@@ -2683,28 +2711,51 @@ func plainJSONKey(k string) bool {
 	return true
 }
 
+// htmlPlainTo is the first byte of s at i or after that json.Marshal
+// doesn't write as it is or that isn't ASCII, len(s) when there is none.
+// It reads eight bytes at a time: a chat is long runs of plain text.
+func htmlPlainTo(s string, i int) int {
+	const ones, highs = 0x0101010101010101, 0x8080808080808080
+	b := unsafe.Slice(unsafe.StringData(s), len(s))
+	for ; i+8 <= len(b); i += 8 {
+		w := binary.LittleEndian.Uint64(b[i:])
+		quote := w&^(ones*0x04) ^ ones*'"' // zero where w has a " or a &
+		angle := w&^(ones*0x02) ^ ones*'<' // or a < or a >
+		slash := w ^ ones*'\\'
+		// a byte's high bit is set where it is no plain one. A borrow can
+		// set it on a plain byte above one that isn't, never below: the
+		// lowest is right
+		m := (w | (w-ones*' ')&^w | (quote-ones)&^quote | (angle-ones)&^angle | (slash-ones)&^slash) & highs
+		if m != 0 {
+			return i + bits.TrailingZeros64(m)/8
+		}
+	}
+	for ; i < len(b); i++ {
+		if c := b[i]; c < ' ' || c == '"' || c == '&' || c == '<' || c == '>' || c == '\\' || c >= utf8.RuneSelf {
+			break
+		}
+	}
+	return i
+}
+
 // jsonStringSize is how long json.Marshal(s) is.
 func jsonStringSize(s string) int {
-	n := 2
-	for i := 0; i < len(s); {
+	n := 2 + len(s)
+	for i := htmlPlainTo(s, 0); i < len(s); i = htmlPlainTo(s, i) {
 		c := s[i]
 		if c < utf8.RuneSelf {
-			switch {
-			case c == '"', c == '\\', c == '\b', c == '\f', c == '\n', c == '\r', c == '\t':
-				n += 2
-			case c < 0x20, c == '<', c == '>', c == '&':
-				n += 6
-			default:
+			switch c {
+			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
 				n++
+			default:
+				n += 5 // \u00XX
 			}
 			i++
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 || r == '\u2028' || r == '\u2029' {
-			n += 6
-		} else {
-			n += size
+			n += 6 - size
 		}
 		i += size
 	}
@@ -2715,16 +2766,16 @@ func jsonStringSize(s string) int {
 // characters escaped: invalid UTF-8 as \ufffd, and U+2028 and U+2029
 // escaped.
 func appendJSONString(dst []byte, s string) []byte {
+	return append(appendJSONText(append(dst, '"'), s), '"')
+}
+
+// appendJSONText is appendJSONString without the quotes.
+func appendJSONText(dst []byte, s string) []byte {
 	const hex = "0123456789abcdef"
-	dst = append(dst, '"')
 	start := 0
-	for i := 0; i < len(s); {
+	for i := htmlPlainTo(s, 0); i < len(s); i = htmlPlainTo(s, i) {
 		c := s[i]
 		if c < utf8.RuneSelf {
-			if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
-				i++
-				continue
-			}
 			dst = append(dst, s[start:i]...)
 			switch c {
 			case '"', '\\':
@@ -2763,10 +2814,5 @@ func appendJSONString(dst []byte, s string) []byte {
 		}
 		i += size
 	}
-	dst = append(dst, s[start:]...)
-	return append(dst, '"')
+	return append(dst, s[start:]...)
 }
-
-// bodyKept is how many bytes of a body's written items marshalBody keeps
-// to put in the body; past it they are measured and written again.
-var bodyKept = 4 << 20

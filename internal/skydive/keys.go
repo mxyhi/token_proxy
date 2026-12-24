@@ -3,6 +3,8 @@ package skydive
 import (
 	"sort"
 	"strings"
+	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -42,7 +44,13 @@ func (m Mod) Names() []string {
 type Key struct {
 	Code uint16
 	Mod  Mod
+	// Shift says that the character asked for is the key's with Shift, as +
+	// is on a US keyboard.
+	Shift bool
 }
+
+// bare is the key itself, whatever character was asked for.
+func (k Key) bare() Key { k.Shift = false; return k }
 
 var modAliases = map[string]Mod{
 	"cmd": ModCmd, "command": ModCmd, "meta": ModCmd, "super": ModCmd, "win": ModCmd, "windows": ModCmd,
@@ -68,7 +76,7 @@ var namedKeys = map[string]uint16{
 	"f11": 103, "f12": 111, "f13": 105, "f14": 107, "f15": 113, "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90,
 	"volumeup": 72, "volumedown": 73, "mute": 74,
 	"numpadenter": 76, "keypadenter": 76, "clear": 71,
-	"minus": 27, "equal": 24, "equals": 24, "plus": 24, "comma": 43, "period": 47, "dot": 47, "slash": 44, "backslash": 42,
+	"minus": 27, "equal": 24, "equals": 24, "comma": 43, "period": 47, "dot": 47, "slash": 44, "backslash": 42,
 	"semicolon": 41, "quote": 39, "apostrophe": 39, "grave": 50, "backquote": 50, "backtick": 50, "bracketleft": 33, "bracketright": 30,
 	"leftbracket": 33, "rightbracket": 30,
 }
@@ -99,13 +107,21 @@ func foldKey(s string) string {
 	return s
 }
 
+// usShifted are the characters of the US layout that take Shift, each
+// before the one its key has without.
+const usShifted = "~`!1@2#3$4%5^6&7*8(9)0_-+={[}]|\\:;\"'<,>.?/"
+
 // KeyNamed is the key called name. layout finds a character's key on the
-// keyboard in use, and may be nil.
-func KeyNamed(name string, layout func(rune) (uint16, bool)) (Key, bool) {
+// keyboard in use, and whether it takes Shift there, and may be nil. A
+// letter is its key in either case: Cmd+S is not Cmd+Shift+S.
+func KeyNamed(name string, layout func(rune) (code uint16, shift, ok bool)) (Key, bool) {
 	if name == "" {
 		return Key{}, false
 	}
 	n := foldKey(name)
+	if n == "plus" {
+		n = "+"
+	}
 	if m, ok := modAliases[n]; ok {
 		for _, x := range modNames {
 			if x.mod == m {
@@ -118,12 +134,17 @@ func KeyNamed(name string, layout func(rune) (uint16, bool)) (Key, bool) {
 	}
 	if r, size := utf8.DecodeRuneInString(n); size == len(n) && r != utf8.RuneError {
 		if layout != nil {
-			if c, ok := layout(r); ok {
-				return Key{Code: c}, true
+			if c, shift, ok := layout(r); ok {
+				// a shortcut's digit is its key alone, on a keyboard that
+				// has digits with Shift too
+				return Key{Code: c, Shift: shift && (r < '0' || r > '9')}, true
 			}
 		}
 		if c, ok := usKeys[r]; ok {
 			return Key{Code: c}, true
+		}
+		if i := strings.IndexRune(usShifted, r); i >= 0 { // the others are found by now
+			return Key{Code: usKeys[rune(usShifted[i+1])], Shift: true}, true
 		}
 	}
 	return Key{}, false
@@ -208,7 +229,7 @@ func hotkeyChord(name string, keys []string) (chord, bool) {
 	if len(parts) <= 1 {
 		parts = strings.Split(n, "+")
 		if strings.HasSuffix(n, "++") { // the + key itself
-			parts = append(strings.Split(strings.TrimSuffix(n, "++"), "+"), "=")
+			parts = append(strings.Split(strings.TrimSuffix(n, "++"), "+"), "+")
 		}
 	}
 	var c chord
@@ -223,4 +244,54 @@ func hotkeyChord(name string, keys []string) (chord, bool) {
 		c.key = foldKey(p)
 	}
 	return c, c.key != ""
+}
+
+// keystroke is one key's press while text is typed: a key by its name, or a
+// character, in UTF-16.
+type keystroke struct {
+	key  string
+	text []uint16
+}
+
+// keystrokes are the presses that type text, one for each character: an event
+// can hold more, but an app that reads its keys one by one, as Calculator
+// does, takes the first of them and drops the rest. A new line and a tab
+// are their keys, which is what an app looks for.
+func keystrokes(text string) []keystroke {
+	var out []keystroke
+	for _, r := range text {
+		switch r {
+		case '\r':
+		case '\n':
+			out = append(out, keystroke{key: "return"})
+		case '\t':
+			out = append(out, keystroke{key: "tab"})
+		default:
+			out = append(out, keystroke{text: utf16.AppendRune(nil, r)})
+		}
+	}
+	return out
+}
+
+// pressed is how long a key that is pressed stays down: a game looks once a
+// frame at what is.
+const pressed = 20 * time.Millisecond
+
+// An app that has the user's input method takes up the plain keyboard a
+// moment after it is switched to: of a text typed at once the first
+// characters were lost or came twice, up to 5ms after and not 10ms after.
+const plainTaken = 50 * time.Millisecond
+
+// typeText types the text with the plain keyboard. plain switches to it, and
+// back, and says whether the user had another.
+func typeText(text string, plain func(on bool) bool, press func(keystroke), wait func(time.Duration)) {
+	switched := plain(true)
+	defer plain(false)
+	if switched {
+		wait(plainTaken)
+	}
+	for _, k := range keystrokes(text) {
+		press(k)
+		wait(time.Millisecond)
+	}
 }

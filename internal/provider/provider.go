@@ -372,6 +372,13 @@ type Provider struct {
 	// upstreams, and a rest of half an hour held every request back until
 	// magpie restarted). Off by default: such a refusal rests it as ever.
 	LimitRestOff bool `json:"limitRestOff,omitempty"`
+	// RateRestOff rests them for a limit only once a quota is used up, as
+	// the vendor says it or a window read at 100% does: a 429 with quota
+	// left sets nothing aside (asterwyx on X: LimitRestOff, turned on for a
+	// vendor's passing 429s, left an account whose week was used up asked
+	// too). LimitRestOff stands over it. A magpie that doesn't know the
+	// field rests for both, as with neither set (RestsOnlySpent).
+	RateRestOff bool `json:"rateRestOff,omitempty"`
 	// LimitRestCap is the most, in minutes, one of its keys or accounts
 	// sits out once the vendor says it is out of quota or credit or rate
 	// limited, a time the vendor names included: a relay's "resets in 7
@@ -777,6 +784,13 @@ type Provider struct {
 	// Discord), by account and window as AccountWindowCaps. A window has
 	// one or the other.
 	AccountWindowAmounts map[string]map[string]float64 `json:"accountWindowAmounts,omitempty"`
+	// AccountWindowPaces is, for a subscription, the usage windows an
+	// account is held in once it has used more of them than the share of
+	// their time gone by (chet030714 on X), by account and window as
+	// AccountWindowCaps: true, or not there. A window may have a share or
+	// an amount beside it (cap_pace.go). An older magpie doesn't know the
+	// field and drops it when it saves the provider.
+	AccountWindowPaces map[string]map[string]bool `json:"accountWindowPaces,omitempty"`
 	// CapStop, for a subscription whose accounts are capped, ends there
 	// (plugins#349): while every account is held at its cap, a request is
 	// answered 429, as the vendor would, rather than sent on to Fallback.
@@ -850,6 +864,10 @@ type Provider struct {
 	// relay key for Claude Code, another for Codex); an agent not in it
 	// uses every one (agent_accounts.go)
 	AgentAccounts map[string]string `json:"agentAccounts,omitempty"`
+	// OnlyAgents is the agents that may use the provider at all, by the
+	// ids AgentAccounts has (CyberCaius on Discord: only Claude Code on
+	// their own subscription); none for every agent (only_agents.go)
+	OnlyAgents []string `json:"onlyAgents,omitempty"`
 	// zeroRate marks a PriceRate of 0 that is a rate, a free group's, not
 	// the price as listed; set by atKeyRate alone
 	zeroRate bool
@@ -990,7 +1008,7 @@ type Provider struct {
 	Delisted []string `json:"delisted,omitempty"`
 	// DelistedAt is when the list left out the last pick still in Models,
 	// so that every pick is in Delisted: none is served until then and
-	// pickWait after it (waitsForPicks), and the list is served as if none
+	// picksWait after it (waitsForPicks), and the list is served as if none
 	// were picked from then on. A vendor takes a model off for good too:
 	// WorkBuddy AI's free deepseek-v4.1-flash, a Free plan account's one
 	// pick, left its list for hy3, and the account was served none
@@ -1419,6 +1437,7 @@ func (p Provider) clone() Provider {
 	p.KeyAccessKeys = maps.Clone(p.KeyAccessKeys)
 	p.QuotaGroups = cloneQuotaGroups(p.QuotaGroups)
 	p.AgentAccounts = maps.Clone(p.AgentAccounts)
+	p.OnlyAgents = slices.Clone(p.OnlyAgents)
 	if p.AccountWindowCaps != nil {
 		p.AccountWindowCaps = cloneNested(p.AccountWindowCaps)
 	}
@@ -1431,6 +1450,13 @@ func (p Provider) clone() Provider {
 			m[k] = maps.Clone(v)
 		}
 		p.AccountWindowAmounts = m
+	}
+	if p.AccountWindowPaces != nil {
+		m := make(map[string]map[string]bool, len(p.AccountWindowPaces))
+		for k, v := range p.AccountWindowPaces {
+			m[k] = maps.Clone(v)
+		}
+		p.AccountWindowPaces = m
 	}
 	p.AccountConcurrency = maps.Clone(p.AccountConcurrency)
 	p.AccountWeights, p.AccountWeightTenths = maps.Clone(p.AccountWeights), maps.Clone(p.AccountWeightTenths)
@@ -1633,12 +1659,14 @@ func accountSettings(a, pk Provider) Provider {
 	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll, a.AccountModelsSeen = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll, pk.AccountModelsSeen
 	a.AccountAdded = pk.AccountAdded
 	a.AccountCaps, a.AccountWindowCaps, a.AccountWindowAmounts = pk.AccountCaps, pk.AccountWindowCaps, pk.AccountWindowAmounts
+	a.AccountWindowPaces = pk.AccountWindowPaces
 	a.AccountCapsPermille, a.AccountWindowCapsPermille = pk.AccountCapsPermille, pk.AccountWindowCapsPermille
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.UseFirst = pk.UseFirst
 	a.NoStandIn = pk.NoStandIn
 	a.AccountNames = pk.AccountNames
 	a.AgentAccounts = pk.AgentAccounts // the account each agent uses
+	a.OnlyAgents = pk.OnlyAgents       // the agents that may use it at all
 	a.MaxConcurrency, a.PinUpstream = pk.MaxConcurrency, pk.PinUpstream
 	a.MaxAccounts = pk.MaxAccounts
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait, a.NoQueue = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait, pk.NoQueue
@@ -1654,6 +1682,7 @@ func accountSettings(a, pk Provider) Provider {
 	// how long its accounts rest out of quota, and the most they rest
 	// while they keep failing (#2008); or not at all for a limit
 	a.QuotaRest, a.QuotaResetAt, a.RestCap, a.LimitRestOff = pk.QuotaRest, pk.QuotaResetAt, pk.RestCap, pk.LimitRestOff
+	a.RateRestOff = pk.RateRestOff
 	// and the most they rest for a limit, and whether one is asked again
 	// in place (#1421)
 	a.LimitRestCap, a.RetryInPlaceOff = pk.LimitRestCap, pk.RetryInPlaceOff
@@ -2077,9 +2106,10 @@ func sameStored(a, b Provider) bool {
 // delistedWith is what p.Delisted is saved as: what was set aside before,
 // as an editor sends none and couldn't show them to unpick, less what p
 // picks again; none after Select none, or the vendor's list picked in
-// place of picks (no picks saved over some).
+// place of picks (no picks saved over some, or those set aside given up,
+// DropAway), Best in family and Free only too.
 func delistedWith(p Provider, was *Provider) []string {
-	if p.ServesNone() || len(p.Models) == 0 && was != nil && len(was.Models) > 0 {
+	if p.ServesNone() || len(p.Models) == 0 && (p.BestInFamily || p.FreeOnly || was != nil && len(was.Models) > 0) {
 		return nil
 	}
 	d := p.Delisted
@@ -2170,6 +2200,9 @@ func delistedAtWith(p Provider, was *Provider) time.Time {
 // when the picks were saved before are kept too: a model the user saw and
 // left unpicked isn't new when the list that left it out for a while has it
 // again (an Our Free Model channel not read yet when the picks were saved).
+// So is one left unpicked before when the same picks are saved again: an
+// editor's Save of a new name, made while a relay lists less, says nothing
+// of it (33333 on Discord).
 // A list short of no pick is taken as it is: what it left out and lists
 // again later is new (TestClaudePicksOfEveryModelTakeOnesListedSince). A
 // provider of keys saved before PickedFrom was kept is given it at its next
@@ -2201,9 +2234,11 @@ func listedWith(p Provider, was *Provider, picked bool) []string {
 		// no list read now says nothing of what the user saw
 		return was.PickedFrom
 	}
-	if was != nil && len(ids) > 0 && len(delistedWith(p, was)) > 0 {
+	if was != nil && len(ids) > 0 {
+		short := len(delistedWith(p, was)) > 0
 		for _, id := range was.PickedFrom {
-			if !slices.Contains(ids, id) {
+			left := same && !slices.Contains(was.Models, id) && !slices.Contains(was.Delisted, id)
+			if (short || left) && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
@@ -2550,7 +2585,30 @@ func Delete(id string) error {
 	if err := forgetQianwen(id); err != nil {
 		return err
 	}
-	return forgetQianfan(id)
+	if err := forgetQianfan(id); err != nil {
+		return err
+	}
+	return forgetSkillsYes(id)
+}
+
+// forgetSkillsYes takes back the user's yes to sending the installed
+// skills' descriptions to provider id (settings.TranslateSkills): it was
+// about that provider, not one added later under its id. What it
+// translated stays; a no stays too.
+func forgetSkillsYes(id string) error {
+	s, err := settings.SharedChecked()
+	if err != nil {
+		return err
+	}
+	if s.TranslateSkills[id] != settings.SkillsTranslated {
+		return nil
+	}
+	return settings.Edit(func(s *settings.Settings) error {
+		if s.TranslateSkills[id] == settings.SkillsTranslated {
+			s.TranslateSkills[id] = settings.SkillsWereTranslated
+		}
+		return nil
+	})
 }
 
 // keyOptional is true for a server on this computer or on the user's own
@@ -2729,6 +2787,7 @@ func normalize(p Provider) Provider {
 	p.AccountCapsPermille = normalCapsPermille(p.AccountCapsPermille, p.AccountCaps)
 	p.AccountWindowCapsPermille = normalWindowCapsPermille(p.AccountWindowCapsPermille, p.AccountWindowCaps)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
+	p.AccountWindowPaces = normalWindowPaces(p.AccountWindowPaces)
 	p.AccountNames = normalAccountNames(p.AccountNames)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
 	p.Budgets = normalBudgets(p.Budgets)
@@ -2737,6 +2796,7 @@ func normalize(p Provider) Provider {
 	p.KeyRateFactors = normalKeyRateFactors(p.KeyRateFactors)
 	p.EndpointPriceRates = normalEndpointPriceRates(p)
 	p.AgentAccounts = normalAgentAccounts(p.AgentAccounts)
+	p.OnlyAgents = normalOnlyAgents(p.OnlyAgents)
 	p.KeyBalanceAuth = normalKeyBalanceAuth(p.KeyBalanceAuth, p)
 	p.KeyAccessKeys = normalKeyAccessKeys(p.KeyAccessKeys, p)
 	p.QuotaGroups = normalQuotaGroups(p.QuotaGroups)
@@ -2896,6 +2956,7 @@ func normalize(p Provider) Provider {
 		p.RestCap = min(max(p.RestCap, 0), MaxQuotaRest)
 	}
 	p.LimitRestCap = min(max(p.LimitRestCap, 0), MaxQuotaRest)
+	p.RateRestOff = p.RestsOnlySpent()
 	p.BalanceEvery = min(max(p.BalanceEvery, 0), MaxBalanceEvery)
 	if _, err := ParseResetAt(p.QuotaResetAt); err != nil {
 		p.QuotaResetAt = ""

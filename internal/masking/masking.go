@@ -60,6 +60,15 @@ func WithRoute(ctx context.Context, route string) context.Context {
 	return context.WithValue(ctx, routeKey{}, route)
 }
 
+// WithNoImages is ctx for a body that says "image/" nowhere, as it is or
+// as image\/: the caller has looked, and it isn't looked through again for
+// the images it carries (redact.Images looks for the same).
+func WithNoImages(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noImagesKey{}, true)
+}
+
+type noImagesKey struct{}
+
 type forcedKey struct{}
 
 // WithForced is ctx for masking a request a gateway key holds to masking
@@ -94,6 +103,8 @@ func optionsCtx(ctx context.Context) redact.Options {
 	o := redact.Options{Secrets: st.Redact, Personal: st.RedactPersonal, Kinds: st.RedactKinds, Words: st.RedactWords, WordsAnyCase: st.RedactWordsAnyCase, WordsWhole: st.RedactWordsWhole, Rules: st.RedactRules,
 		Actions: st.RedactActions, Allow: st.RedactAllow, Shape: st.RedactShape}
 	o.Route, _ = ctx.Value(routeKey{}).(string)
+	o.Unread = new(atomic.Bool)
+	ctx = pii.TellUnread(ctx, o.Unread)
 	if forced && !Wanted(st) {
 		o.Secrets, o.Personal = true, true
 		st.Redact, st.RedactPersonal = true, true
@@ -313,6 +324,9 @@ func model(ctx context.Context, m pii.Model, min float64, strict bool) redact.Mo
 		call, cancel := context.WithTimeout(call, wait)
 		defer cancel()
 		got, err := find(call, m, texts)
+		if err != nil {
+			pii.SayUnread(ctx)
+		}
 		var p *pii.Partial
 		switch {
 		case errors.As(err, &p):
@@ -496,7 +510,9 @@ func (Masker) JSONHitsContext(ctx context.Context, body []byte) ([]byte, []gwmw.
 		return body, nil
 	}
 	var hits []gwmw.Hit
-	body = images(body, o, settings.Shared(), &hits)
+	if ctx.Value(noImagesKey{}) == nil {
+		body = images(body, o, settings.Shared(), &hits)
+	}
 	o.Seen = told(&hits)
 	out, _ := redact.MaskJSON(body, o)
 	return out, hits

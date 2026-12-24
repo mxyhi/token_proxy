@@ -554,6 +554,15 @@ type Limit struct {
 	// its own calls (QuotaWindow.Holds, else the last kept: KeptWhole);
 	// nil when not known. ShortRatio weighs a short window by it.
 	whole *WindowHolds
+	// part is the whole window's share of the plan's month
+	// (QuotaWindow.part); zero when not told
+	part float64
+	// ahead is until when the window is ahead of its pace, zero when it
+	// isn't (QuotaWindow.AheadUntil); pace the line it was judged by, as
+	// read at pacedAt
+	ahead   time.Time
+	pace    paceLine
+	pacedAt time.Time
 }
 
 // OnCredits says whether the account goes on past its allowance on its
@@ -793,26 +802,9 @@ func (a Allowance) renewing(model string, now time.Time) []Limit {
 	restart := a.Restarts(now)
 	var ls []Limit
 	for _, l := range a {
-		if !l.applies(model) {
-			continue
+		if l.applies(model) {
+			ls = append(ls, l.renewing(now, restart))
 		}
-		if !l.Resets.After(now) {
-			l.Used, l.Amount = 0, 0 // its reset has passed: empty again
-			l.Resets = time.Time{}
-			if l.Span > 0 {
-				l.Resets = now.Add(l.Span)
-			}
-		}
-		if l.Outlasts > 0 && l.atReset(min(100, max(0, l.Used))) <= 0 {
-			// all it has left outlasts its reset: nothing is lost then,
-			// so it renews when its credits run out, if that is told
-			l.Resets = time.Time{}
-		}
-		if l.RunsOut.After(now) && (l.Resets.IsZero() || l.RunsOut.Before(l.Resets)) {
-			l.Resets = l.RunsOut
-		}
-		l.Resets = restarted(l.Resets, restart)
-		ls = append(ls, l)
 	}
 	sort.SliceStable(ls, func(i, j int) bool {
 		if ls[i].Span != ls[j].Span {
@@ -821,6 +813,79 @@ func (a Allowance) renewing(model string, now time.Time) []Limit {
 		return ls[i].Resets.After(ls[j].Resets)
 	})
 	return ls
+}
+
+// renewing is l with Resets its renewal as Renewal tells it; restart is
+// Allowance.Restarts.
+func (l Limit) renewing(now, restart time.Time) Limit {
+	if !l.Resets.After(now) {
+		l.Used, l.Amount = 0, 0 // its reset has passed: empty again
+		l.Resets = time.Time{}
+		if l.Span > 0 {
+			l.Resets = now.Add(l.Span)
+		}
+	}
+	if l.Outlasts > 0 && l.atReset(min(100, max(0, l.Used))) <= 0 {
+		// all it has left outlasts its reset: nothing is lost then,
+		// so it renews when its credits run out, if that is told
+		l.Resets = time.Time{}
+	}
+	if l.RunsOut.After(now) && (l.Resets.IsZero() || l.RunsOut.Before(l.Resets)) {
+		l.Resets = l.RunsOut
+	}
+	l.Resets = restarted(l.Resets, restart)
+	return l
+}
+
+// LostAt is when the soonest of what the windows that count model have
+// left is lost: the first of their renewals (Renewal). A window shorter
+// than a day beside a longer one that counts model too only caps how fast
+// that one is spent: what it has left at its reset is still there in the
+// week or the month, so it tells no loss (asterwyx on X: a token plan's
+// five hours are a speed limit, and only the month's end loses anything).
+// In the last hours before the week or the month renews, that renewal is
+// the soonest by itself. A window that doesn't say how long it runs is
+// taken for a longer one, as Pace takes it; a wallet's balance isn't, as
+// the cap is no part of it. With a cap left out so and the longer window's
+// reset not told, or not started, or not read where a reading may leave it
+// out (partial), when anything is lost isn't known: zero. An account with
+// nothing longer than its five hours loses what they have left at their
+// reset.
+func (a Allowance) LostAt(model string, now time.Time) time.Time {
+	model = strings.ToLower(model)
+	restart := a.Restarts(now)
+	var first, longer time.Time
+	var capped, budget bool
+	for _, l := range a {
+		if !l.applies(model) {
+			continue
+		}
+		at := l.renewing(now, restart).Resets
+		first = sooner(first, at)
+		switch {
+		case l.Span > 0 && l.Span < budgetSpan:
+			capped = true
+			budget = budget || l.partial // a week may be there, not read
+		case l.Balance != nil:
+			longer = sooner(longer, at)
+		default:
+			budget = true
+			l.Span = 0 // not started, its end isn't set: not a span from now
+			longer = sooner(longer, l.renewing(now, restart).Resets)
+		}
+	}
+	if capped && budget {
+		return longer
+	}
+	return first
+}
+
+// sooner is the earlier of two times, zero being not known.
+func sooner(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // Unreached is how many of Renewal's windows, the biggest first, Smart
@@ -1173,8 +1238,9 @@ const shortPerWeek = 7.0
 
 // ShortRatio is how many times short's whole the budget window week
 // holds, both read as shares: the vendor's own counts of the two, when
-// it tells both in one unit; else the wholes magpie reckoned from its
-// own calls (WindowHolds, Limit.whole: by API-priced cost when both are
+// it tells both in one unit; else what its docs say each is of the
+// plan's month (QuotaWindow.part); else the wholes magpie reckoned from
+// its own calls (WindowHolds, Limit.whole: by API-priced cost when both are
 // priced, else by tokens); else shortPerWeek for five hours in a week,
 // scaled to the spans they have (a month holds four and a bit weeks, an
 // hour a fifth of five). A told or reckoned ratio below one, or above
@@ -1191,6 +1257,11 @@ func ShortRatio(week, short Limit) float64 {
 	sane := func(r float64) bool { return r >= 1 && r <= float64(ws)/float64(ss) }
 	if week.Of > 0 && short.Of > 0 && week.Unit == short.Unit {
 		if r := week.Of / short.Of; sane(r) {
+			return r
+		}
+	}
+	if week.part > 0 && short.part > 0 {
+		if r := week.part / short.part; sane(r) {
 			return r
 		}
 	}
@@ -1315,7 +1386,7 @@ func readAllowances(agent string) map[string]Allowance {
 				if q.Error != "" || len(q.Windows) == 0 {
 					continue
 				}
-				if a, ok := routedAllowance(agent, user, q, time.Now()); ok {
+				if a, ok := readAllowance(agent, user, q, time.Now()); ok {
 					all[user] = a
 				}
 			}
@@ -1351,6 +1422,9 @@ func readAllowances(agent string) map[string]Allowance {
 					// to 80% and an eighth four-point turn took it to 92%
 					// of its 90% cap (#9237)
 					if was, ok := knownAllowance(c.m[agent], user); ok {
+						if q := readings[user]; q.ReadError != "" && !q.ReadDeferred {
+							was = was.unread() // held by its pace no longer than an hour
+						}
 						all[user] = was
 						continue
 					}
@@ -1697,17 +1771,24 @@ func (a Allowance) restartedBy(runsOut time.Time) Allowance {
 // (#3650): the account is then not known, as one never read, rather than
 // one with all of it left, ahead of the rest.
 func routedAllowance(agent, user string, q SubscriptionQuota, now time.Time) (Allowance, bool) {
+	return allowanceRead(agent, user, q, now, false)
+}
+
+// readAllowance is routedAllowance of a reading just made, kept for the
+// next one to be judged by (aheadWindows).
+func readAllowance(agent, user string, q SubscriptionQuota, now time.Time) (Allowance, bool) {
+	return allowanceRead(agent, user, q, now, true)
+}
+
+func allowanceRead(agent, user string, q SubscriptionQuota, now time.Time, keep bool) (Allowance, bool) {
+	ws := aheadWindows(q, paceWho(q.Provider, user), now, keep) // its own copy
 	// each window's whole, for ShortRatio: the reading's own, else the
-	// last kept; q.Windows is left as it is
-	ws, cloned := q.Windows, false
-	for i, w := range q.Windows {
+	// last kept
+	for i, w := range ws {
 		if w.Holds != nil || w.Aside || w.Text {
 			continue
 		}
 		if h := KeptWhole(q.Provider, q.User, w.LineName()); h != nil {
-			if !cloned {
-				ws, cloned = slices.Clone(ws), true
-			}
 			ws[i].Holds = h
 		}
 	}
@@ -1762,7 +1843,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		if w.Aside || w.Text {
 			continue
 		}
-		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w), whole: w.Holds}
+		l := Limit{Used: w.Used, Span: w.Span, Model: w.Model, Amount: w.Amount, Of: w.Limit, Unit: w.Unit, matches: w.matches, partial: w.partial, Name: w.Name, Credits: w.Credits, Resets: resets(w), whole: w.Holds, part: w.part}
 		if ids := families[w.Model]; ids != nil && w.Family != "" && w.matches == nil {
 			l.Model = ""
 			l.matches = func(model string) bool { return ids[model] }
@@ -1783,7 +1864,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 				l.Used = max(l.Used, 100)
 			}
 		}
-		a = append(a, l)
+		a = append(a, l.paced(w))
 	}
 	// a pool's own windows, set aside for routing, hold its models at
 	// their caps (pluviophile714 on Discord), under their LineName
@@ -1791,7 +1872,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		if !w.PoolWindow() || w.Text {
 			continue
 		}
-		pl := Limit{Used: w.Used, Span: w.Span, Name: w.LineName(), Resets: resets(w)}
+		pl := Limit{Used: w.Used, Span: w.Span, Name: w.LineName(), Resets: resets(w)}.paced(w)
 		for _, m := range PoolMembers(ws, w) {
 			if i, ok := at[m.Model]; ok {
 				a[i].pool = append(a[i].pool, pl)
@@ -1808,7 +1889,7 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 		}
 		// with its count, so a cap of an amount of its unit holds too
 		al := Limit{Used: w.Used, Span: w.Span, Name: w.Name, Resets: resets(w), aside: true,
-			Amount: w.Amount, Of: w.Limit, Unit: w.Unit, extra: w.Extra, Free: w.Free}
+			Amount: w.Amount, Of: w.Limit, Unit: w.Unit, extra: w.Extra, Free: w.Free}.paced(w)
 		for i := range a {
 			a[i].pool = append(a[i].pool, al)
 		}

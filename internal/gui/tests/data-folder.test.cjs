@@ -14,7 +14,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { openPart } = require("./reader.cjs");
+const { openPart, recordNavigationErrors } = require("./reader.cjs");
 const { strings } = require("./strings.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
@@ -74,7 +74,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const page = await (await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: "reduce" })).newPage();
         const errors = [], posts = [];
         const state = { view: { ...home }, other: false };
-        page.on("pageerror", (e) => errors.push(e.message));
+        recordNavigationErrors(page, engine, errors);
         await page.route("**/*", serve(lang, posts, state));
         t.after(async () => {
           if (process.env.ARTIFACT_DIR) {
@@ -92,8 +92,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const list = page.locator("#syncList");
         const row = list.locator(".row.pref.data-folder");
         await row.waitFor({ state: "visible" });
-        // Reload restores Settings and Sync from the URL. Pressing Settings
-        // again would fold its desktop sub-navigation (#7419).
+        // the app opened again on the server's view now: it comes back to
+        // Settings on the tab it was on, with nothing pressed. Settings
+        // pressed again would fold its tabs away in the sidebar
         const reopen = async () => {
           await page.reload();
           await row.waitFor({ state: "visible" });

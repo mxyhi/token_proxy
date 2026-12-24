@@ -35,7 +35,6 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -130,9 +129,11 @@ type raycastProvider struct {
 // model with effort levels.
 func raycastProviderYAML(gw string) raycastProvider {
 	ms := []raycastModel{}
-	for _, m := range sharedModels("raycast") {
+	shared := sharedModels("raycast")
+	noTemperature := noTemperatureIn(shared)
+	for _, m := range shared {
 		ms = append(ms, raycastModel{ID: m.ID, Name: cmp.Or(m.Name, m.ID), Context: m.Context, Abilities: raycastAbilities{
-			Temperature:     raycastSupported{raycastTemperature(m)},
+			Temperature:     raycastSupported{!noTemperature[m.ID] && !picksPerRequest(m)},
 			Vision:          raycastSupported{m.Images},
 			SystemMessage:   raycastSupported{true},
 			Tools:           raycastSupported{true},
@@ -143,23 +144,12 @@ func raycastProviderYAML(gw string) raycastProvider {
 		APIKeys: map[string]string{magpieID: agentKeyAt("raycast", gw)}, Models: ms}
 }
 
-// raycastTemperature reports whether providers.yaml should advertise
-// temperature as supported for m. A model whose catalog carries an answer
-// keeps it; otherwise the provider's own RejectsTemperature applies, and
-// Copilot's Auto — which picks its target model per request and can pick
-// one (gpt-6-luna) that refuses temperature (#8146) — promises no
-// temperature. Unknown models keep Raycast's default (true).
-func raycastTemperature(m catalog.Model) bool {
-	if m.Temperature != nil {
-		return *m.Temperature
-	}
-	if p, model, ok := provider.Resolve(m.ID); ok {
-		if a := p.Account; a != nil && a.Agent == "copilot" && model == provider.CopilotAuto {
-			return false
-		}
-		return !p.RejectsTemperature(model)
-	}
-	return true
+// picksPerRequest is Copilot's Auto, which picks its target model per
+// request and can pick one (gpt-6-luna) that refuses temperature (#8146),
+// so Raycast is promised none.
+func picksPerRequest(m catalog.Model) bool {
+	p, model, ok := provider.Resolve(m.ID)
+	return ok && p.Account != nil && p.Account.Agent == "copilot" && model == provider.CopilotAuto
 }
 
 // raycastWired says whether providers.yaml has magpie's entry.
@@ -255,26 +245,28 @@ func raycastUnwire(path string) error {
 	if !raycastWired(path) {
 		return nil
 	}
-	err := edit.EditYAMLNode(path, "providers", func(n *yaml.Node) (bool, bool) {
-		if n == nil || n.Kind != yaml.SequenceNode {
-			return false, false
+	return edit.Once(path, func(file string) error {
+		err := edit.EditYAMLNode(file, "providers", func(n *yaml.Node) (bool, bool) {
+			if n == nil || n.Kind != yaml.SequenceNode {
+				return false, false
+			}
+			i := raycastIndex(n)
+			if i < 0 {
+				return false, false
+			}
+			n.Content = slices.Delete(n.Content, i, i+1)
+			return true, len(n.Content) == 0
+		})
+		if err != nil {
+			return err
 		}
-		i := raycastIndex(n)
-		if i < 0 {
-			return false, false
+		// what deleting the list leaves of a file with nothing else: {}
+		var rest map[string]any
+		if b, err := edit.Read(file); err == nil && yaml.Unmarshal(b, &rest) == nil && len(rest) == 0 && !bytes.Contains(b, []byte("#")) {
+			return edit.Remove(file)
 		}
-		n.Content = slices.Delete(n.Content, i, i+1)
-		return true, len(n.Content) == 0
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	// what deleting the list leaves of a file with nothing else: {}
-	var rest map[string]any
-	if b, err := os.ReadFile(path); err == nil && yaml.Unmarshal(b, &rest) == nil && len(rest) == 0 && !bytes.Contains(b, []byte("#")) {
-		return os.Remove(path)
-	}
-	return nil
 }
 
 // mergeYAMLKept is want with each key of have that want lacks, mappings in

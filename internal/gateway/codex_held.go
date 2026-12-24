@@ -69,7 +69,10 @@ func codexHoldKey(base string, on *provider.Provider) string {
 // the window renews with its credits unspent.
 // most, when not 0, is the most the user set a limit rests the account
 // (provider.LimitRestCap, #1421).
-func noteCodexHold(who string, status int, header http.Header, body []byte, onCredits bool, most time.Duration) {
+// onlySpent: the user has it rest only for a quota used up
+// (provider.RateRestOff), so a rate limit back within farWait holds
+// nothing, as the accounts loop rests nothing for one.
+func noteCodexHold(who string, status int, header http.Header, body []byte, onCredits, onlySpent bool, most time.Duration) {
 	if who == "" || status != http.StatusTooManyRequests || !vendorSaidWhen(header, body) {
 		return
 	}
@@ -80,6 +83,9 @@ func noteCodexHold(who string, status int, header http.Header, body []byte, onCr
 	now := time.Now()
 	d := retryAfter(header, now)
 	d = max(d, min(resetsNoted(header, now), longestQuota), min(resetsAt(body, now), longestQuota))
+	if onlySpent && why == failRate && passingRate(header, body, now) {
+		return
+	}
 	if onCredits && why == failQuota {
 		d = min(d, fallbackCooldown)
 	}
@@ -123,7 +129,8 @@ func codexOverKey(who, model string) string {
 // up to overloadRestMost. Overloaded again while it still rests keeps
 // the step. Before, Codex's one account was asked again every turn, up
 // to 1+lastRetries times each, for as long as the overload lasted
-// (#9333).
+// (#9333). After the first rest a real Codex's turn asks it once a rest
+// (codexOverloadGoing).
 func noteCodexOverload(who, model string, status int, header http.Header, body []byte) {
 	key := codexOverKey(who, model)
 	if key == "" {
@@ -148,6 +155,21 @@ func noteCodexOverload(who, model string, status int, header http.Header, body [
 		return // a longer hold stands
 	}
 	codexHolds.m[key] = codexHold{until: until, status: status, why: "overloaded", body: append([]byte(nil), body...)}
+}
+
+// codexOverloadGoing says who's model was overloaded when last asked, its
+// spell not ended by an answer (codexOverloadAnswered) or by
+// overloadForget: at the next 529 a real Codex, which asks again for one
+// by itself, is told at once rather than the account asked again.
+func codexOverloadGoing(who, model string, now time.Time) bool {
+	key := codexOverKey(who, model)
+	if key == "" {
+		return false
+	}
+	codexHolds.Lock()
+	defer codexHolds.Unlock()
+	run, ok := codexHolds.over[key]
+	return ok && run.n > 0 && now.Sub(run.at) < overloadForget
 }
 
 // codexOverloadAnswered ends who's model's overload run: it answered.

@@ -510,6 +510,7 @@ func saveUnseen(l List) error {
 	// the list an older version kept with a token is the .bak now
 	defer leaveUsersOutOfBak()
 	defer filememo.Forget() // what follows plugins.json looks again (Written)
+	defer lookAgain()
 	if runtime.GOOS == "windows" {
 		listIOMu.Lock()
 		defer listIOMu.Unlock()
@@ -1372,12 +1373,15 @@ var bunDownloadCut = lazyre.New(`(?m)^\s*error: [A-Za-z][A-Za-z0-9_]* downloadin
 // installOnce is one try of install. An npm version flagged as malware,
 // or one the advisories can't be asked of now, is never installed:
 // refused before Bun runs when the version is known, and taken out again
-// when Bun picked it (afterInstall). Every install of an npm plugin comes
+// when Bun picked it (afterInstall). The one exception is a version that
+// can't be checked and comes from the community repo's dist branch, not
+// from npm (refuseMalware says why). Every install of an npm plugin comes
 // here: the Plugins page's, an update (by hand or by itself), a moved
 // subscription's, a preset's, a plugin installed again for being missing,
 // pi for a pi plugin.
 func installOnce(ctx context.Context, spec string) error {
-	if err := refuseMalware(ctx, spec); err != nil {
+	spec, vouched, err := refuseMalware(ctx, spec)
+	if err != nil {
 		return err
 	}
 	bun, err := Bun(ctx)
@@ -1412,6 +1416,9 @@ func installOnce(ctx context.Context, spec string) error {
 	_ = refreshGitCache(ctx, spec)
 	mendDist(ctx, bun)
 	before := depsNow()
+	if vouched != nil {
+		return addVouched(ctx, bun, spec, *vouched, before)
+	}
 	err = bunAdd(ctx, bun, spec)
 	// npm's newest is asked of npm's own registry beside npmmirror
 	// (fetchLatest), which may not have copied it yet: bun, installing
@@ -1460,6 +1467,26 @@ func installOnce(ctx context.Context, spec string) error {
 	}
 	if err := afterInstall(ctx, bun, spec, before); err != nil {
 		return err
+	}
+	pruneDist()
+	pruneInstallCache()
+	return nil
+}
+
+// addVouched installs the community repo's own tarball for spec, whose
+// npm copy the advisories couldn't be asked about, or npm doesn't give
+// (refuseMalware): npm's is never added, and there is nothing to check
+// after (the tarball's bytes are the ones the dist branch names, and Bun's
+// copy is checked against them).
+// installMu held.
+func addVouched(ctx context.Context, bun, spec string, t distTarball, before depsState) error {
+	if err := t.add(ctx, bun); err != nil {
+		err = fmt.Errorf("from the community repo's dist branch: %w", err)
+		if errors.Is(err, errDistPartial) || !othersFailed(err, spec, t.version) {
+			before.undo()
+			return err
+		}
+		log.Printf("plugins: %s installed; Bun couldn't install %s: %v", spec, strings.Join(failedOf(err), ", "), err)
 	}
 	pruneDist()
 	pruneInstallCache()

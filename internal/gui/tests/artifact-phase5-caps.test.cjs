@@ -1,7 +1,8 @@
 // Phase 5 E2E tests (Chromium + WebKit):
 // - claude.use("endpoints"): openapi(), fetch() -> standard Response, Set-Cookie stripped, undeclared path rejected
 // - claude.use("server"): journal.append(), offline unsent queue + flush, computed, text.splice + onChange, files
-// - claude.use("call"): start() with page tools, .call-bar UI, type() -> tool execute -> toolResult -> onReplyText, mute, end
+// - claude.use("call"): start() with page tools, .call-bar UI, type() -> tool execute -> toolResult -> onReplyText, mute, end;
+//   the microphone asks the viewer, in the shell, and ends with the call
 // - claude.use("desktop"): os.platform, fs appdata, window.setBounds, CSS app-region drag regions,
 //   3-tier Full Computer Access consent prompt (.dwarn), childProcess.exec after grant, Desktop tier selector in Permissions
 const assert = require("node:assert/strict");
@@ -33,7 +34,26 @@ function listen(server) {
   return new Promise((res) => server.listen(0, "127.0.0.1", () => res("http://127.0.0.1:" + server.address().port)));
 }
 
-const launch = (engine) => (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+const launch = (engine) => (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium", args: ["--autoplay-policy=no-user-gesture-required"] }));
+
+// the shell's microphone: a tone, how often it was opened, and each stream
+const MIC = `(() => {
+  if (window.top !== window) return;
+  window.__mic = { calls: 0, streams: [], hold: null };
+  const md = window.MediaDevices ? MediaDevices.prototype : {};
+  if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: md });
+  md.getUserMedia = async () => {
+    __mic.calls++;
+    await __mic.hold;
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator(), dst = ctx.createMediaStreamDestination();
+    osc.connect(dst);
+    osc.start();
+    ctx.resume();
+    __mic.streams.push(dst.stream);
+    return dst.stream;
+  };
+})();`;
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(`Phase 5 capabilities: endpoints, server, call, desktop (${engine})`, async (t) => {
@@ -49,6 +69,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       desktopTier: "default",
       desktopFiles: {},
       desktopCalls: [],
+      asks: 0, asksUp: new Set(), holdReply: null,
       callOps: [],
       dragRegions: [],
       callToolResults: [],
@@ -296,6 +317,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         }
         if (url.pathname === "/a/p5demo/_api/desktop") {
           srvState.desktopCalls.push(b);
+          // a question holds the windows; the answer to "on" waits for them
+          if (b.ask === "on") {
+            const id = "ask" + ++srvState.asks;
+            return void (srvState.holdReply || Promise.resolve()).then(() => { srvState.asksUp.add(id); sendJSON(200, { ok: true, value: id }); });
+          }
+          if (b.ask) { if (b.ask === "off") srvState.asksUp.delete(b.id); return sendJSON(200, { ok: true, value: true }); }
+          if (b.tier && b.tier !== "default" && !srvState.asksUp.has(b.id)) return sendJSON(403, { ok: false, error: { code: "EPERM", message: "no question is up" } });
           if (b.tier) { srvState.desktopTier = b.tier; return sendJSON(200, { ok: true, value: { tier: b.tier } }); }
           if (b.module === "permissions") {
             if (b.method === "state") return sendJSON(200, { ok: true, value: { tier: srvState.desktopTier } });
@@ -362,6 +390,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     t.after(() => browser.close());
     const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
     const page = await context.newPage();
+    await page.addInitScript(MIC);
     page.setDefaultTimeout(10000);
     page.setDefaultNavigationTimeout(60000);
 
@@ -444,6 +473,125 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.ok(srvState.wsMsgs.some((m) => m.type === "commit"), "endTurn commit forwarded over WS");
     assert.ok(srvState.wsMsgs.some((m) => m.type === "text" && m.text === "Hello realtime"));
     assert.ok(srvState.wsMsgs.some((m) => m.type === "interrupt"));
+
+    // 3c. the call's microphone opens when the viewer says so, and not before
+    const startCall = () => frame.evaluate(() => claude.use("call").then((c) => c.start({ prompt: "Listen" })).then(() => {}));
+    const endCall = () => frame.evaluate(() => window.runCallEnd());
+    const pageMute = (on) => frame.evaluate((v) => claude.use("call").then((c) => c.mute(v)), on);
+    const mics = () => page.evaluate(() => __mic.calls);
+    const live = () => page.evaluate(() => __mic.streams.filter((x) => x.getTracks().some((k) => k.readyState === "live")).length);
+    const until = async (what, fn) => {
+      for (let i = 0; i < 200; i++) { if (await fn()) return; await page.waitForTimeout(50); }
+      assert.fail("never: " + what);
+    };
+    const micBtn = (name) => page.locator(".call-bar button", { hasText: new RegExp("^" + name + "$") });
+    const ask = page.locator(".pop.save.in .ask", { hasText: "Microphone" });
+    const answer = async (yes) => {
+      await page.locator(yes ? ".pop.save.in .acts .btn.primary:enabled" : ".pop.save.in .acts .btn:not(.primary):enabled").click();
+      await page.locator(".pop.save").waitFor({ state: "detached" });
+    };
+    const inPerms = async (choice) => {
+      const closed = frame.evaluate(() => claude.use("permissions").then((p) => p.manage()));
+      await page.locator(".perms .perm", { hasText: "Voice call" }).locator("button:enabled", { hasText: new RegExp("^" + choice + "$") }).click();
+      await page.locator(".perms > .acts .btn").click();
+      await closed;
+      await page.locator(".perms").waitFor({ state: "detached" });
+    };
+    assert.equal(await mics(), 0, "a call opened the microphone before the viewer was asked");
+
+    // the call that ended took its question with it, and the next asks by
+    // itself once a closed question may be asked again
+    assert.equal(await page.locator(".pop.save.in").count(), 0, "the question outlived its call");
+    await page.waitForTimeout(3000);
+    await startCall();
+    await ask.waitFor();
+    await micBtn("Unmute").waitFor();
+    assert.equal(await mics(), 0);
+
+    // one right after it doesn't: a page can't ask call after call. The call
+    // goes on without a microphone, and says it is muted
+    const took = await frame.evaluate(async () => {
+      const c = await claude.use("call"), at = Date.now();
+      await c.end();
+      await c.start({ prompt: "Listen" });
+      await new Promise((r) => setTimeout(r, 200));
+      return Date.now() - at;
+    });
+    if (took < 3000) assert.equal(await ask.count(), 0, "a page asked again at once");
+    await micBtn("Unmute").waitFor();
+    assert.equal(await pageMute(false), true, "the page can't turn on what the viewer didn't allow");
+    assert.equal(await mics(), 0);
+
+    // the viewer's own click asks; a no is kept, for the next call too
+    await micBtn("Unmute").click();
+    await ask.waitFor();
+    assert.equal(await ask.textContent(), "Let “Phase 5 Demo” use Microphone?");
+    await answer(false);
+    await micBtn("Unmute").waitFor();
+    await endCall();
+    await startCall();
+    await micBtn("Unmute").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await ask.count(), 0, "a page asked again over the viewer's no");
+    assert.equal(await mics(), 0);
+
+    // a yes opens it in the shell alone: the page's frame has no microphone
+    await micBtn("Unmute").click();
+    await ask.waitFor();
+    assert.equal(await mics(), 0);
+    await answer(true);
+    await micBtn("Mute").waitFor();
+    assert.equal(await mics(), 1);
+    assert.doesNotMatch(await page.locator("#page").getAttribute("allow"), /microphone/, "the page was handed the microphone");
+    const sent = () => srvState.wsMsgs.filter((m) => m.type === "audio").length;
+    srvState.wsMsgs.length = 0;
+    await until("sound reaches the call", async () => sent() > 0);
+
+    // the viewer's Mute is theirs: the page doesn't undo it
+    await micBtn("Mute").click();
+    await micBtn("Unmute").waitFor();
+    assert.equal(await pageMute(false), true, "the page took back the viewer's Mute");
+    await page.waitForTimeout(150);
+    srvState.wsMsgs.length = 0;
+    await page.waitForTimeout(400);
+    assert.equal(sent(), 0, "sound went out while the viewer had it muted");
+    await micBtn("Unmute").click();
+    await micBtn("Mute").waitFor();
+    assert.equal(await mics(), 1);
+
+    // it ends with the call, and the next one doesn't ask again
+    await endCall();
+    assert.equal(await live(), 0, "the microphone outlived its call");
+    await startCall();
+    await micBtn("Mute").waitFor();
+    assert.equal(await mics(), 2);
+    assert.equal(await ask.count(), 0);
+
+    // taken back in Permissions it stops at once
+    await inPerms("Don't allow");
+    await micBtn("Unmute").waitFor();
+    assert.equal(await live(), 0, "the microphone went on after the viewer took it back");
+    await endCall();
+
+    // a microphone that opens after its call ended is closed again
+    await inPerms("Allow");
+    await page.evaluate(() => { __mic.hold = new Promise((r) => { __mic.go = r; }); });
+    await startCall();
+    await until("the microphone is asked of the browser", async () => (await mics()) === 3);
+    await endCall();
+    await startCall();
+    await until("the next call's too", async () => (await mics()) === 4);
+    await page.evaluate(() => { __mic.go(); __mic.hold = null; });
+    await micBtn("Mute").waitFor();
+    await until("both opened", async () => (await page.evaluate(() => __mic.streams.length)) === 4);
+    await page.waitForTimeout(100);
+    assert.equal(await live(), 1, "an ended call's microphone stayed open");
+
+    // the page that called is gone: so is its call
+    await frame.evaluate(() => { setTimeout(() => location.reload(), 0); });
+    await page.locator(".call-bar").waitFor({ state: "detached" });
+    assert.equal(await live(), 0, "the microphone outlived the page");
+    await frame.waitForFunction(() => typeof window.runCallEnd === "function" && !!window.claude);
     srvState.callRealtime = false;
 
     // The page posts to the shell itself, past runtime.js: what it adds to a
@@ -478,7 +626,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         res({ value: e.data.value, code: e.data.error && e.data.error.code });
       });
       parent.postMessage(Object.assign({ magpie: "artifact-shell", type: "desktop-rpc", req }, m), "*");
-      setTimeout(() => res({ code: "TIMEOUT" }), 3000);
+      setTimeout(() => res({ code: "TIMEOUT" }), 60000); // every one gets an answer; a busy machine takes seconds over a question
     }), msg);
     for (const m of [
       { module: "permissions", method: "setTier", args: ["full"] },
@@ -497,24 +645,43 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
     assert.deepEqual(srvState.desktopCalls.filter((c) => c.tier || c.method === "setTier"), [], "nothing the page sent carried a tier");
 
+    // A question's buttons wait for the windows to be held plain, whatever
+    // the page says of itself; it ends with the answer
+    let held;
+    srvState.holdReply = new Promise((res) => (held = res));
+    await frame.evaluate(() => parent.postMessage({ magpie: "artifact-shell", type: "hello", desktop: false }, "*"));
+    const slow = raw({ module: "permissions", method: "request", args: ["app"] });
+    await page.locator(".pop.save .ask").waitFor({ state: "visible" });
+    await page.waitForTimeout(900);
+    assert.equal(await page.locator(".pop.save .acts .btn:enabled").count(), 0, "a question took an answer before the windows were held");
+    held();
+    srvState.holdReply = null;
+    await page.locator(".pop.save .acts .btn.primary:enabled").waitFor();
+    assert.equal(srvState.asksUp.size, 1);
+    await page.locator(".pop.save .acts .btn:not(.primary)").click();
+    assert.equal((await slow).code, "EPERM");
+    await page.locator(".pop.save").waitFor({ state: "detached" });
+    await page.waitForTimeout(100);
+    assert.equal(srvState.asksUp.size, 0, "the windows are held after the answer");
+
     // A window of the page's own on the desktop opens when the viewer says
     // so, and not before; once they did, it opens again without asking
     const installs = () => srvState.desktopCalls.filter((c) => c.module === "install" && c.method === "request").length;
     const install = () => frame.evaluate(() => claude.use("desktop").then((d) => d.install.request()).then((v) => v, (e) => e.code));
-    let ask = install();
+    let asked = install();
     await page.locator(".pop.save .ask").waitFor({ state: "visible" });
     assert.match(await page.locator(".pop.save .ask").textContent(), /^Install “.+”\?$/);
     assert.equal(await page.locator(".pop.save .acts .btn.primary").isDisabled(), true, "a click meant for the page doesn't answer");
     assert.equal((await raw({ module: "permissions", method: "request", args: ["full"] })).code, "EBUSY", "another question while this one is up");
-    await page.waitForTimeout(420);
+    await page.locator(".pop.save .acts .btn.primary:enabled").waitFor();
     assert.equal(installs(), 0, "a window opened before the viewer answered");
     await page.locator(".pop.save .acts .btn:not(.primary)").click();
-    assert.equal(await ask, "EPERM");
+    assert.equal(await asked, "EPERM");
     assert.equal(installs(), 0, "a window opened after the viewer said no");
     await page.locator(".pop.save").waitFor({ state: "detached" });
-    ask = install();
+    asked = install();
     await page.locator(".pop.save .acts .btn.primary:enabled").click();
-    assert.equal(await ask, "installed");
+    assert.equal(await asked, "installed");
     assert.equal(installs(), 1);
     await page.locator(".pop.save").waitFor({ state: "detached" });
     assert.equal(await install(), "installed");
@@ -523,8 +690,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     // Request Full Computer Access -> consent alertdialog with red .dwarn appears
     const reqFullP = frame.evaluate(() => window.requestDesktopFull());
     await page.locator(".dwarn").waitFor({ state: "visible" });
-    await page.waitForTimeout(420); // ARM click-protection delay
-    await page.locator(".pop.save .acts .btn.primary").click();
+    await page.locator(".pop.save .acts .btn.primary:enabled").click();
     const granted = await reqFullP;
     assert.equal(granted.tier, "full");
 
@@ -537,8 +703,24 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.locator(".perms").waitFor({ state: "visible" });
     const permsText = await page.locator(".perms").textContent();
     assert.match(permsText, /Desktop access/);
-    await page.locator(".perms .acts .btn").click();
+    // In the panel less access is one click, and Full says what it is first
+    const tierBtn = (name) => page.locator(".perms .perm", { hasText: "Desktop access" }).locator("button", { hasText: name });
+    await tierBtn("Default tier").click();
+    await page.locator(".perms button.on", { hasText: "Default tier" }).waitFor();
+    assert.equal(srvState.desktopTier, "default");
+    await tierBtn("App tier").click();
+    await page.locator(".perms button.on", { hasText: "App tier" }).waitFor();
+    assert.equal(srvState.desktopTier, "app");
+    await tierBtn("Full tier").click();
+    await page.locator(".dwarn").waitFor({ state: "visible" });
+    assert.equal(srvState.desktopTier, "app", "Full was given without its warning");
+    await page.locator(".pop.save:not(.perms) .acts .btn.primary:enabled").click();
+    await page.locator(".perms button.on", { hasText: "Full tier" }).waitFor();
+    assert.equal(srvState.desktopTier, "full");
+    await page.locator(".perms > .acts .btn").click();
     await permsP;
+    await page.waitForTimeout(100);
+    assert.equal(srvState.asksUp.size, 0, "the windows are held after the panel closed");
 
     assert.deepEqual(errors, [], "no uncaught page errors");
   });

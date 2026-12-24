@@ -127,17 +127,14 @@ func pausedOwn(ls []savedLogin, agent, user string) bool {
 // OwnPaused says the provider is the account a Claude Code or Codex agent
 // is signed in to, paused while another of its accounts is on (#263): the
 // gateway passes over it, the agent staying signed in to it. A request's
-// plan asks it of every account provider, each ask its own read of
-// logins.json under its lock: listed once a request, as Logins is (#5104),
-// and a write lists it anew.
+// plan asks it of every account provider: listed once a request, as Logins
+// is (#5104), and a write lists it anew.
 func (p Provider) OwnPaused() bool {
 	if p.Account == nil || p.Account.token != nil && !p.Account.standIn || !slices.Contains(loginAgents, p.Account.Agent) {
 		return false
 	}
 	return heldOf("ownPaused\x00"+p.Account.Agent+"\x00"+p.Account.User, func() bool {
-		loginsMu.Lock()
-		defer loginsMu.Unlock()
-		return pausedOwn(readLogins(), p.Account.Agent, p.Account.User)
+		return pausedOwn(sharedLogins(), p.Account.Agent, p.Account.User)
 	})
 }
 
@@ -262,19 +259,52 @@ func renewSavedLoginFrom(ctx context.Context, agent, user, stale string) (tok, a
 	return renewSaved(ctx, agent, user, false, stale)
 }
 
+// savedTokenInHand is the token of a saved ChatGPT account with time left,
+// as nearly every request finds it: taken with no lock. savedTokenMu is
+// held through a refresh, a round trip to OpenAI that can take half a
+// minute, and it is one for all the accounts, so one account's refresh
+// held the requests of every other (#11204). false for an account renewed
+// elsewhere (Codex's own now, or Pi's), for one kept access token only and
+// for one with nothing usable, which renewSaved goes into.
+func savedTokenInHand(agent, user string) (tok, accountID string, ok bool) {
+	if agent != "codex" {
+		return "", "", false
+	}
+	ls := freshLogins()
+	// the last of the name, as renewSaved takes it
+	i := len(ls) - 1
+	for i >= 0 && !(ls[i].Agent == agent && strings.EqualFold(ls[i].User, user)) {
+		i--
+	}
+	if i < 0 || ls[i].AccessOnly || ls[i].Pi {
+		return "", "", false
+	}
+	var a codexAuth
+	if json.Unmarshal(ls[i].Auth, &a) != nil || !codexTokenGood(a.Tokens.AccessToken) {
+		return "", "", false
+	}
+	if _, held := heldByCodex(ls[i]); held || codexHeldIn(ls[i]) != "" {
+		return "", "", false
+	}
+	return a.Tokens.AccessToken, codexAccountID(a), true
+}
+
 func renewSaved(ctx context.Context, agent, user string, force bool, stale string) (tok, accountID string, err error) {
+	if !force && stale == "" {
+		if tok, accountID, ok := savedTokenInHand(agent, user); ok {
+			return tok, accountID, nil
+		}
+	}
 	ctx = ViaLogin(ctx, agent, user) // refreshed through the account's own proxy
 	savedTokenMu.Lock()
 	defer savedTokenMu.Unlock()
-	loginsMu.Lock()
 	var l *savedLogin
-	for _, x := range readLogins() {
+	for _, x := range freshLogins() {
 		if x.Agent == agent && strings.EqualFold(x.User, user) {
 			x := x
 			l = &x
 		}
 	}
-	loginsMu.Unlock()
 	if l == nil {
 		return "", "", fmt.Errorf("no saved %s account %q", agent, user)
 	}
@@ -353,10 +383,7 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 		if json.Unmarshal(l.Auth, &raw) != nil || json.Unmarshal(l.Auth, &a) != nil || a.Tokens.AccessToken == "" {
 			return "", "", errors.New("the saved ChatGPT sign-in of " + user + " is unreadable")
 		}
-		accountID = a.Tokens.AccountID
-		if accountID == "" {
-			accountID = claimString(jwtClaims(a.Tokens.IDToken), "https://api.openai.com/auth", "chatgpt_account_id")
-		}
+		accountID = codexAccountID(a)
 		if l.AccessOnly {
 			// never refreshed: that would sign out where it came from
 			return accessOnlyToken(user, l.Lapsed, a, accountID, force, stale)
@@ -365,7 +392,7 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 			if a.Tokens.AccessToken != stale {
 				return a.Tokens.AccessToken, accountID, nil
 			}
-		} else if exp, _ := jwtClaims(a.Tokens.AccessToken)["exp"].(float64); !force && (exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute) {
+		} else if !force && codexTokenGood(a.Tokens.AccessToken) {
 			return a.Tokens.AccessToken, accountID, nil
 		}
 		reason := codexRefreshExpiry
@@ -375,7 +402,7 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 			reason = forcedReason(ctx)
 		}
 		if tok, err = codexRefresh(ctx, raw, reason); err != nil {
-			return "", "", savedRefreshFailed(agent, user, err)
+			return savedRefreshFailed(agent, user, err, l.Auth)
 		}
 		if auth, err = json.MarshalIndent(raw, "", "  "); err != nil {
 			return "", "", err
@@ -386,14 +413,52 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
+	if tok, accountID, ok := newerSignIn(ls, agent, user, l.Auth); ok {
+		return tok, accountID, nil // what the refresh gave is dropped
+	}
+	kept := false
 	for i := range ls {
-		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) {
+		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) && holdsAuth(ls[i], l.Auth) {
 			ls[i].Auth = auth
 			ls[i].Renewed = time.Now().UTC().Truncate(time.Second)
 			ls[i].Lapsed = ""
+			kept = true
 		}
 	}
+	if !kept {
+		// removed while the refresh was out: it stays removed, and the
+		// token in hand still serves the one request that asked
+		return tok, accountID, nil
+	}
 	return tok, accountID, writeLogins(ls)
+}
+
+// holdsAuth says the saved account l still has the sign-in a refresh was
+// asked for with, as any of sent: what came back, new tokens or a
+// refusal, is about that sign-in alone. A sign-in to the account takes
+// loginsMu alone and doesn't wait for a refresh, in this magpie or
+// another's, so the row may have a newer one by then, which has to stay.
+func holdsAuth(l savedLogin, sent ...json.RawMessage) bool {
+	return slices.ContainsFunc(sent, func(s json.RawMessage) bool {
+		return sameAuth(l.Auth, s) || sameRefresh(l.Auth, s)
+	})
+}
+
+// newerSignIn is the token of the sign-in the saved ChatGPT account user
+// has in ls when it isn't sent, the one a refresh went out with
+// (holdsAuth): who asked for the refresh is served with it, and never
+// with a second refresh of the old one, whose refresh token is spent.
+// false when the account has the same sign-in still, or is gone.
+func newerSignIn(ls []savedLogin, agent, user string, sent ...json.RawMessage) (tok, accountID string, ok bool) {
+	i := pickSaved(ls, func(l savedLogin) bool { return l.Agent == agent && strings.EqualFold(l.User, user) })
+	if i < 0 || holdsAuth(ls[i], sent...) {
+		return "", "", false
+	}
+	var a codexAuth
+	if json.Unmarshal(ls[i].Auth, &a) != nil || a.Tokens.AccessToken == "" {
+		return "", "", false
+	}
+	return a.Tokens.AccessToken, codexAccountID(a), true
 }
 
 // heldByCodex says the saved ChatGPT account l is the one Codex is signed
@@ -514,20 +579,30 @@ func (e codexHeldRefusal) Unwrap() error { return e.error }
 // refused is marked lapsed on the account: that sign-in is gone and has to be
 // made again, in magpie; the agent's own login command would sign the agent
 // in, not this account. A refresh that never got an answer marks nothing.
-func savedRefreshFailed(agent, user string, err error) error {
-	var refused refreshRefused
-	if !errors.As(err, &refused) {
-		return fmt.Errorf("%s: %w", user, err)
-	}
-	msg := user + "'s sign-in has expired — add the account again to use it"
+// Nor does one of a sign-in (sent) the account no longer has, signed in to
+// again meanwhile: the new sign-in's access token is the answer then
+// (newerSignIn).
+func savedRefreshFailed(agent, user string, err error, sent ...json.RawMessage) (tok, accountID string, _ error) {
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
+	if tok, accountID, ok := newerSignIn(ls, agent, user, sent...); ok {
+		return tok, accountID, nil
+	}
+	var refused refreshRefused
+	if !errors.As(err, &refused) {
+		return "", "", fmt.Errorf("%s: %w", user, err)
+	}
+	msg := user + "'s sign-in has expired — add the account again to use it"
+	marked := false
 	for i := range ls {
-		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) {
+		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) && holdsAuth(ls[i], sent...) {
 			ls[i].Lapsed = msg
+			marked = true
 		}
 	}
-	_ = writeLogins(ls)
-	return refreshRefused(msg)
+	if marked {
+		_ = writeLogins(ls)
+	}
+	return "", "", refreshRefused(msg)
 }

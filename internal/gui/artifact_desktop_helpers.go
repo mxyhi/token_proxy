@@ -1,9 +1,17 @@
 package gui
 
 import (
+	"bytes"
 	"encoding/base64"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"maps"
 	"strconv"
 	"strings"
+
+	_ "golang.org/x/image/webp"
 )
 
 // Pure-Go desktop window geometry, color, icon, and accelerator helpers shared
@@ -83,8 +91,13 @@ func parseHexColor(s string) (r, g, b, a uint8, ok bool) {
 	}
 }
 
-// decodeDesktopIcon decodes a data:image/...;base64,... URL or raw base64 PNG/icon
-// payload up to 2 MiB.
+// desktopIconMax is the most pixels an icon has a side.
+const desktopIconMax = 1024
+
+// decodeDesktopIcon is the picture of a data:image/...;base64,... URL or of
+// plain base64, up to 2 MiB, as a PNG. Any page may set one, so it is read
+// here: the system's own reader takes dozens of formats, in magpie's process,
+// at whatever size their header names.
 func decodeDesktopIcon(raw string) ([]byte, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 3<<20 {
@@ -101,7 +114,19 @@ func decodeDesktopIcon(raw string) ([]byte, bool) {
 	if err != nil || len(b) == 0 || len(b) > 2<<20 {
 		return nil, false
 	}
-	return b, true
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > desktopIconMax || cfg.Height > desktopIconMax {
+		return nil, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, false
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil, false
+	}
+	return out.Bytes(), true
 }
 
 // Carbon modifier masks (match <Carbon/Carbon.h> Events.h).
@@ -128,6 +153,7 @@ var macKeyCodes = map[string]uint32{
 
 // parseMacAccelerator parses an Electron/Claude shortcut string such as
 // "CommandOrControl+Shift+K" into a macOS Carbon virtual keycode and modifier mask.
+// It needs Command, Control or Option, or is a function key.
 func parseMacAccelerator(accel string) (keyCode uint32, mods uint32, ok bool) {
 	parts := strings.Split(accel, "+")
 	if len(parts) == 0 {
@@ -162,5 +188,140 @@ func parseMacAccelerator(accel string) (keyCode uint32, mods uint32, ok bool) {
 	if !found {
 		return 0, 0, false
 	}
+	// A shortcut works in every app, and takes the key from the one in front.
+	// A key that types something, with Shift or alone, is not one: a page
+	// with all of them would read, and swallow, whatever is typed.
+	if mods&(carbonCmdKey|carbonControlKey|carbonOptionKey) == 0 && !functionKey(keyPart) {
+		return 0, 0, false
+	}
 	return code, mods, true
+}
+
+// Win32 RegisterHotKey modifier masks.
+const (
+	winModAlt      uint32 = 0x0001
+	winModControl  uint32 = 0x0002
+	winModShift    uint32 = 0x0004
+	winModWin      uint32 = 0x0008
+	winModNoRepeat uint32 = 0x4000
+)
+
+var winSpecialVK = map[string]uint32{
+	"backspace": 0x08, "tab": 0x09, "return": 0x0D, "enter": 0x0D,
+	"escape": 0x1B, "esc": 0x1B, "space": 0x20,
+	"pageup": 0x21, "pagedown": 0x22, "end": 0x23, "home": 0x24,
+	"left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+	"delete": 0x2E,
+	"f1":     0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
+	"f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+	";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD, ".": 0xBE, "/": 0xBF,
+	"`": 0xC0, "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
+}
+
+// parseWinAccelerator parses an Electron/Claude shortcut string such as
+// "CommandOrControl+Shift+K" into a Win32 virtual-key code and RegisterHotKey
+// modifier flags.
+func parseWinAccelerator(accel string) (vk uint32, mods uint32, ok bool) {
+	parts := strings.Split(accel, "+")
+	if len(parts) == 0 {
+		return 0, 0, false
+	}
+	var keyPart string
+	for _, raw := range parts {
+		p := strings.ToLower(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		switch p {
+		case "commandorcontrol", "cmdorctrl", "ctrl", "control":
+			mods |= winModControl
+		case "cmd", "command", "meta", "super":
+			mods |= winModWin
+		case "alt", "option", "opt":
+			mods |= winModAlt
+		case "shift":
+			mods |= winModShift
+		default:
+			if keyPart != "" {
+				return 0, 0, false
+			}
+			keyPart = p
+		}
+	}
+	if keyPart == "" {
+		return 0, 0, false
+	}
+	// as parseMacAccelerator: never a key that types something
+	if mods&(winModControl|winModAlt|winModWin) == 0 && !functionKey(keyPart) {
+		return 0, 0, false
+	}
+	if len(keyPart) == 1 {
+		c := keyPart[0]
+		if c >= 'a' && c <= 'z' {
+			return uint32(c - 'a' + 'A'), mods | winModNoRepeat, true
+		}
+		if c >= '0' && c <= '9' {
+			return uint32(c), mods | winModNoRepeat, true
+		}
+	}
+	if code, exists := winSpecialVK[keyPart]; exists {
+		return code, mods | winModNoRepeat, true
+	}
+	return 0, 0, false
+}
+
+// functionKey is whether key is F1 to F12.
+func functionKey(key string) bool {
+	n, err := strconv.Atoi(strings.TrimPrefix(key, "f"))
+	return err == nil && key[0] == 'f' && n >= 1 && n <= 12
+}
+
+// the least an artifact's window is: its shell's bar and a whole question fit
+const artifactWindowMinWidth, artifactWindowMinHeight = 360, 280
+
+// artifactPageLook is opts, a page's options, with what it left out as a new
+// window has it: how one held plain gets the page's look back.
+func artifactPageLook(opts map[string]any) map[string]any {
+	out := map[string]any{"alwaysOnTop": false, "opacity": 1.0}
+	for _, k := range []string{"alwaysOnTop", "opacity", "transparent", "backgroundColor"} {
+		if v, ok := opts[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// artifactPlainOptions is opts with nothing the page behind a question of its
+// shell's could hide the question with, or read a click through.
+func artifactPlainOptions(opts map[string]any) map[string]any {
+	out := maps.Clone(opts)
+	for k, v := range map[string]any{"alwaysOnTop": false, "opacity": 1.0, "transparent": false} {
+		if _, ok := out[k]; ok {
+			out[k] = v
+		}
+	}
+	if bg, ok := out["backgroundColor"].(string); ok {
+		if _, _, _, a, ok := parseHexColor(bg); ok && a < 255 {
+			delete(out, "backgroundColor")
+			out["transparent"] = false
+		}
+	}
+	return out
+}
+
+// windowInside is win, moved and if need be made smaller to be whole in area.
+func windowInside(win, area desktopRect) desktopRect {
+	if area.Width <= 0 || area.Height <= 0 {
+		return win
+	}
+	win.Width, win.Height = min(win.Width, area.Width), min(win.Height, area.Height)
+	win.X = min(max(win.X, area.X), area.X+area.Width-win.Width)
+	win.Y = min(max(win.Y, area.Y), area.Y+area.Height-win.Height)
+	return win
+}
+
+// zenityMenuArgs asks zenity for one of labels, the page's own words: after
+// "--", where one like --gtk-module=… is a label and no option.
+func zenityMenuArgs(labels []string) []string {
+	return append([]string{"--list", "--hide-header", "--column=Action", "--"}, labels...)
 }

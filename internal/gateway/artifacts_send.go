@@ -227,6 +227,9 @@ var sends = struct {
 // a run this process has no more reads as failed (artifact's atwork.go)
 func init() {
 	artifact.RunHere = func(id, tid string) bool {
+		if visitorRunOn(id, tid) {
+			return true
+		}
 		sends.Lock()
 		defer sends.Unlock()
 		return sends.cancel[id+"\x00"+tid] != nil || slices.ContainsFunc(sends.queue[id], func(q sendJob) bool { return q.thread == tid })
@@ -661,7 +664,9 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 			return "", err
 		}
 	}
-	prompt := sendPrompt(a, t, ask...)
+	// what a comment or the page says is text to every agent; one that
+	// needs a file it names has its tools for it
+	prompt := newCallerWords(dir, false, false).text(sendPrompt(a, t, ask...))
 	var args []string
 	switch agent {
 	case "claude":

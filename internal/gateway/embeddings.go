@@ -104,9 +104,17 @@ func (j *jsonRetrieval) forModel(model string) ([]byte, string, error) {
 	return out, "application/json", err
 }
 
+// chosenRetrieval is a request Settings picks the model of when it names
+// none: chosen is that pick, nil when it named one.
+type chosenRetrieval interface{ chosen() *audioChoice }
+
 // serveRetrieval routes a retrieval request for the model asked to its
 // provider, or over a group's members, and passes the answer back.
-func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, operation string, start time.Time, asked string, req retrieval) {
+//
+// again is true when nothing was written: Automatic's pick (chosenRetrieval)
+// turned out retired by its vendor and is another model now, for the caller
+// to ask.
+func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, operation string, start time.Time, asked string, req retrieval) (again bool) {
 	who := callerOf(r)
 	call := Call{Time: start, From: provider.Chat, Agent: who.agent, Via: who.via, Model: asked, headers: headerLogOf(r.Context())}
 	usage.Saw(agentOf(r))
@@ -158,10 +166,11 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	if isGroup {
 		// a model a pause rule holds for now is left out, as for a chat
 		var paused []provider.Paused
-		if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
-			msg := pausedError(asked, paused)
-			call.Status, call.Error = 503, msg
-			writeError(w, provider.Chat, 503, msg)
+		if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock(), amountUsed); len(ms) == 0 && len(paused) > 0 {
+			st, msg, back := pausedRefusal(asked, paused, withKey(r.Context()), ruleClock())
+			retryAfterOn(w, back)
+			call.Status, call.Error = st, msg
+			writeError(w, provider.Chat, st, msg)
 			call.refused = true
 			s.record(call)
 			return
@@ -231,7 +240,9 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	}
 	tries = probeOne(tries) // of those resting, only the one back soonest (#1799)
 	var skipped []string
-	went := asked // the model the last try asked for
+	_, audio := audioWords[kind]
+	retired := false // a try's vendor said it no longer serves the model
+	went := asked    // the model the last try asked for
 	// the Routing page lists it as it does a chat, each account, key or
 	// member asked a try of its one route (sideRoute)
 	var grp *GroupRef
@@ -376,8 +387,15 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		call.Millis = time.Since(start).Milliseconds()
 		if err == nil {
 			servedSideKey(c)
+			if audio {
+				provider.Unretire(c.p.ID, c.model)
+			}
 		} else if r.Context().Err() == nil {
 			s.restSuspendedSide(c, code, err.Error())
+			if audio && retiredItself(code, b, c.model) {
+				retired = true
+				provider.Retire(c.p.ID, c.model)
+			}
 		}
 		if err != nil && !last && r.Context().Err() == nil {
 			skipped = append(skipped, c.label()+": "+err.Error())
@@ -429,9 +447,23 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		canceledOn(&rec, code, err)
 		appendUsage(r, rec)
 		if err != nil && res == nil {
-			call.Error = err.Error()
-			s.record(call)
 			msg := err.Error()
+			if audio && !isGroup && code != usage.StatusCanceled {
+				var pick *audioChoice
+				if cr, ok := req.(chosenRetrieval); ok {
+					pick = cr.chosen()
+				}
+				if retired && r.Context().Err() == nil && pick.after() {
+					again = true
+				} else {
+					msg = endedSaid(c.p, c.model, kind, pick, retired, code, msg)
+				}
+			}
+			call.Error = msg
+			s.record(call)
+			if again {
+				return true
+			}
 			if len(skipped) > 0 {
 				msg += " (tried first: " + call.Fallback + ")"
 			}
@@ -449,6 +481,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		w.Write(b)
 		return
 	}
+	return false
 }
 
 // resolveRetrievalModel also finds a model of kind's that a list of

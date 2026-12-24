@@ -1122,7 +1122,21 @@ func artifactPublish(c *artifactCaller, a artifactArgs) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			p.Page = b
+			ext := strings.ToLower(filepath.Ext(where))
+			if ext == ".jsx" || ext == ".tsx" {
+				base := filepath.Base(where)
+				wrapped, werr := artifact.WrapStandaloneJSX(context.Background(), base, string(b), a.Title)
+				if werr != nil {
+					return "", werr
+				}
+				p.Page = wrapped
+				if p.Files == nil {
+					p.Files = map[string][]byte{}
+				}
+				p.Files[base] = b
+			} else {
+				p.Page = b
+			}
 		case p.ID == "":
 			return "", errors.New("give the page: file_path (a local .html file) or html")
 		}
@@ -1827,6 +1841,44 @@ func ServeArtifactElsewhere(w http.ResponseWriter, r *http.Request, base, ref, n
 	serveArtifact(nil, w, r, base, ref, name, true)
 }
 
+// serveCompiledScript answers with f, a .jsx, .tsx or .ts file of an
+// artifact, as the JavaScript it compiles to, or with why it doesn't. False,
+// with nothing written and f at its start, when f isn't text: a video's
+// segment is a .ts too, and is served as it is.
+func serveCompiledScript(w http.ResponseWriter, r *http.Request, name string, f io.ReadSeeker) bool {
+	src, err := io.ReadAll(io.LimitReader(f, artifact.MaxScriptSource+1))
+	if err != nil {
+		http.Error(w, "the artifact can't be read", http.StatusInternalServerError)
+		return true
+	}
+	if bytes.IndexByte(src, 0) >= 0 {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			http.Error(w, "the artifact can't be read", http.StatusInternalServerError)
+			return true
+		}
+		return false
+	}
+	if len(src) > artifact.MaxScriptSource {
+		http.Error(w, fmt.Sprintf("a script to compile is at most %d MiB: add ?raw=1 for the file itself", artifact.MaxScriptSource>>20), http.StatusRequestEntityTooLarge)
+		return true
+	}
+	compiled, err := artifact.TransformJSX(r.Context(), name, string(src))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return true
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/javascript; charset=utf-8")
+	h.Set("Content-Security-Policy", artifactPageCSP)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	// a module script comes from the page's opaque origin
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, compiled)
+	return true
+}
+
 // serveArtifact serves the page or file name of the artifact version ref
 // names, in its folder under base; reader: to another computer's
 // browser. s is the gateway serving it, nil for magpie web's read-only
@@ -1889,6 +1941,10 @@ func serveArtifact(s *Server, w http.ResponseWriter, r *http.Request, base, ref,
 		ct = "text/html; charset=utf-8"
 	}
 	isHTML := strings.HasPrefix(ct, "text/html")
+	// Transparently compile .jsx/.tsx/.ts supporting scripts on serve (unless ?raw=1).
+	if !page && !isHTML && artifact.IsTranspilableScript(name) && r.URL.Query().Get("raw") != "1" && serveCompiledScript(w, r, name, f) {
+		return
+	}
 	// any other file is served from the disk as it is, a range at a
 	// time: a version's file may be up to artifact.MaxFile, and a video
 	// asks for many ranges

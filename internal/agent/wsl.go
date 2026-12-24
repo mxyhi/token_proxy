@@ -81,6 +81,12 @@ type place struct {
 	// gen: a place made for a headless generation (gen.go), whose files
 	// go to another computer
 	gen bool
+	// held is what the change going on there does to the stash, kept until
+	// its file is written (once); nil with none
+	held *heldStash
+	// drafts are the files that change is made in, their text in memory
+	// (edit.Once) to their path
+	drafts map[string]string
 }
 
 func here(home string) place { return place{home: home} }
@@ -604,8 +610,10 @@ var wslKinds = []wslKind{
 	{id: "stepcode", name: "StepCode", dir: ".stepcode", in: stepcodeIn,
 		asleep: wslOwnAsleep("stepcode", "model")},
 	// only its settings.json: its sign-in, sessions and prompt history,
-	// read on this machine for Claude Code here, aren't read in a distro
-	{id: "claude", name: "Claude Code", dir: ".claude", bin: "claude", in: claudeIn,
+	// read on this machine for Claude Code here, aren't read in a distro.
+	// Its version says whether it still has an auto mode check of its own
+	// (claudeLocalCheckEnds)
+	{id: "claude", name: "Claude Code", dir: ".claude", bin: "claude", in: claudeIn, version: true,
 		asleep: func(key string) func(map[string]string) []Option {
 			switch key {
 			case "model":
@@ -1223,17 +1231,26 @@ func wslAgent(k wslKind, d distro) *Agent {
 	}
 	// what a set leaves is kept at once, in case the distro stops before
 	// the next look
+	kept := func(set func(string) error) func(string) error {
+		if set == nil {
+			return nil
+		}
+		return func(v string) error {
+			err := set(v)
+			for _, g := range a.Fields {
+				g.Get()
+			}
+			wslSave()
+			return err
+		}
+	}
 	for i := range a.Fields {
 		f := &a.Fields[i]
-		if set := f.Set; set != nil {
-			f.Set = func(v string) error {
-				err := set(v)
-				for _, g := range a.Fields {
-					g.Get()
-				}
-				wslSave()
-				return err
-			}
+		f.Set, f.Back = kept(f.Set), kept(f.Back)
+	}
+	if whole := a.whole; whole != nil {
+		a.whole = func(do func(in *Agent) error) error {
+			return kept(func(string) error { return whole(do) })("")
 		}
 	}
 	return a
@@ -1250,9 +1267,15 @@ func unreached(a *Agent, err error) *Agent {
 		if a.Fields[i].Set != nil {
 			a.Fields[i].Set = func(string) error { return err }
 		}
+		if a.Fields[i].Back != nil {
+			a.Fields[i].Back = func(string) error { return err }
+		}
 	}
 	if a.Sync != nil {
 		a.Sync = func() error { return err }
+	}
+	if a.whole != nil {
+		a.whole = func(func(in *Agent) error) error { return err }
 	}
 	return a
 }
@@ -2660,6 +2683,9 @@ var wslViaCandidates = func() []string {
 // another process looks for new vias every 3s. A var for the tests.
 var wslViaListening = func(ip string) bool {
 	addr := net.JoinHostPort(ip, gateway.Port())
+	if netguard.Held(addr) != nil {
+		return false
+	}
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
 		if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
 			c.Close()

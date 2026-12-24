@@ -100,24 +100,43 @@ type KeyInfo struct {
 
 // KeySpend is a key's spend cap as its row tells it: the cap, what magpie
 // counted spent in its period, when that renews (none for a cap in all),
-// and whether routing holds the key at it now.
+// and whether routing holds the key at it now. Unknown: magpie's usage
+// can't be read, so what was spent isn't known and the key is held.
 type KeySpend struct {
 	SpendCap
-	Spent float64    `json:"spent"`
-	Reset *time.Time `json:"reset,omitempty"`
-	Held  bool       `json:"held,omitempty"`
+	Spent   float64    `json:"spent"`
+	Reset   *time.Time `json:"reset,omitempty"`
+	Held    bool       `json:"held,omitempty"`
+	Unknown bool       `json:"unknown,omitempty"`
+	// UnreadFile is which file of the usage log it is of
+	UnreadFile *UnreadFile `json:"unreadFile,omitempty"`
+}
+
+// UnreadFile is a file of magpie's usage log that can't be read, as its
+// owner's pages tell it (usage.UnreadFileOf): what is wrong with it, and
+// whether it is a part in usage-archive/, which can be moved out for the
+// rest to be read.
+type UnreadFile struct {
+	File     string `json:"file"`
+	Why      string `json:"why"`
+	Archived bool   `json:"archived,omitempty"`
 }
 
 // KeyCapState is a key held at its usage cap: the share used of the fullest
 // window at its cap, that cap and when the last such window renews (zero
 // when one doesn't say). Free are the models on its list the cap holds
 // none of (KeyCapLeaves): OpenCode Go's free models, which no window
-// counts, still go to the key (xzhih on X, #7773).
+// counts, still go to the key (xzhih on X, #7773). With Pace it is held by
+// the pace Window is kept to (cap_pace.go): Cap is then the share of its
+// time gone by, and Back when time catches up with what was used.
 type KeyCapState struct {
 	Used float64   `json:"used"`
 	Cap  float64   `json:"cap"`
 	Back time.Time `json:"back,omitzero"`
 	Free []string  `json:"free,omitempty"`
+
+	Pace   bool   `json:"pace,omitempty"`
+	Window string `json:"window,omitempty"`
 }
 
 // KeyRest is a key's rest as the gateway keeps it: failQuota, failRate…,
@@ -500,9 +519,10 @@ func AddKeys(id string, keys []string, proto Protocol) (added, had int, err erro
 }
 
 // keyReadsAtOnce is how many of one provider's keys have their balance,
-// plan or limits read from the vendor at once. Every key at once was a
-// thousand requests to one relay together for a provider of a thousand
-// keys (@NetRozee on X); other providers' keys are read beside them.
+// plan, limits or model list read from the vendor at once. Every key at
+// once was a thousand requests to one relay together for a provider of a
+// thousand keys (@NetRozee on X); other providers' keys are read beside
+// them.
 const keyReadsAtOnce = 8
 
 // keySlots is one read's slots, keyReadsAtOnce for each provider.
@@ -909,6 +929,7 @@ func ReplaceKey(id, keyRef, key string) (was, now string, err error) {
 	moveKeyed(p.AccountCapsPermille, keyRef, now)
 	moveKeyed(p.AccountWindowCapsPermille, keyRef, now)
 	moveKeyed(p.AccountWindowAmounts, keyRef, now)
+	moveKeyed(p.AccountWindowPaces, keyRef, now)
 	moveKeyed(p.KeyOwnBalances, keyRef, now)
 	moveKeyed(p.KeyPriceRates, keyRef, now)
 	moveKeyed(p.KeyRateFactors, keyRef, now)

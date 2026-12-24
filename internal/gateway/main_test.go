@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/agentenv"
 	"github.com/yetone/magpie/internal/budget"
@@ -51,6 +52,10 @@ func TestMain(m *testing.M) {
 	// nor names a caller by the test's own processes, or the apps the
 	// machine running it has (client_process_test.go turns it on)
 	appOfConn = func(netip.AddrPort, netip.AddrPort) string { return "" }
+	// a test's gateway doesn't rest once its test is over: that forgets what
+	// every other one knows of its conversations (promptPast, bodyPasts),
+	// under a test that counts what is kept
+	idleRelease = time.Hour
 	code, err := isolatedTests(m)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -144,6 +149,10 @@ func isolatedTests(m *testing.M) (int, error) {
 		return p
 	}
 	claudeFind = findClaude
+	// and what a run of one starts ends with its test
+	runsEndWithTheirTests()
+	// a stand-in isn't run to ask its version, which is then unknown
+	claudeCodeVersion = func(string) string { return "" }
 	restoreClaude := provider.ClaudeExecutableForTest(findClaude)
 	defer restoreClaude()
 	proc.Forget()
@@ -159,7 +168,7 @@ func isolatedTests(m *testing.M) (int, error) {
 	awaitAllowance = func(context.Context, string, string) bool { return false }
 	// no route writes a request body in place while it is held
 	guardHeldBodies()
-	return heldWrittenAfter(m.Run()), nil
+	return runsLeftAfter(heldWrittenAfter(m.Run())), nil
 }
 
 // The package's tests run as an isolated test binary: nothing the marker

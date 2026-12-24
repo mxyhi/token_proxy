@@ -23,7 +23,7 @@ Who views it: a page opens on this computer, from magpie, and its viewer is its 
 
 Values from db, a model's answer or a file are never markup: set them with textContent, or escape & < > " ' before they join HTML.
 
-Offline bundled libraries (served from magpie, no internet required): /a/_libs/chart.js (Chart / MagpieChart), /a/_libs/grid.js (MagpieGrid), /a/_libs/mermaid.js (mermaid / MagpieMermaid), /a/_libs/marked.js (marked / MagpieMarked; raw HTML in the Markdown comes out as text), plus /a/_libs/manifest.json (and any extra scripts placed in ~/.magpie/artifacts/_libs/).
+Offline bundled libraries (served from magpie, no internet required): /a/_libs/react.js (React 18), /a/_libs/react-dom.js (ReactDOM 18), /a/_libs/jsx.js (Sucrase JSX/TSX/TypeScript compiler + auto-runner for <script type="text/tsx|text/jsx|text/babel"> + LucideReact proxy), /a/_libs/tailwind.js (Twind Tailwind v3 live utility CSS), /a/_libs/lucide.js (Lucide icons), /a/_libs/d3.js (D3 v7), /a/_libs/three.js (Three.js r170), /a/_libs/katex.js + /a/_libs/katex.css (KaTeX math), /a/_libs/chart.js (Chart.js 4.5), /a/_libs/grid.js + /a/_libs/grid.css (Grid.js 5), /a/_libs/mermaid.js (Mermaid 11), /a/_libs/marked.js (Marked 15; raw HTML comes out as text), /a/_libs/fonts.css (Inter/DM Sans/Space Grotesk), plus /a/_libs/manifest.json. Supporting .jsx/.tsx/.ts files are transparently compiled to JS on serve, and publish_artifact accepts standalone .jsx/.tsx file_path components directly.
 `
 
 var guideCaps = []struct{ name, text string }{
@@ -42,7 +42,7 @@ Paths: segments joined by "/"; an odd count is a collection ("votes"), an even o
   off()                                   // stop listening
   ref.onSnapshot((snap) => ..., (err) => ...)   // one document, the same way
 where's ops: == != < <= > >= in not-in array-contains (in and not-in take an array). orderBy(field, "asc" | "desc").
-onSnapshot calls back at once with what is there, then whenever another view or artifact_data changes it; this page's own writes show at once with snap.metadata.hasPendingWrites true. Subscribe once per query, outside render. An empty db is normal: seed what the page needs with artifact_data after publishing, never data hard-coded in the page.
+onSnapshot calls back at once with what is there, then whenever another view or artifact_data changes it; this page's own writes show at once with snap.metadata.hasPendingWrites true. Offline writes (when offline or passed {offlineQueue: true}) queue in IndexedDB and replay automatically on reconnect (db.pendingCount(), await db.flush()). Subscribe once per query, outside render. An empty db is normal: seed what the page needs with artifact_data after publishing, never data hard-coded in the page.
 Codes: invalid_argument, quota_exceeded, transform_error (data that isn't JSON), unavailable, revoked (the artifact was deleted).`},
 	{"user", `user: who views the page.
 Declare {"user": {}} for the viewer's id: without it id() and me().id are null and profiles() is {}. isOwner(), canEdit() and can(name) need no declaration.
@@ -63,9 +63,10 @@ Declare {"artifact": {}} ({"artifact": {"publish": false}} keeps the page from s
      // a file is a string, a Blob, {content, contentType, ifMatch: sha256 | null}, or null / {delete: true}
      // answers {version, changed?, shas?}
   await artifact.metadata([id1, id2])              // {ref: {id, title, type}}
+  await artifact.sync(fn)                          // diffs <artifact-sync id="..."> regions into surgical edits (live_doc)
   await artifact.search("plan", {cursor})          // when search: true declared: {entries: [{id, title, type}], cursor?}
 Embed the state as data in the page you publish (JSON in a <script type="application/json">, each < written \u003c) and render from it; never serialize the live DOM. Publish after a viewer's action, never on load, and batch quick edits into one publish.
-Codes: conflict (another view published first: this view reloads to it; don't retry), not_granted, invalid_content, too_large (a publish carries at most 64 MiB: save big files over several; a file is at most 512 MiB, an HTML one 16 MiB, a version 1 GiB), revoked.`},
+Codes: conflict (another view published first: this view reloads to it; don't retry), not_granted (also for the script the page's endpoints run: only you publish it), invalid_content, too_large (a publish carries at most 64 MiB: save big files over several; a file is at most 512 MiB, an HTML one 16 MiB, a version 1 GiB), revoked.`},
 	{"assets", `assets: files people add to the page (images, video, PDF, fonts, CSV, text; 20 MiB each).
 Declare {"assets": {}}.
   const assets = await claude.use("assets")
@@ -142,7 +143,7 @@ Declare {"dictation": {}}.
 A session ends after 60 minutes (time_limit). Escape, the viewer's Stop or a hidden page ends it too.
 Codes: invalid_argument, no_gesture, not_granted (the viewer said no: keep typing, don't ask again), dismissed (may be retried on a later click), stopped (.reason), unavailable (no speech-to-text model in magpie, or open the page in its own tab), rate_limited, upstream_error.`},
 	{"mcp", `mcp: the tools of MCP servers in the Library on this computer, called as the viewer. The viewer is asked once for each server, on the first call that needs it; tokens never reach the page.
-Declare {"mcp": {"servers": [{"server": "github", "tools": ["list_issues", "create_issue"]}]}} (and optional "artifactServers": [{"server": "calc", "artifact": "<id>", "tools": ["post_eval"]}] to expose another artifact's endpoints as MCP tools): each server by its name in the Library (or "host:<name>", the name with anything outside A-Z a-z 0-9 _ - as _), and only the tools the page calls. Keep it short: the viewer allows a tool once, always allows one tool, or allows the whole server.
+Declare {"mcp": {"servers": [{"server": "github", "tools": ["list_issues", "create_issue"]}]}} (and optional "artifactServers": [{"server": "calc", "artifact": "<id>", "tools": ["post_eval"]}] to expose another artifact's endpoints as MCP tools): each server by its name in the Library (or "host:<name>", the name with anything outside A-Z a-z 0-9 _ - as _), and only the tools the page calls. Add "resources": true or "prompts": true beside the tools of a server in the Library whose resources or prompts the page reads (tools may be [] then): the viewer is told it can read all of them. Keep it short: the viewer allows one call, always allows one tool, or allows all that the entry says, and is asked again when a later version says more.
   const mcp = await claude.use("mcp")       // null in a shared copy: render the page without it
   const r = await mcp.callTool("github", "create_issue", {title: "Bug"})   // an action, once, on the viewer's click
   r.payload                                  // structuredContent, else the first text parsed as JSON, else that text; r.content has every block
@@ -152,6 +153,7 @@ Declare {"mcp": {"servers": [{"server": "github", "tools": ["list_issues", "crea
   const {servers} = await mcp.listTools()    // [{server, authStatus, tools: [{name, description, annotations}]}]; one not asked about yet: "unknown", names only
   const gh = await mcp.server("github"); await gh.list_issues({state: "open"})   // resolves the payload
   await mcp.describeTool("github", "list_issues")   // {inputSchema, outputSchema?} once the viewer allowed the server
+  await mcp.listResources("github"); await mcp.readResource("github", uri); await mcp.listPrompts("github"); await mcp.getPrompt("github", name, args)   // only with resources: true, prompts: true in the manifest
 Never guess a tool's input: read describeTool, or the tool's schema where you can see it, else say so when you publish.
 A tool marked readOnlyHint is cached ({cache: {staleTime, gcTime, refresh}} tunes it, {cache: false} turns it off); a write is never cached and never watched. Input is plain JSON, at most 1 MiB; when assets or files is also declared, file arguments ({$file: assetId | {asset, encoding?} | {path, encoding?}}) are resolved server-side (listTools() reports fileArgs: true).
 A tool's failure rejects tool_error (.result is the whole result). A watch never asks the viewer: its handler gets approval_required until a callTool or permissions.request(["mcp:github"]) is allowed.
@@ -241,22 +243,29 @@ Declare {"server": {}} (optional {"entry": "_server.js"}). Everyone who has the 
   await srv.files.put("draft.txt", "hi"); await srv.files.list()
   await srv.lazy.load("count"); await srv.digest.hash(); const snap = srv.capture.snapshot(); await srv.capture.restore(snap); srv.follow.follow(peerId)
 An op refused for good (over a limit) leaves the queue, and srv.sync() fails with its code.`},
-	{"call", `call: full-duplex voice conversation session over Realtime WebSocket (OpenAI/Qwen/OpenRouter Realtime or Gemini Live with barge-in, server VAD & PCM16 streaming, automatically falling back to STT+LLM+TTS pipeline), with page tools, audio/screen/camera sharing, and live events.
+	{"call", `call: full-duplex voice conversation session over Realtime WebSocket (OpenAI/Qwen/OpenRouter Realtime or Gemini Live with barge-in, server VAD & PCM16 streaming, going on in typed turns, answered aloud, when there is no such model or its connection ends), with page tools, audio/screen/camera sharing, and live events.
 Declare {"call": {}} (optional {"voice": "buttery" | "airy" | "glassy" | "rounded", "canShare": true}).
   const call = await claude.use("call")
   await call.start({prompt: "You are a helpful tutor", voice: "buttery", tools: [...]})
-  call.onState(({state}) => ...); call.onUser(fn); call.onReply(fn); call.onReplyText(fn); call.onWord(fn); call.onEnd(fn)
-  await call.type("Hello"); await call.interrupt(); await call.mute(true); await call.share("screen"); await call.end()`},
+  call.onState(({state}) => ...); call.onUser(fn); call.onReply(fn); call.onReplyText(fn); call.onWord(fn); call.onError(({code, message}) => ...); call.onEnd(fn)
+  call.onSwitch(({mode, message}) => ...)  // "pipeline": the microphone isn't heard any more, and why; show a text field for call.type
+  await call.type("Hello"); await call.interrupt(); await call.mute(true); await call.share("screen"); await call.end()
+magpie's viewer holds the microphone, asks the viewer once for each artifact and shows the call with Mute and Hang up; the page gets the words, never the sound. Until they allow it, or while they muted it, call.mute(false) answers true: the call goes on by call.type, so give the page a text field too.
+A reply without its voice still comes as onReplyText; onError says why it wasn't spoken, or why the microphone didn't open, and the viewer sees it over the call's bar.`},
 	{"desktop", `desktop: native Magpie standalone desktop window & OS bridge with 3-tier permissions (Default / App / Full Computer Access).
 Declare {"desktop": {}} (optional {"title": "...", "width": 1000, "height": 700}).
   const d = await claude.use("desktop")
   await d.fs.writeFile("state.json", "{}"); await d.os.platform(); await d.window.setBounds({width: 900, height: 640})
   await d.notification.show({title: "Done", body: "Saved"}); await d.screen.getAllDisplays()
+  await d.dialog.showOpenDialog({title: "Pick", multiple: true}); await d.clipboard.writeText("hi")
   await d.shell.openPath(p); await d.globalShortcut.register("CmdOrCtrl+Shift+K", fn)
   await d.Menu.setApplicationMenu([...]); await d.tray.set({title: "App"}); await d.app.dock.setBadge("3")
   d.childProcess.exec("echo hi"); d.pty.spawn("sh", []); await d.install.request()
-A relative path is in the page's own folder (512 MiB), at every tier. App adds the project's folder of {"files": {}}: all of it but .git to read, no hidden file to write; shell.openPath opens pictures, media, PDF and text. Full adds every path, childProcess and pty; commands end when the viewer takes Full back or closes the page.
-A call the tier doesn't cover rejects with EPERM: ask with d.permissions.request("app" | "full"). install.request asks the viewer the first time; EPERM when they say no. desktop is null for a viewer on another computer.`},
+A relative path is in the page's own folder (512 MiB), at every tier. App adds the project's folder of {"files": {}}: all of it but .git to read, no hidden file to write; shell.openPath opens pictures, media, PDF and text. Full adds every path, childProcess and pty; commands end when the viewer takes Full back or closes the page. Shortcuts, the tray icon and the Dock badge and icon end with the page too: set them again when it opens.
+Below Full, the clipboard is written (writeText, and clear with App) only when the viewer clicks, so call it from the click, and read (App) as with paste: the viewer is asked once, then it too needs a click. One dialog (App) is open at a time: EBUSY for another.
+A global shortcut needs Cmd, Ctrl or Alt, or is F1 to F12; register gives false for any other key, and for one that is taken.
+A call the tier doesn't cover rejects with EPERM: ask with d.permissions.request("app" | "full"). install.request asks the viewer the first time; EPERM when they say no. While the viewer is asked something, the window looks plain (opaque, not on top) and setBounds, place, show, hide, print, dialogs and Menu.popup reject with EBUSY; what the page set comes back after. A window is at least 360 x 280.
+Menu.popup takes the one dialog's place and resolves when the menu has closed; a question closes it. A menu holds 256 items, 5 deep, a label 200 characters on one line, the badge 16. More than 6 menus or 10 notifications in a row reject with EBUSY: one more every 2 and 3 seconds. An icon (Dock, tray) is a PNG, JPEG, GIF or WebP of at most 1024 px a side. desktop is null for a viewer on another computer.`},
 	{"permissions", `permissions: built in, never declared.
   const p = await claude.use("permissions")
   await p.state("db")          // "granted" for what the page declared, else "unavailable"

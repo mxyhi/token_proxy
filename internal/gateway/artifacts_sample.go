@@ -159,10 +159,14 @@ func sampleSpent(e provider.Entry, now time.Time) bool {
 // while the catalog r is shown has it, else the tier's (by its name,
 // Claude's first, one with allowance left before one out of it), else
 // the first. With images, only a model that takes them; never one in
-// tried. "" when none can.
+// tried, nor a voice model, which a chat request can't reach. "" when none
+// can.
 func sampleModel(shown []provider.Entry, c *sampleCall, images bool, now time.Time, tried map[string]bool) (id, tier, named string) {
 	var ok []provider.Entry
 	for _, e := range shown {
+		if e.Group == "" && (isRealtimeVoiceModelID(e.Model) || isGeminiLiveModelID(e.Model)) {
+			continue
+		}
 		if (!images || e.Images) && !tried[e.ID] && (e.Provider == nil || !tried[sampleProviderKey(e.Provider.ID)]) {
 			ok = append(ok, e)
 		}
@@ -888,6 +892,9 @@ func (s *Server) sampleRound(w http.ResponseWriter, r *http.Request, body []byte
 	}
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	fail := func(status int, msg string) *sampleRoundResult {
+		if keyRefused(status, []byte(msg)) {
+			status = http.StatusUnauthorized
+		}
 		code := sampleCode(status, errType, msg)
 		le := &sampleLineErr{Code: code, Message: msg}
 		if code == "rate_limited" && sampleUsageLimit(msg) {
@@ -906,16 +913,8 @@ func (s *Server) sampleRound(w http.ResponseWriter, r *http.Request, body []byte
 	case timedOut:
 		return fail(http.StatusGatewayTimeout, "the model wrote nothing in "+artifactSampleRound.String())
 	case tap.status != 0 && tap.status != http.StatusOK || !tap.sse:
-		msg := tap.body.String()
-		var e struct {
-			Error struct {
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(tap.body.Bytes(), &e) == nil && e.Error.Message != "" {
-			msg, errType = e.Error.Message, e.Error.Type
-		}
+		var msg string
+		errType, msg = tap.refusal()
 		status := tap.status
 		if status == 0 || status == http.StatusOK {
 			status = http.StatusBadGateway
@@ -957,6 +956,21 @@ func (s *Server) sampleRound(w http.ResponseWriter, r *http.Request, body []byte
 	}
 	res.text = all.String()
 	return &res
+}
+
+// refusal is what a reply that was no stream says went wrong: its error, or
+// its body as it is.
+func (t *sseTap) refusal() (typ, msg string) {
+	var e struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(t.body.Bytes(), &e) == nil && e.Error.Message != "" {
+		return e.Error.Type, e.Error.Message
+	}
+	return "", t.body.String()
 }
 
 // sampleCode is the contract's code for a failed round.

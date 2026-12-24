@@ -118,19 +118,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await p.waitForTimeout(200);
         // pressed by coordinate, on the edge of the agent's row in the middle
         // of the window, as the reader's pointer is
-        const [x, y, id] = await p.evaluate(([x, y]) => {
+        const [x, y] = await p.evaluate(([x, y]) => {
           const row = document.elementFromPoint(x, y)?.closest(".row.agent");
+          window.__clicked = row?.dataset.id;
           const b = row?.getBoundingClientRect();
-          return b ? [b.left + 3, b.top + b.height / 2, row.dataset.id] : [0, 0];
+          return b ? [b.left + 3, b.top + b.height / 2] : [0, 0];
         }, [r.x + r.width / 2, r.y + r.height / 2]);
         assert(x > 0, "an agent's row is in the middle of the window");
-        // Find and measure together: a redraw between locator.evaluate's
-        // two calls leaves it measuring a detached row as a box of zeros.
-        const clicked = p.locator(`.row.agent[data-id="${id}"]`);
-        const rowTop = () => clicked.evaluateAll((rows) => {
-          if (rows.length !== 1) throw new Error("the clicked agent must have one current row");
-          return rows[0].getBoundingClientRect().top;
-        });
+        // found by its agent: the click opens its Details, which draws the
+        // list again
+        const rowTop = () => p.evaluate(() => document.querySelector(`.row.agent[data-id="${window.__clicked}"]`).getBoundingClientRect().top);
         await p.mouse.click(x, y);
         const at = await rowTop();
         await going;

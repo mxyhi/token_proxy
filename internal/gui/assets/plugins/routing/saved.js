@@ -2,8 +2,10 @@
 // at the foot of the window's sidebar, at the top of the tray panel and
 // over the Routing groups page (/api/groups/saved: every group's calls
 // against its own priciest member at list prices, a plan's calls too, as
-// each group's card says its week). Nothing is shown until they saved a
-// cent. Run after app.js, whose helpers (el, t, api, svg, show, mode,
+// each group's card says its week). Nothing is shown until they answered
+// a call of a known price; calls that saved nothing say $0.00, as a
+// group's line says $0: hidden, a card the setting said was On was gone
+// with no word of why (chen on Discord, 12-23). Run after app.js, whose helpers (el, t, api, svg, show, mode,
 // intlLang, copy, costInYuan and fx) it uses; client.js puts the page's
 // part over the groups (routingSavedHero) when it draws them, after
 // every script ran.
@@ -38,7 +40,8 @@
   };
   const sumIn = () => inSum(1).join(" ");
   const savedOf = (s) => (s ? s.alone - s.cost : 0);
-  const worth = (s) => !!s && s.calls > 0 && savedOf(s) >= 0.01;
+  const known = (s) => !!s && s.calls > 0;
+  const worth = (s) => known(s) && savedOf(s) >= 0.01;
   const pctOf = (s) => (s.alone > 0 ? Math.round((savedOf(s) / s.alone) * 100) : 0);
   const periodWord = (p) => t(PERIODS.find(([id]) => id === p)?.[1] || "Past 30 days");
   const why = (s) => t("What your routing groups' calls cost at list prices, a plan's calls too, against what the same calls would have cost on each group's priciest member alone: {cost} instead of {alone}.", { cost: money(s.cost), alone: money(s.alone) })
@@ -46,24 +49,28 @@
   // roll: a figure counts from what it last said to what it says now, fast
   // then settling (the owner, 12-04: 特别牛逼的动效), as every place draws
   // it anew; with motion reduced, or the same figure, it is said at once.
-  // shown is what each place last said
+  // shown is what each place last said. The figure stands in "Saved {sum}",
+  // in its type and colour: alone in large type it read as money spent
+  // (_yuchanns_ on X, 12-24: 好几次我误以为花了6000$). Only the figure,
+  // .sv-n, counts; the word stays where it is
   const shown = {};
   const calmNow = () => document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
   function roll(node, where, to) {
-    const from = shown[where] ?? 0;
+    const from = shown[where] ?? 0, fig = node.fig = el("span", "sv-n", money(to));
+    const [before, after] = t("Saved {sum}", { sum: "\0" }).split("\0");
+    node.replaceChildren(before, fig, after);
     shown[where] = to;
-    node.textContent = money(to);
     node.says = [money(to)];
     if (calmNow() || Math.abs(to - from) < 0.01 || document.hidden) return node;
     const t0 = performance.now(), ms = Math.min(900, 520 + 120 * Math.log10(1 + Math.abs(to - from)));
-    node.textContent = money(from);
+    fig.textContent = money(from);
     // what it says on the way is as long as one of these (fitSum)
     node.says = [money(to), money(from)];
     const step = (now) => {
       if (!node.isConnected) return;
       // a frame's time can be before t0, which is read after it began
       const k = Math.min(1, Math.max(0, (now - t0) / ms)), e = 1 - Math.pow(1 - k, 4); // a strong ease-out
-      node.textContent = money(k < 1 ? from + (to - from) * e : to);
+      fig.textContent = money(k < 1 ? from + (to - from) * e : to);
       if (k < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -76,23 +83,24 @@
   // size it breaks between its digits instead. A card out of sight has no
   // room to measure: it is fitted when it is seen, and again whenever its
   // width changes (sized, below)
-  const LEAST = { hero: 20, side: 14 };
+  const LEAST = { hero: 20, side: 14, row: 8 };
   function fitSum(node) {
     if (!node?.says || !node.isConnected) return;
+    if (node.fits === "row") return fitRow(node);
     node.style.fontSize = "";
     node.classList.remove("sv-wrap");
     const room = node.clientWidth;
     if (!(room > 0)) return;
-    const was = node.textContent, r = document.createRange();
+    const was = node.fig.textContent, r = document.createRange();
     // the widest of what it says, at the size it has now
     const need = () => {
       let most = 0;
       for (const s of node.says) {
-        node.textContent = s;
+        node.fig.textContent = s;
         r.selectNodeContents(node);
         most = Math.max(most, r.getBoundingClientRect().width, node.scrollWidth);
       }
-      node.textContent = was;
+      node.fig.textContent = was;
       return most;
     };
     const least = LEAST[node.fits] || 14;
@@ -109,6 +117,38 @@
     // still too wide at the least size: it breaks between its digits
     if (w > room) node.classList.add("sv-wrap");
   }
+  // in a one-line row (a folded card's, the tray panel's) the label gives
+  // way first, to its ellipsis, then the percent's words ("80%" is left,
+  // the words in its tooltip and to a screen reader),
+  // then the sum's type by a pixel or two, then the percent itself, and
+  // only then does the sum's type go on shrinking
+  function fitRow(node) {
+    const pct = node.parentElement.querySelector(":scope > .sv-pct"), was = node.fig.textContent;
+    node.style.fontSize = "";
+    const words = pct && (pct.dataset.words ??= pct.textContent);
+    const say = (short) => {
+      pct.textContent = short || words;
+      pct.title = short ? words : "";
+      // a role of its own, as a bare <b> takes no name
+      for (const [k, v] of [["role", "img"], ["aria-label", words]]) short ? pct.setAttribute(k, v) : pct.removeAttribute(k);
+    };
+    if (pct) { pct.style.display = ""; say(); }
+    if (!(node.clientWidth > 0)) return;
+    node.fig.textContent = node.says.reduce((a, b) => (b.length > a.length ? b : a));
+    const past = () => node.scrollWidth > node.clientWidth;
+    if (pct && past()) say(words.match(/\d+\s*%/)?.[0]);
+    const shrink = (least) => {
+      for (let i = 0; past() && i < 4; i++) {
+        const size = parseFloat(getComputedStyle(node).fontSize);
+        if (size <= least) break;
+        node.style.fontSize = Math.max(least, Math.floor((size * node.clientWidth) / node.scrollWidth * 4) / 4 - (i ? 0.25 : 0)) + "px";
+      }
+    };
+    shrink(12);
+    if (pct && past()) { pct.style.display = "none"; node.style.fontSize = ""; }
+    shrink(LEAST.row);
+    node.fig.textContent = was;
+  }
   // sized: each card's sum fitted again a frame after its width changed
   // (a window resized, the page shown, its narrow layout put on first)
   const widths = new WeakMap();
@@ -120,7 +160,7 @@
       if (widths.get(e.target) === w) continue;
       widths.set(e.target, w);
       if (!w) continue;
-      requestAnimationFrame(() => fitSum(e.target.querySelector(":scope > [data-fit]")));
+      requestAnimationFrame(() => fitSum(e.target.querySelector("[data-fit]")));
     }
   }) : null;
   const fitted = (node, where) => {
@@ -304,7 +344,7 @@
     const foot = $("#side .side-foot");
     if (!foot) return;
     const s = got[period];
-    if (!worth(s) || off() || cardOff()) {
+    if (!known(s) || off() || cardOff()) {
       if (sideBox) sideBox.hidden = true;
       return;
     }
@@ -333,23 +373,27 @@
     sideBox.hidden = false;
     side.classList.toggle("folded", sideFolded);
     side.title = why(s);
-    const sum = roll(el("span", "sv-v"), "side", savedOf(s));
+    const some = worth(s), sum = roll(el("span", "sv-v"), "side", some ? savedOf(s) : 0);
     sum.dataset.m = "sum";
-    side.go.setAttribute("aria-label", t("Saved by routing") + " " + money(savedOf(s)) + ", " + t("{pct}% less", { pct: pctOf(s) }) + " · " + periodWord(period));
+    side.go.setAttribute("aria-label", t("Saved by routing") + " " + money(some ? savedOf(s) : 0) + (some ? ", " + t("{pct}% less", { pct: pctOf(s) }) : "") + " · " + periodWord(period));
     side.go.setAttribute("aria-expanded", String(!sideFolded));
     const head = el("div", "sv-head");
-    // folded, the row is the figures: the sidebar has no room for the
-    // label beside them (it was cut to its first letter), and the card's
-    // name and tooltip say it
+    // folded, the row is the sum and the percent: the sidebar has no room
+    // for the label beside them (it was cut to its first letter), and the
+    // card's name and tooltip say it
     if (sideFolded) {
-      head.append(sum, pctTag("sv-pct", s), sideChev);
+      // the card takes the pointer, not the percent in it: its tooltip
+      // says the percent's words, which the row can be too narrow for
+      if (some) side.title = t("{pct}% less", { pct: pctOf(s) }) + "\n" + side.title;
+      head.append(fitted(sum, "row"), ...(some ? [pctTag("sv-pct", s)] : []), sideChev);
       side.replaceChildren(head, side.go);
+      fitSum(sum);
       return;
     }
-    head.append(el("span", "sv-k", t("Saved by routing")), sideChev);
+    head.append(el("span", "sv-k", t("Smart routing")), sideChev);
     const sub = el("span", "sv-sub");
-    sub.append(pctTag("", s), " · " + periodWord(period));
-    side.replaceChildren(head, fitted(sum, "side"), sub, spark(s.days || []), side.go);
+    sub.append(...(some ? [pctTag("", s), " · "] : []), periodWord(period));
+    side.replaceChildren(head, fitted(sum, "side"), sub, ...(some ? [spark(s.days || [])] : []), side.go);
     fitSum(sum);
   }
 
@@ -362,7 +406,7 @@
     if (!v) return;
     const s = got[period];
     const was = stripBox && !stripBox.hidden;
-    if (!worth(s) || off() || cardOff()) {
+    if (!known(s) || off() || cardOff()) {
       if (stripBox) stripBox.hidden = true;
       if (was) window.fit?.();
       return;
@@ -377,12 +421,15 @@
         api("window/main?" + new URLSearchParams({ view: "groups" }), {});
       };
       stripBox.append(strip, closer(stripBox));
+      sized?.observe(strip);
       v.prepend(stripBox);
     }
     stripBox.hidden = false;
     // the period in its tooltip: a tray panel is too narrow to say it whole
     strip.title = periodWord(period) + "\n" + why(s);
-    strip.replaceChildren(el("span", "sv-k", t("Saved by routing")), el("span", "grow"), roll(el("span", "sv-v"), "panel", savedOf(s)), el("b", "sv-pct", t("{pct}% less", { pct: pctOf(s) })), svg(CHEV_R, 12));
+    const sum = fitted(roll(el("span", "sv-v"), "panel", worth(s) ? savedOf(s) : 0), "row");
+    strip.replaceChildren(el("span", "sv-k", t("Smart routing")), el("span", "grow"), sum, ...(worth(s) ? [el("b", "sv-pct", t("{pct}% less", { pct: pctOf(s) }))] : []), svg(CHEV_R, 12));
+    fitSum(sum);
     if (!was) window.fit?.();
   }
 
@@ -498,7 +545,7 @@
     // read before anything is put back: mid-glide, where it is seen
     const from = box(), cr = card.getBoundingClientRect();
     const was = {};
-    for (const m of ["sum", "pct"]) { const n = liveOf(card, m); if (n) was[m] = textBox(n); }
+    for (const m of ["sum", "pct"]) { const n = liveOf(card, m); if (n) (was[m] = textBox(n)).said = n.textContent; }
     const top0 = card.firstElementChild, top0r = top0?.getBoundingClientRect();
     const chev = card.querySelector(".sv-fold svg");
     const turn0 = chev ? (() => { const x = getComputedStyle(chev).transform; const m = /matrix\(([^,]+),\s*([^,]+)/.exec(x); return m ? Math.round((Math.atan2(+m[2], +m[1]) * 180) / Math.PI) : 0; })() : 0;
@@ -563,10 +610,12 @@
     for (const m of ["sum", "pct"]) {
       const n = liveOf(card, m), o = was[m];
       if (!n) continue;
-      if (!o) { anims.push(fadeIn(n)); continue; }
+      if (!(o?.width > 0)) { anims.push(fadeIn(n)); continue; }
       const nb = n.getBoundingClientRect(), nt = textBox(n);
       if (!(nt.width > 0 && o.width > 0)) continue;
-      const k = o.width / nt.width;
+      // the percent's words can be left out in the row (fitRow): its type's
+      // size then, not its width
+      const k = o.said === n.textContent ? o.width / nt.width : o.height / nt.height;
       const dx = o.left - nb.left - k * (nt.left - nb.left), dy = o.top + o.height / 2 - nb.top - k * (nt.top - nb.top + nt.height / 2);
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(k - 1) < 0.01) continue;
       anims.push(n.animate([{ transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${k})` }, { transformOrigin: "0 0", transform: "none" }], { duration: ms, easing: EASE }));
@@ -606,26 +655,32 @@
   function drawHero() {
     if (mode !== "window" || !hero) return;
     const s = got[period];
-    // nothing said until a period read saved something; then a period
-    // being read, or one that saved nothing, keeps the place and says so
-    hero.hidden = off() || panelOff() || !PERIODS.some(([id]) => worth(got[id]));
+    // nothing said until a period read has a call of a known price; then
+    // a period being read, or one that saved nothing, keeps the place and
+    // says so
+    hero.hidden = off() || panelOff() || !PERIODS.some(([id]) => known(got[id]));
     if (hero.hidden) return;
     hero.classList.toggle("folded", folded);
     const top = el("div", "sv-top");
     if (folded) {
       // one row: the sum and the percent, the period in its tooltip
-      top.append(el("span", "sv-k", t("Saved by routing")));
+      top.append(el("span", "sv-k", t("Smart routing")));
       if (worth(s)) {
         const sum = roll(el("span", "sv-v"), "hero", savedOf(s));
         sum.dataset.m = "sum";
         sum.title = periodWord(period) + "\n" + why(s);
-        top.append(sum, pctTag("sv-pct", s));
-      } else if (s) top.append(el("span", "sv-none", t("Nothing saved in this period")));
+        top.append(fitted(sum, "row"), pctTag("sv-pct", s));
+      } else if (s) {
+        const none = el("span", "sv-none", t("Nothing saved in this period"));
+        none.title = periodWord(period) + (known(s) ? "\n" + why(s) : "");
+        top.append(none);
+      }
       top.append(el("span", "grow"), foldButton());
       hero.replaceChildren(top);
+      fitSum(top.querySelector("[data-fit]"));
       return;
     }
-    top.append(el("span", "sv-k", t("Saved by routing")), el("span", "grow"), periods());
+    top.append(el("span", "sv-k", t("Smart routing")), el("span", "grow"), periods());
     if (worth(s)) {
       const share = el("button", "text sv-share", t("Share"));
       share.type = "button";
@@ -637,6 +692,7 @@
     top.append(hider(), foldButton());
     if (!worth(s)) {
       const none = el("div", "sv-none", s ? t("Nothing saved in this period") : "");
+      if (known(s)) none.title = why(s);
       hero.replaceChildren(top, none);
       return;
     }

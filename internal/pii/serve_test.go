@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/redact"
 )
 
@@ -59,7 +60,12 @@ func TestFindJoinsTextsAndMapsBack(t *testing.T) {
 func TestJoinSplitsAtChunkSize(t *testing.T) {
 	long := strings.Repeat("x", chunkSize)
 	texts := []string{"a", "b", long, "c"}
-	chunks, parts := join(pf.missing(texts, []int{0, 1, 2, 3}, nil))
+	_, miss := newReader(t, 0).known(texts, nil)
+	var units []string
+	for _, u := range pf.missing(texts, miss, nil, map[[32]byte]bool{}, nil) {
+		units = append(units, u.s)
+	}
+	chunks, parts := join(units)
 	// the last text first: TestNewestTextReadFirst
 	if len(chunks) != 3 || chunks[0] != "c" || chunks[1] != long || chunks[2] != "b"+sep+"a" {
 		t.Fatalf("chunks = %d: %.20q", len(chunks), chunks)
@@ -162,6 +168,89 @@ func TestGPUDeathReadAfterExit(t *testing.T) {
 	}
 	if st := Now(); st.Device != "CPU" || !strings.Contains(st.GPUError, "device lost") {
 		t.Fatalf("Now = %+v, want on the CPU saying the GPU was lost", st)
+	}
+}
+
+// lateCopy has what a pf-serve says on stderr read only once it has
+// exited, and a moment after that: without the wait in died its last
+// words are missed every time. The wait has a minute here, so a busy
+// computer doesn't end it.
+func lateCopy(t *testing.T) {
+	t.Helper()
+	old, grace := beforeCopy, proc.OutputGrace
+	beforeCopy = func(h *helper) {
+		<-h.exited
+		time.Sleep(200 * time.Millisecond)
+	}
+	proc.OutputGrace = time.Minute
+	t.Cleanup(func() { beforeCopy, proc.OutputGrace = old, grace })
+}
+
+// What a pf-serve said last is still in the pipe as its exit is seen, as
+// on a busy Mac (#11129): the status says the GPU was reset all the same.
+func TestGPUDeathSaidAfterExit(t *testing.T) {
+	gpuInstall(t, "gpudies")
+	lateCopy(t)
+	if _, err := Find([]string{"hi Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := Now(); st.Device != "CPU" || !strings.Contains(st.GPUError, "exit status 3") || !strings.Contains(st.GPUError, "device lost") || !st.GPUReset {
+		t.Fatalf("Now = %+v, want on the CPU saying the GPU was reset", st)
+	}
+}
+
+// One ended for a greeting that is none says why, though that is read
+// only once it has ended.
+func TestBadGreetingSaysLastWords(t *testing.T) {
+	fakeInstall(t, "badhello", false)
+	lateCopy(t)
+	if _, err := Find([]string{"hi Alice"}); err == nil || !strings.Contains(err.Error(), "no kernel for this device") {
+		t.Fatalf("err = %v, want what it said on stderr", err)
+	}
+}
+
+// One that ends while it loads the model says how, and what it said last,
+// though that is read only once it has ended: it was "invalid greeting:
+// EOF" for every one of them.
+func TestDeathWhileLoadingSaysWhy(t *testing.T) {
+	fakeInstall(t, "loaddies", false)
+	lateCopy(t)
+	_, err := Find([]string{"hi Alice"})
+	if err == nil || !strings.Contains(err.Error(), "ended (exit status 4)") || !strings.Contains(err.Error(), "failed to allocate 2.31 GB") || strings.Contains(err.Error(), "greeting") {
+		t.Fatalf("err = %v, want its exit and what it said on stderr", err)
+	}
+}
+
+// A GPU the driver resets while the model loads on it is told as one: the
+// CPU answers, and the status says why.
+func TestGPUResetWhileLoading(t *testing.T) {
+	log, gpu := gpuInstall(t, "gpulostload")
+	lateCopy(t)
+	got, err := Find([]string{"hi Alice"})
+	if err != nil || !reflect.DeepEqual(got, [][]redact.Found{{person(3, 8)}}) {
+		t.Fatalf("Find = %v, %v", got, err)
+	}
+	if starts := fakeLines(t, log, "start"); !reflect.DeepEqual(starts, []string{gpu, "start pf-serve CPU"}) {
+		t.Fatalf("starts = %q", starts)
+	}
+	if st := Now(); st.Device != "CPU" || !strings.Contains(st.GPUError, "ended (exit status 3)") || !strings.Contains(st.GPUError, "ErrorDeviceLost") || !st.GPUReset {
+		t.Fatalf("Now = %+v, want on the CPU saying the GPU was reset", st)
+	}
+}
+
+// One that greets wrongly and runs on hasn't ended: what is wrong with its
+// greeting is said, not that it ended.
+func TestBadGreetingOfOneStillRunning(t *testing.T) {
+	for mode, want := range map[string]string{
+		"longhello": "invalid greeting: " + errProtocolLineTooLong.Error(),
+		"shuthello": "invalid greeting: EOF",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			fakeInstall(t, mode, false)
+			if _, err := Find([]string{"hi Alice"}); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "ended") {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+		})
 	}
 }
 

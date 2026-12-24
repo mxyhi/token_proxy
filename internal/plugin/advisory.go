@@ -8,17 +8,22 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/ghtoken"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/source"
@@ -70,10 +75,13 @@ var (
 	// doesn't have it ("[NOT_IMPLEMENTED] /-/npm/v1/security/*"), so with
 	// 「国内镜像」 it is still npm's own that is asked. A registry of the
 	// user's own is asked in its place (#8233), with their token: npm
-	// audit asks it there too.
+	// audit asks it there too. One that can't say (npmmirror set as the
+	// user's own, Huawei's mirror: Blues and tuke on Discord) has npm's
+	// own asked after it.
 	advisoryBulk = "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk"
-	// GitHub's advisory database, asked when the bulk endpoint can't be
-	// (one request a package: 60 an hour without a token)
+	// GitHub's advisory database, asked when the bulk endpoint can't be:
+	// gitHubAffects packages a request, for it answers 60 requests an
+	// hour without a token
 	advisoryGitHub = "https://api.github.com/advisories"
 	// advisoryInTests has a test ask the endpoints above (its own fake
 	// servers). Every other test's install is taken as checked: tests
@@ -81,9 +89,25 @@ var (
 	advisoryInTests = false
 	// how long a clean answer stands; a flagged one stands for good
 	advisoryCleanFor = time.Hour
+	// how long each source has: with one deadline over both, an npm that
+	// never answered left GitHub none, and a network that reaches GitHub
+	// alone installed nothing (gstory on Discord)
+	advisoryNPMFor    = 10 * time.Second
+	advisoryGitHubFor = 15 * time.Second
+	// how long npm's own is asked alone. One silent for longer has GitHub
+	// asked beside it (Wayne90760587 on X); one that answers, as it mostly
+	// does well before, spends none of GitHub's 60 an hour
+	advisoryHeadStart = 3 * time.Second
+	// how long after a connection that failed the source is asked again,
+	// once
+	advisoryAgainAfter = 500 * time.Millisecond
 )
 
 const bulkPath = "/-/npm/v1/security/advisories/bulk"
+
+// gitHubAffects is how many packages one GitHub request asks of. It takes
+// 1000, but their names go in the address.
+const gitHubAffects = 100
 
 // advisories are the answers had, by name@version.
 var advisories struct {
@@ -165,51 +189,326 @@ func CheckVersion(ctx context.Context, name, version string) error {
 	return nil
 }
 
-// askAdvisories asks each package's registry's bulk endpoint, then
-// GitHub for the ones it couldn't say: what is flagged, and why each
-// package neither could say is unknown.
+// advisoryAnswer is what asking the advisories came to: the packages
+// flagged, and why each one that couldn't be said is unknown. A package
+// asked of and in neither is clean.
+type advisoryAnswer struct {
+	flagged map[string]Malware
+	unknown map[string]error
+}
+
+// or is a and b together, both asked of the same packages: what either
+// flagged is flagged, whatever the other said, and only what neither
+// could say is unknown.
+func (a advisoryAnswer) or(b advisoryAnswer) advisoryAnswer {
+	out := advisoryAnswer{map[string]Malware{}, map[string]error{}}
+	maps.Copy(out.flagged, a.flagged)
+	maps.Copy(out.flagged, b.flagged)
+	for n, why := range a.unknown {
+		if also := b.unknown[n]; also != nil {
+			out.unknown[n] = fmt.Errorf("%w; %w", why, also)
+		}
+	}
+	return out
+}
+
+// askAdvisories asks each package's registry's bulk endpoint, npm's own
+// for the ones a registry of the user's in npm's place couldn't say, and
+// GitHub for what npm's own is silent on: what is flagged, and why each
+// package none could say is unknown. A registry of the user's has
+// advisoryNPMFor to itself, for its packages' names go to nobody else
+// while it may still say; the rest is askNPMAndGitHub's.
 func askAdvisories(ctx context.Context, want map[string]string) (map[string]Malware, map[string]error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	flagged, unknown := map[string]Malware{}, map[string]error{}
 	// by the endpoint each package's registry has, as npm audit asks it
 	type group struct {
 		url, token string
 		want       map[string]string
+		// inNPMsPlace is a registry the user has every package come from,
+		// not one a scope of theirs has: npm's own knows its packages too
+		inNPMsPlace bool
 	}
 	groups := map[string]*group{}
+	all := Registry().URL
 	for n, v := range want {
-		u, token := advisoryBulk, ""
+		u, token, inPlace := advisoryBulk, "", false
 		if base, tok, official := npmBase(n); !official {
-			u, token = strings.TrimRight(base, "/")+bulkPath, tok
+			u, token, inPlace = strings.TrimRight(base, "/")+bulkPath, tok, base == all
 		}
 		g := groups[u]
 		if g == nil {
-			g = &group{url: u, token: token, want: map[string]string{}}
+			g = &group{url: u, token: token, want: map[string]string{}, inNPMsPlace: inPlace}
 			groups[u] = g
 		}
 		g.want[n] = v
 	}
+	answers := make(chan advisoryAnswer, len(groups))
 	for _, g := range groups {
-		got, err := askBulk(ctx, g.url, g.token, g.want)
-		if err == nil {
-			for n, m := range got {
-				flagged[n] = m
+		go func() {
+			if g.url == advisoryBulk {
+				answers <- askNPMAndGitHub(ctx, g.want)
+				return
+			}
+			a := askRegistry(ctx, g.url, g.token, g.want)
+			switch {
+			case len(a.unknown) == 0:
+			case g.inNPMsPlace:
+				a = a.or(askNPMAndGitHub(ctx, g.want))
+			default:
+				a = a.or(askGitHub(ctx, g.want))
+			}
+			answers <- a
+		}()
+	}
+	flagged, unknown := map[string]Malware{}, map[string]error{}
+	for range groups {
+		a := <-answers
+		maps.Copy(flagged, a.flagged)
+		maps.Copy(unknown, a.unknown)
+	}
+	return flagged, unknown
+}
+
+// askNPMAndGitHub asks npm's own bulk endpoint, and GitHub when npm
+// couldn't say or has said nothing for advisoryHeadStart. The first to say
+// of every package is who is heard, with what the other has flagged by
+// then; the other is left.
+func askNPMAndGitHub(ctx context.Context, want map[string]string) advisoryAnswer {
+	ctx, leave := context.WithCancel(ctx)
+	var asking sync.WaitGroup
+	defer asking.Wait()
+	defer leave()
+	npm, github := make(chan advisoryAnswer, 1), make(chan advisoryAnswer, 1)
+	asking.Go(func() { npm <- askRegistry(ctx, advisoryBulk, "", want) })
+	besideIt := sync.OnceFunc(func() {
+		asking.Go(func() { github <- askGitHub(ctx, want) })
+	})
+	headStart := time.NewTimer(advisoryHeadStart)
+	defer headStart.Stop()
+	var fromNPM, fromGitHub *advisoryAnswer
+	for {
+		select {
+		case a := <-npm:
+			fromNPM = &a
+		case a := <-github:
+			fromGitHub = &a
+		case <-headStart.C:
+			besideIt()
+			continue
+		}
+		// the other's too, when it is in: a select takes either
+		select {
+		case a := <-npm:
+			fromNPM = &a
+		case a := <-github:
+			fromGitHub = &a
+		default:
+		}
+		switch {
+		case fromNPM != nil && fromGitHub != nil:
+			return fromNPM.or(*fromGitHub)
+		case fromNPM != nil && len(fromNPM.unknown) == 0:
+			return *fromNPM
+		case fromGitHub != nil && len(fromGitHub.unknown) == 0:
+			return *fromGitHub
+		case fromNPM != nil:
+			besideIt()
+		}
+	}
+}
+
+// askRegistry asks one registry's bulk endpoint within advisoryNPMFor. It
+// says of all of want or of none.
+func askRegistry(ctx context.Context, u, token string, want map[string]string) advisoryAnswer {
+	start := time.Now()
+	nctx, cancel := context.WithTimeout(ctx, advisoryNPMFor)
+	defer cancel()
+	got, err := connectedOnceMore(nctx, func() (map[string]Malware, error) { return askBulk(nctx, u, token, want) })
+	if err == nil {
+		return advisoryAnswer{flagged: got}
+	}
+	if ctx.Err() == nil {
+		log.Printf("plugins: npm's advisories (%s) didn't answer: %v", u, err)
+	}
+	a := advisoryAnswer{unknown: map[string]error{}}
+	why := unsaidBy(ctx, u, start, err)
+	for n := range want {
+		a.unknown[n] = why
+	}
+	return a
+}
+
+// askGitHub asks GitHub's advisory database within advisoryGitHubFor,
+// gitHubAffects packages a request.
+func askGitHub(ctx context.Context, want map[string]string) advisoryAnswer {
+	start := time.Now()
+	gctx, cancel := context.WithTimeout(ctx, advisoryGitHubFor)
+	defer cancel()
+	a := advisoryAnswer{map[string]Malware{}, map[string]error{}}
+	for names := range slices.Chunk(slices.Sorted(maps.Keys(want)), gitHubAffects) {
+		some := map[string]string{}
+		for _, n := range names {
+			some[n] = want[n]
+		}
+		got, err := askGitHubAdvisories(gctx, some)
+		if err != nil {
+			why := unsaidBy(ctx, advisoryGitHub, start, err)
+			for _, n := range names {
+				a.unknown[n] = why
 			}
 			continue
 		}
-		log.Printf("plugins: npm's advisories (%s) didn't answer: %v", g.url, err)
-		for n, v := range g.want {
-			m, ok, gerr := askGitHubAdvisory(ctx, n, v)
-			switch {
-			case gerr != nil:
-				unknown[n] = fmt.Errorf("%v; GitHub: %v", err, gerr)
-			case ok:
-				flagged[n] = m
+		maps.Copy(a.flagged, got)
+	}
+	return a
+}
+
+// connectedOnceMore is ask, asked once more after a moment when its
+// connection failed (refused, reset, cut before the whole reply), as a
+// poor way to npm or GitHub does now and then. Whatever the source itself
+// answered stands: a 403, a 429 and an answer nothing can be read from
+// aren't asked for again.
+func connectedOnceMore[T any](ctx context.Context, ask func() (T, error)) (T, error) {
+	got, err := ask()
+	var failed net.Error
+	if err == nil || !errors.As(err, &failed) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return got, err
+	}
+	select {
+	case <-ctx.Done():
+		return got, err
+	case <-time.After(advisoryAgainAfter):
+	}
+	return ask()
+}
+
+// AdvisoryReason is why one advisory source couldn't say, short enough for
+// the Plugins page: what came of asking it, and the way it was asked,
+// which is what a reader can do something about. As an error it is that in
+// English; its parts are for the page to say in the reader's language.
+type AdvisoryReason struct {
+	// Source is "npm", "GitHub" or the host of a registry of the user's;
+	// "" when Why names it
+	Source string `json:"source"`
+	// Why is an i18n.js key, or a status as it is ("HTTP 503")
+	Why string `json:"why"`
+	// Proxy is the proxy it was asked through, "direct" for none, and ""
+	// when it was reached or the way can't be told
+	Proxy string `json:"proxy"`
+
+	said string
+	err  error
+}
+
+func (r *AdvisoryReason) Error() string {
+	if r.said == "" {
+		return r.Source + ": " + r.Why
+	}
+	return r.said
+}
+
+func (r *AdvisoryReason) Unwrap() error { return r.err }
+
+// Reasons are why each source asked couldn't say, in the order they were
+// asked; none when it was something else (a version that isn't exact).
+func (e *AdvisoryUnknownError) Reasons() []*AdvisoryReason {
+	var out []*AdvisoryReason
+	var walk func(error)
+	walk = func(err error) {
+		switch w := err.(type) {
+		case *AdvisoryReason:
+			out = append(out, w)
+		case interface{ Unwrap() error }:
+			walk(w.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, e := range w.Unwrap() {
+				walk(e)
 			}
 		}
 	}
-	return flagged, unknown
+	walk(e.Err)
+	return out
+}
+
+// unsaidBy is the AdvisoryReason of asking u, which started at start and
+// came to err.
+func unsaidBy(ctx context.Context, u string, start time.Time, err error) error {
+	host := hostOf(u)
+	r := &AdvisoryReason{Source: host, err: err}
+	switch u {
+	case advisoryBulk:
+		r.Source = "npm"
+	case advisoryGitHub:
+		r.Source = "GitHub"
+	}
+	var se *statusError
+	var ue *url.Error
+	switch {
+	// reached: the way to it isn't the matter
+	case errors.As(err, &se):
+		r.Why, r.said = "HTTP "+strconv.Itoa(se.Code), host+": "+se.Status
+		return r
+	case errors.As(err, new(ghtoken.Limited)):
+		r.Source, r.Why, r.said = "", "GitHub is turning requests away for now", host+": "+err.Error()
+		return r
+	case errors.Is(err, context.DeadlineExceeded):
+		r.said = fmt.Sprintf("%s: no answer in %s", host, time.Since(start).Round(time.Second))
+	case errors.As(err, &ue):
+		r.said = host + ": " + ue.Err.Error()
+	default:
+		r.Why, r.said = "bad reply", host+": "+err.Error()
+		return r
+	}
+	r.Why, r.Proxy = unreachedWhy(err), askedThrough(ctx, u)
+	switch r.Proxy {
+	case "":
+	case "direct":
+		r.said += " (with no proxy)"
+	default:
+		r.said += " (through the proxy " + r.Proxy + ")"
+	}
+	return r
+}
+
+// unreachedWhy is the i18n.js key for a request that came to no answer.
+func unreachedWhy(err error) string {
+	var op, dial *net.OpError
+	var ne net.Error
+	switch {
+	// net/http's words for a proxy it couldn't connect to; "socks connect"
+	// is also a SOCKS proxy that answered it can't reach the host
+	case errors.As(err, &op) && (op.Op == "proxyconnect" || op.Op == "socks connect" && errors.As(op.Err, &dial)):
+		return "proxy not reachable"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "no answer"
+	// 10061 is Windows' own (WSAECONNREFUSED), no errno anywhere else
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.Errno(10061)):
+		return "connection refused"
+	}
+	return "can't reach"
+}
+
+func hostOf(u string) string {
+	if p, err := url.Parse(u); err == nil && p.Host != "" {
+		return p.Host
+	}
+	return u
+}
+
+// askedThrough is the proxy a plugin download of u goes through, without
+// its login, "direct" for none and "" when that can't be told.
+func askedThrough(ctx context.Context, u string) string {
+	req, err := http.NewRequestWithContext(netproxy.Downloads(ctx), "GET", u, nil)
+	if err != nil {
+		return ""
+	}
+	p, _, err := netproxy.ForRequest(req)
+	switch {
+	case err != nil:
+		return ""
+	case p == nil:
+		return "direct"
+	}
+	return netproxy.Redact(p.String())
 }
 
 // bulkAdvisory is one of the bulk endpoint's answers.
@@ -295,56 +594,309 @@ func ghsaOf(u string) string {
 	return ""
 }
 
-// askGitHubAdvisory asks GitHub's advisory database whether name at
-// version is malware.
-func askGitHubAdvisory(ctx context.Context, name, version string) (Malware, bool, error) {
-	v := url.Values{"type": {"malware"}, "ecosystem": {"npm"}, "affects": {name + "@" + version}, "per_page": {"5"}}
+// askGitHubAdvisories asks GitHub's advisory database, in one request,
+// which of want (name → version) are malware. The answer is one list for
+// all of them, and each advisory names the packages it covers. One that
+// covers several of want is asked again of each alone: the list doesn't
+// say at whose version it was found.
+func askGitHubAdvisories(ctx context.Context, want map[string]string) (map[string]Malware, error) {
+	const most = 100 // advisories a page holds
+	var affects []string
+	for _, n := range slices.Sorted(maps.Keys(want)) {
+		affects = append(affects, advisoryKey(n, want[n]))
+	}
+	v := url.Values{"type": {"malware"}, "ecosystem": {"npm"}, "affects": {strings.Join(affects, ",")}, "per_page": {strconv.Itoa(most)}}
 	// GitHub's own, never a mirror's copy: a stand-in's empty answer
 	// would read as clean
-	b, err := fetchJSONFrom(ctx, advisoryGitHub+"?"+v.Encode(), 4<<20, source.DoOfficial)
+	b, err := connectedOnceMore(ctx, func() ([]byte, error) {
+		return fetchJSONFrom(ctx, advisoryGitHub+"?"+v.Encode(), 16<<20, source.DoOfficial)
+	})
 	if err != nil {
-		return Malware{}, false, err
+		return nil, err
 	}
 	var got []struct {
-		GHSA    string `json:"ghsa_id"`
-		URL     string `json:"html_url"`
-		Summary string `json:"summary"`
-		Type    string `json:"type"`
+		GHSA            string `json:"ghsa_id"`
+		URL             string `json:"html_url"`
+		Summary         string `json:"summary"`
+		Type            string `json:"type"`
+		Vulnerabilities []struct {
+			Package struct {
+				Name string `json:"name"`
+			} `json:"package"`
+		} `json:"vulnerabilities"`
 	}
 	if err := json.Unmarshal(b, &got); err != nil {
-		return Malware{}, false, fmt.Errorf("unreadable answer from GitHub: %w", err)
+		return nil, fmt.Errorf("unreadable answer from GitHub: %w", err)
 	}
+	if len(got) >= most && len(want) > 1 {
+		// there may be more of them than the page holds
+		return askGitHubEach(ctx, want)
+	}
+	out := map[string]Malware{}
 	for _, a := range got {
-		if a.Type == "" || a.Type == "malware" {
-			return Malware{Package: name, Version: version, ID: a.GHSA, URL: a.URL, Title: a.Summary}, true, nil
+		if a.Type != "" && a.Type != "malware" {
+			continue
+		}
+		covers := map[string]string{}
+		for _, vu := range a.Vulnerabilities {
+			for n, ver := range want {
+				if strings.EqualFold(n, vu.Package.Name) {
+					covers[n] = ver
+				}
+			}
+		}
+		if len(want) == 1 {
+			covers = want // asked of it alone, so it is of it
+		}
+		switch len(covers) {
+		case 0:
+			// flagged, and not said which: none of them reads as clean
+			return askGitHubEach(ctx, want)
+		case 1:
+			for n, ver := range covers {
+				if _, ok := out[n]; !ok {
+					out[n] = Malware{Package: n, Version: ver, ID: a.GHSA, URL: a.URL, Title: a.Summary}
+				}
+			}
+		default:
+			each, err := askGitHubEach(ctx, covers)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(out, each)
 		}
 	}
-	return Malware{}, false, nil
+	return out, nil
+}
+
+// askGitHubEach asks GitHub's advisory database of each of want alone.
+func askGitHubEach(ctx context.Context, want map[string]string) (map[string]Malware, error) {
+	out := map[string]Malware{}
+	for n, v := range want {
+		got, err := askGitHubAdvisories(ctx, map[string]string{n: v})
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, got)
+	}
+	return out, nil
 }
 
 // refuseMalware is the check an install of an npm spec makes before Bun
 // runs: an exact version is asked of the advisories; a tag or a range is
 // asked at the version npm says is its newest, so the check after the
 // add (afterInstall) mostly finds its answer had. Nothing for a path or
-// a git spec: the advisories are of npm's versions.
-func refuseMalware(ctx context.Context, spec string) error {
+// a git spec: the advisories are of npm's versions. as is the spec to
+// install: spec itself, but for a community package whose newest npm
+// doesn't say (distNewest).
+//
+// A version that couldn't be checked is refused, unless it is the
+// community repo's own: the advisories are of what npm serves, and the
+// dist branch's tarball isn't npm's. It is built from magpie-community's
+// repo and held to the sha512 the branch's index names, so whoever can
+// push there is who is trusted, as for every install from there. vouched
+// is that tarball, had already: npm's copy of the same version has nothing
+// to vouch for it while the advisories are out of reach, so it is never
+// added, not even to be replaced (a plugin host starting in between would
+// load it), and a branch that can't be read is waited for here, before
+// installMu, not with every other install behind it. A clean version comes
+// from there too when npm doesn't say a word (npmAsked.orDist).
+func refuseMalware(ctx context.Context, spec string) (as string, vouched *distTarball, err error) {
 	if IsPath(spec) || IsGit(spec) {
-		return nil
+		return spec, nil, nil
 	}
 	name := Name(spec)
 	want := strings.TrimPrefix(strings.TrimPrefix(spec, name), "@")
 	if testing.Testing() && !advisoryInTests {
-		return nil
+		return spec, nil, nil
 	}
-	if !checkedVersion(want) {
-		v, err := NPMLatest(ctx, name)
-		if err != nil || !checkedVersion(v) {
+	as = spec
+	_, _, ours := distWanted(spec)
+	var silent error // why npm didn't say what its newest version is
+	var npm *npmAsked
+	if checkedVersion(want) {
+		if ours {
+			actx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			npm = askNPMHas(actx, name, want)
+		}
+	} else {
+		// its own time: an npm that takes the ask and never answers would
+		// have all of the install's, and Bun none
+		start := time.Now()
+		lctx, cancel := context.WithTimeout(ctx, checkEach)
+		v, lerr := NPMLatest(lctx, name)
+		cancel()
+		switch {
+		case lerr == nil && checkedVersion(v):
+			want = v
+		case ours && lerr != nil && !errors.Is(lerr, errNotFound):
+			base, _, _ := npmBase(name)
+			silent = unsaidBy(ctx, base, start, lerr)
+			if want, err = distNewest(ctx, name, silent); err != nil {
+				return "", nil, err
+			}
+			as = name + "@" + want
+		default:
 			// what Bun installs is checked after it
+			return spec, nil, nil
+		}
+	}
+	err = CheckVersion(ctx, name, want)
+	var unsure *AdvisoryUnknownError
+	unchecked := errors.As(err, &unsure)
+	switch {
+	case !ours || err != nil && !unchecked:
+		return as, nil, err
+	case err == nil && npm != nil:
+		return as, npm.orDist(ctx, name, want), nil
+	case err == nil && silent == nil:
+		return as, nil, nil
+	}
+	t, derr := vouchedDist(ctx, name, want)
+	switch {
+	case derr == nil && unchecked:
+		log.Printf("plugins: %s goes in unchecked, from the community repo's own tarball: %v", as, err)
+		return as, &t, nil
+	case derr == nil:
+		log.Printf("plugins: %s goes in from the community repo's own tarball: %v", as, silent)
+		return as, &t, nil
+	case unchecked:
+		return as, nil, unsureOf(unsure, derr)
+	}
+	// clean, and only npm has it: Bun is given that very version
+	log.Printf("plugins: %s is asked of npm: %v; the community repo's dist branch: %v", as, silent, derr)
+	return as, nil, nil
+}
+
+// distNewest is the version the dist branch names as the newest of a
+// @magpie-community package, for an install at "latest" while npm doesn't
+// say (silent is why). Bun, handed the tag, would ask the same npm and
+// wait for it without end, and what it picked would be in before anyone
+// had asked the advisories of it. A version older than the one installed
+// is none to go to: npm's silence is no reason to go back.
+func distNewest(ctx context.Context, name string, silent error) (string, error) {
+	d, ok, err := distInfo(ctx, name)
+	switch {
+	case err != nil:
+	case !ok || !checkedVersion(d.Version):
+		err = errors.New("the community repo's dist branch names no newest version")
+	default:
+		err = distBehind(name, d.Version)
+	}
+	if err != nil {
+		return "", &NewestUnknownError{Package: name, Err: fmt.Errorf("%w; %w", silent, err)}
+	}
+	if needs := newerThanThis(d.Needs); needs != "" {
+		return "", &NeedsMagpieError{Package: name, Version: d.Version, Needs: needs, Have: MagpieVersion}
+	}
+	return d.Version, nil
+}
+
+// npmAsked is an ask of the registry Bun installs from, for one version of
+// a @magpie-community package, made beside the malware check.
+type npmAsked struct {
+	u     string
+	start time.Time
+	err   chan error // its end, whatever that was
+}
+
+// askNPMHas asks for the version's package.json where Bun would: at
+// npmmirror with the 「国内镜像」 switch on. ctx ends the ask.
+func askNPMHas(ctx context.Context, name, version string) *npmAsked {
+	base, token, official := npmBase(name)
+	u := base + "/" + npmPath(name) + "/" + version
+	if official {
+		if m := npmMirrorOf(u); m != "" {
+			u = m
+		}
+	}
+	a := &npmAsked{u: u, start: time.Now(), err: make(chan error, 1)}
+	go func() {
+		_, err := fetchRegistry(ctx, u, token, 1<<20)
+		a.err <- err
+	}()
+	return a
+}
+
+// orDist is the dist branch's own tarball of a version the advisories call
+// clean, for a registry that takes an ask and says nothing in npmGrace:
+// Bun has no end of its own for that, and waited for it as long as the
+// install had (still "Resolving dependencies" after six minutes), with
+// every other install behind it. nil is Bun's to install, as ever: the
+// registry answered, whatever it said, before the tarball was here, or
+// the branch hasn't got it.
+func (a *npmAsked) orDist(ctx context.Context, name, version string) *distTarball {
+	answered := func(err error) bool {
+		return !errors.Is(err, context.DeadlineExceeded) && !os.IsTimeout(err)
+	}
+	grace := time.NewTimer(time.Until(a.start.Add(npmGrace)))
+	defer grace.Stop()
+	select {
+	case err := <-a.err:
+		if answered(err) {
 			return nil
 		}
-		want = v
+	case <-grace.C:
 	}
-	return CheckVersion(ctx, name, want)
+	ctx, cancel := context.WithTimeout(ctx, distReadFor)
+	defer cancel()
+	type read struct {
+		t   distTarball
+		err error
+	}
+	dist := make(chan read, 1)
+	go func() {
+		t, err := vouchedDist(ctx, name, version)
+		dist <- read{t, err}
+	}()
+	for {
+		select {
+		case err := <-a.err:
+			if answered(err) {
+				return nil
+			}
+		case d := <-dist:
+			why := fmt.Sprintf("%s: no answer in %s", hostOf(a.u), time.Since(a.start).Round(time.Second))
+			if d.err != nil {
+				log.Printf("plugins: %s@%s is asked of npm: %s; the community repo's dist branch: %v", name, version, why, d.err)
+				return nil
+			}
+			log.Printf("plugins: %s@%s goes in from the community repo's own tarball: %s", name, version, why)
+			return &d.t
+		}
+	}
+}
+
+// NewestUnknownError is a plugin not installed because its newest version
+// isn't known: npm didn't say, and the community repo's dist branch, asked
+// in its place, couldn't either or has only an older one.
+type NewestUnknownError struct {
+	Package string
+	Err     error
+}
+
+func (e *NewestUnknownError) Error() string {
+	return fmt.Sprintf("magpie couldn't tell the newest version of %s, so it wasn't installed: %v", e.Package, e.Err)
+}
+
+func (e *NewestUnknownError) Unwrap() error { return e.Err }
+
+// vouchedDist is fetchDist for a version whose npm copy can't be checked.
+// A minimumReleaseAge in the user's bunfig holds back a version by the day
+// npm published it, which Bun reads and a tarball doesn't say: with one
+// set, the branch's copy isn't installed round it.
+func vouchedDist(ctx context.Context, name, version string) (distTarball, error) {
+	if at := bunfigHolds(); at != "" {
+		return distTarball{}, fmt.Errorf("not installed from there: the minimumReleaseAge in %s holds back new versions", at)
+	}
+	return fetchDist(ctx, name, version)
+}
+
+// unsureOf is ue with why the community repo's own copy isn't installed in
+// its place.
+func unsureOf(ue *AdvisoryUnknownError, derr error) *AdvisoryUnknownError {
+	return &AdvisoryUnknownError{Package: ue.Package, Version: ue.Version, Err: fmt.Errorf("%w; the community repo's dist branch: %w", ue.Err, derr)}
 }
 
 // malwarePath keeps the installed plugins found flagged, for the page
@@ -480,8 +1032,14 @@ func CheckInstalled(ctx context.Context) error {
 // tag or a range leaves to Bun (its minimumReleaseAge, the user's
 // registry): one flagged, or one that can't be checked, is taken out
 // again and the version before it put back. installMu held; the answer
-// is mostly had already (refuseMalware asked of npm's newest), and the
-// ask is bounded by askAdvisories' timeout otherwise.
+// is mostly had already (refuseMalware asked of npm's newest), and the ask
+// is bounded by each source's time (askAdvisories) otherwise.
+//
+// One that can't be checked stays when it is the community repo's own
+// tarball (refuseMalware says why). npm's copy of a community package gets
+// here unchecked only when Bun picked another version than the one asked
+// about before the add (its minimumReleaseAge) or the package was new to
+// npm just then: the branch's is put in its place, or none.
 func afterInstall(ctx context.Context, bun, spec string, before depsState) error {
 	if IsPath(spec) || IsGit(spec) || testing.Testing() && !advisoryInTests {
 		return nil
@@ -495,6 +1053,23 @@ func afterInstall(ctx context.Context, bun, spec string, before depsState) error
 	if err == nil {
 		return nil
 	}
+	var unsure *AdvisoryUnknownError
+	if _, _, ok := distWanted(spec); ok && known && errors.As(err, &unsure) {
+		var derr error
+		if !fromDist(name) {
+			var t distTarball
+			if t, derr = vouchedDist(ctx, name, v); derr == nil {
+				derr = t.add(ctx, bun)
+			}
+		}
+		if derr == nil && fromDist(name) {
+			log.Printf("plugins: %s: %v; kept, as the community repo's own tarball", spec, err)
+			return nil
+		}
+		if derr != nil {
+			err = unsureOf(unsure, derr)
+		}
+	}
 	log.Printf("plugins: %s: %v; taking it out again", spec, err)
 	before.undo()
 	_ = os.RemoveAll(filepath.Join(Dir(), "node_modules", filepath.FromSlash(name)))
@@ -505,4 +1080,15 @@ func afterInstall(ctx context.Context, bun, spec string, before depsState) error
 		}
 	}
 	return err
+}
+
+// fromDist is whether plugins/package.json has name at a tarball of the
+// community repo's dist branch, not at npm's.
+func fromDist(name string) bool {
+	deps, err := pkgDeps()
+	if err != nil {
+		return false
+	}
+	_, ok := distSpec(deps[name])
+	return ok
 }

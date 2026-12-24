@@ -35,7 +35,7 @@ import (
 const ComEnv = "MAGPIE_COM"
 
 // comName is the companion's file name; it runs as `magpie`.
-const comName = "magpie.com"
+func comName() string { return commandName() + ".com" }
 
 // comMagic ends magpie.com; the app it runs is named just before it,
 // after a NUL (launcher's targetName).
@@ -68,7 +68,7 @@ func comTarget(b []byte) string {
 
 // comRuns says whether cmd is a magpie.com beside exe that runs it.
 func comRuns(cmd, exe string) bool {
-	if !strings.EqualFold(filepath.Base(cmd), comName) || !strings.EqualFold(filepath.Dir(cmd), filepath.Dir(exe)) {
+	if !strings.EqualFold(filepath.Base(cmd), comName()) || !strings.EqualFold(filepath.Dir(cmd), filepath.Dir(exe)) {
 		return false
 	}
 	f, err := os.Open(cmd)
@@ -92,10 +92,10 @@ func comRuns(cmd, exe string) bool {
 // should run: a magpie.exe there is what `magpie` ran before, so another
 // copy beside it (magpie-windows-amd64 (1).exe) leaves it be.
 func comOwner(exe string) bool {
-	if strings.EqualFold(filepath.Base(exe), "magpie.exe") {
+	if strings.EqualFold(filepath.Base(exe), exeName()) {
 		return true
 	}
-	st, err := os.Stat(filepath.Join(filepath.Dir(exe), "magpie.exe"))
+	st, err := os.Stat(filepath.Join(filepath.Dir(exe), exeName()))
 	return err != nil || st.IsDir()
 }
 
@@ -115,10 +115,10 @@ func EnsureCompanion(exe string) error {
 		// kept up to date, never put back once deleted (nianshou5 on
 		// Discord: it came back on every start, the Desktop being on
 		// PATH). Settings › Command line's Add still writes it.
-		if !exists(filepath.Join(dir, comName)) {
+		if !exists(filepath.Join(dir, comName())) {
 			return nil
 		}
-	} else if !onPath(dir, os.Getenv("PATH")) && !exists(filepath.Join(dir, comName)) && !exists(filepath.Join(dir, shimName)) {
+	} else if !onPath(dir, os.Getenv("PATH")) && !exists(filepath.Join(dir, comName())) && !exists(filepath.Join(dir, shimName())) {
 		return nil
 	}
 	_, err := writeCom(comLauncher, exe)
@@ -130,7 +130,7 @@ func EnsureCompanion(exe string) error {
 // serve` in a terminal) can't be written over, but can be moved aside,
 // as an update moves the running app; the next run clears it.
 func writeCom(launcher []byte, exe string) (string, error) {
-	p := filepath.Join(filepath.Dir(exe), comName)
+	p := filepath.Join(filepath.Dir(exe), comName())
 	want := comText(launcher, exe)
 	// the one moved aside last time, running then, is let go of now
 	RemoveOld(p)

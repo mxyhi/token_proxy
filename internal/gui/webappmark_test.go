@@ -94,15 +94,17 @@ func TestWebAppIconsTakeTheAccent(t *testing.T) {
 		t.Errorf("boot.js changes the icons with no accent: %s", boot)
 	}
 
-	// the default icon's ink and ground: a black pixel of the bird and a
-	// white one of its belly
+	// Both arrows must take the accent while the background stays white.
 	base := decode("icon-512.png", own("icons/icon-512.png"))
-	var inkAt, whiteAt image.Point
+	var inkAt, coralAt, whiteAt image.Point
 	for y := 0; y < 512; y++ {
 		for x := 0; x < 512; x++ {
-			r, _, _, _ := base.At(x, y).RGBA()
+			r, g, b, _ := base.At(x, y).RGBA()
 			if r>>8 == 0 && inkAt == (image.Point{}) {
 				inkAt = image.Pt(x, y)
+			}
+			if r>>8 == 0xf3 && g>>8 == 0x65 && b>>8 == 0x43 && coralAt == (image.Point{}) {
+				coralAt = image.Pt(x, y)
 			}
 			if r>>8 == 255 && x > 200 && y > 300 && whiteAt == (image.Point{}) {
 				whiteAt = image.Pt(x, y)
@@ -142,7 +144,7 @@ func TestWebAppIconsTakeTheAccent(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &mf); err != nil || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("%s: manifest %q %v", a, rec.Header().Get("Content-Type"), err)
 		}
-		if mf.Name != "Token Proxy" || mf.ThemeColor != ground(lightBg, c, false).hex() || len(mf.Icons) != 2 {
+		if mf.Name != "TPX" || mf.ThemeColor != ground(lightBg, c, false).hex() || len(mf.Icons) != 2 {
 			t.Errorf("%s: manifest %+v", a, mf)
 		}
 		for _, ic := range mf.Icons {
@@ -162,8 +164,10 @@ func TestWebAppIconsTakeTheAccent(t *testing.T) {
 			if ic.Sizes != "512x512" {
 				continue
 			}
-			if got := img.At(inkAt.X, inkAt.Y); !near(got, ink) {
-				t.Errorf("%s: the bird's ink at %v is %v, want %s", a, inkAt, got, ink.hex())
+			for _, at := range []image.Point{inkAt, coralAt} {
+				if got := img.At(at.X, at.Y); !near(got, ink) {
+					t.Errorf("%s: arrow at %v is %v, want %s", a, at, got, ink.hex())
+				}
 			}
 			if got := img.At(whiteAt.X, whiteAt.Y); !near(got, white) {
 				t.Errorf("%s: the belly at %v is %v, want white", a, whiteAt, got)

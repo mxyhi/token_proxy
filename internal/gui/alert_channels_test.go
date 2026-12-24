@@ -367,7 +367,7 @@ func TestPushoverAlertChannel(t *testing.T) {
 	if code, body = call("POST", "/api/alert-channels/test", `{"to":"pushover"}`); code != http.StatusOK {
 		t.Fatalf("test: %d %s", code, body)
 	}
-	if g := po.sent(); len(g) != 1 || g[0]["token"] != poToken || g[0]["user"] != poUser || g[0]["title"] != "magpie" || !strings.Contains(g[0]["message"].(string), "Pushover") || po.path[0] != "/1/messages.json" {
+	if g := po.sent(); len(g) != 1 || g[0]["token"] != poToken || g[0]["user"] != poUser || g[0]["title"] != "TPX" || !strings.Contains(g[0]["message"].(string), "Pushover") || po.path[0] != "/1/messages.json" {
 		t.Errorf("Pushover was sent %v at %v", g, po.path)
 	}
 	// an alert goes to it, the title and the words apart
@@ -509,10 +509,10 @@ func TestDingTalkServerChanAlertChannels(t *testing.T) {
 	ding, _ := url.Parse(at[0])
 	if text, _ := g[0]["text"].(map[string]any); ding.Path != "/robot/send" || ding.Query().Get("access_token") != token ||
 		ding.Query().Get("sign") == "" || ding.Query().Get("timestamp") == "" || g[0]["msgtype"] != "text" ||
-		!strings.Contains(fmt.Sprint(text["content"]), "magpie") || !strings.Contains(fmt.Sprint(text["content"]), channelName("dingtalk", lang)) {
+		!strings.Contains(fmt.Sprint(text["content"]), "TPX") || !strings.Contains(fmt.Sprint(text["content"]), channelName("dingtalk", lang)) {
 		t.Errorf("DingTalk was sent %v at %s", g[0], at[0])
 	}
-	if at[1] != "/sc/"+key+".send" || g[1]["title"] != "magpie" || !strings.Contains(fmt.Sprint(g[1]["desp"]), channelName("serverchan", lang)) {
+	if at[1] != "/sc/"+key+".send" || g[1]["title"] != "TPX" || !strings.Contains(fmt.Sprint(g[1]["desp"]), channelName("serverchan", lang)) {
 		t.Errorf("ServerChan was sent %v at %s", g[1], at[1])
 	}
 	// an alert goes to both

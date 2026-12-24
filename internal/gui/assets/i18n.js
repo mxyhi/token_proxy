@@ -5465,7 +5465,7 @@ const I18N = {
     "Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.": "填写运行 magpie 所在的本机或容器内的文件夹路径。每次打开 magpie 时，会自动从该文件夹中随机挑选一张 PNG、JPEG、GIF 或 WebP 图片作为背景（其余非图片文件会被自动过滤）。",
     "Enter a folder path": "请输入文件夹路径",
     "Reduce motion": "减弱动态效果",
-    "Loading bird": "加载时的喜鹊",
+    "Loading animation": "加载动画",
     "Routing savings": "智能路由已省",
     "Card hidden; Routing savings in Settings › General brings it back": "已隐藏这张卡片，在 设置 › 常规 › 智能路由已省 选 开启 即可恢复",
     "Panel hidden; Routing savings in Settings › General brings it back": "已隐藏这个面板，在 设置 › 常规 › 智能路由已省 选 开启 即可恢复",
@@ -5478,7 +5478,7 @@ const I18N = {
     "Names open their settings": "名称可点击跳转",
     "Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back": "已隐藏 Token 行，在 设置 › 常规 › 高级 › 路由组卡片上的 Token 选 开启 即可恢复",
     "Line hidden; Savings on group cards in Settings › General › Advanced brings it back": "已隐藏这一行，在 设置 › 常规 › 高级 › 路由组卡片上的已省 选 开启 即可恢复",
-    "magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it": "magpie 的喜鹊会在还在加载的内容上跳来跳去；关闭后它不再出现，magpie 也不再为它盯着页面",
+    "Show the logo while content loads": "加载内容时显示动态图标",
     "Animations stand still, as with the system's Reduce Motion, so magpie keeps the computer less busy": "动画静止不动，如同系统的「减弱动态效果」，让 magpie 少占用电脑",
     "Colorblind-safe chart colors, and each allowance window's line in a dash of its own": "图表改用色盲友好配色，每个额度窗口的走势线使用各自的线型",
     "Follows the Omarchy theme, as picked in Omarchy's menu": "跟随 Omarchy 主题，在 Omarchy 菜单里切换",
@@ -12543,7 +12543,7 @@ const I18N = {
     "Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.": "填寫執行 magpie 的本機或容器內的資料夾路徑。每次開啟 magpie 時，會自動從該資料夾中隨機挑選一張 PNG、JPEG、GIF 或 WebP 圖片作為背景（其餘非圖片檔案會自動過濾）。",
     "Enter a folder path": "請輸入資料夾路徑",
     "Reduce motion": "減少動態效果",
-    "Loading bird": "載入時的喜鵲",
+    "Loading animation": "載入動畫",
     "Routing savings": "智慧路由已省",
     "Card hidden; Routing savings in Settings › General brings it back": "已隱藏這張卡片，在 設定 › 常規 › 智慧路由已省 選 開啟 即可恢復",
     "Panel hidden; Routing savings in Settings › General brings it back": "已隱藏這個面板，在 設定 › 常規 › 智慧路由已省 選 開啟 即可恢復",
@@ -12556,7 +12556,7 @@ const I18N = {
     "Names open their settings": "名稱可點擊跳轉",
     "Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back": "已隱藏 Token 行，在 設定 › 常規 › 進階 › 路由組卡片上的 Token 選 開啟 即可恢復",
     "Line hidden; Savings on group cards in Settings › General › Advanced brings it back": "已隱藏這一行，在 設定 › 常規 › 進階 › 路由組卡片上的已省 選 開啟 即可恢復",
-    "magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it": "magpie 的喜鵲會在還在載入的內容上跳來跳去；關閉後它不再出現，magpie 也不再為它盯著頁面",
+    "Show the logo while content loads": "載入內容時顯示動態圖示",
     "Animations stand still, as with the system's Reduce Motion, so magpie keeps the computer less busy": "動畫靜止不動，如同系統的「減少動態效果」，讓 magpie 少佔用電腦",
     "Colorblind-safe chart colors, and each allowance window's line in a dash of its own": "圖表改用色盲友善配色，每個額度時段的走勢線使用各自的線型",
     "Follows the Omarchy theme, as picked in Omarchy's menu": "跟隨 Omarchy 主題，在 Omarchy 選單裡切換",
@@ -19625,7 +19625,7 @@ const I18N = {
     "Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.": "magpie が動いているコンピュータまたはコンテナ上のフォルダを指定します。起動するたびに、フォルダ内の PNG・JPEG・GIF・WebP 画像からランダムに背景が選ばれます。",
     "Enter a folder path": "フォルダパスを入力してください",
     "Reduce motion": "視差効果を減らす",
-    "Loading bird": "読み込み中のカササギ",
+    "Loading animation": "読み込みアニメーション",
     "Routing savings": "ルーティングで節約",
     "Card hidden; Routing savings in Settings › General brings it back": "カードを隠しました。設定 › 一般 › ルーティングで節約 を オン にすると戻ります",
     "Panel hidden; Routing savings in Settings › General brings it back": "パネルを隠しました。設定 › 一般 › ルーティングで節約 を オン にすると戻ります",
@@ -19638,7 +19638,7 @@ const I18N = {
     "Names open their settings": "名前のクリックで設定を開く",
     "Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back": "トークンの行を隠しました。設定 › 一般 › 詳細設定 › ルーティンググループのカードのトークン を オン にすると戻ります",
     "Line hidden; Savings on group cards in Settings › General › Advanced brings it back": "行を隠しました。設定 › 一般 › 詳細設定 › ルーティンググループのカードの節約額 を オン にすると戻ります",
-    "magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it": "読み込み中の部分の上で magpie のカササギが跳ねます。オフにすると現れず、magpie もそのための監視をやめます",
+    "Show the logo while content loads": "コンテンツの読み込み中にロゴを表示します",
     "Animations stand still, as with the system's Reduce Motion, so magpie keeps the computer less busy": "システムの「視差効果を減らす」と同じくアニメーションを止め、コンピュータの負荷を減らします",
     "Colorblind-safe chart colors, and each allowance window's line in a dash of its own": "グラフを色覚に配慮した配色にし、利用枠のウィンドウごとに推移線の線種を変えます",
     "Follows the Omarchy theme, as picked in Omarchy's menu": "Omarchy のメニューで選んだ Omarchy テーマに従います",
@@ -26732,7 +26732,7 @@ const I18N = {
     "Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.": "Wähle einen Ordner auf dem Computer oder Container, auf dem magpie läuft. Bei jedem Öffnen wird zufällig ein PNG-, JPEG-, GIF- oder WebP-Bild daraus als Hintergrund gewählt.",
     "Enter a folder path": "Ordnerpfad eingeben",
     "Reduce motion": "Bewegung reduzieren",
-    "Loading bird": "Elster beim Laden",
+    "Loading animation": "Ladeanimation",
     "Routing savings": "Durch Routing gespart",
     "Card hidden; Routing savings in Settings › General brings it back": "Karte ausgeblendet; „An“ bei Einstellungen › Allgemein › Durch Routing gespart holt sie zurück",
     "Panel hidden; Routing savings in Settings › General brings it back": "Bereich ausgeblendet; „An“ bei Einstellungen › Allgemein › Durch Routing gespart holt ihn zurück",
@@ -26745,7 +26745,7 @@ const I18N = {
     "Names open their settings": "Namen öffnen ihre Einstellungen",
     "Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back": "Token-Zeilen ausgeblendet; „An“ bei Einstellungen › Allgemein › Erweitert › Token auf Gruppenkarten holt sie zurück",
     "Line hidden; Savings on group cards in Settings › General › Advanced brings it back": "Zeile ausgeblendet; „An“ bei Einstellungen › Allgemein › Erweitert › Ersparnis auf Gruppenkarten holt sie zurück",
-    "magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it": "magpies Elster hüpft über das, was noch lädt; Aus hält sie fern, und magpie hört auf, danach Ausschau zu halten",
+    "Show the logo while content loads": "Beim Laden von Inhalten das Logo anzeigen",
     "Animations stand still, as with the system's Reduce Motion, so magpie keeps the computer less busy": "Animationen stehen still wie bei „Bewegung reduzieren“ des Systems, damit magpie den Computer weniger beansprucht",
     "Colorblind-safe chart colors, and each allowance window's line in a dash of its own": "Farbenblind-taugliche Diagrammfarben, und jedes Zeitfenster eines Kontingents mit eigenem Strichmuster",
     "Follows the Omarchy theme, as picked in Omarchy's menu": "Folgt dem im Omarchy-Menü gewählten Omarchy-Theme",
@@ -33826,7 +33826,7 @@ const I18N = {
     "Pick a folder on the computer or container running magpie. Each time magpie opens, a random PNG, JPEG, GIF or WebP image from it is used as the background.": "magpie가 실행 중인 컴퓨터 또는 컨테이너의 폴더 경로를 입력하세요. magpie를 열 때마다 폴더의 PNG, JPEG, GIF, WebP 이미지 중 하나를 무작위로 배경에 적용해요.",
     "Enter a folder path": "폴더 경로를 입력하세요",
     "Reduce motion": "동작 줄이기",
-    "Loading bird": "로딩 까치",
+    "Loading animation": "로딩 애니메이션",
     "Routing savings": "라우팅 절감액",
     "Card hidden; Routing savings in Settings › General brings it back": "카드를 숨겼어요. 설정 › 일반 › 라우팅 절감액에서 다시 표시할 수 있어요",
     "Panel hidden; Routing savings in Settings › General brings it back": "패널을 숨겼어요. 설정 › 일반 › 라우팅 절감액에서 다시 표시할 수 있어요",
@@ -33839,7 +33839,7 @@ const I18N = {
     "Names open their settings": "이름을 눌러 설정 열기",
     "Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back": "토큰을 숨겼어요. 설정 › 일반 › 고급 › 그룹 카드의 토큰에서 다시 표시할 수 있어요",
     "Line hidden; Savings on group cards in Settings › General › Advanced brings it back": "줄을 숨겼어요. 설정 › 일반 › 고급 › 그룹 카드의 절감액에서 다시 표시할 수 있어요",
-    "magpie's bird hops on what is still loading; Off keeps it away, and magpie stops looking for it": "아직 불러오는 중인 곳에서 magpie의 까치가 깡충깡충 뛰어요. 끄면 까치가 나타나지 않고, magpie도 더 이상 까치가 뛸 곳을 살피지 않아요",
+    "Show the logo while content loads": "콘텐츠를 불러오는 동안 로고를 표시해요",
     "Animations stand still, as with the system's Reduce Motion, so magpie keeps the computer less busy": "시스템의 동작 줄이기처럼 애니메이션을 멈춰서 magpie가 컴퓨터에 주는 부담을 줄여요",
     "Colorblind-safe chart colors, and each allowance window's line in a dash of its own": "색약이 있어도 구별하기 쉬운 차트 색상을 쓰고, 사용량 기간마다 선을 서로 다른 점선 모양으로 그려요",
     "Follows the Omarchy theme, as picked in Omarchy's menu": "Omarchy 메뉴에서 고른 Omarchy 테마를 따라요",
@@ -34114,6 +34114,7 @@ const I18N = {
     "The next request is sent to it as usual after such a failure. A refused key (401, 403), quota or credit used up, a rate limit or a model it doesn't serve still rests it": "이런 오류 뒤에도 다음 요청을 평소처럼 보내요. 키 거부(401, 403), 할당량이나 크레딧 소진, 속도 제한 또는 지원하지 않는 모델인 경우에는 여전히 대기해요",
     "As the default, but a key or account sits out at most the minutes set here, rate limited too; empty is the default": "기본 설정과 같지만 속도 제한을 포함해 키나 계정은 여기서 정한 시간(분)까지만 쉬어요. 비워 두면 기본값을 사용해요",
     "Off: a 429 or an out-of-quota refusal doesn't rest its keys, and the next request is sent to it as usual. For a relay whose limits pass in a moment.": "끄면 429 오류나 할당량 초과로 거부돼도 키를 쉬게 하지 않고 다음 요청을 평소처럼 보내요. 제한이 금방 풀리는 중계 서버에 적합해요.",
+    "Off: a 429 or an out-of-quota refusal rests nothing, and the next request goes to it as usual.": "끄면 429 오류나 할당량 초과로 거부돼도 쉬지 않고 다음 요청을 평소처럼 보내요.",
     "Keeps its place": "순서 유지",
     "Goes to the back": "맨 뒤로",
     "Model lists": "모델 목록",
@@ -35707,8 +35708,20 @@ function dateFmt(opts) {
   return f;
 }
 
+// Render only known UI templates. Never rewrite an interpolated path, account
+// or model, or a scheme, endpoint, package name or upstream project URL.
+function tpxText(key, text) {
+  if (key !== "magpie" && !Object.prototype.hasOwnProperty.call(I18N.zh, key)) return text;
+  const command = /magpie\.cmd|`magpie`|magpie command|run magpie$|links? magpie |terminal, magpie runs/i.test(key);
+  return text.replace(/~\/\.config\/magpie\//g, "~/.config/token-proxy-magpie/")
+    .replace(/(^|[^\w./@-])magpie(?= (?:web|serve|update|plugin|tray)\b)/g, "$1tpx")
+    .replace(/(^|[^\w./@-])magpie(?![\w/]|-[a-z]|:\/\/|\.[a-z])/g, command ? "$1tpx" : "$1TPX")
+    .replace(/magpie\.cmd\b/g, "tpx.cmd");
+}
+
 function t(s, vars) {
   let out = I18N[locale]?.[s] ?? s;
+  if (globalThis.bootPrefs?.tokenProxy && typeof out === "string" && out.includes("magpie")) out = tpxText(s, out);
   if (vars) for (const k in vars) out = out.split("{" + k + "}").join(vars[k]);
   return out;
 }

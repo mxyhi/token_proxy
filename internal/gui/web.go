@@ -48,10 +48,10 @@ func (webHost) TintPanel([4]uint8, int) bool     { return false }
 func (webHost) TintTitleBar([4]uint8, bool) bool { return false }
 func (webHost) SetTextSize(int)                  {} // the browser zooms its own tab
 func (webHost) OpenFolder(path string) error {
-	return errors.New("in the browser magpie can't open folders: it is " + tilde(path))
+	return errors.New("in the browser TPX can't open folders: it is " + tilde(path))
 }
 func (webHost) ChooseFolder(string) (string, error) {
-	return "", errors.New("in the browser magpie can't show a folder picker: type the folder's path")
+	return "", errors.New("in the browser TPX can't show a folder picker: type the folder's path")
 }
 
 // openOnHost opens an app's import link (cindy://, lody://, ...) on this
@@ -105,7 +105,7 @@ func StartWeb(addr, version string) (*Web, error) {
 		return nil, err
 	}
 	// where a browser turned away finds the key
-	where := "the k= in the link magpie printed when it started (docker logs shows it for a container, magpie daemon web for the service)"
+	where := "the k= in the link TPX printed when it started (docker logs shows it for a container, tpx daemon web for the service)"
 	if fixed {
 		where += ", or MAGPIE_WEB_KEY"
 	}
@@ -278,7 +278,7 @@ func CheckWebKey(k string) error {
 // link), so a bookmark doesn't send anyone back to the start-up log.
 func webGuard(cookie, key, where string, box boxSignIn, next http.Handler) http.Handler {
 	if where == "" {
-		where = "the k= in the link magpie printed when it started"
+		where = "the k= in the link TPX printed when it started"
 	}
 	same := func(v string) bool { return subtle.ConstantTimeCompare([]byte(v), []byte(key)) == 1 }
 	setCookie := func(rw http.ResponseWriter, r *http.Request) {
@@ -315,7 +315,7 @@ func webGuard(cookie, key, where string, box boxSignIn, next http.Handler) http.
 			if !same(r.URL.Query().Get("k")) {
 				// a browser gets the form, as without a key: a bare line
 				// of text read as a broken page (jenryai on X)
-				why := "This link's key is not this magpie web's: the key changed since the link was made, or the link is another magpie's."
+				why := "This link's key is not this TPX web's: the key changed since the link was made, or the link is another TPX's."
 				if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
 					webTurnedAwayAt(rw, r, u.RequestURI(), why, where, pk)
 					return
@@ -338,7 +338,7 @@ func webGuard(cookie, key, where string, box boxSignIn, next http.Handler) http.
 			r.Body = http.MaxBytesReader(rw, r.Body, 4096)
 			back := localPath(r.PostFormValue("back"))
 			if !same(r.PostFormValue("key")) {
-				webTurnedAwayAt(rw, r, back, "That key is not this magpie web's.", where, pk)
+				webTurnedAwayAt(rw, r, back, "That key is not this TPX web's.", where, pk)
 				return
 			}
 			signIn(rw, r, back)
@@ -397,7 +397,7 @@ func webGuard(cookie, key, where string, box boxSignIn, next http.Handler) http.
 		}
 		why, short := "This browser isn't signed in at this address: it sent no sign-in cookie. Opening the link with the key once signs it in, at the address in the link (a name and an IP are two addresses, and a private window is a browser of its own). A browser keeps cookies per host, not per port, so another service on this host's other ports can take the sign-in away: by clearing its site data (a sign-out often does), or by filling the host's cookie limit.", "no cookie sent"
 		if len(sent) > 0 {
-			why, short = "This browser's sign-in cookie holds a key that isn't this magpie web's: the key changed after it signed in (MAGPIE_WEB_KEY changed, or a start without it made a new one).", "its cookie holds another key"
+			why, short = "This browser's sign-in cookie holds a key that isn't this TPX web's: the key changed after it signed in (MAGPIE_WEB_KEY changed, or a start without it made a new one).", "its cookie holds another key"
 		}
 		lead := "the key is " + where + ". "
 		// on a LazyCat box the box's sign-in is the way in, with no
@@ -509,7 +509,7 @@ finally{b.disabled=false}
 // tokens copied (--bg, --card, --line, --fg, --fg-2, --accent and their
 // dark values), light or dark as the system is (jenryai on X: a server's
 // page turned away read as unstyled).
-const webTurnedAwayPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>magpie web</title>
+const webTurnedAwayPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>TPX</title>
 <style>
 :root{--bg:#f4f4f6;--card:#fff;--line:#e3e3e8;--fg:#1c1c21;--fg-2:#4b4b53;--accent:#4f46e5;--accent-fg:#fff;--ring:rgba(79,70,229,.22);--edge:0 0 0 1px rgba(0,0,0,.05),0 1px 2px rgba(0,0,0,.04);color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#1a1a1e;--card:#232327;--line:#333339;--fg:#ededf1;--fg-2:#b9b9c1;--accent:#a5b4fc;--accent-fg:#14142a;--ring:rgba(165,180,252,.25);--edge:inset 0 0 0 1px rgba(255,255,255,.06)}}
@@ -533,7 +533,7 @@ button:disabled{opacity:.6;cursor:default}
 .note.err{color:#d93025}
 @media (prefers-reduced-motion:reduce){button{transition:none}button:active{transform:none}}
 </style></head>
-<body><main><div class="brand">%s<span>magpie</span></div>
+<body><main><div class="brand">%s<span>TPX</span></div>
 <div class="card"><h1>Sign in</h1><p class="why">%s</p>
 <form method="post" data-mount="%s" action="%s"><label for="key">Paste the key, %s:</label><input type="hidden" name="back" value="%s"><div class="row"><input type="password" id="key" name="key" autocomplete="current-password" autofocus required><button type="submit">Sign in</button></div></form>%s</div></main></body></html>`
 

@@ -61,9 +61,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && chmod 755 /usr/local/bin/python3 \
     && ln -s python3 /usr/local/bin/python
 
-COPY --link --from=build /out/magpie /magpie
-# magpie on PATH, so `magpie accounts add …` works in that terminal
-RUN ln -s /magpie /usr/local/bin/magpie
+COPY --link --from=build /out/magpie /tpx
+# Older compose files and scripts use /magpie or the command on PATH.
+RUN ln -s /tpx /usr/local/bin/tpx && ln -s /tpx /magpie && ln -s /tpx /usr/local/bin/magpie
 USER nonroot
 COPY --link --from=build --chown=65532:65532 /config /config
 
@@ -85,9 +85,9 @@ ENV HOME=/config/home \
 VOLUME /config
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["/magpie", "healthcheck"]
+    CMD ["/tpx", "healthcheck"]
 
 EXPOSE 3425 3430
 
-ENTRYPOINT ["/magpie"]
+ENTRYPOINT ["/tpx"]
 CMD ["serve"]

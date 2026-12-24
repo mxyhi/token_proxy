@@ -56,7 +56,7 @@ func registerScheme() error {
 	path := filepath.Join(dir, "magpie.desktop")
 	entry := `[Desktop Entry]
 Type=Application
-Name=magpie
+Name=TPX
 Comment=Every agent's model. One place.
 Exec=` + exe + ` %u
 Icon=magpie
@@ -66,7 +66,7 @@ MimeType=x-scheme-handler/magpie;
 Terminal=false
 `
 	if old, err := os.ReadFile(path); err == nil && strings.Contains(string(old), "Exec="+exe+" %u") && strings.Contains(string(old), "x-scheme-handler/magpie") &&
-		strings.Contains(string(old), "\nStartupWMClass="+programName+"\n") {
+		strings.Contains(string(old), "\nStartupWMClass="+programName+"\n") && strings.Contains(string(old), "\nName=TPX\n") {
 		return iconErr
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {

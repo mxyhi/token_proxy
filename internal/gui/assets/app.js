@@ -656,7 +656,7 @@ function renderAgents() {
       // in words like the rest, the row itself the link (or the command)
       const act = a.import ? importButton(a) : launchSolo(a);
       sum = el("span", "ag-sum");
-      sum.append(a.import ? el("span", "v" + (a.added ? "" : " empty"), a.added ? "magpie" : t("Add magpie")) : el("span", "v empty", t("Copy launch command")), el("span"));
+      sum.append(a.import ? el("span", "v" + (a.added ? "" : " empty"), a.added ? t("magpie") : t("Add magpie")) : el("span", "v empty", t("Copy launch command")), el("span"));
       const c = el("span", "chev");
       c.append(a.import ? svg(OUT, 10, 1.6) : svg(LAUNCH_GLYPH, 10, 1.5));
       sum.append(c);
@@ -2907,7 +2907,7 @@ function importButton(a) {
   b.title = a.added
     ? t("{name} has magpie as a provider · click to add it again", { name: a.name })
     : t("Opens {name} to add magpie as a provider — confirm it there", { name: a.name });
-  b.append(icon("magpie"), el("span", "v" + (a.added ? "" : " empty"), a.added ? "magpie" : t("Add magpie")));
+  b.append(icon("magpie"), el("span", "v" + (a.added ? "" : " empty"), a.added ? t("magpie") : t("Add magpie")));
   b.append(el("span", "chev", svg(OUT, 11, 1.6)));
   b.onclick = (ev) => {
     ev.stopPropagation();
@@ -19544,7 +19544,7 @@ function applyPrefs(s, rate) {
   // MAGPIE_NAME; starballl on X), as boot.js did for the first paint; the
   // app's windows keep theirs
   const named = s.name || s.nameEnv;
-  if (web) document.title = named ? named + " · Token Proxy" : "Token Proxy";
+  if (web) document.title = named ? named + " · TPX" : "TPX";
   // accounts hidden while personal data is masked, until chosen otherwise
   window.hideAccounts?.follow(!s.maskingOff && !!s.redactPersonal);
   // this browser's choice from before it was a setting, carried over once
@@ -20059,7 +20059,7 @@ function renderSettings() {
     box.append(r);
     return r;
   };
-  const upd = renderUpdate(row(t("Version"), "", s.version));
+  const upd = renderUpdate(row(s.tokenProxyUpdates ? "TPX · Token Proxy" : t("Version"), "", s.version));
   if (setTab === "about") setHold(upd); // About opened first shows with its buttons
   // what changed in this version, and in one waiting; a build from source
   // has no notes

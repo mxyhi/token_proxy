@@ -133,10 +133,10 @@ var ErrDownloadFolder = errors.New("downloads land in this folder")
 // installers do.
 func InstallDir(picked string) string {
 	picked = filepath.Clean(picked)
-	if strings.EqualFold(filepath.Base(picked), "magpie") {
+	if strings.EqualFold(filepath.Base(picked), commandName()) {
 		return picked
 	}
-	return filepath.Join(picked, "magpie")
+	return filepath.Join(picked, commandName())
 }
 
 // Installable says why dir can't be installed in, nil when it can: a
@@ -202,7 +202,7 @@ func writeErr(err error) error {
 }
 
 // exeName is what the installed copy is called.
-const exeName = "magpie.exe"
+func exeName() string { return commandName() + ".exe" }
 
 // installed is where magpie is installed: the folder the user chose, else
 // the default; ok is false when neither holds it, and to is then where
@@ -214,7 +214,7 @@ func installed() (to string, ok bool) {
 	}
 	var chosen string
 	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
-		chosen = filepath.Join(d, exeName)
+		chosen = filepath.Join(d, exeName())
 		if exists(chosen) || restoreAside(chosen) {
 			return chosen, true
 		}
@@ -237,7 +237,7 @@ func InstalledApp() string {
 		return ""
 	}
 	if d := recordedDir(); d != "" && filepath.IsAbs(d) {
-		if p := filepath.Join(d, exeName); exists(p) {
+		if p := filepath.Join(d, exeName()); exists(p) {
 			return p
 		}
 	}
@@ -323,7 +323,7 @@ func settle(exe string) (string, error) {
 				return "", nil
 			}
 		}
-		to = filepath.Join(dir, exeName)
+		to = filepath.Join(dir, exeName())
 		if samePath(exe, to) {
 			return "", nil
 		}
@@ -479,13 +479,13 @@ func clearBeside(from string) {
 	// installed one updates itself
 	removeStaged(from)
 	dir := filepath.Dir(from)
-	if p := filepath.Join(dir, comName); comRuns(p, from) {
+	if p := filepath.Join(dir, comName()); comRuns(p, from) {
 		RemoveOld(p)
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Println("install: removing", p+":", err)
 		}
 	}
-	if p := filepath.Join(dir, shimName); shimRuns(p, from) {
+	if p := filepath.Join(dir, shimName()); shimRuns(p, from) {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Println("install: removing", p+":", err)
 		}

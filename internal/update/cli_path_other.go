@@ -66,12 +66,17 @@ func cliDir(exe string, dirs []string, cmd string) string {
 
 // cliPlace links exe as magpie in dir, over what is there.
 func cliPlace(exe, dir string) error {
-	dst := filepath.Join(dir, "magpie")
+	dst := filepath.Join(dir, commandName())
 	if sameFile(dst, exe) {
 		return nil
 	}
-	if st, err := os.Lstat(dst); err == nil && st.IsDir() {
-		return fmt.Errorf("%s is a folder", dst)
+	if st, err := os.Lstat(dst); err == nil {
+		if st.IsDir() {
+			return fmt.Errorf("%s is a folder", dst)
+		}
+		if TokenProxy {
+			return fmt.Errorf("%s already exists; not replaced", dst)
+		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

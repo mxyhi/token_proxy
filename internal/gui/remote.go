@@ -325,7 +325,7 @@ func remoteRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		u, _ := url.Parse(addr)
-		o.OpenRemote(remoteLink(c), "magpie · "+u.Host)
+		o.OpenRemote(remoteLink(c), "TPX · "+u.Host)
 		writeJSON(rw, remoteJSON{URL: c.URL, HasKey: true, Tailnet: tailnet})
 	})
 	mux.HandleFunc("POST /api/remote/forget", func(rw http.ResponseWriter, r *http.Request) {

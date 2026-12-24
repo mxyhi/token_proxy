@@ -1,6 +1,6 @@
 {
-  "name": "Token Proxy",
-  "short_name": "Token Proxy",
+  "name": "TPX",
+  "short_name": "TPX",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

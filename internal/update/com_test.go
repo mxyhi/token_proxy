@@ -99,27 +99,27 @@ func TestEnsureCompanion(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "magpie.exe")
 	t.Setenv("PATH", dir)
-	if err := EnsureCompanion(exe); err != nil || exists(filepath.Join(dir, comName)) {
+	if err := EnsureCompanion(exe); err != nil || exists(filepath.Join(dir, comName())) {
 		t.Fatalf("a build with no launcher wrote magpie.com: %v", err)
 	}
 
 	comLauncher = []byte("MZ launcher")
 	off := t.TempDir()
 	t.Setenv("PATH", "/x"+sep+dir+string(filepath.Separator))
-	if err := EnsureCompanion(filepath.Join(off, "magpie.exe")); err != nil || exists(filepath.Join(off, comName)) {
+	if err := EnsureCompanion(filepath.Join(off, "magpie.exe")); err != nil || exists(filepath.Join(off, comName())) {
 		t.Fatalf("magpie.com written off PATH: %v", err)
 	}
-	if err := EnsureCompanion(exe); err != nil || !comRuns(filepath.Join(dir, comName), exe) {
+	if err := EnsureCompanion(exe); err != nil || !comRuns(filepath.Join(dir, comName()), exe) {
 		t.Fatalf("magpie.com not written in a folder on PATH: %v", err)
 	}
 
 	// off PATH, but a magpie.cmd says a terminal runs it from there
 	shim := t.TempDir()
 	dl := filepath.Join(shim, "magpie-windows-arm64.exe")
-	if err := os.WriteFile(filepath.Join(shim, shimName), []byte("@echo off\r\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(shim, shimName()), []byte("@echo off\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureCompanion(dl); err != nil || !comRuns(filepath.Join(shim, comName), dl) {
+	if err := EnsureCompanion(dl); err != nil || !comRuns(filepath.Join(shim, comName()), dl) {
 		t.Fatalf("magpie.com not written beside a magpie.cmd: %v", err)
 	}
 }

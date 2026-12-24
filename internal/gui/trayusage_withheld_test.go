@@ -42,13 +42,13 @@ func TestTrayWithheldCardSaysWhy(t *testing.T) {
 		cells, label, tip := trayCardsView(lang, cards, time.Now(), false, false, nil)
 		// agy-cli's and agy-tui's usage is read when the user refreshes
 		// it (#1824); the withdrawn Antigravity plugin's never
-		want := "Antigravity CLI: magpie reads its usage only when you refresh it"
-		tui := "Antigravity TUI: magpie reads its usage only when you refresh it"
-		withheld := "Antigravity Plugin: magpie doesn't read its usage: reading it can get the account suspended"
+		want := "Antigravity CLI: TPX reads its usage only when you refresh it"
+		tui := "Antigravity TUI: TPX reads its usage only when you refresh it"
+		withheld := "Antigravity Plugin: TPX doesn't read its usage: reading it can get the account suspended"
 		if lang == "zh" {
-			want = "Antigravity CLI: magpie 只在你刷新时读取它的额度"
-			tui = "Antigravity TUI: magpie 只在你刷新时读取它的额度"
-			withheld = "Antigravity Plugin: magpie 不读取它的额度：读取可能导致账号被封"
+			want = "Antigravity CLI: TPX 只在你刷新时读取它的额度"
+			tui = "Antigravity TUI: TPX 只在你刷新时读取它的额度"
+			withheld = "Antigravity Plugin: TPX 不读取它的额度：读取可能导致账号被封"
 		}
 		if n := strings.Count(tip, "Antigravity CLI"); n != 1 || !strings.Contains(tip, want) {
 			t.Errorf("%s: tooltip %q, want %q once", lang, tip, want)
@@ -77,7 +77,7 @@ func TestTrayNotAskedSaysWhen(t *testing.T) {
 	other := provider.SubscriptionQuota{Provider: "codex", Name: "Codex", Error: provider.ErrUsageNotAsked.Error()}
 	in := []provider.SubscriptionQuota{notYet, read, other}
 	got := trayNotAsked("zh", in)
-	if got[0].Error != "magpie 只在你刷新时读取它的额度" || got[1].Error != "" || got[2].Error != other.Error {
+	if got[0].Error != "TPX 只在你刷新时读取它的额度" || got[1].Error != "" || got[2].Error != other.Error {
 		t.Fatalf("%+v", got)
 	}
 	if in[0].Error != notYet.Error {

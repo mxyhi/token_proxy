@@ -11,6 +11,32 @@ import (
 	"github.com/yetone/magpie/internal/testenv"
 )
 
+func TestTPXCommandDoesNotTakeOverOtherInstallations(t *testing.T) {
+	old := TokenProxy
+	TokenProxy = true
+	t.Cleanup(func() { TokenProxy = old })
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "app")
+	testenv.Program(t, exe, "#!/bin/sh\n")
+	testenv.Program(t, filepath.Join(dir, "magpie"), "#!/bin/sh\n")
+	t.Setenv("MAGPIE_BIN_DIR", dir)
+	if p := CopiedCLI(); p != "" {
+		t.Fatalf("would probe another installation: %s", p)
+	}
+	if findCLI([]string{dir}) != "" || exeName() != "tpx.exe" || comName() != "tpx.com" || shimName() != "tpx.cmd" {
+		t.Fatal("wrong distribution selected")
+	}
+	if err := cliPlace(exe, dir); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := findCLI([]string{dir}); filepath.Base(cmd) != "tpx" || !sameFile(cmd, exe) {
+		t.Fatalf("tpx is not linked to this app: %q", cmd)
+	}
+	if err := cliPlace(filepath.Join(dir, "magpie"), dir); err == nil || !sameFile(filepath.Join(dir, "tpx"), exe) {
+		t.Fatal("an existing command was replaced")
+	}
+}
+
 // Settings' Command line (PAMI on Discord): which magpie each shell runs,
 // and this app's put there — a link in the folder on PATH, over another
 // copy that ran first, or in ~/.local/bin with the one shell's profile the

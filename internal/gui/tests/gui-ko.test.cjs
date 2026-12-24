@@ -131,7 +131,7 @@ for (const [name, engine] of [["webkit", webkit], ["chromium", chromium]]) {
     const html = await fs.readFile(keyPage, "utf8");
     const browser = await engine.launch();
     try {
-      for (const [where, title] of [["/me", "내 게이트웨이 키"], ["/join", "이 magpie에 참여"]]) {
+      for (const [where, title] of [["/me", "내 게이트웨이 키"], ["/join", "이 TPX에 참여"]]) {
         const page = await (await browser.newContext({ locale: "ko-KR", viewport: { width: 390, height: 844 } })).newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -147,7 +147,7 @@ for (const [name, engine] of [["webkit", webkit], ["chromium", chromium]]) {
           };
         });
         assert.equal(got.lang, "ko");
-        assert.equal(got.title, title + " · magpie");
+        assert.equal(got.title, title + " · TPX");
         assert.deepEqual(got.missing, []);
         if (where === "/me") await wrapsKorean(page);
         await page.close();

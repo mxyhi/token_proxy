@@ -13,7 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
-// logo is magpie's mark (build/icon/magpie-small.svg), signing the page.
+// logo is magpie's mark (build/icon/tpx.svg), signing the page.
 //
 //go:embed magpie.svg
 var logo string
@@ -44,7 +44,7 @@ func Write(w http.ResponseWriter, status int, ok bool, title, msg string) {
 		mark = `<path d="M7 7l10 10M17 7L7 17"/>`
 	}
 	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
-<title>magpie · %[1]s</title><style>
+<title>TPX · %[1]s</title><style>
 :root{--bg:#fafafa;--fg:#111;--muted:#6b6b6b;--line:#e4e4e4;--card:#fff}
 @media (prefers-color-scheme:dark){:root{--bg:#0e0e0e;--fg:#f2f2f2;--muted:#9a9a9a;--line:#262626;--card:#161616}}
 *{box-sizing:border-box}html,body{height:100%%;margin:0}
@@ -59,5 +59,5 @@ h1{font-size:18px;font-weight:620;margin:0 0 6px;letter-spacing:-.01em}p{margin:
 @media (prefers-reduced-motion:reduce){.card{animation:none}}
 @keyframes in{from{opacity:0;transform:translateY(6px) scale(.98)}}
 </style></head><body><div class="card"><div class="mark"><svg viewBox="0 0 24 24">%[4]s</svg></div>
-<h1>%[2]s</h1><p>%[3]s</p><div class="by">%[5]smagpie</div></div></body></html>`, html.EscapeString(title), text(title), text(msg), mark, logo)
+<h1>%[2]s</h1><p>%[3]s</p><div class="by">%[5]sTPX</div></div></body></html>`, html.EscapeString(title), text(title), text(msg), mark, logo)
 }

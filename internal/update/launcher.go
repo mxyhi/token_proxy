@@ -40,7 +40,7 @@ func LauncherFile(goos, name string) string {
 func launcherText(goos, prog string, args ...string) string {
 	if goos == "windows" {
 		var b strings.Builder
-		b.WriteString("@echo off\r\nrem " + launcherMark + ": runs magpie " + strings.Join(args, " ") + "\r\n\"%~dp0magpie\"")
+		b.WriteString("@echo off\r\nrem " + launcherMark + ": runs " + commandName() + " " + strings.Join(args, " ") + "\r\n\"%~dp0" + commandName() + "\"")
 		for _, a := range args {
 			b.WriteString(" " + strings.ReplaceAll(a, "%", "%%"))
 		}

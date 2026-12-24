@@ -52,7 +52,9 @@ func StaleCLI(appVersion string) string {
 // what the window says off it is advice with a dismiss, not a warning that
 // knows. Only on the Mac; on Linux the app and the command are one file.
 func CopiedCLI() string {
-	if runtime.GOOS != "darwin" {
+	// Our Mac installer has only shipped links. A standalone magpie or
+	// tpx in this directory may be unrelated: never run or relink it.
+	if TokenProxy || runtime.GOOS != "darwin" {
 		return ""
 	}
 	bin := appdir.Getenv("MAGPIE_BIN_DIR")

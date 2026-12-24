@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readlinkSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -21,7 +21,8 @@ function fixture(t, { os = 'Linux', arch = 'aarch64', corrupt = false, missing =
   if (os === 'Darwin') {
     const contents = join(payload, 'Token Proxy.app/Contents');
     mkdirSync(join(contents, 'MacOS'), { recursive: true });
-    writeFileSync(join(contents, 'MacOS/magpie'), 'new application', { mode: 0o755 });
+    writeFileSync(join(contents, 'MacOS/tpx'), 'new application', { mode: 0o755 });
+    symlinkSync('tpx', join(contents, 'MacOS/magpie'));
     writeFileSync(join(contents, 'Info.plist'), plist('com.mxyhi.token-proxy.magpie'));
     const zipped = spawnSync('ditto', ['-c', '-k', '--keepParent', join(payload, 'Token Proxy.app'), archive]);
     assert.equal(zipped.status, 0, zipped.stderr?.toString());
@@ -65,8 +66,19 @@ for (const arch of ['aarch64', 'x86_64']) test(`Linux ${arch}: selects published
   const r = f.run();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(join(f.bin, 'token-proxy'), 'utf8'), 'new application');
+  assert.equal(readlinkSync(join(f.bin, 'token-proxy')), 'tpx');
+  assert.equal(readFileSync(join(f.bin, 'tpx'), 'utf8'), 'new application');
+  assert.equal(f.run().status, 0);
   assert.equal(readFileSync(join(f.bin, 'magpie'), 'utf8'), 'official installation');
   assert.match(r.stdout, /GTK 3/);
+});
+for (const os of ['Linux', 'Darwin']) test(`${os}: keep an unrelated tpx`, { skip: os === 'Darwin' && process.platform !== 'darwin' }, t => {
+  const f = fixture(t, { os });
+  writeFileSync(join(f.bin, 'tpx'), 'another command');
+  assert.notEqual(f.run().status, 0);
+  assert.equal(readFileSync(join(f.bin, 'tpx'), 'utf8'), 'another command');
+  const old = os === 'Darwin' ? join(f.apps, 'Token Proxy.app/Contents/MacOS/magpie') : join(f.bin, 'token-proxy');
+  assert.equal(readFileSync(old, 'utf8'), 'previous application');
 });
 for (const [name, options] of [
   ['checksum mismatch', { corrupt: true }], ['missing asset', { missing: true }],
@@ -96,4 +108,14 @@ for (const [name, options, succeeds] of [
   assert.equal(readFileSync(join(f.apps, 'Token Proxy.app/Contents/MacOS/magpie'), 'utf8'), succeeds ? 'new application' : 'previous application');
   assert.equal(readFileSync(join(f.bin, 'magpie'), 'utf8'), 'official installation');
   if (succeeds) assert.equal(readlinkSync(join(f.bin, 'token-proxy')), join(f.apps, 'Token Proxy.app/Contents/MacOS/magpie'));
+  if (succeeds) assert.equal(readlinkSync(join(f.bin, 'tpx')), join(f.apps, 'Token Proxy.app/Contents/MacOS/tpx'));
+});
+test('macOS: a fresh installation uses TPX.app and both commands', { skip: process.platform !== 'darwin' }, t => {
+  const f = fixture(t, { os: 'Darwin' });
+  rmSync(join(f.apps, 'Token Proxy.app'), { recursive: true });
+  const r = f.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readlinkSync(join(f.bin, 'tpx')), join(f.apps, 'TPX.app/Contents/MacOS/tpx'));
+  assert.equal(readFileSync(join(f.bin, 'token-proxy'), 'utf8'), 'new application');
+  assert.equal(f.run().status, 0);
 });

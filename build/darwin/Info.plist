@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Token Proxy</string>
-	<key>CFBundleDisplayName</key><string>Token Proxy</string>
+	<key>CFBundleName</key><string>TPX</string>
+	<key>CFBundleDisplayName</key><string>TPX</string>
 	<key>CFBundleIdentifier</key><string>com.mxyhi.token-proxy.magpie</string>
-	<key>CFBundleExecutable</key><string>magpie</string>
+	<key>CFBundleExecutable</key><string>tpx</string>
 	<key>CFBundleIconFile</key><string>magpie</string>
 	<key>CFBundleIconName</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
@@ -14,9 +14,9 @@
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
-	<key>NSLocalNetworkUsageDescription</key><string>magpie reaches magpie on your other computers, and models served on your local network.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>TPX connects to your other computers and models served on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Skydive listens when you ask for something by voice.</string>
-	<key>NSAppleEventsUsageDescription</key><string>Tools and agents magpie runs for you, such as MCP servers, can control other apps once you allow it.</string>
+	<key>NSAppleEventsUsageDescription</key><string>Tools and agents TPX runs for you, such as MCP servers, can control other apps once you allow it.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

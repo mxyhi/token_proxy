@@ -19,7 +19,7 @@ func TestWrite(t *testing.T) {
 		if rec.Code != 418 || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("ok=%v: status %d, headers %v", c.ok, rec.Code, rec.Header())
 		}
-		if !strings.Contains(body, c.sign) || !strings.Contains(body, `class="card"`) || !strings.Contains(body, "<svg xmlns") ||
+		if !strings.Contains(body, "<title>TPX · ") || !strings.Contains(body, c.sign) || !strings.Contains(body, `class="card"`) || !strings.Contains(body, "<svg xmlns") ||
 			!strings.Contains(body, `<meta name="color-scheme" content="light dark">`) {
 			t.Fatalf("ok=%v: the card, its sign or magpie's mark is missing:\n%s", c.ok, body)
 		}

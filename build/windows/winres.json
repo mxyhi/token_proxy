@@ -8,7 +8,7 @@
     "#1": {
       "0409": {
         "identity": { "name": "com.mxyhi.token-proxy.magpie", "version": "" },
-        "description": "Token Proxy",
+        "description": "TPX",
         "minimum-os": "win10",
         "execution-level": "as invoker",
         "ui-access": false,
@@ -33,10 +33,10 @@
         "info": {
           "0409": {
             "CompanyName": "Token Proxy",
-            "FileDescription": "Token Proxy",
+            "FileDescription": "TPX · Token Proxy",
             "LegalCopyright": "© 2026 yetone · MIT",
-            "OriginalFilename": "magpie.exe",
-            "ProductName": "Token Proxy"
+            "OriginalFilename": "tpx.exe",
+            "ProductName": "TPX"
           }
         }
       }

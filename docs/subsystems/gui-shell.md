@@ -9,7 +9,9 @@ three.
 
 ## Token Proxy 发行边界
 
-本分支的启动入口隔离配置目录与上游自更新；应用外壳和项目链接使用 Token Proxy，内部协议仍沿用 Magpie。当前行为、迁移限制及验证命令见 [迁移说明](../token-proxy-migration.md)。
+本分支的启动入口隔离配置目录与上游自更新。应用外壳显示 TPX，关于页显示 TPX · Token Proxy，内部协议仍沿用 Magpie。`api.go` 在 `boot.js` 写入 `tokenProxy`，`i18n.js` 在替换变量之前仅处理界面词典中的品牌文字，不改变用户传入的名称、链接和路径。当前行为、迁移限制及验证命令见 [迁移说明](../token-proxy-migration.md)。
+
+应用与托盘使用 [TPX 双向图标](../../build/icon/tpx.svg)，`make icons` 生成原生和网页位图。页首内联图形与 Dock 共用路径和动画分组；托盘的请求动画保持原有帧数和节奏。修改图形时同步页首与 favicon，检查 `TestDockFlapIsTheLogos`、`TestTrayIconSize`、`TestWebAppIconsTakeTheAccent` 和 `brand.test.cjs`。
 
 macOS 已运行实例的再次打开使用 Token Proxy 的应用标识 `com.mxyhi.token-proxy.magpie`，与发行包 Info.plist 一致，避免唤起官方 Magpie 并重建其配置。
 

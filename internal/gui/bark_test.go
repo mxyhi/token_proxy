@@ -205,7 +205,7 @@ func TestBarkDailyText(t *testing.T) {
 		t.Errorf("zh: %q", body)
 	}
 	title, body = barkDailyText("ko", usage.Totals{Calls: 12, Cost: 3.5}, "usd", 0, near, 0, false, now)
-	if title != "magpie · 오늘" || !strings.Contains(body, "오늘 비용 약 $3.50 · request 12개") || !strings.Contains(body, "제한에 가까운 사용량:") ||
+	if title != "TPX · 오늘" || !strings.Contains(body, "오늘 비용 약 $3.50 · request 12개") || !strings.Contains(body, "제한에 가까운 사용량:") ||
 		!strings.Contains(body, "· Claude: 5h 사용량 91% 사용됨, ") || !strings.Contains(body, "…외 2개") || strings.Count(body, "\n· ") != barkNearMax {
 		t.Errorf("ko: %q %q", title, body)
 	}

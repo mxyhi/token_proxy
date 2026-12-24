@@ -26,7 +26,7 @@ const ME = {
   models: [{ id: "plan/m1", label: "m1 · Plan" }],
 };
 const LOCALE = { en: "en-US", zh: "zh-CN", "zh-TW": "zh-TW", ja: "ja-JP", de: "de-DE" };
-const TITLE = { en: "Join this magpie", zh: "加入这个 magpie", "zh-TW": "加入這個 magpie", ja: "この magpie に参加", de: "Diesem magpie beitreten" };
+const TITLE = { en: "Join this TPX", zh: "加入这个 TPX", "zh-TW": "加入這個 TPX", ja: "この TPX に参加", de: "Diesem TPX beitreten" };
 
 async function openJoin(browser, lang, { open = true } = {}) {
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 }, locale: LOCALE[lang], reducedMotion: "reduce" })).newPage();
@@ -123,7 +123,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // another magpie's setup, with this address and the key
         await page.click(`#tabs [data-tab="magpie"]`);
         const snip = await page.locator("#snip pre").first().textContent();
-        assert.equal(snip, `magpie provider add remote-magpie '${KEY}' url='${BASE}'`);
+        assert.equal(snip, `tpx provider add remote-magpie '${KEY}' url='${BASE}'`);
         await page.click(`#tabs [data-tab="claude"]`);
         assert.match(await page.locator("#snip pre").first().textContent(), new RegExp(`"ANTHROPIC_BASE_URL": "${BASE}"[\\s\\S]*"${KEY}"`));
         // no key or password in an address, nothing thrown, nothing wider than the phone

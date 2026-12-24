@@ -306,8 +306,8 @@ code { font: var(--code-style, normal) var(--code-weight, 400) 11.5px var(--code
 /* the traffic lights centre 25.75pt from the top, not 25; they are the window's, drawn in points, so at a larger text size (--zoom, the page's zoom) the header is that many fewer CSS pixels, still level with them */
 body.window.mac .top { padding-left: calc(96px / var(--zoom, 1)); height: calc(50px / var(--zoom, 1)); padding-top: calc(2px / var(--zoom, 1)); }
 body.window.mac .seg { top: calc(50% + 1px / var(--zoom, 1)); } /* 50% centres in the padding box; the 2px top padding puts the flex row a pixel lower */
-/* Keep Token Proxy on one line; fitTop hides the name when the sidebar is tight. */
-.brand { display: flex; align-items: center; gap: 6px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .01em; white-space: nowrap; }
+/* Keep TPX on one line; fitTop hides the name when the sidebar is tight. */
+.brand { display: flex; align-items: center; gap: 6px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: 0; white-space: nowrap; }
 /* Windows' window (html.win from layout.js; not the panel, not the web):
    the header is the title bar (mainwindow.go mainFrameless), its caption
    buttons fixed at its right as Windows places them, the header's own

@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +48,7 @@ const ruleUsage = `usage:
   Every condition given must hold:
   tokens   the request is at least this long (200000, 200k, 1m): estimated from its size, or
            what the vendor counted the conversation's last request as, whichever is more
-  images   it carries an image, now or earlier in the conversation
+  images   it carries an image, attached or given back by a tool, now or earlier in the conversation
   effort   the agent asked for reasoning: on (any), or at least this level
   agents   it comes from one of these agents (claude, codex, opencode, … as magpie usage names them)
   intent   the user's message is of this kind, in your words ("writing or fixing tests", "a quick
@@ -166,6 +168,7 @@ func ruleCmd(args []string) error {
 		}
 		return n - 1, nil
 	}
+	was := slices.Clone(g.Rules)
 	switch verb {
 	case "add", "new":
 		r, at, classifier, err := parseRule(g, rest[1:])
@@ -216,6 +219,14 @@ func ruleCmd(args []string) error {
 		return fmt.Errorf("magpie group rule has no %q\n\n%s", verb, ruleUsage)
 	}
 	if err := provider.SaveGroup(g); err != nil {
+		// a rule holding the list up is named by its number in the list
+		// as it still is, not as this command would have left it
+		if gone := (*provider.RuleGone)(nil); errors.As(err, &gone) {
+			held := func(r provider.Rule) bool { return reflect.DeepEqual(r, g.Rules[gone.N-1]) }
+			if i := slices.IndexFunc(was, held); i >= 0 {
+				gone.N = i + 1
+			}
+		}
 		return err
 	}
 	g, err = findGroup(g.ID)

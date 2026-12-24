@@ -74,9 +74,55 @@ func (t *anthropicTextCalls) textDelta(s string) []byte {
 		"delta": map[string]any{"type": "text_delta", "text": s}})
 }
 
+// textOn is what goes on of ev, a delta of the text being read that says
+// said. What is kept of it past the event is cloned: said may share ev's
+// bytes.
+func (t *anthropicTextCalls) textOn(ev []byte, said string) []byte {
+	whole := t.pending == ""
+	s := t.pending + said
+	t.pending = ""
+	if t.holding {
+		t.held += s // held is never empty here, so a string of its own
+		return nil
+	}
+	if at, tail := textCallAt(s); at >= 0 {
+		t.holding, t.held, s = true, s[at:], s[:at]
+	} else {
+		t.pending, s = s[len(s)-tail:], s[:len(s)-tail]
+	}
+	t.pending, t.held, s = spaceBack(t.native, t.holding, t.pending, t.held, s)
+	t.pending, t.held = strings.Clone(t.pending), strings.Clone(t.held)
+	if s == "" {
+		return nil
+	}
+	out := t.startHeld
+	t.startHeld = nil
+	if whole && s == said {
+		// the delta goes on as it came, not decoded and encoded again:
+		// most of a reply's deltas, each one of Claude Code's every
+		// streamed word
+		if out == nil {
+			return ev
+		}
+		return append(out, ev...)
+	}
+	return append(out, t.textDelta(s)...)
+}
+
 // event is one whole event, given on, held or made into others.
 func (t *anthropicTextCalls) event(ev []byte) []byte {
 	data := eventData(ev)
+	var h eventHead
+	if h.read(data) && !h.more && h.is("content_block_delta") {
+		if i, ok := h.number(h.index); ok {
+			if !t.text || i != t.idx {
+				return ev
+			}
+			if typ, said, ok := h.piece(); ok && typ == "text_delta" {
+				return t.textOn(ev, said.String())
+			}
+		}
+	}
 	// the few members read, never kept, so they share ev's bytes; the
 	// whole event is a map only where it is written again
 	var head struct {
@@ -107,6 +153,13 @@ func (t *anthropicTextCalls) event(ev []byte) []byte {
 			t.native = true
 		}
 		pre := t.release()
+		if t.startHeld != nil {
+			// a text block of which nothing was said, still open as the
+			// next one starts: its stop is to come and goes on as it came,
+			// so its start goes first (#4874)
+			pre = append(pre, t.startHeld...)
+			t.startHeld = nil
+		}
 		t.top = max(t.top, index+1)
 		if cb.Type == "text" && cb.Text == "" {
 			t.idx, t.text, t.startHeld = index, true, append([]byte(nil), ev...)
@@ -130,34 +183,7 @@ func (t *anthropicTextCalls) event(ev []byte) []byte {
 			t.startHeld = nil
 			return append(out, ev...)
 		}
-		whole := t.pending == ""
-		s := t.pending + d.Text
-		t.pending = ""
-		if t.holding {
-			t.held += s
-			return nil
-		}
-		if at, tail := textCallAt(s); at >= 0 {
-			t.holding, t.held, s = true, s[at:], s[:at]
-		} else {
-			t.pending, s = s[len(s)-tail:], s[:len(s)-tail]
-		}
-		t.pending, t.held, s = spaceBack(t.native, t.holding, t.pending, t.held, s)
-		if s == "" {
-			return nil
-		}
-		out := t.startHeld
-		t.startHeld = nil
-		if whole && s == d.Text {
-			// the delta goes on as it came, not decoded and encoded again:
-			// most of a reply's deltas, each one of Claude Code's every
-			// streamed word
-			if out == nil {
-				return ev
-			}
-			return append(out, ev...)
-		}
-		return append(out, t.textDelta(s)...)
+		return t.textOn(ev, d.Text)
 	case "content_block_stop":
 		if !t.text || index != t.idx {
 			return ev

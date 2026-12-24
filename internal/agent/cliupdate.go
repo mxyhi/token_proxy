@@ -87,6 +87,9 @@ type CLI struct {
 	// (claudecode.HeldBack)
 	Managed  bool   `json:"managed,omitempty"`
 	HeldBack string `json:"heldBack,omitempty"`
+	// OmpOld is the omp too old for something magpie would write for omp,
+	// nil with none (ompOld)
+	OmpOld *OmpOld `json:"ompOld,omitempty"`
 	// Uninstall is the command that takes the CLI away, as a person would
 	// type it: the package manager that installed it (uninstaller); ""
 	// when magpie can't be sure how it was installed
@@ -1081,6 +1084,9 @@ func (a *Agent) CLI() (c CLI, ok bool) {
 		return a.wslCLIInfo()
 	}
 	c.App = a.AppVersion()
+	if a.ID == "omp" {
+		c.OmpOld = a.ompOld(ompInUse())
+	}
 	bin, spec := a.cliBin()
 	if bin == "" {
 		if a.ID == "claude" && a.WSL == "" {
@@ -1138,10 +1144,14 @@ func claudeInDesktop() (here bool, version string) {
 // for an agent without a CLI magpie knows or one that didn't say. Asked once
 // per binary, like CLI's; nothing is fetched. An
 // agent in a WSL distro's is what the distro's own CLI said at its probe,
-// for the kinds that ask (wslKind.version), never this machine's.
+// for the kinds that ask (wslKind.version), never this machine's. omp's is
+// that of the one in use where there are several (ompInUse).
 func (a *Agent) InstalledVersion() string {
 	if a.WSL != "" {
 		return a.wslVersion
+	}
+	if a.ID == "omp" {
+		return ompInUse().version
 	}
 	bin, _ := a.cliBin()
 	if bin == "" && a.ID == "claude" {
@@ -1186,6 +1196,9 @@ func CLIs(wait time.Duration) (out map[string]CLI, pending bool) {
 				return
 			}
 			lastCLI.Store(a.ID, c)
+			if a.ID == "omp" {
+				ompSeen(ompVersion())
+			}
 			mu.Lock()
 			out[a.ID] = c
 			mu.Unlock()

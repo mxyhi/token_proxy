@@ -297,6 +297,9 @@
     try { list = await api("plugin-pages"); } catch { return; }
     // an answer that isn't a list is not known: the tabs drawn stay
     if (!Array.isArray(list)) return;
+    // A fast list can beat start.js. Let it pick the initial view and
+    // remember the requested page before these tabs join magpie.pages().
+    if (document.readyState === "loading") await new Promise((go) => document.addEventListener("DOMContentLoaded", go, { once: true }));
     const nav = $("#nav");
     const keys = new Set(list.map((e) => e.key));
     // a page whose plugin went off, or away: its tab goes, and the window

@@ -23,7 +23,7 @@ function server(lang, posts, fork = false) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
-    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = ${JSON.stringify({ lang, theme: "light", web: true })};` });
+    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = ${JSON.stringify({ lang, theme: "light", web: true, tokenProxy: fork })};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" }, fx: cur.fx });
     if (url.pathname === "/api/settings") {
@@ -51,6 +51,7 @@ const labels = {
   "zh-TW": { row: "更新來源", auto: "自動", site: "僅 usemagpie.ai", github: "僅 GitHub", saved: "已儲存" },
   ja: { row: "アップデート元", auto: "自動", site: "usemagpie.ai のみ", github: "GitHub のみ", saved: "保存しました" },
   de: { row: "Update-Quelle", auto: "Automatisch", site: "Nur usemagpie.ai", github: "Nur GitHub", saved: "Gespeichert" },
+  ko: { row: "업데이트 소스", auto: "자동", site: "usemagpie.ai 전용", github: "GitHub 전용", saved: "저장했어요" },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -63,6 +64,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=settings&tab=about");
       await page.waitForFunction(() => document.querySelector("#updateSourcePick")?.textContent === "Token Proxy · GitHub");
       assert.equal(await page.locator("#updateSourcePick").isDisabled(), true);
+      assert.equal(await page.title(), "TPX");
+      assert.equal(await page.locator("#about .about-update .name").first().textContent(), "TPX · Token Proxy");
+      assert.match(await page.locator("#trayBirdRow .name").textContent(), /TPX/);
+      const [label, raw, path] = await page.evaluate(() => [
+        t("In a new terminal, magpie runs this app: {path}", {path: "/opt/magpie"}),
+        t("user-defined magpie model"), t("usemagpie.ai only"),
+      ]);
+      assert.ok(label.includes("tpx") && label.includes("/opt/magpie"), label);
+      assert.equal(raw, "user-defined magpie model");
+      assert.ok(path.includes("usemagpie.ai"));
       assert.equal(await page.locator(".update-channel-row").count(), 0);
       const mirror = page.locator(".update-mirror-row");
       assert((await mirror.textContent()).includes("Token Proxy"));

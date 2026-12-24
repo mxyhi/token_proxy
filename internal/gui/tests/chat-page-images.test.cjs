@@ -109,12 +109,12 @@ const IMAGE = png(1024, 640);
 // what the page says, in each language magpie has: its own (zh-CN,
 // en-US) as the browser's language picks it
 const WORDS = {
-  "en-US": { gone: "Images are kept for an hour; this one has expired.", draw: "To draw images, pick a model in magpie: Settings › Models › Images" },
-  "zh-CN": { gone: "图片只保留一小时，这张已过期。", draw: "要生成图片，请在 magpie 的 设置 › 模型 › 图像 中选择模型" },
-  "zh-TW": { gone: "圖片只保留一小時，這張已過期。", draw: "要生成圖片，請在 magpie 的 設定 › 模型 › 影像 中選擇模型" },
-  "ja-JP": { gone: "画像は 1 時間だけ保存されます。この画像は期限切れです。", draw: "画像を生成するには、magpie の 設定 › モデル › 画像 でモデルを選んでください" },
-  "de-DE": { gone: "Bilder werden eine Stunde lang aufbewahrt; dieses ist abgelaufen.", draw: "Zum Erzeugen von Bildern ein Modell in magpie wählen: Einstellungen › Modelle › Bilder" },
-  "ko-KR": { gone: "이미지는 1시간만 보관돼요. 이 이미지는 만료됐어요.", draw: "이미지를 생성하려면 magpie의 설정 › 모델 › 이미지에서 모델을 선택해 주세요" },
+  "en-US": { gone: "Images are kept for an hour; this one has expired.", draw: "To draw images, pick a model in TPX: Settings › Models › Images" },
+  "zh-CN": { gone: "图片只保留一小时，这张已过期。", draw: "要生成图片，请在 TPX 的 设置 › 模型 › 图像 中选择模型" },
+  "zh-TW": { gone: "圖片只保留一小時，這張已過期。", draw: "要生成圖片，請在 TPX 的 設定 › 模型 › 影像 中選擇模型" },
+  "ja-JP": { gone: "画像は 1 時間だけ保存されます。この画像は期限切れです。", draw: "画像を生成するには、TPX の 設定 › モデル › 画像 でモデルを選んでください" },
+  "de-DE": { gone: "Bilder werden eine Stunde lang aufbewahrt; dieses ist abgelaufen.", draw: "Zum Erzeugen von Bildern ein Modell in TPX wählen: Einstellungen › Modelle › Bilder" },
+  "ko-KR": { gone: "이미지는 1시간만 보관돼요. 이 이미지는 만료됐어요.", draw: "이미지를 생성하려면 TPX의 설정 › 모델 › 이미지에서 모델을 선택해 주세요" },
 };
 
 function server(images, blocks) {

@@ -79,7 +79,7 @@ func ReadCLI() *CLI {
 	}
 	v.Exe, v.Stuck = exe, cliStuck()
 	if v.Windows && comLauncher == nil && needsShim(exe) {
-		v.Shim = filepath.Join(filepath.Dir(exe), shimName)
+		v.Shim = filepath.Join(filepath.Dir(exe), shimName())
 	}
 	shells := cliShells()
 	paths := make([][]string, len(shells))
@@ -224,13 +224,23 @@ var cliStuck = func() string {
 	return ""
 }
 
+// The CLI, Windows companion and installer must all target the same
+// distribution. The legacy names inside update archives are independent.
+func commandName() string {
+	if TokenProxy {
+		return "tpx"
+	}
+	return "magpie"
+}
+
 func cliNames() []string {
+	name := commandName()
 	if runtime.GOOS == "windows" {
 		// PATHEXT's order: magpie.com, the console program magpie writes
 		// beside the app (com.go), runs before magpie.exe
-		return []string{"magpie.com", "magpie.exe", "magpie.cmd", "magpie.bat"}
+		return []string{name + ".com", name + ".exe", name + ".cmd", name + ".bat"}
 	}
-	return []string{"magpie"}
+	return []string{name}
 }
 
 // findCLI is the magpie a shell with PATH dirs runs, "" none.
@@ -369,7 +379,7 @@ func tildeHome(p string) string {
 // it replaces the program where it is, under its name.
 
 // shimName is the file a shim is written to.
-const shimName = "magpie.cmd"
+func shimName() string { return commandName() + ".cmd" }
 
 // shimText is the magpie.cmd that runs the program exe in its folder.
 func shimText(exe string) string {
@@ -380,7 +390,7 @@ func shimText(exe string) string {
 // needsShim says whether the program exe can't be run as `magpie` by its
 // own name.
 func needsShim(exe string) bool {
-	return !strings.EqualFold(filepath.Base(strings.ReplaceAll(exe, `\`, "/")), "magpie.exe")
+	return !strings.EqualFold(filepath.Base(strings.ReplaceAll(exe, `\`, "/")), exeName())
 }
 
 // writeShim writes the magpie.cmd for exe beside it, when its name needs
@@ -389,7 +399,7 @@ func writeShim(exe string) (string, error) {
 	if !needsShim(exe) {
 		return "", nil
 	}
-	p := filepath.Join(filepath.Dir(exe), shimName)
+	p := filepath.Join(filepath.Dir(exe), shimName())
 	if b, err := os.ReadFile(p); err == nil && string(b) == shimText(exe) {
 		return p, nil
 	}
@@ -401,7 +411,7 @@ func writeShim(exe string) (string, error) {
 
 // shimRuns says whether cmd is the magpie.cmd magpie wrote for exe.
 func shimRuns(cmd, exe string) bool {
-	if !strings.EqualFold(filepath.Base(cmd), shimName) || !strings.EqualFold(filepath.Dir(cmd), filepath.Dir(exe)) {
+	if !strings.EqualFold(filepath.Base(cmd), shimName()) || !strings.EqualFold(filepath.Dir(cmd), filepath.Dir(exe)) {
 		return false
 	}
 	b, err := os.ReadFile(cmd)

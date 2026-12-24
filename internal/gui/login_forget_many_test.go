@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/testenv"
@@ -20,6 +21,20 @@ func TestForgetSelectedSubscriptionAccounts(t *testing.T) {
 	sandboxHome(t)
 	t.Setenv("MAGPIE_BUN", bun)
 	t.Cleanup(plugin.Settle)
+	t.Cleanup(func() {
+		// The response queues a catalog sync and can refresh the remaining
+		// login's plan. Both may write after the HTTP handler returns.
+		agent.SyncCatalogSettled()
+		if !provider.ReadsDoneForTest(time.Minute) {
+			t.Error("background allowance reads did not finish")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		provider.LoginReadsDone(ctx)
+		if err := ctx.Err(); err != nil {
+			t.Errorf("waiting for login reads: %v", err)
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	fake, err := filepath.Abs("../plugin/testdata/fake/index.js")

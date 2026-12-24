@@ -9,8 +9,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/artifact/linktest"
 	"github.com/yetone/magpie/internal/proc"
 )
+
+// The worker saves its answer and leaves the queue between the file read
+// and RunHere. The reader must not report that the worker quit.
+func TestRunEndedDuringRead(t *testing.T) {
+	for _, kind := range []string{"viewer", "visitor"} {
+		t.Run(kind, func(t *testing.T) {
+			sandbox(t)
+			a, _, tid := drafted(t, linktest.New(t))
+			set := SetVisitorRun
+			if kind == "viewer" {
+				th, err := StartThread(a.ID, NewThread{Version: 1, Author: "viewer", Text: "bigger"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tid, set = th.ID, SetRun
+			}
+			if err := set(a.ID, tid, &Run{Agent: "claude", State: "working"}); err != nil {
+				t.Fatal(err)
+			}
+			was := RunHere
+			defer func() { RunHere = was }()
+			RunHere = func(id, thread string) bool {
+				RunHere = was
+				if err := set(id, thread, &Run{Agent: "claude", State: "done"}); err != nil {
+					t.Fatal(err)
+				}
+				return false
+			}
+			if got := threadListed(t, a, tid).Run; got == nil || got.State != "done" {
+				t.Fatalf("run after the answer was saved: %+v", got)
+			}
+		})
+	}
+}
 
 // A run and a turn read as over once the magpie that has them is gone, and
 // go on while it is there, this one or another.

@@ -118,8 +118,16 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	who := callerOf(r)
 	call := Call{Time: start, From: provider.Chat, Agent: who.agent, Via: who.via, Model: asked, headers: headerLogOf(r.Context())}
 	usage.Saw(agentOf(r))
-	// a model the user disabled (#1867), or a group of them all
-	if msg, off := idOff(asked); off {
+	kind := retrievalKind(operation)
+	// a model the user disabled (#1867), or a group of them all: not one
+	// whose chat models are disabled and that has a model of this API left
+	msg, off := idOff(asked)
+	if off && !provider.DisabledUnknown() {
+		if _, ms, isGroup := mediaMembers(asked, kind); isGroup && len(ms) > 0 {
+			off = false
+		}
+	}
+	if off {
 		msg = toldOff(r, asked, msg)
 		call.Status, call.Error = 403, msg
 		writeError(w, provider.Chat, 403, msg)
@@ -127,7 +135,6 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		s.record(call)
 		return
 	}
-	kind := retrievalKind(operation)
 	p, model, ok := resolveRetrievalModel(asked, kind)
 	if _, _, isGroup := mediaMembers(asked, kind); ok && !isGroup {
 		if msg, off := modelOff(p, model, asked); off {
@@ -238,8 +245,19 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			return
 		}
 	}
+	// nor those that work in a folder on this computer, for an agent that
+	// isn't connected here (local_folder.go)
+	tries, _, staysHere := notElsewhere(r.Context(), tries, planned{})
+	if len(tries) == 0 && len(staysHere) > 0 {
+		msg := provider.LocalFolderError(staysHere[0].p, asked)
+		call.Status, call.Error = http.StatusForbidden, msg
+		writeError(w, provider.Chat, http.StatusForbidden, msg)
+		call.refused = true
+		s.record(call)
+		return
+	}
 	tries = probeOne(tries) // of those resting, only the one back soonest (#1799)
-	var skipped []string
+	skipped := passedOver(staysHere)
 	_, audio := audioWords[kind]
 	retired := false // a try's vendor said it no longer serves the model
 	went := asked    // the model the last try asked for

@@ -90,7 +90,9 @@ function world() {
       if (!["magpieusercontent.com", "a.magpieusercontent.com"].includes(url.host)) return errors.push("asked " + url), route.abort();
       const body = ["GET", "HEAD"].includes(r.method()) ? undefined : r.postDataBuffer();
       const res = await site(new Request(url, { method: r.method(), headers: { ...(await r.allHeaders()), "CF-Connecting-IP": ip }, body }));
-      if (/\/rt\/comments$/.test(url.pathname)) await it.held;
+      // held keeps back the answer to what was written, not the list the
+      // page may still be asking for
+      if (/\/rt\/comments$/.test(url.pathname) && JSON.parse(String(body)).op !== "list") await it.held;
       // Playwright's WebKit forgets the charset the answer names; a byte
       // order mark says it again
       const mark = /^text\/html; charset=utf-8/.test(res.headers.get("Content-Type")) ? [Buffer.from("\ufeff")] : [];
@@ -131,6 +133,8 @@ function world() {
         await it.box.waitFor();
       },
       say: async (text) => {
+        // counted once the list is read: older comments aren't this one
+        await p.locator(".cmt-item, div.empty").first().waitFor();
         const n = await it.items.count();
         await it.box.fill(text);
         await it.post.click();
@@ -451,6 +455,54 @@ const TESTS = {
     assert.deepEqual([...a.errors, ...b.errors, ...o.errors], []);
   },
 
+  // a link that works once is copied the way it is sent to someone: the
+  // page's title in front of the address, on one line
+  async once(browser) {
+    const W = world(), LINK = /^https:\/\/magpieusercontent\.com\/a\/([a-z2-7]{16})#invite=[\w-]+$/;
+    // more than the site keeps of a title, which is 200
+    const long = "A plan for every week of the year ".repeat(7);
+    const o = await W.person(browser, { locale: "en-US" });
+    // the clipboard is one that says what it was given
+    await o.p.addInitScript(() => {
+      window.copied = [];
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => void window.copied.push(t) } });
+    });
+    const copy = async (n) => {
+      if (!(await o.p.locator(".access-modal").isVisible())) {
+        await o.p.locator(".more-btn").click();
+        await o.p.locator(".access-btn").click();
+      }
+      await o.p.getByText(`Invite links (${n - 1})`).waitFor();
+      await o.p.getByRole("button", { name: "New 1-time link" }).click();
+      await o.p.getByText(`Invite links (${n})`).waitFor();
+      return o.p.evaluate(() => window.copied.at(-1));
+    };
+    for (const [title, said, access] of [
+      ["December plan", "December plan "],
+      ["  December\r\n\tplan\u00a0\u2028 for   us ", "December plan for us "],
+      [long, long.slice(0, 200) + " "],
+      ["Untitled", ""],
+      // an invited share's page is made without its title, which comes with
+      // the session
+      ["Only\nfor you", "Only for you ", "invited"],
+      ["Untitled", "", "invited"],
+    ]) {
+      const sh = await W.share(served(PLAN.en), { title });
+      if (access) await W.owner("PATCH", `/api/shares/${sh.id}/access`, sh.token, { access });
+      const { code } = await W.owner("POST", `/api/shares/${sh.id}/owner`, sh.token);
+      await o.go(sh.id, "#owner=" + code);
+      const got = await copy(1);
+      assert.equal(got.slice(0, said.length), said, JSON.stringify(got));
+      assert.equal(got.slice(said.length).match(LINK)?.[1], sh.id, JSON.stringify(got));
+      // a page that says no title of its own (the site refuses such a share)
+      if (title === "December plan") {
+        await o.p.evaluate(() => (document.title = " \n "));
+        assert.match(await copy(2), LINK);
+      }
+    }
+    assert.deepEqual(o.errors, []);
+  },
+
   // the page's new version comes while words are typed: they stay, with
   // the place they are about, and older comments fold under their version
   async version(browser) {
@@ -568,6 +620,7 @@ const TESTS = {
     assert.equal(await me(a).textContent(), "王老师");
     if (!(await a.drawer.isVisible())) await a.btn.click();
     await a.say("再说一句");
+    await soon(b, async () => assert.equal((await names(b)).length, 3));
     assert.match((await names(b)).at(-1), /王老师/);
     assert.deepEqual([...a.errors, ...b.errors], []);
   },

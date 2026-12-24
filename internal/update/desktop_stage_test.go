@@ -183,7 +183,7 @@ func TestNoCompanionPutBackOnTheDesktop(t *testing.T) {
 	downloadFolder = func(dir string) bool { return samePath(dir, f.desktop) }
 	installTarget = func() string { return "" } // runs where it is (portable, MAGPIE_NO_INSTALL)
 	t.Setenv("PATH", f.desktop)
-	com := filepath.Join(f.desktop, comName)
+	com := filepath.Join(f.desktop, comName())
 	if err := EnsureCompanion(f.exe); err != nil || exists(com) {
 		t.Fatalf("magpie.com written on the Desktop: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestNoCompanionPutBackOnTheDesktop(t *testing.T) {
 	// a folder of the user's own on PATH is as before
 	other := filepath.Join(t.TempDir(), "magpie.exe")
 	t.Setenv("PATH", filepath.Dir(other))
-	if err := EnsureCompanion(other); err != nil || !exists(filepath.Join(filepath.Dir(other), comName)) {
+	if err := EnsureCompanion(other); err != nil || !exists(filepath.Join(filepath.Dir(other), comName())) {
 		t.Fatalf("magpie.com not written in a folder of the user's on PATH: %v", err)
 	}
 }

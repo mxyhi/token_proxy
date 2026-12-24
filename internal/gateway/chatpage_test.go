@@ -100,11 +100,11 @@ func TestChatPageCallsItselfMagpieChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	index, main := string(files["index.html"]), string(files[chatDemoMain])
-	if !strings.Contains(index, "<title>magpie chat</title>") {
-		t.Errorf("the tab isn't titled magpie chat: %s", index)
+	if !strings.Contains(index, "<title>TPX chat</title>") {
+		t.Errorf("the tab isn't titled TPX chat: %s", index)
 	}
-	if n := strings.Count(main, `appName:"magpie chat"`); n != 2 {
-		t.Errorf("the sidebar's head is magpie chat in %d of the page's 2 languages", n)
+	if n := strings.Count(main, `appName:"TPX chat"`); n != 2 {
+		t.Errorf("the sidebar's head is TPX chat in %d of the page's 2 languages", n)
 	}
 	for name, b := range files {
 		for _, old := range []string{"API 使用 demo", "API usage demo"} {

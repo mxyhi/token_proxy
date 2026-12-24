@@ -34,6 +34,14 @@ environment is stripped of keys (`TestSpawnKeepsKeysOut`). It is a process of
 its own since macOS reads the Screen Recording grant once a process, and a
 hung capture can then be ended without the app.
 
+Whoever starts the engine holds its stdin, and with it the screen and the
+keys. So it runs only where macOS holds another process responsible for it
+(`proc.AnswersForItself`), as the app is for its own: it then has that one's
+grants and no more. Opened through macOS (`open magpie.app --args
+skydive-engine`) or started to answer for itself, it would have magpie's
+grants, and it ends at once (`TestEngineTakesNoOrdersOnItsOwn`). A trial by
+hand is started from a terminal or by the app, not through `open`.
+
 `/api/skydive…` answers only the app's own windows (`skydiveDesk.from`,
 `appPageOnly`): not a browser's page, `magpie web` or another computer
 (`TestSkydiveOnlyInItsWindow`).
@@ -136,8 +144,14 @@ beside them, then `ended`.
     ([the offer](gateway-routing.md#a-skydive-sessions-offer)). Another model
     isn't offered it: it is sent stills as it is.
 - `session.context` has the date, the picture's size, the folder to save in,
-  the user's own instructions, and that the model is to ask with a label before it sends,
-  buys or deletes. It names neither magpie nor a limit of the vendor's.
+  the user's own instructions, and that the model is to ask with a label before it
+  sends a message, pays real money or deletes for good what the user didn't plainly
+  ask it to; what only counts inside a game needs no asking. ChatGPT's own model is
+  told the pointer's speed too, and how to give a move one of its own, as ChatGPT's
+  app tells it. It names neither magpie nor a limit of the vendor's (`TestContext`).
+- The offer asks for `reasoning_effort: xhigh`, as ChatGPT's app does. On 12-24 the
+  first command came 1.1s and 1.2s after the words with it, and 1.0s with `low`. What
+  it takes of the account's allowance wasn't measured.
 - **The model may draw over the screen** (`computer.ink`,
   `computer.annotations.clear`; `ink.go`): pens, a marker (`bg`), a rubber, a
   lasso (`selection`) and texts, each a whole stroke or down, move and lift.
@@ -174,7 +188,9 @@ says what to do, and is shown the next (`driver.task`):
 
 `computer.still.request → computer.still → the model → computer.commands →
 computer.command.results → computer.still.request → …`, till the model calls
-`done`, which is `computer.turn.finished`.
+`done`, which is `computer.turn.finished`. What the model says is told
+without Markdown's marks, which the window would show as they are
+(`TestSaysPlain`).
 
 - **No video is sent.** The offer has `session.computer.stills`, which says the
   client gives pictures when asked, and the engine opens no encoder (`TestTurns`;
@@ -214,11 +230,49 @@ computer.command.results → computer.still.request → …`, till the model cal
   user has the mouse (`TestTurnsYield`).
 - After 100 steps it asks whether to go on. An answer with nothing in it is
   asked for twice more (`TestFails`).
-- There is **no voice**: the window has no microphone for such a session. The
-  half-of-the-allowance pause and the ChatGPT account are ChatGPT's session's
-  alone.
+- The half-of-the-allowance pause and the ChatGPT account are ChatGPT's
+  session's alone.
 - What the model is told names neither magpie nor a vendor
   (`TestNamesNobody`).
+
+### Talking to it
+
+The user talks to another model as they do to ChatGPT's, over the same
+connection, at any time and while it works. The model only reads, so two others
+help it: one that writes down what is said, and the Mac's own voice.
+
+- **The sound goes to the gateway** in the session's audio, as Opus. Its answer
+  takes it (`a=recvonly`) when the user has a model that writes speech down and
+  may use it (`skydiveHears`, `TestSkydiveVoiceTaken`), and else says
+  `a=inactive`: the client then opens no microphone and says why (`turn.Hears`,
+  `TestTurnsUnheard`).
+- [`ear`](../../internal/skydive/ear) decodes it (`github.com/pion/opus`),
+  cuts it where the user pauses (`cut.go`) and has each piece written down by
+  the gateway's own `/v1/audio/transcriptions`, as a request of the same client
+  (`skydive_voice.go`). So **what is said goes to that model's provider**, and
+  is counted and limited there. Silence is sent to nobody.
+- **The words go the way typed ones go**, masked as those are. They stop the
+  ask the model is at, so what is said while it works is heeded at once
+  (`driver.Hear`). The client is told them (`input.audio.transcribed`) and
+  shows them in the window, or why a piece couldn't be written down
+  (`input.audio.failed`). They are in no record and no trace
+  (`TestTurnsHeardIsNotTraced`).
+- **What it says at the end is read aloud** to a user who talks to it
+  (`readAloud`, `SDReader` in `native_darwin.m`), in a voice of the text's
+  language, unless they are speaking (`TestReadToWhoTalks`).
+- **They can speak over that.** The microphone hears the reading too, so
+  nothing of it is sent meanwhile. How loud the reading comes back is learnt
+  as it goes, and a sound twice as loud for a fifth of a second is somebody:
+  the reading stops, and what they said is sent from its beginning
+  (`aloud.go`, `TestAloudIsSpokenOver`). A volume turned up in the middle looks
+  the same, but then nobody speaks once it has stopped, and nothing is sent
+  (`TestAloudGetsLouder`). Typing, Stop and muting stop it as well
+  (`TestTurnsHush`).
+
+It isn't a model that hears by itself: a tone of voice is lost, and the words
+arrive once the user pauses. A very short word said over a loudspeaker's
+reading stops it and may be lost itself; over headphones it is heard
+(`TestAloudAWord`).
 
 The user's masking covers the pictures too, which it can't in ChatGPT's
 session: see [Another model's session](gateway-routing.md#another-models-session).
@@ -306,17 +360,36 @@ other is asked, and the window says to choose another.
 - A single character is pressed on the key it is on, with the character set on
   the event (`Executor.character`, `Desktop.Press`; `TestCharacterIsItsKey`): a
   text field goes by the character and a game by the key, and one typed as text
-  has the code of A whatever it is. One that no key has is typed.
+  has the code of A whatever it is. One that no key has is typed. A tab and a
+  new line are their keys, with no text on the event
+  (`TestTabAndNewLineAreKeys`): from v0.1.7410 until the fix of 12-24 a
+  tab asked for as a character ended magpie.
 - A key is held by its name or by its character: ChatGPT's model holds 1 or W
   as `{"type":"computer.hold","character":"1"}` (`TestHeldCharacter`). Until
   12-24 that was refused as ambiguous, so it could play nothing that wants a key
   kept down. Pressing a key that is held is refused, with why
   (`TestPressedWhileHeld`): the press would end by letting it go.
-- The user's own mouse or keyboard ends the command being done and holds the
-  model off for 0.8s (moved, scrolled), 1.2s (clicked) or 1.5s (typed), and
-  commands decided on before that are given up (`Input`, `allowed`;
-  `TestTakeover`). Input in the Skydive window doesn't count
-  (`TestComposerIsNoTakeover`).
+- The user's own mouse or keyboard takes from the model only what it is at
+  (`UserKind.takes`, `needs`; `TestUserTakesWhatTheyAreAt`). Until 12-24 any of it
+  stopped everything, so a game played by keys stood still, its keys let go, at each
+  nudge of the mouse.
+  - Moving or scrolling takes the pointer: the command that uses it ends, its button
+    is let go, and the model's keys go on, held ones too. Typing takes the keys. A
+    click takes both, as it can change which window the keys go to, and so does
+    anything while the model holds a modifier.
+  - A click, drag or held button of the model's needs both for the same reason: the
+    rest of what the user is writing would go to the window it clicked in. It is refused
+    until 1.5s after their last key (`keyedRest`), in the Skydive window too, unless
+    what they wrote there is sent (`TestNoPressAsTheyType`). A user who stops for
+    longer than that in the middle of a sentence isn't covered.
+  - What it takes is the user's until 250ms after the last of it, 500ms after a key.
+    While a button of theirs is down it stays theirs however still they hold it, for
+    5s at most should the let-go go unheard (`TestUserHoldsAButton`).
+  - A command that needs what was taken, and was decided on by a picture from before,
+    is refused, and with it all that the model said by then: the text for a field it
+    couldn't click would go wherever the keyboard is. A wait goes by what was done
+    before it.
+  - Input in the Skydive window doesn't count (`TestComposerIsNoTakeover`).
 - The Skydive window is over the other apps and left out of the model's
   picture, so the model would press its buttons unawares, the one that says yes
   to a review among them. Before the pointer gets to a point, presses or scrolls
@@ -355,7 +428,9 @@ other is asked, and the window says to choose another.
 - The session ends when the Mac is locked, sleeps or goes to another user
   (`Away`).
 - At half of the account's fuller window it is paused until the user says to
-  go on (`usagePause`).
+  go on (`usagePause`). What they do before the pause shows doesn't call it
+  off: words wait, and the voice is paused again (`Client.pausing`,
+  `TestClientPauseOnItsWay`).
 - One that waits is ended: 1 minute with the window hidden, 5 with it shown,
   10 while it listens or is paused (`skydiveIdle`). The engine's process stays
   1 minute with no session.
@@ -405,6 +480,12 @@ there, it begins with the main one and goes to another by itself:
   went before.
 - The closer picture has the strip as well (`TestInspectWithTheStrip`).
 
+No display chosen was the main one alone until v0.1.7336. Who had Skydive on
+then is told once, in its window, when there is more than one display, and can
+keep to the main one there (`tell` in `window.js`, `SkydivePrefs.KnowsAll`,
+`skydive-window.test.cjs`). Turning Skydive on or choosing a display since
+counts as knowing (`TestSkydiveKnowsAll`, `TestSkydiveToldOfAllDisplays`).
+
 A display the user chose is all the model sees: no strip, and nothing says that
 there are others (`TestOnlyTheDisplayChosen`).
 
@@ -412,8 +493,8 @@ Choosing another, or a change of the arrangement, takes the picture again
 (`look`), also of one that is only in the strip (`TestAnotherOfThemMoves`);
 commands are refused meanwhile, for their coordinates are of the old picture
 (`TestOtherDisplay`, `TestDisplaysChange`, `TestStopWhileTheDisplayChanges`).
-The Skydive window is left out of the picture, and of the small ones, unless
-the user shows it.
+The Skydive window and the shadow under it are left out of the picture, and of
+the small ones, unless the user shows them.
 
 ## The window looks as magpie does
 
@@ -426,6 +507,56 @@ and a change in Settings ends the wait of that read (`skydiveDesk.looked`,
 - The stylesheet is `lookCSS`, as every window's. It knows the panel's colours
   by app.css's names, so `window.css` uses those and no others, with the values
   of the quick panel (`TestSkydiveWindowHasThePanelsColours`).
+- On macOS 26 and later the page lies on Liquid Glass (`NSGlassEffectView`),
+  before that on the frosted panel Wails has. The query's `glass=1` tells the
+  page which (`skydiveOptions`, `TestSkydiveGlass`). Wails makes a page
+  transparent only when built with a tag magpie isn't, so `skydiveClear` does.
+- Between the glass and the words is the ground of magpie's theme, at 60%: with
+  less of it white words over a white document can't be read, and with more
+  there is no glass to see. It is flat, for a second see-through surface on the
+  first makes both grey. Nothing on it has a colour of its own. Send is drawn
+  in the words' colour, and the accent only goes round what has the keyboard.
+- The glass throws a shadow of its own, into the corners of the window that are
+  see-through, and macOS edges a window by what is drawn in it. So the content
+  is cut a point inside the glass's corners. The page is as large as that
+  content; Wails has it a point larger (`skydiveDress`, `skydiveFit`,
+  `TestSkydiveWindowGround`, in a real window).
+- The window has no shadow, for macOS's is a hard line round the glass. A soft
+  one is drawn in a window of its own under it (`skydiveShade`). Its corners
+  stay within the current frame even while a larger text size is applied
+  before the window grows (`skydiveShadow`, `TestSkydiveWindowGround`). See-through
+  room for it in the same window wouldn't do: glass takes every click in its
+  window, so those just beside the capsule would never get to the app there.
+  The shade lets all of them through, and has a hole where the glass is, which
+  would show it otherwise. As a child it goes where the window goes; its size
+  is set in `skydiveFit`, and it is let go of when the window is made anew
+  (`skydiveDrop`).
+- The engine is told of the shade beside the window's own ids
+  (`Config.Shades`), not among them: it is left out of the picture as they are,
+  but a click on it is one on the app under it and not one in the Skydive
+  window (`TestComposersShadow`).
+- magpie doesn't set the app's appearance, and the glass goes by the window's:
+  that is the theme of Settings, or the Mac's when it follows it
+  (`TestSkydiveDark`).
+- With less transparency asked of macOS the ground is solid, with more contrast
+  there is also a line round it.
+
+It is one row with a field, and at the row's end only what can be done now:
+Send for words, Stop at work, and to go on after a stop. A state of a few words
+stands in the empty field, so the window doesn't grow and shrink with each. An
+answer, a question and what went wrong have a line of their own, for the field
+has no room for them, and can be read while the user types. The line is read
+out in either case (`line` in `window.js`). Six languages have to fit the
+field beside its widest row (`skydive-window.test.cjs`).
+
+While the user speaks, rings go out from the microphone's button, the farther
+and the clearer the louder they are; with less motion its ground answers
+instead (`skydive-window.test.cjs`). The engine measures what it sends
+(`loud.go`), at most every 80 ms and only when it changed, and the app hands
+that to the page (`skydiveLoud`). It isn't part of the view, whose readers it
+would wake, nor of the record (`TestLoud`, `TestClientLoud`). There are none
+while another model's words are read aloud, since the microphone hears those
+(`TestTurnsVoice`).
 
 ## An engine that ends or hangs
 
@@ -483,13 +614,14 @@ Screen Recording and Accessibility are needed, the microphone for voice. macOS
 gives them to magpie, not to the engine alone, so what magpie starts, an agent
 included, can use them too (#11191). The page says so under the list. The microphone
 is asked for on the first use of voice, and the question may stand while the
-session goes on (`TestMicrophoneQuestionStands`). The page doesn't list it while
-another model is chosen: that one can't hear.
+session goes on (`TestMicrophoneQuestionStands`).
 
 ## Lock order
 
 `turn`, `words`, then `life` or `sound`, then `mu`, in the engine. `life` is held over a whole start or end, so that a session connected ahead is
-either taken over or ended (`TestAheadAskedAtTheEnd`). Nothing that
+either taken over or ended (`TestAheadAskedAtTheEnd`). `reader` comes before
+`mu` too: it is held while a reading aloud is begun or stopped, so one stopped
+before it began isn't read (`TestTurnsHushFirst`). Nothing that
 macOS answers is waited for under `mu`. The `Executor` posts each key, button
 and move with its own `mu` held, after a look at the context, so a stop finds
 either nothing posted or what to let go of (`TestLetGoAsItIsPressed`).
@@ -497,8 +629,8 @@ either nothing posted or what to let go of (`TestLetGoAsItIsPressed`).
 ## Not covered
 
 ChatGPT's task recordings, and sound the server sends. Windows and Linux have
-no engine. Another model has no voice, and works for no client that sends a
-video alone: nothing here decodes one.
+no engine. Another model works for no client that sends a video alone: nothing
+here decodes one.
 
 ## Verify
 

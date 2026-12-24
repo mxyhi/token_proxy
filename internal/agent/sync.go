@@ -16,6 +16,7 @@ import (
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"gopkg.in/yaml.v3"
 )
@@ -112,6 +113,7 @@ func syncRound() {
 		})
 	}
 	syncStep("codex-catalogs", syncOtherCodexCatalogs)
+	syncStep("private-keys", func() { keepKeysPrivate(agents) })
 }
 
 // syncStep runs a round's step named name, unless it is still running from
@@ -171,7 +173,13 @@ var soon struct {
 	idle *sync.Cond
 }
 
-func init() { soon.idle = sync.NewCond(&soon.Mutex) }
+func init() {
+	soon.idle = sync.NewCond(&soon.Mutex)
+	// a round behind a test's last save lists the plugins' models and has
+	// their accounts' usage read: a test's end waits for it before the
+	// reads it began (#10390)
+	plugin.OnSettle(SyncCatalogSettled)
+}
 
 // SyncCatalogSoon is SyncCatalog behind the caller, which is what
 // catalog.Changed is set to: a group or a provider saved answers at once,
@@ -391,7 +399,8 @@ func mergeKept(have, want map[string]any, own []string) map[string]any {
 	return out
 }
 
-// syncYAML is syncJSON for a YAML file.
+// syncYAML is syncJSON for a YAML file: one of the place's, or its text in
+// memory while a change to it is made (place.once).
 //
 // A round that finds the file as magpie would write it parsed the whole
 // file and what it would write again to say so: with omp's models.yml of
@@ -399,8 +408,8 @@ func mergeKept(have, want map[string]any, own []string) map[string]any {
 // parse is now kept with the file (filememo), and a round that finds the
 // same parse and the same value as the last one that read alike skips the
 // compare: 4 MB.
-func syncYAML(path, key string, value func() any) error {
-	d, err := filememo.ReadNow("sync yaml", path, parseYAMLDoc)
+func syncYAML(p place, path, key string, value func() any) error {
+	d, err := edit.ReadNow("sync yaml", path, parseYAMLDoc)
 	if err != nil || !d.ok {
 		return nil
 	}
@@ -417,7 +426,7 @@ func syncYAML(path, key string, value func() any) error {
 		return err
 	}
 	seen := yamlSeen{weak.Make(d), sha256.Sum256(b)}
-	at := path + "\x00" + key
+	at := p.real(path) + "\x00" + key
 	yamlAlike.Lock()
 	same := yamlAlike.m[at] == seen
 	yamlAlike.Unlock()

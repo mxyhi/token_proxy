@@ -56,6 +56,16 @@ import (
 // (-ldflags "-X main.version=…") and handed over by Main.
 var version = "dev"
 
+// Only format help prose, never command arguments or protocol identifiers.
+func distributionHelp(text string) string {
+	if !update.TokenProxy {
+		return text
+	}
+	return strings.NewReplacer("magpie://", "magpie://", "/magpie", "/magpie",
+		"@magpie", "@magpie", "claude-magpie", "claude-magpie", "magpie-", "magpie-",
+		"usemagpie.ai", "usemagpie.ai", "magpie", "tpx").Replace(text)
+}
+
 // mainUsage is usage as this build has it: magpie drive's line only in a
 // build with a Google client (davsync.GDriveAvailable).
 func mainUsage() string {
@@ -71,7 +81,7 @@ func mainUsage() string {
 	return strings.Join(keep, "")
 }
 
-const usage = `Token Proxy — one place to pick every agent's model
+const usage = `TPX · Token Proxy — one place to pick every agent's model
 
   magpie                          open the app: a window plus a menu bar icon
   magpie tray                     start in the menu bar only
@@ -258,11 +268,9 @@ const usage = `Token Proxy — one place to pick every agent's model
                                   wrote down (a service started with MAGPIE_ADDR needs none of them); a restart waits at most 10
                                   minutes for requests in flight, --force restarts at once; --proxy: an
                                   http(s):// or socks5:// proxy for it; --mirror: a GitHub download mirror put
-                                  before the github.com URL (none unless given; still checked against usemagpie.ai's SHA-256)
+                                  before the github.com URL (build provenance and SHA-256 are still verified)
   magpie update mirror [<prefix>|off]  the mirror every update, the app's own too, is downloaded through
-  magpie update channel [stable|daily|every]  which versions updates offer: stable (one a week), daily (one
-                                  a day that passed its tests), an urgent one at once on both, or every
-                                  version as it comes out (the default)
+  magpie update channel           show the fixed Token Proxy stable release channel
   magpie update auto [on|off] [download|notify] [30m|1h|6h|24h]
                                   whether the app looks for updates by itself, how often (6h), and whether
                                   it downloads one at once or only says it is out (notify: for metered networks)
@@ -301,7 +309,7 @@ func Main(v string) {
 		// with the agent's HOME (an account's own), where magpie has no
 		// folders and makes none
 		if err := tuihelper.Run(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(err.Error()))
+			fmt.Fprintln(os.Stderr, "tpx:", termsafe.Text(err.Error()))
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -311,7 +319,7 @@ func Main(v string) {
 		// MCP server tui-helper names). Like the helper, it runs with the
 		// agent's HOME, where magpie makes nothing
 		if err := tuitools.RunMCP(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(err.Error()))
+			fmt.Fprintln(os.Stderr, "tpx:", termsafe.Text(err.Error()))
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -325,24 +333,24 @@ func Main(v string) {
 		if len(os.Args) > 1 {
 			switch os.Args[1] {
 			case "-v", "--version", "version":
-				fmt.Println("Token Proxy", version)
+				fmt.Println("TPX", version)
 				return
 			case "-h", "--help", "help":
-				fmt.Print(mainUsage())
+				fmt.Print(distributionHelp(mainUsage()))
 				return
 			case "licenses":
 				fmt.Print(notices.Text)
 				return
 			}
 		}
-		fmt.Fprintln(os.Stderr, "magpie:", err)
+		fmt.Fprintln(os.Stderr, "tpx:", err)
 		os.Exit(1)
 	}
 	// moved to a disk that isn't connected: never an empty magpie in its place
 	unreachableStop(os.Args[1:])
 	slices.Sort(ignored)
 	for _, v := range ignored {
-		fmt.Fprintf(os.Stderr, "magpie: ignoring %s: not an absolute path (the programs magpie starts still get it)\n", v)
+		fmt.Fprintf(os.Stderr, "tpx: ignoring %s: not an absolute path (the programs TPX starts still get it)\n", v)
 	}
 	if provider.TookOpenedURL(os.Args[1:]) {
 		// Claude Code, signing in for magpie, handed over the page to open
@@ -364,7 +372,7 @@ func Main(v string) {
 			code = e.code
 		}
 		if msg := err.Error(); msg != "" {
-			fmt.Fprintln(os.Stderr, "magpie:", termsafe.Text(msg))
+			fmt.Fprintln(os.Stderr, "tpx:", termsafe.Text(msg))
 		}
 		exit(code)
 	}
@@ -429,26 +437,28 @@ var startUp = func() {
 	settings.Migrate()
 	// every built-in plugin starts on (plugins.yml), on a new install too
 	if _, err := pluginrt.Settle(); err != nil {
-		fmt.Fprintf(os.Stderr, "magpie: plugins.yml: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tpx: plugins.yml: %v\n", err)
 	}
+	// the folder is there now: no other account may open it
+	appdir.KeepPrivate()
 	if _, err := pluginrt.Refresh(); err != nil {
-		fmt.Fprintf(os.Stderr, "magpie: plugins.yml: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tpx: plugins.yml: %v\n", err)
 	}
 	// a vendor's keys saved a provider each ("NVIDIA #001"…) are one
 	// provider with those keys, before anything lists them
 	if _, err := provider.FoldCopies(); err != nil {
-		fmt.Fprintf(os.Stderr, "magpie: providers.json: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tpx: providers.json: %v\n", err)
 	}
 	// what was picked by a provider's id before it was renamed or folded
 	// names it by the one it has now (#8934)
 	if err := provider.HealRenamed(); err != nil {
-		fmt.Fprintf(os.Stderr, "magpie: renamed providers: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tpx: renamed providers: %v\n", err)
 	}
 	// Settings' search fetch, which turned DeepSeek's native web tools on
 	// before they had a switch of their own, turns that switch on once
 	// (#9689)
 	if _, err := provider.CarryNativeFetch(); err != nil {
-		fmt.Fprintf(os.Stderr, "magpie: DeepSeek web fetch: %v\n", err)
+		fmt.Fprintf(os.Stderr, "tpx: DeepSeek web fetch: %v\n", err)
 	}
 	// the providers and settings read once for every agent's fields, which
 	// the moves below look at (a write among them reads them again)
@@ -520,14 +530,14 @@ func run(args []string) error {
 	// before anything is read, moved or started: --help on any command
 	// prints its usage and does nothing else
 	if helpAsked(args) {
-		fmt.Println(strings.TrimRight(helpFor(args), "\n"))
+		fmt.Println(strings.TrimRight(distributionHelp(helpFor(args)), "\n"))
 		return nil
 	}
 	// nor is a flag no command takes ever read as a name, a key or a
 	// model: `magpie gateway-key add --readonly` made a full-access key
 	// named "--readonly" (#8932)
 	if f := strayFlag(args); f != "" {
-		return fmt.Errorf("unknown flag %s: nothing was changed\n\n%s", f, strings.TrimRight(helpFor(args), "\n"))
+		return fmt.Errorf("unknown flag %s: nothing was changed\n\n%s", f, strings.TrimRight(distributionHelp(helpFor(args)), "\n"))
 	}
 	// nor is anything for the version or the notices: startUp read the
 	// providers, which started a plugin host beside the running gateway's
@@ -535,10 +545,10 @@ func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "-v", "--version", "version":
-			fmt.Println("Token Proxy", version)
+			fmt.Println("TPX", version)
 			return nil
 		case "help":
-			fmt.Print(mainUsage())
+			fmt.Print(distributionHelp(mainUsage()))
 			return nil
 		case "licenses":
 			fmt.Print(notices.Text)
@@ -831,7 +841,7 @@ func run(args []string) error {
 	case "daemon":
 		return daemonCmd(args[1:])
 	case "-h", "--help", "help":
-		fmt.Print(mainUsage())
+		fmt.Print(distributionHelp(mainUsage()))
 		return nil
 	case "ls", "list":
 		// in the order the app lists them; those hidden there come last, dimmed
@@ -1019,7 +1029,7 @@ func run(args []string) error {
 		}
 		return set(a, args[1], value)
 	}
-	return fmt.Errorf("too many arguments\n\n%s", mainUsage())
+	return fmt.Errorf("too many arguments\n\n%s", distributionHelp(mainUsage()))
 }
 
 func set(a *agent.Agent, key, value string) error {

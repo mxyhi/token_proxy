@@ -276,6 +276,11 @@ type Request struct {
 	envInTurns bool
 	// envDir: that working directory, as the caller names it.
 	envDir string
+	// envGitUnsaid, envSystemUnsaid: the agent is on another computer
+	// (elsewhere), and the instructions that name that working directory
+	// don't say whether it is in a git repository, or don't say the system
+	// (envUnsaidNote).
+	envGitUnsaid, envSystemUnsaid bool
 	// envUnknown: the caller is on another computer (remoteCaller) and its
 	// instructions name no working directory, so the run's own prompt
 	// describes a machine no tool runs on, and nothing says which does
@@ -283,6 +288,9 @@ type Request struct {
 	envUnknown bool
 	// remoteCaller: the request came from another computer (not local).
 	remoteCaller bool
+	// elsewhere: the agent is on another computer (agentElsewhere), and so
+	// is the folder it names (clientWorkDir).
+	elsewhere bool
 	// instructionsKept is set on a request whose read kept the client's
 	// instruction roles in its messages (readResponsesFor, #2532): a
 	// Responses client's own system and developer items, which a relay
@@ -291,10 +299,12 @@ type Request struct {
 	// buildResponses folds it into the instructions, as the Chat and
 	// Anthropic builds do (#4632).
 	instructionsKept bool
-	// toMagpie: the client is another magpie, which is told no estimate
-	// of its prompt (startUsage); marked: and is told which of the reply's
-	// counts are estimates, and that its vendor counts no cache (toldTo)
-	toMagpie, marked bool
+	// startAlone: the client reads its prompt's size from message_start
+	// alone, and is told an estimate there when the upstream counted none
+	// yet (startUsage); marked: the client is another magpie, and is told
+	// which of the reply's counts are estimates, and that its vendor counts
+	// no cache. Both are set by who asked (toldTo).
+	startAlone, marked bool
 	// branch, for the Claude bridge, is the session of the run whose
 	// reply made the calls this request answers after another request
 	// did: its run branches off it there (subscriptionBridge.branch).
@@ -325,6 +335,22 @@ type Request struct {
 	// machine where it didn't take an image (ok123now on X): its run is
 	// claude -p, with the interactive mode on all the same
 	unpasted bool
+	// newerClaude, for the Claude bridge, is the Claude Code this request's
+	// run is started with in place of the ordinary one, "" for that one:
+	// its model is one Anthropic refused the ordinary one as too old for
+	// (claude_newer.go)
+	newerClaude string
+	// guardPrint: the run is claude -p for auto mode's check, which the
+	// newer Claude Code gives back only there (guardPrintCode)
+	guardPrint bool
+	// redone: the turn was asked before, and refused (serveSubscriptionAs's
+	// redo); it is asked no third time
+	redone bool
+	// tooOld is what becomes of a turn refused as made by too old a Claude
+	// Code, its error said as msg: asked again, else the status and words
+	// the client is answered with. begun: the client has some of a reply
+	// already.
+	tooOld func(t *claudeTooOld, msg string, begun bool) (again bool, code int, said string)
 	// hourMarks has the cache marks magpie adds on Anthropic's Messages
 	// (anthropicBody) last an hour: a Responses client's (Codex's), whose
 	// turns are often more than five minutes apart and whose own vendor
@@ -427,6 +453,10 @@ type Request struct {
 	// that opens with the same words; a compaction's turn is carried
 	// over only then (carryCompacted)
 	sessioned bool
+	// answered: one of the models the request may go to answered its
+	// conversation before, as its affinity remembers; asked only for a
+	// turn the rules didn't see begin (answeredBefore). nil is not known
+	answered func() bool
 
 	// systemParts: each block of the system prompt as the client sent it
 	// (Anthropic's system blocks, a system or developer message, Responses'
@@ -712,6 +742,9 @@ type Event struct {
 	// said it (streamErrorCode, #9421). Code stays a refusal's: a translated
 	// reply with a Code is not continued, nor booked by its Status
 	VendorCode string
+	// tooOld: for KError, Anthropic refused the request for the Claude Code
+	// it came from (claude_newer.go)
+	tooOld *claudeTooOld
 }
 
 // Usage counts tokens.
@@ -1010,6 +1043,7 @@ type collector struct {
 	errSaid   json.RawMessage
 	errVendor string // the vendor's own code (Event.VendorCode)
 	errResets time.Time
+	errTooOld *claudeTooOld
 }
 
 func (c *collector) last(k Kind) *Part {
@@ -1134,7 +1168,7 @@ func (c *collector) add(ev Event) {
 		}
 	case KError:
 		c.err, c.errStatus, c.errCode, c.errSaid, c.errResets = ev.Text, ev.Status, ev.Code, ev.Said, ev.Resets
-		c.errVendor = ev.VendorCode
+		c.errVendor, c.errTooOld = ev.VendorCode, ev.tooOld
 	case KSearch:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Search, Text: ev.Text, Hits: ev.Hits})

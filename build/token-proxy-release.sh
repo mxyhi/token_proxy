@@ -10,14 +10,17 @@ mkdir -p dist
 case "$target" in
   darwin-arm64|darwin-amd64)
     make app VERSION="$version"
-    # 不修改内部 executable，保留上游 CLI、自启动与 helper 的约定。
+    # 旧更新器只认这个 ZIP 根目录。旧 CLI 和登录项通过相对链接进入 tpx。
+    test -x magpie.app/Contents/MacOS/tpx
+    test "$(readlink magpie.app/Contents/MacOS/magpie)" = tpx
     rm -rf 'Token Proxy.app'
     mv magpie.app 'Token Proxy.app'
     codesign --force --deep --sign - 'Token Proxy.app'
+    codesign --verify --deep --strict 'Token Proxy.app'
     ditto -c -k --sequesterRsrc --keepParent 'Token Proxy.app' "dist/token-proxy-$target.zip"
     staging=$(mktemp -d)
     trap 'rm -rf "$staging"' EXIT
-    ditto 'Token Proxy.app' "$staging/Token Proxy.app"
+    ditto 'Token Proxy.app' "$staging/TPX.app"
     ln -s /Applications "$staging/Applications"
     # hdiutil 按 -srcfolder 自估卷大小，在 macos-26-arm64 runner 上同一提交
     # 时而不够（No space left on device，写 MacOS/magpie 时），所以显式给
@@ -26,7 +29,7 @@ case "$target" in
     dmg_mb=$(du -sm "$staging" | cut -f1)
     dmg_size=$((dmg_mb + dmg_mb / 2 + 32))m
     try=1
-    until hdiutil create -volname 'Token Proxy' -srcfolder "$staging" -size "$dmg_size" -ov -format UDZO "dist/token-proxy-$target.dmg"; do
+    until hdiutil create -volname 'TPX' -srcfolder "$staging" -size "$dmg_size" -ov -format UDZO "dist/token-proxy-$target.dmg"; do
       echo "hdiutil create failed (try $try/3, size $dmg_size)" >&2
       df -h . "$staging" >&2 || true
       [ "$try" -lt 3 ] || exit 1
@@ -41,7 +44,8 @@ case "$target" in
     mkdir -p dist/package
     cp "dist/magpie-$target" dist/package/token-proxy
     cp THIRD_PARTY_NOTICES LICENSE dist/package/
-    tar -C dist/package -czf "dist/token-proxy-$target.tar.gz" token-proxy THIRD_PARTY_NOTICES LICENSE
+    ln -sf token-proxy dist/package/tpx
+    tar -C dist/package -czf "dist/token-proxy-$target.tar.gz" tpx token-proxy THIRD_PARTY_NOTICES LICENSE
     make cli VERSION="$version"
     cp magpie "dist/token-proxy-cli-$target"
     ;;
@@ -50,8 +54,10 @@ case "$target" in
     for arch in amd64 arm64; do
       mkdir -p "dist/package-$arch"
       cp "dist/magpie-windows-$arch.exe" "dist/package-$arch/magpie.exe"
+      # 老版内置更新器需要一个常规 magpie.exe，不能使用快捷方式。
+      cp "dist/magpie-windows-$arch.exe" "dist/package-$arch/tpx.exe"
       cp THIRD_PARTY_NOTICES LICENSE "dist/package-$arch/"
-      (cd "dist/package-$arch" && zip -q "../token-proxy-windows-$arch.zip" magpie.exe THIRD_PARTY_NOTICES LICENSE)
+      (cd "dist/package-$arch" && zip -q "../token-proxy-windows-$arch.zip" tpx.exe magpie.exe THIRD_PARTY_NOTICES LICENSE)
       CGO_ENABLED=0 GOOS=windows GOARCH="$arch" make cli VERSION="$version"
       cp magpie "dist/token-proxy-cli-windows-$arch.exe"
     done

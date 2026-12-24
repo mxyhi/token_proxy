@@ -130,6 +130,10 @@ magpie.plugin("library", (ctx) => {
     trash: "M3.5 4.5h9 M6.5 4.5V3h3v1.5 M4.5 4.5l.6 8.5h5.8l.6-8.5",
     search: "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3",
     out: "M9.5 3.5h3v3 M12.5 3.5 7.5 8.5 M11 9.5v3H3.5V5h3",
+    // a skill going over the skill router, not through it; kept out, the
+    // router's ring has its dot. Never out's box and arrow: that opens a page
+    past: "M2.5 7.9a5.6 5.6 0 0 1 10.6-1.6 M13.5 3v3.6H9.9 M8 9.1a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z",
+    pasts: "M2.5 7.9a5.6 5.6 0 0 1 10.6-1.6 M13.5 3v3.6H9.9 M8 9.1a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z M8 10.58a.72.72 0 1 0 0 1.44.72.72 0 0 0 0-1.44z",
     key: "M10 2.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4z M7.8 8.2 3 13 M4.5 11.5 6 13",
     person: "M8 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z M3.5 13.5c.6-2.4 2.3-3.6 4.5-3.6s3.9 1.2 4.5 3.6",
     back: "m9.5 4.5-3 3.5 3 3.5",
@@ -3244,8 +3248,11 @@ magpie.plugin("library", (ctx) => {
     render();
     try {
       bili = await api("library/bili", { agent: a.id, on });
-      const names = (bili.restart || [a.id]).map((id) => bili.agents.find((x) => x.id === id)?.name || id).join(", ");
-      status(on ? t("billion-context is on for {agent} — restart it to use it", { agent: names }) : t("billion-context is off for {agent} — restart it to see it", { agent: names }), "ok", 6000);
+      const name = (id) => bili.agents.find((x) => x.id === id)?.name || id;
+      const names = bili.restart?.map(name).join(", ");
+      // nothing to restart: Alma takes it while it runs
+      if (!names) status(on ? t("billion-context is on for {agent}", { agent: name(a.id) }) : t("billion-context is off for {agent}", { agent: name(a.id) }), "ok", 6000);
+      else status(on ? t("billion-context is on for {agent} — restart it to use it", { agent: names }) : t("billion-context is off for {agent} — restart it to see it", { agent: names }), "ok", 6000);
     } catch (e) {
       status(e.message, "err", 8000);
     }
@@ -13705,7 +13712,6 @@ magpie.plugin("library", (ctx) => {
   // grill-with-docs tells the agent to call grilling and domain-modeling,
   // and alone it does nothing): named under the list, picked only when
   // the user asks. rows carry calls as the keys of the rows they call.
-  const andNames = (xs) => new Intl.ListFormat(intlLang()).format(xs);
   function callsPick(line, rows, pick, onPick) {
     const byKey = new Map(rows.map((x) => [x.key ?? x.path, x]));
     const callers = [], want = [];
@@ -13717,7 +13723,7 @@ magpie.plugin("library", (ctx) => {
     }
     if (!want.length) { line.replaceChildren(); line.hidden = true; return; }
     const nm = (x) => x.displayName || x.name;
-    const names = andNames(want.map((k) => nm(byKey.get(k))));
+    const names = listNames(want.map((k) => nm(byKey.get(k))));
     const go = button(want.length === 1 ? t("Pick it too") : t("Pick them too"), "link", () => { for (const k of want) pick.add(k); onPick(); });
     line.replaceChildren(el("span", "", callers.length === 1 ? t("{skill} calls {names}.", { skill: nm(callers[0]), names }) : t("The skills you picked call {names}.", { names })), " ", go);
     line.hidden = false;
@@ -13834,15 +13840,15 @@ magpie.plugin("library", (ctx) => {
       line.append(el("span", "note", text), act);
     };
     if (add.length) {
-      part(t("Calls {names}, not in the library yet.", { names: andNames(add.map((c) => c.name)) }), button(add.length === 1 ? t("Add it too") : t("Add them too"), "link", async (e, b) => {
+      part(t("Calls {names}, not in the library yet.", { names: listNames(add.map((c) => c.name)) }), button(add.length === 1 ? t("Add it too") : t("Add them too"), "link", async (e, b) => {
         b.disabled = true;
-        if (!await change("skills/add-calls", { name: s.name }, (res) => t("{name} is in the library now", { name: andNames(res?.installed?.length ? res.installed : add.map((c) => c.name)) }))) b.disabled = false;
+        if (!await change("skills/add-calls", { name: s.name }, (res) => t("{name} is in the library now", { name: listNames(res?.installed?.length ? res.installed : add.map((c) => c.name)) }))) b.disabled = false;
         else after?.();
       }));
     }
     if (give.length) {
       const agents = [...new Set(give.flatMap((c) => c.lacks || []))];
-      const names = andNames(give.map((c) => c.have)), who = andNames(agents.map(nameOf));
+      const names = listNames(give.map((c) => c.have)), who = listNames(agents.map(nameOf));
       part(t("Calls {names}, not given to {agents}.", { names, agents: who }), button(give.length === 1 ? t("Give it too") : t("Give them too"), "link", async (e, b) => {
         b.disabled = true;
         if (!await change("skills/agents-some", { names: give.map((c) => c.have), agents, on: true }, t("{name} is given to {agents}", { name: names, agents: who }))) b.disabled = false;
@@ -13986,7 +13992,7 @@ magpie.plugin("library", (ctx) => {
       const direct = s.router === "direct";
       const r = button("", "lib-icon lib-routedirect" + (direct ? " on" : ""), () => change("skills/router-direct", { name: s.name, on: !direct },
         direct ? t("{name} is listed in the skill router", { name: s.name }) : t("{name} is given to each agent as its own skill", { name: s.name })));
-      r.append(svg(GLYPH.out, 13, 1.5));
+      r.append(svg(direct ? GLYPH.pasts : GLYPH.past, 13, 1.5));
       r.title = direct ? t("List it in the skill router") : t("Keep it out of the skill router: each agent is given it as its own skill, to type it as /{name}", { name: s.name });
       r.setAttribute("aria-pressed", direct ? "true" : "false");
       acts.append(r);

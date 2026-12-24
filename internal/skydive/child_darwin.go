@@ -3,11 +3,14 @@
 package skydive
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/yetone/magpie/internal/proc"
 )
 
 // Available says this build has the engine.
@@ -21,7 +24,17 @@ const childEnd = 3 * time.Second
 // magpie, and gives back what it held on its way out. What macOS doesn't
 // answer holds it up for childEnd at most. It must be called on the main
 // thread.
+//
+// It does what its stdin says, with the grants of the process that answers
+// for it. The app's own engine answers to the app. One that macOS opened, or
+// that was started to answer for itself, would have magpie's grants and take
+// orders from whoever holds its pipes: any program could look at the screen
+// and press keys in magpie's name. That one does nothing.
 func Main() int {
+	if proc.AnswersForItself() {
+		fmt.Fprintln(os.Stderr, "magpie: Skydive's engine is started by the magpie app alone")
+		return 1
+	}
 	// a parent gone is seen by stdin ending, not by dying on a write with a
 	// key held down
 	signal.Ignore(syscall.SIGPIPE)
@@ -31,7 +44,7 @@ func Main() int {
 	out := newNotes(os.Stdout)
 	e := &Engine{Host: &mac{}, Tell: out.put,
 		NewLink: func(on LinkEvents) (Link, error) { return newPeer(on) }}
-	native.Store(&hooks{video: e.Picture, watch: e.Watched, audio: e.Sound, user: e.Input, failed: e.Failed, clear: e.Cleared,
+	native.Store(&hooks{video: e.Picture, watch: e.Watched, audio: e.Sound, loud: e.Loud, played: e.Played, spoken: e.Spoken, user: e.Input, failed: e.Failed, clear: e.Cleared,
 		moved: func() { go e.Arranged() }, away: e.Away})
 	limit := sync.OnceFunc(func() {
 		time.AfterFunc(childEnd, func() {

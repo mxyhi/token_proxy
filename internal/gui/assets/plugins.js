@@ -699,6 +699,7 @@
       o.title = t("Its name and summary are what the package says of itself in its package.json: nobody reviewed them");
       meta.append(o);
     }
+    window.pluginRisk?.(meta, l);
     if (l.github) meta.append(stars(l.github.stars));
     window.pmCounts?.chips(meta, l.package);
     if (l.npm?.weekly) {
@@ -1207,10 +1208,12 @@
       }
       // a kind picked keeps the week's picks; pluginglide.js glides the bar
       // up, its room at the end, never between the cards and the install bar
-      if (window.pmGlide) out.push(pmGlide.room(kindPick, page));
+      if (window.pmGlide) out.push(pmGlide.room(kindPick, page, srcPick + (onlyNew ? "!" : "")));
       const at = shelfInSight();
       replaceKeeping(body, out);
-      keepShelf(at);
+      // a kind or an origin picked: its list's start, not the shelf left
+      if (window.pmGlide?.land(page)) shelfKept = true;
+      else keepShelf(at);
       vg?.now();
       if (agentsFor && body.querySelector(".pm-agents")) {
         // after the view is put back where the reader was, as showing it
@@ -1492,7 +1495,8 @@
       sub.classList.add("ask");
     } else if (e.malware) { sub.textContent = t("v{v} is flagged as malware, so magpie switched it off", { v: e.version }); sub.classList.add("bad"); }
     else if (e.off) sub.textContent = t("Off");
-    else if (e.error) { sub.textContent = t("Didn't load: {error}", { error: e.error }); sub.classList.add("bad"); sub.title = e.error; }
+    // what it says, in the page's language: pluginended.js
+    else if (e.error) { sub.textContent = e.error; import("./pluginended.js").then(() => pmErrorLine(e, sub), () => {}); }
     else if (subs.length) {
       for (const [i, x] of subs.entries()) {
         if (i) sub.append(el("span", "sep", " · "));
@@ -1952,6 +1956,7 @@
     const who = el("div", "pm-who");
     const nm = el("div", "pm-name");
     nm.append(el("b", "", l.name));
+    window.pluginRisk?.(nm, l);
     const by = el("div", "pm-by"); // the words in a span of their own, or a flex row cuts them without the ellipsis
     by.append(el("span", "", l.community ? t("magpie community") + " · " + l.package : [l.npm?.publisher, l.package].filter(Boolean).join(" · ")));
     who.append(nm, by);

@@ -162,7 +162,7 @@ func TestWebGuardBookmark(t *testing.T) {
 		t.Fatalf("no cookie: %d %s", rec.Code, body)
 	}
 	// it says where the key is: the start-up log's link here
-	if !strings.Contains(body, "Paste the key, the k= in the link magpie printed when it started:") {
+	if !strings.Contains(body, "Paste the key, the k= in the link TPX printed when it started:") {
 		t.Fatalf("no cookie, where the key is: %s", body)
 	}
 	// it looks like magpie with none of the page's files, which a browser
@@ -182,7 +182,7 @@ func TestWebGuardBookmark(t *testing.T) {
 	// browser, back to the page without the wrong key; text for others
 	bad := httptest.NewRequest("GET", "/?view=usage&k=0123456789abcdef-old", nil)
 	bad.Header.Set("Accept", "text/html")
-	if rec := do(bad); rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "<style>") || !strings.Contains(rec.Body.String(), "key is not this magpie web") || !strings.Contains(rec.Body.String(), `value="/?view=usage"`) || rec.Header().Get("Set-Cookie") != "" {
+	if rec := do(bad); rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "<style>") || !strings.Contains(rec.Body.String(), "key is not this TPX web") || !strings.Contains(rec.Body.String(), `value="/?view=usage"`) || rec.Header().Get("Set-Cookie") != "" {
 		t.Fatalf("wrong key, browser: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
 	}
 	if rec := do(httptest.NewRequest("GET", "/?k=0123456789abcdef-old", nil)); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "<html") || !strings.Contains(rec.Body.String(), "printed when it started") {

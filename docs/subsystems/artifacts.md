@@ -616,7 +616,9 @@ Sample (`sample`), the page asking a model:
 - Each round is `POST /a/<ref>/_api/sample` and goes into the gateway's
   own Messages handler (`sampleInner`) under the agent `artifacts`'s
   token, so it is routed, failed over, masked and counted in Usage as an
-  agent's request is. None of the page's headers go with it. Its answer
+  agent's request is. None of the page's headers go with it, only whether
+  its viewer is at this computer: a provider that works in a folder here
+  isn't offered to one elsewhere (`sampleShown`). Its answer
   streams back as NDJSON: `{"text"}` pieces, then `{"end": {stop,
   truncated, tier, model, content}}`, or `{"error": {code, message,
   reason?}}` once text has gone out. A refusal before any text is a JSON
@@ -877,9 +879,12 @@ Sending to the agent:
   its update lets them finish, for as long as it lets replies. After a
   crash nobody writes the end, so a run whose magpie is gone reads as
   failed (`atWork` in atwork.go). So does one this magpie wrote and has no
-  more, as when its end couldn't be saved on a full disk (`RunHere`). A run
-  an older magpie wrote says no owner, and is believed for 25 minutes, a
-  little longer than a run may take.
+  more, as when its end couldn't be saved on a full disk (`RunHere`).
+  Before inferring failure, a reader checks the file once more: the worker
+  may have saved its answer and left the queue just after the first read.
+  This covers both the viewer's and visitors' threads (`TestRunEndedDuringRead`).
+  A run an older magpie wrote says no owner, and is believed for 25
+  minutes, a little longer than a run may take.
 - Not on usemagpie.ai: a shared copy has no shell and `comments`
   resolves null, whether or not its link takes comments ([Comments on a
   link](#comments-on-a-link)).
@@ -1229,7 +1234,8 @@ is copied) or copies the shared link and stops sharing it, and deletes it
 after asking. `POST /api/artifacts/share {id}` answers `{url, version}`
 and `POST /api/artifacts/unshare {id}` takes the link down; the list
 carries `shared` and `sharedVersion`. A shared link is copied as it is
-sent to someone, here and from the viewer's invite menu: the page's title,
+sent to someone, here, from the viewer's invite menu and as a 1-time
+link the owner makes on the shared page (site/shares.js): the page's title,
 a space and the address on one line (`titled`), the address alone for a
 page without a title. This computer's own address is copied bare, and
 `magpie artifacts share` prints the bare address. A find field shows once there are 8 or more. With
@@ -1862,9 +1868,9 @@ usemagpie.ai, so its visitors use it together
     `magpie artifacts share-access`, and `share_artifact`.
 - **Artifact Types Ecosystem (`internal/artifact/types.go`,
   `internal/artifact/templates/*.html`, `internal/artifact/guide.go`)**:
-  - Seven built-in starter studios matching Claude Artifacts' type
-    ecosystem: `docs`, `slides`, `design`, `sheets`, `data`, `whiteboard`,
-    and `3d` — each with recommended capabilities, real upstream gzip-embedded
+  - Eight built-in starter studios matching Claude Artifacts' type
+    ecosystem: `docs`, `slides`, `motion`, `design`, `sheets`, `data`,
+    `whiteboard`, and `3d` — each with recommended capabilities, real upstream gzip-embedded
     offline libraries (`React 18.3.1`, `ReactDOM 18.3.1`, `Sucrase 3.35.0` JSX/TSX
     compiler + `<script type="text/tsx">` runner + `LucideReact` proxy,
     `Twind 1.0.8` Tailwind CSS v3, `Lucide 0.469.0`, `D3 7.9.0`, `Three.js r170`,
@@ -1903,6 +1909,14 @@ usemagpie.ai, so its visitors use it together
     macOS AppKit/Carbon + Windows Win32 (`SetLayeredWindowAttributes`,
     `RegisterHotKey`/`WM_HOTKEY` loop, `TrackPopupMenuEx`, `FlashWindowEx`) +
     Linux D-Bus Unity badge/`xdotool`/`zenity` native host bridges, and tier-downgrade cleanup.
+    A page changes its own window only, by that window's handle (on Linux
+    through GTK: `artifact_desktop_gtk3.go`, `artifact_desktop_gtk4.go`),
+    never the window in use, which may be another app's or hold a question of
+    magpie's. On Windows its icon goes on the window in use only when that is
+    magpie's (`ownFrontWindow`), and a window on every workspace, topmost
+    there, comes down with the rest while the viewer is asked
+    (`wailsArtifactWindow.Hold`). No page's window is under 5% opaque
+    (`artifactOpacity`).
 - **Shared Viewer Shell Parity, Shared `sample` & GUI Access Manager
   (`site/shares.js`, `site/live.js`, `internal/artifact/share.go`,
   `internal/gui/artifacts.go`, `plugins/library/artifacts.js`)**:
@@ -2062,6 +2076,55 @@ usemagpie.ai, so its visitors use it together
     persistent `artifact_comments` `unwatch`/`resume_replies`; real-visit error
     telemetry (`POST /a/{ref}/_api/telemetry`) surfaced in `artifact_check`;
     and `publish_artifact` `force`/`overwrite_unread`.
+  - Phases 18–22 full parity wave:
+    - Share offline packaging (`share.go`): transitively bundles referenced
+      `/a/_libs/*` assets (including `fonts.css` -> `*.woff2`) into `_libs/*`
+      with path-depth-aware relative URL rewriting, pre-compiles supporting
+      `.jsx`/`.tsx`/`.ts` files before upload, and forwards opt-in
+      `sample: {shared: true}` and public 16-char share IDs in `reads.sources`
+      (`SharedCaps` for `ImportShared` stays unchanged).
+    - Viewer Shell inspection tools (`artifacts_shell_api.go`, `shell.js`,
+      `runtime.js`): Trace Inspector (`trace-inspect` toggling
+      `data-inspecting` + floating provenance card), ShellToken-gated version
+      diff drawer (`op: "diff"` reusing `diffRows`), and graphical DB document
+      browser (`db_browse`/`db_put`/`db_delete`).
+    - DB transactions, batches & operators (`db.go`, `artifacts_api.go`,
+      `site/livedb.js`, `runtime.js`): `FieldValue` sentinels (`increment`,
+      `arrayUnion`, `arrayRemove`, `serverTimestamp`, `deleteField`), atomic
+      `batch`, optimistic `commit_tx` (`409 aborted` with auto-retry in
+      `db.runTransaction`), `count()`, and `startAfter` cursor pagination
+      (non-enumerable extensions preserving 0.2.110 `Object.keys(db)`).
+    - Cross-platform desktop bridge & persistent OS installer
+      (`artifact_desktop_windows.go`, `artifact_desktop_linux.go`,
+      `artifacts_desktop_install.go`): Win32 all-workspaces, `WM_NCHITTEST`
+      drag/no-drag regions, PNG->ICO `WM_SETICON`; Linux X11 `wmctrl`/`xprop`/
+      `xdotool` + XDG Desktop Portal `GlobalShortcuts`; persistent
+      `desktop_install.json` + user-space OS app launchers (`.app`/`.desktop`/
+      `.url`) with `desktop.install.uninstall()`.
+    - Offline frontend libs & advanced endpoints (`libs.go`, `jsx.go`,
+      `endpoints.go`, `endpoints_schedule.go`, `artifacts_endpoints_mcp.go`):
+      offline `recharts.js`, `papaparse.js`, `lodash.js`, `/a/_libs/importmap.json`,
+      and virtual `/a/_libs/esm-*.mjs` shims; endpoints binary (`isBase64`/
+      `bodyBase64`), SSE (`chunks` -> `ReadableStream`), `FormData` uploads,
+      and declarative `endpoints.schedules` (`list_schedules`/`run_schedule`).
+  - **Phase 23** (`endpoints_schedule.go`, `gateway.go`, `types.go`,
+    `templates/motion.html`, `runtime.js`, `shell.js`, `artifacts_call.go`,
+    `artifacts_call_ws.go`, `site/live.js`, `artifact_desktop_gtk3.go`,
+    `artifact_desktop_gtk4.go`, `artifact_desktop_helpers.go`):
+      gateway background `KeepEndpointSchedules` ticker loop: each schedule's
+      last run is kept in `endpoint_schedules_last.json`, apart from the
+      50-entry log, and written down before it runs; one whose last run can't
+      be read or written waits. `ImportShared` drops a shared page's
+      `schedules`, so a stranger's code never runs with its page unopened;
+      `motion` starter studio (no starter puts a db value into HTML); `embed.picture()` lazy inert previews + full
+      `embed.render()` handle (`takes`, `chip`, `zooms`, `onKey`, `over_cap`,
+      `render_artifact` target, input propagation); `ui.comment` `set({avoid})`;
+      `call.onClosing` warning & time-limit expiry; share-scoped
+      `user.search(q, {familiar})` (`rt/search`: the owner and the caller;
+      the people given access, for a caller who is one of them, the owner or
+      the owner's agent; never who only asked for access, nor an invited
+      address); Linux GTK3/GTK4 native
+      drag regions & dock icon support.
 
 ## Verification
 

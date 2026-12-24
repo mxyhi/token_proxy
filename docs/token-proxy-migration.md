@@ -1,11 +1,11 @@
-# Token Proxy 的 Magpie 基座
+# TPX · Token Proxy 的 Magpie 基座
 
 - `main` 是 Token Proxy 的迁移主线，从上游 Magpie 提交 `6f91fd0e74bb238dbe2bec7d565cc35f42a74bdf` 开始；旧 Rust/Tauri 代码保留在 `chore/update-magpie-upstream`，后续按功能移植。
 - `origin` 为 `https://github.com/mxyhi/token_proxy.git`，`upstream` 为 `https://github.com/yetone/magpie.git`。同步时使用 `git fetch upstream`，在迁移分支审查合并。
-- 主要应用标题、平台应用标识、安装包及项目反馈链接使用 Token Proxy。Go 模块路径、内部 `magpie` 命令、协议、插件接口和上游版权保留，避免本轮同时改动所有集成边界。
+- 应用显示为 TPX，产品全称为 Token Proxy。Go 模块路径、系统应用标识、协议、插件接口和上游版权保留。安装包文件名仍用 `token-proxy-*`，兼容旧版更新器和构建来源校验。
 - 启动入口把配置/缓存命名空间设为 `token-proxy-magpie`。默认配置为 `~/.config/token-proxy-magpie`（支持 XDG 及上游便携模式），不读取或自动迁移旧版 Tauri / 官方 Magpie 配置。发行默认网关端口为 9208，用户保存的端口和 MAGPIE_ADDR 仍优先；旧格式通过显式迁移命令转换。
 - 应用和 `token-proxy update check` 从 Token Proxy 的 GitHub Latest 读取正式版号。应用支持自动下载和重启安装；CLI 用 `token-proxy update` 安装。下载先验证本仓库发布工作流的 GitHub 构建证明，再校验 SHA-256，复用 Magpie 的安装与回滚流程。证明无法验证时保留旧版本。
-- `magpie://`、内部可执行文件名和部分上游文案暂时保留；Windows 包内仍为 `magpie.exe`，供上游 CLI launcher 使用。当前阶段不保证与官方 Magpie 同时运行时的协议注册互不冲突。
+- `magpie://` 和 `/v1/magpie/` 保持兼容。当前阶段不保证与官方 Magpie 同时运行时的协议注册互不冲突。
 
 ## 正式版发布
 
@@ -29,10 +29,10 @@ curl -fsSL https://raw.githubusercontent.com/mxyhi/token_proxy/main/install.sh |
 
 脚本默认读取本仓库的 GitHub Latest。也可用 `TOKEN_PROXY_TAG` 指定正式版或旧 `prelease-*` 标签（变量放在管道右侧 `sh` 前）。脚本先核对标签和资产，再下载对应架构的包并校验 `SHA256SUMS`，失败时保留原安装。0.2.3 及更早的 Magpie 基座版本内置仅手动更新限制，需先安装一次支持自更新的新版本；之后可在应用内更新。旧版本的发布包没有构建证明，不会被新的自动安装流程接受。
 
-- macOS：安装 `Token Proxy.app` 到 `/Applications`，不可写时使用 `~/Applications`；同名旧 Tauri 应用会被拒绝覆盖，可用 `TOKEN_PROXY_APP_DIR` 指定其他目录。替换失败恢复原应用。
-- Linux：安装 `token-proxy` 到 `~/.local/bin`，需要 glibc、GTK 3 和 WebKitGTK 4.1，Debian/Ubuntu 可安装 `libwebkit2gtk-4.1-0`。无需桌面依赖时可自行下载 `token-proxy-cli-linux-<架构>`；没有 Android/Termux 包，脚本不自动安装系统依赖或注册桌面菜单。
-- Unix 命令为 `token-proxy`，可用 `TOKEN_PROXY_BIN_DIR` 指定绝对路径；不创建或覆盖官方 `magpie` 命令。旧版 CLI 与本发行版同名时请用独立目录。README 的 Unix 命令示例采用此名称；Windows 包内仍为 `magpie.exe`。
-- Windows：从 [Token Proxy Releases](https://github.com/mxyhi/token_proxy/releases) 下载对应 ZIP。
+- macOS：新安装使用 `TPX.app`，默认 `/Applications`，不可写时使用 `~/Applications`。ZIP 根目录保持 `Token Proxy.app`，已安装的同一发行版原地升级，旧登录项及命令经 `Contents/MacOS/magpie → tpx` 启动。脚本拒绝覆盖旧 Tauri 应用，或在两个应用目录并存时猜测目标；可用 `TOKEN_PROXY_APP_DIR` 指定其他目录。替换失败恢复原应用。
+- Linux：安装 `tpx` 到 `~/.local/bin`，旧命令指向它。归档仍含旧更新器读取的常规文件 `token-proxy`。需要 glibc、GTK 3 和 WebKitGTK 4.1；无需桌面依赖时可下载 `token-proxy-cli-linux-<架构>`。
+- Unix 安装脚本同时提供 `tpx` 和 `token-proxy`，可用 `TOKEN_PROXY_BIN_DIR` 指定绝对路径。发现无关的 `tpx` 时中止，不创建或覆盖官方 `magpie` 命令。内置升级只替换原安装，不自动改 PATH；旧版用户可在设置的命令行一栏添加 `tpx`。
+- Windows：从 [Token Proxy Releases](https://github.com/mxyhi/token_proxy/releases) 下载对应 ZIP，启动 `tpx.exe`；其中 `magpie.exe` 供旧更新器提取。旧版原地更新及自行改名的单文件仍保留原文件名。
 
 脚本只提供安装/升级，不提供上游的 `--gui`、`--tui`、`--uninstall` 等参数。网络代理使用 curl 的 `HTTPS_PROXY`/`ALL_PROXY` 环境变量。校验和来自相同 GitHub Release，不代表 Apple 公证或独立的发布签名。
 

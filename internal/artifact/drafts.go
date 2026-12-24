@@ -43,16 +43,17 @@ type Draft struct {
 var ErrDraftOld = errors.New("the page changed since the change was made")
 
 // listed puts f's run on thread t into the viewer's list.
-func (f *visitorsFile) listed(id string, t *Thread) *Draft {
+func (f *visitorsFile) listed(id string, t *Thread) (*Draft, bool) {
 	r := f.Runs[t.ID]
 	if r == nil {
-		return nil
+		return nil, false
 	}
-	t.Run = r.Run.now(id, t.ID).shown()
+	run, lost := r.Run.now(id, t.ID)
+	t.Run = run.shown()
 	if t.Run.State != "done" || r.Version > 0 {
-		return nil
+		return nil, lost
 	}
-	return &Draft{Said: r.Said, Changes: len(r.Edits) > 0}
+	return &Draft{Said: r.Said, Changes: len(r.Edits) > 0}, false
 }
 
 // changeVisitorRun has fn change the run on visitor's thread tid.

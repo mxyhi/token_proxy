@@ -53,8 +53,8 @@ func TestMain(m *testing.M) {
 	// machine running it has (client_process_test.go turns it on)
 	appOfConn = func(netip.AddrPort, netip.AddrPort) string { return "" }
 	// a test's gateway doesn't rest once its test is over: that forgets what
-	// every other one knows of its conversations (promptPast, bodyPasts),
-	// under a test that counts what is kept
+	// every other one knows of its conversations (promptPast, bodyPasts,
+	// factsPast), under a test that counts what is kept
 	idleRelease = time.Hour
 	code, err := isolatedTests(m)
 	if err != nil {
@@ -153,6 +153,10 @@ func isolatedTests(m *testing.M) (int, error) {
 	runsEndWithTheirTests()
 	// a stand-in isn't run to ask its version, which is then unknown
 	claudeCodeVersion = func(string) string { return "" }
+	// nor is the machine looked over, or anything downloaded, for a newer one
+	claudeForNeed = func(claudecode.Need) string { return "" }
+	claudeFetchNewer = func(context.Context, claudecode.Need) (string, error) { return "", claudecode.ErrDownloadOff }
+	claudeLoadsTap = func(string) bool { return true }
 	restoreClaude := provider.ClaudeExecutableForTest(findClaude)
 	defer restoreClaude()
 	proc.Forget()

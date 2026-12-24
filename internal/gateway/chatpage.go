@@ -79,7 +79,7 @@ const (
 // both of its languages): the page is magpie's chat here, not a demo of
 // DeepSeek's API (@yanghonghang on X). Its MIT LICENSE is still served
 // beside it.
-const chatPageName = "magpie chat"
+const chatPageName = "TPX chat"
 
 // chatPageEdits are the release's bytes served otherwise, by file, each
 // found exactly once: the API it calls, its name, and what a file it
@@ -524,7 +524,7 @@ func chatFileBlock(f *chatUpload) map[string]any {
 // (audioModel), answering {"text"} as the page reads it.
 func (s *Server) chatASR(w http.ResponseWriter, r *http.Request) {
 	if AudioModel(catalog.ServesTranscription) == "" {
-		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesTranscription, "voice input needs a speech-to-text model (whisper-large-v3, gpt-transcribe…): add a provider that serves one in magpie"))
+		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesTranscription, "voice input needs a speech-to-text model (whisper-large-v3, gpt-transcribe…): add a provider that serves one in TPX"))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 30<<20)
@@ -559,7 +559,7 @@ var chatVoices = map[string]string{"stella": "nova", "tide": "onyx"}
 // kHz, 16-bit, mono on OpenAI's API, which is what the page plays).
 func (s *Server) chatTTS(w http.ResponseWriter, r *http.Request) {
 	if AudioModel(catalog.ServesSpeech) == "" {
-		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (gemini-3.8-flash-tts, voxtral-mini-tts…): add a provider that serves one in magpie"))
+		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (gemini-3.8-flash-tts, voxtral-mini-tts…): add a provider that serves one in TPX"))
 		return
 	}
 	var in struct {

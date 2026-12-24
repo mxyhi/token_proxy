@@ -90,20 +90,16 @@ func markInk(c rgb) rgb { return accentOn(c, false) }
 // light tab strip, the dark theme's on a dark one. ok is false when the
 // file no longer has the fills it is drawn from.
 func markSVG(src []byte, c rgb) ([]byte, bool) {
-	const light, dark = "path{fill:#1c1c1e}", "path{fill:#f2f2f2}"
-	s := string(src)
-	if !strings.Contains(s, light) || !strings.Contains(s, dark) {
+	start, end, ok := strings.Cut(string(src), "<path ")
+	if !ok {
 		return nil, false
 	}
-	s = strings.Replace(s, light, "path{fill:"+markInk(c).hex()+"}", 1)
-	s = strings.Replace(s, dark, "path{fill:"+accentOn(c, true).hex()+"}", 1)
-	return []byte(s), true
+	style := "<style>path{fill:" + markInk(c).hex() + "}@media (prefers-color-scheme:dark){path{fill:" + accentOn(c, true).hex() + "}}</style>"
+	return []byte(start + style + "<path " + end), true
 }
 
-// markPNG is the icon with its ink in c. The icon is a black bird on a
-// near-white ground: each pixel's grey says how much of the ground it is,
-// so it is drawn as the ink mixed that far toward white, the edges' blend
-// kept and the white of the bird left white.
+// Recover the white background contribution at the antialiased edges.
+// In tpx.svg teal has zero red, and coral has blue 0x43.
 func markPNG(src []byte, c rgb) ([]byte, error) {
 	img, err := png.Decode(bytes.NewReader(src))
 	if err != nil {
@@ -115,7 +111,10 @@ func markPNG(src []byte, c rgb) ([]byte, error) {
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			p := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
-			g := (float64(p.R) + float64(p.G) + float64(p.B)) / 3 / 255
+			g := float64(p.R) / 255
+			if p.R > p.G {
+				g = (float64(p.B) - 0x43) / (255 - 0x43)
+			}
 			m := ink.mix(white, g)
 			out.SetRGBA(x, y, color.RGBA{uint8(m[0] + 0.5), uint8(m[1] + 0.5), uint8(m[2] + 0.5), p.A})
 		}

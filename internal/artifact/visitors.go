@@ -534,6 +534,11 @@ func ListAll(a *Artifact, n int) (list []ListedThread, link *LinkState, err erro
 	if err != nil {
 		return nil, nil, err
 	}
+	return listWithVisitors(a, n, ts, true)
+}
+
+func listWithVisitors(a *Artifact, n int, ts []Thread, retry bool) (list []ListedThread, link *LinkState, err error) {
+	own := ts
 	f, err := readVisitors(a.ID)
 	s, serr := Shared(a.ID)
 	if err != nil || serr != nil {
@@ -544,7 +549,11 @@ func ListAll(a *Artifact, n int) (list []ListedThread, link *LinkState, err erro
 		if threadAt(ts, v.ID) >= 0 {
 			continue // never over one of the viewer's own
 		}
-		on[v.ID], drafts[v.ID] = s != nil && s.ID == v.Link, f.listed(a.ID, &v)
+		draft, lost := f.listed(a.ID, &v)
+		if lost && retry {
+			return listWithVisitors(a, n, own, false)
+		}
+		on[v.ID], drafts[v.ID] = s != nil && s.ID == v.Link, draft
 		ts = append(ts, v)
 	}
 	slices.SortStableFunc(ts, func(a, b Thread) int { return a.Created.Compare(b.Created) })

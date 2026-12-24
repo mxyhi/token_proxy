@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/uilang"
@@ -262,6 +263,7 @@ func trayText(lang, key string, args ...any) string {
 	if s, ok := trayWords[lang][key]; ok {
 		key = s
 	}
+	key = strings.ReplaceAll(key, "magpie", "TPX")
 	if len(args) == 0 {
 		return key
 	}

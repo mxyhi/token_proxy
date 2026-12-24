@@ -19,7 +19,7 @@ func TestElevatedNoticeSaysWhatToDo(t *testing.T) {
 			t.Errorf("%s isn't translated", lang)
 		}
 	}
-	if title, body := elevatedNotice("pt"); title != elevatedWords["en"][0] || !strings.Contains(body, `"Quit magpie"`) {
+	if title, body := elevatedNotice("pt"); title != elevatedWords["en"][0] || !strings.Contains(body, `"Quit TPX"`) {
 		t.Errorf("a language without words falls back to English: %q %q", title, body)
 	}
 }

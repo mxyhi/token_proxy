@@ -47,7 +47,7 @@ func (h *host) makeMain(url string) *application.WebviewWindow {
 	onTop := settings.Load().OnTop && canOnTop(runtime.GOOS, os.Getenv)
 	w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
-		Title:            "Token Proxy",
+		Title:            "TPX",
 		URL:              url,
 		Width:            width,
 		Height:           height,

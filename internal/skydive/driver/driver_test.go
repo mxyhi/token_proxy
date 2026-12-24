@@ -739,3 +739,38 @@ func TestClose(t *testing.T) {
 		d.Close()
 	}
 }
+
+// What was said aloud is told from what was typed: it may be misheard, or
+// not meant for the computer at all.
+func TestSaidAloud(t *testing.T) {
+	m := newMac(t, driver.Options{}, done("Done."), done(""))
+	m.d.Hear([]byte(`{"type":"input.text.append","text":"open the male","source":"spoken"}`))
+	m.ends("Done.")
+	m.types("No, the mail")
+	m.ends("")
+	first, second := m.asked(), m.asked()
+	has(t, first.Before, "The user said aloud: open the male\n")
+	has(t, first.System, "What the user said aloud was written down by a machine")
+	has(t, second.Before, "The user said aloud: open the male\n", "The user said: No, the mail\n")
+}
+
+// A window that knows no Markdown is told the words without its marks, and
+// so is the model: one that sees them in what it said marks the next too.
+func TestSaysPlain(t *testing.T) {
+	m := newMac(t, driver.Options{},
+		driver.Reply{Text: "Looking at the **score**", Calls: []driver.Call{act(call("key", `{"keys":"up"}`))}},
+		done("It is **4**."),
+		driver.Reply{Text: "Still **4**."})
+	m.types("Press up")
+	m.ends("It is 4.")
+	m.types("And now?")
+	m.ends("Still 4.")
+	m.asked()
+	has(t, m.asked().Before, "You said: Looking at the score\n")
+	has(t, m.asked().Before, "You said: It is 4.\n")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.Equal(m.labels, []string{"Looking at the score"}) {
+		t.Errorf("labels %q", m.labels)
+	}
+}

@@ -57,6 +57,11 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 		res = &r
 	}
 	if h := holdOf(w); h != nil {
+		// the agent's shape may drop the code that alone says the account
+		// isn't active: the held words keep it, as the agent is told it
+		if accountInactive(res.StatusCode, body) && !accountInactive(res.StatusCode, []byte(msg)) {
+			msg += inactiveNamed
+		}
 		h.retellAs(msg, told)
 		h.noRetry = strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false")
 		if h.noRetry && remoteSessionCap(p, res.StatusCode, body) {
@@ -72,6 +77,10 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 		// protocol translation drops Command Code's error.code
 		// ("session_id_required", #10934) when rewriting the error envelope
 		h.sessionRequired = h.sessionRequired || sessionIDRequired(res.StatusCode, body)
+		// nor does it keep xAI's code, which its error is read by
+		if said := xaiRefusal(p, res.StatusCode, body); said.refused() {
+			h.xai = said
+		}
 	} else {
 		msg = told
 	}

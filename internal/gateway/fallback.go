@@ -139,6 +139,9 @@ type candidate struct {
 	everyOne bool
 	// retryDeclined is the upstream reply's hint on this try only.
 	retryDeclined bool
+	// limits is what the limit being rested rests, set by restAfterMarked
+	// on its own copy (unsaidLimit).
+	limits restScope
 }
 
 // Either the user or the upstream can rule out another try (#10269).
@@ -320,9 +323,11 @@ func (c candidate) isOpenRouterFree() bool {
 
 // restID is the candidate's model's own rest key: a free OpenRouter
 // model's, whose rate limit is its free-tier limit, a subscription's, out
-// of a pool of its allowance that counts some models only (pooled), and
-// any key's or account's model its vendor said it doesn't serve it
-// (modelRefused). An account-level rest stays on restKey.
+// of a pool of its allowance that counts some models only (pooled), any
+// key's or account's model its vendor said it doesn't serve it
+// (modelRefused) or named as the one limited (modelNamed), and a custom
+// provider's or a relay's model limited with nothing said of whose limit
+// it is (unsaidLimit). An account-level rest stays on restKey.
 func (c candidate) restID() string {
 	return c.restKey() + "/" + c.model
 }
@@ -1997,7 +2002,7 @@ func briefLeftOf(left []candidate) []candidate {
 		if !ok && c.restID() != c.restKey() {
 			r, ok = restOf(c.restID())
 		}
-		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(r) || overloadRested(r) || unservedRested(r) || lacksModel(c, time.Now()) {
+		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || r.By == byTurnedAway || vendorTimed(r) || overloadRested(r) || unservedRested(r) || lacksModel(c, time.Now()) {
 			// (nor one its vendor said is overloaded: asked through its
 			// rest, a ChatGPT account answering 529 was asked again on
 			// every request, 希莉綾 on Discord; restOverload; nor one that
@@ -2982,13 +2987,18 @@ func elsewhere(left []candidate, c candidate) []candidate {
 // (provider.CopilotToSHint): it refuses the account's GitHub token before
 // the request is sent, so nothing of the request was read. Nor OpenAI's
 // ruling that a ChatGPT API account isn't eligible to share its plan
-// (siwcNotEligible): the account's, not the request's.
+// (siwcNotEligible): the account's, not the request's. Nor a vendor's
+// own word that it suspended the account (provider.SuspendedBy), or xAI's
+// denying it its chat endpoint (provider.XAIDenied), which name the
+// account alone. Nor one that says the account is not active
+// (accountInactive, #10532): the others may be.
 func riskRefused(c candidate, status int, header http.Header, body []byte) bool {
 	if failureOf(c, status, body) != failRestricted || remoteModelRest(c, failRestricted, header) {
 		return false
 	}
 	status = carriedStatus(status, body)
-	return !googleSuspended(c.p, status, body) && !claudeAccountOff(c.p, status, body) && !bodyHas(wordsOf(body), provider.CopilotToSHint) && !siwcNotEligible(c.p, status, body)
+	return !googleSuspended(c.p, status, body) && !claudeAccountOff(c.p, status, body) && !bodyHas(wordsOf(body), provider.CopilotToSHint) && !siwcNotEligible(c.p, status, body) &&
+		!c.p.TurnedAway(status, body) && !accountInactive(status, body)
 }
 
 // elsewhereWeighed is elsewhere on a list of candidates beside their
@@ -3955,6 +3965,13 @@ type holdWriter struct {
 	// sessionRequired says the vendor's own 400 body, before magpie told it
 	// in the agent's shape, was session_id_required (#10934)
 	sessionRequired bool
+	// xai is xAI's refusal of what was asked (xaiRefusal), read from its own
+	// body before magpie told it in the agent's shape, which may keep no
+	// code (writeVendorErrorFrom)
+	xai xaiSaid
+	// given says the held error is magpie's own answer for a conversation
+	// xAI refused before (xaiHeldError), the agent's as it is
+	given bool
 	// echoFrom is the body errBody last read, echoCut it unechoed
 	echoFrom, echoCut []byte
 	// arrivalError keeps an upload timeout's original code and message for
@@ -4150,8 +4167,20 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 	if h.status == 0 {
 		h.writeHeader(http.StatusOK)
 	}
+	// what goes by as it comes is mostly words, read once for all below
+	var word streamWord
+	if h.passing && len(h.retold) == 0 {
+		word = streamWordOf(b)
+	}
 	if h.loop != nil && !h.whole && h.status < 400 {
-		if t, ok := h.loop.feed(b); ok {
+		var t loopTrip
+		var ok bool
+		if word.b != nil {
+			t, ok = h.loop.feedWord(word)
+		} else {
+			t, ok = h.loop.feed(b)
+		}
+		if ok {
 			switch {
 			case h.reask != nil && h.reask(t):
 				h.reasked++
@@ -4163,8 +4192,13 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 			}
 		}
 	}
-	h.see(b)
-	h.first.see(b)
+	if word.b != nil {
+		h.seeWord(word)
+		h.first.seeWord(word)
+	} else {
+		h.see(b)
+		h.first.see(b)
+	}
 	h.heard = time.Now()
 	if h.wholeUnsure {
 		head := append(h.held.Bytes()[:h.held.Len():h.held.Len()], b...)
@@ -4189,12 +4223,21 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 		}
 		return len(b), nil
 	}
-	if h.first.first != 0 || h.passing {
+	if word.b != nil {
+		h.refusalAfterWord(word)
+	} else if h.first.first != 0 || h.passing {
 		h.refusalAfter(b)
 	}
 	if h.passing {
 		h.sent(b)
-		if n, err := h.w.Write(retell(h.retold, b)); err != nil {
+		var n int
+		var err error
+		if ww, ok := h.w.(wordWriter); ok && word.b != nil {
+			n, err = ww.writeWord(word)
+		} else {
+			n, err = h.w.Write(retell(h.retold, b))
+		}
+		if err != nil {
 			return n, err
 		}
 		return len(b), nil
@@ -5026,7 +5069,11 @@ func (h *holdWriter) errRaw() []byte {
 // settle reads a reply held, once the try is over, for a refusal with
 // nothing said: a reply held whole, or an error status that is one.
 func (h *holdWriter) settle() {
+	if h.given {
+		return // magpie's own answer for a conversation xAI refused before
+	}
 	defer h.settleLegal()
+	defer h.settleXAI()
 	if h.stream && h.failure >= 500 && !h.refused && vendorOverloaded(h.failure, []byte(h.failMsg)) {
 		// A Responses overload can name its wait inside the error,
 		// after the HTTP headers went out. Keep only the retry hints.
@@ -5113,7 +5160,7 @@ func (h *holdWriter) settleLegal() {
 // and one at a status they listed to retry (RetryCodes) that is no
 // refusal of the request or the account (userMayRetry, #10287).
 func (h *holdWriter) failed() bool {
-	if h.passing {
+	if h.passing || h.given {
 		return false
 	}
 	if code := h.code(); code >= 400 && h.retryRules().passes(code) {
@@ -6364,6 +6411,13 @@ func policyRefusal(raw []byte) (string, bool) {
 		// group ended at it). Its member's words go on, without its line.
 		msg, _, _ = strings.Cut(msg, magpieSays)
 		return note(m[1])
+	}
+	if m := xaiConvLine.FindStringSubmatch(msg); m != nil {
+		// xAI refused the conversation at another magpie, for its content
+		// or for all it said for either: the same, whichever account of
+		// xAI's it has there
+		msg, _, _ = strings.Cut(msg, magpieSays)
+		return xaiSaid{content: m[1] != "", code: m[2], words: strings.TrimSpace(msg)}.note(), true
 	}
 	return "", false
 }

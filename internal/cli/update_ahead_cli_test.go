@@ -35,7 +35,7 @@ func TestUpdateAheadOfChannelSaysSo(t *testing.T) {
 
 	version = "0.1.4445"
 	out, err := stdoutOf(t, func() error { return updateCmd([]string{"update", "check"}) })
-	if err != nil || !strings.Contains(out, "is newer than the daily channel's 0.1.4395") || !strings.Contains(out, "magpie update channel every") || strings.Contains(out, "up to date") {
+	if err != nil || !strings.Contains(out, "is newer than the daily channel's 0.1.4395") || !strings.Contains(out, "tpx update channel every") || strings.Contains(out, "up to date") {
 		t.Fatalf("ahead of daily: %v %q", err, out)
 	}
 	version = "0.1.4395"

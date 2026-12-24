@@ -203,7 +203,7 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 	sniff := newSniffer(proto, res.Header.Get("Content-Type"))
 	defer func() { u.add(sniff.usage()) }()
 	// a message_start that counts no prompt tells the request's estimate
-	// (start_usage.go)
+	// to a client that reads the prompt from it alone (start_usage.go)
 	fill := startFillFor(r, proto, sse, body)
 	buf := make([]byte, 32<<10)
 	var rerr error
@@ -270,7 +270,7 @@ func (s *Server) forwardAsSent(ctx context.Context, p provider.Provider, to prov
 	}
 	req.Header.Set(provider.ConversationHeader, conversationID(in, body))
 	tellPluginSession(ctx, req.Header, in, body)
-	tellWorkPlace(req.Header, to, body)
+	tellWorkPlace(ctx, req.Header, to, body)
 	tellCaller(ctx, req.Header)
 	if hasFallback(ctx) {
 		req.Header.Set(provider.FallbackHeader, "1")

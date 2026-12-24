@@ -13,6 +13,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/edit"
 )
 
@@ -51,7 +52,9 @@ type FoundHook struct {
 	// bringing it in ticks this agent for that hook
 	Joins string `json:"joins,omitempty"`
 	// Own: written by a tool magpie runs from another tab ("rtk", RTK's
-	// installer), which takes it out there; the page doesn't list it
+	// installer), or by magpie's own switch for it ("magpie", Claude
+	// Code's action check), which takes it out there; the page doesn't
+	// list it
 	Own string `json:"own,omitempty"`
 
 	entry json.RawMessage
@@ -59,15 +62,39 @@ type FoundHook struct {
 }
 
 // foundOwner is the tool of magpie's another tab that writes a hook with
-// this command: RTK's installer writes "rtk hook <agent>" (rtk.go), Gemini's
-// as rtk-hook-gemini.
+// these commands: RTK's installer (rtk.go). A hook it owns isn't listed, so
+// each of them has to be RTK's: one of another's beside it is listed.
 func foundOwner(cmds []string) string {
-	for _, c := range cmds {
-		if strings.Contains(c, "rtk hook ") || strings.Contains(c, "rtk-hook-") {
-			return "rtk"
+	if len(cmds) == 0 || slices.ContainsFunc(cmds, func(c string) bool { return !rtkCommand(c) }) {
+		return ""
+	}
+	return "rtk"
+}
+
+// rtkCommand says cmd is a hook as RTK's installer writes it, "rtk hook
+// <agent>", or Gemini's rtk-hook-gemini.sh, with or without a path, and
+// runs nothing else.
+func rtkCommand(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" || strings.ContainsAny(cmd, ";&|<>$`()#\n") {
+		return false
+	}
+	// the program, in quotes when its path has a space
+	exe, args, _ := strings.Cut(cmd, " ")
+	if q := cmd[:1]; q == `"` || q == "'" {
+		var closed bool
+		if exe, args, closed = strings.Cut(cmd[1:], q); !closed {
+			return false
 		}
 	}
-	return ""
+	exe = exe[strings.LastIndexAny(exe, `/\`)+1:]
+	switch f := strings.Fields(args); len(f) {
+	case 0:
+		return exe == "rtk-hook-gemini.sh"
+	case 2:
+		return (exe == "rtk" || exe == "rtk.exe") && f[0] == "hook"
+	}
+	return false
 }
 
 // foundHooksOf lists the hooks of these agents that no record of magpie's
@@ -231,6 +258,12 @@ func foundHook(l *Library, id string, sp *hookSpec, ev string, e json.RawMessage
 		}
 	}
 	f.Own = foundOwner(f.Commands)
+	if len(handlers) > 0 && !slices.ContainsFunc(handlers, func(h map[string]any) bool {
+		u, _ := h["url"].(string)
+		return !agent.IsClaudeCheckHere(u)
+	}) {
+		f.Own = "magpie"
+	}
 	switch {
 	case why != "":
 	case len(handlers) != 1:

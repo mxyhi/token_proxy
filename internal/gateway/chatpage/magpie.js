@@ -70,7 +70,7 @@
   }, true);
   new MutationObserver(release).observe(document.body, { childList: true });
 
-  // The sidebar's head ("magpie chat") is 20px text in a 22px line that
+  // The sidebar's head ("TPX chat") is 20px text in a 22px line that
   // clips what overflows it, so the g and p lost their descenders (Kevin8,
   // Chrome on Windows). A 28px line holds the font's whole height, and it
   // stays centred where it was in its 48px row, with magpie's bird icon
@@ -89,12 +89,12 @@
   // link says so.
   var FILES = "/mcp/magpie/image/files/";
   var WORDS = {
-    en: { gone: "Images are kept for an hour; this one has expired.", draw: "To draw images, pick a model in magpie: Settings › Models › Images", group: "Routing group" },
-    zh: { gone: "图片只保留一小时，这张已过期。", draw: "要生成图片，请在 magpie 的 设置 › 模型 › 图像 中选择模型", group: "路由组" },
-    "zh-TW": { gone: "圖片只保留一小時，這張已過期。", draw: "要生成圖片，請在 magpie 的 設定 › 模型 › 影像 中選擇模型", group: "路由組" },
-    ja: { gone: "画像は 1 時間だけ保存されます。この画像は期限切れです。", draw: "画像を生成するには、magpie の 設定 › モデル › 画像 でモデルを選んでください", group: "ルーティンググループ" },
-    de: { gone: "Bilder werden eine Stunde lang aufbewahrt; dieses ist abgelaufen.", draw: "Zum Erzeugen von Bildern ein Modell in magpie wählen: Einstellungen › Modelle › Bilder", group: "Weiterleitungsgruppe" },
-    ko: { gone: "이미지는 1시간만 보관돼요. 이 이미지는 만료됐어요.", draw: "이미지를 생성하려면 magpie의 설정 › 모델 › 이미지에서 모델을 선택해 주세요", group: "라우팅 그룹" },
+    en: { gone: "Images are kept for an hour; this one has expired.", draw: "To draw images, pick a model in TPX: Settings › Models › Images", group: "Routing group" },
+    zh: { gone: "图片只保留一小时，这张已过期。", draw: "要生成图片，请在 TPX 的 设置 › 模型 › 图像 中选择模型", group: "路由组" },
+    "zh-TW": { gone: "圖片只保留一小時，這張已過期。", draw: "要生成圖片，請在 TPX 的 設定 › 模型 › 影像 中選擇模型", group: "路由組" },
+    ja: { gone: "画像は 1 時間だけ保存されます。この画像は期限切れです。", draw: "画像を生成するには、TPX の 設定 › モデル › 画像 でモデルを選んでください", group: "ルーティンググループ" },
+    de: { gone: "Bilder werden eine Stunde lang aufbewahrt; dieses ist abgelaufen.", draw: "Zum Erzeugen von Bildern ein Modell in TPX wählen: Einstellungen › Modelle › Bilder", group: "Weiterleitungsgruppe" },
+    ko: { gone: "이미지는 1시간만 보관돼요. 이 이미지는 만료됐어요.", draw: "이미지를 생성하려면 TPX의 설정 › 모델 › 이미지에서 모델을 선택해 주세요", group: "라우팅 그룹" },
   };
   // The page speaks zh-CN or en-US (its <html lang>): its Chinese is in
   // Traditional characters where the browser is, and its English is

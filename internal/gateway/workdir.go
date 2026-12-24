@@ -26,6 +26,7 @@ package gateway
 // match it.
 
 import (
+	"context"
 	"html"
 	"net/http"
 	"net/url"
@@ -91,13 +92,24 @@ func workPlace(req *Request) (dir, git string) {
 	if req == nil {
 		return "", ""
 	}
-	look := func(text string, forms []dirForm) {
-		if d := workDirIn(text, "", forms); d != "" {
-			dir, git = d, provider.GitSaid(text)
-		}
+	var p placeSaid
+	p.look(req.System, callerForms)
+	p.read(req.Messages)
+	return p.dir, p.git
+}
+
+// placeSaid is the last workPlace said in what was looked at.
+type placeSaid struct{ dir, git string }
+
+func (s *placeSaid) look(text string, forms []dirForm) {
+	if d := workDirIn(text, "", forms); d != "" {
+		s.dir, s.git = d, provider.GitSaid(text)
 	}
-	look(req.System, callerForms)
-	for _, m := range req.Messages {
+}
+
+// read looks at msgs, said after what was looked at.
+func (s *placeSaid) read(msgs []Message) {
+	for _, m := range msgs {
 		if m.Role == "assistant" {
 			continue // the model's words, not the agent's
 		}
@@ -107,11 +119,10 @@ func workPlace(req *Request) (dir, git string) {
 		}
 		for _, p := range m.Parts {
 			if p.Kind == Text {
-				look(p.Text, forms)
+				s.look(p.Text, forms)
 			}
 		}
 	}
-	return dir, git
 }
 
 // tellWorkPlace puts on a request to a plugin's provider the folder its
@@ -120,9 +131,9 @@ func workPlace(req *Request) (dir, git string) {
 // protocol to, says: a plugin that tells its vendor the user's
 // environment, as ZCode's Start Plan does, says the agent's own and not
 // magpie's (magpie-community/plugins#86). A folder not said leaves both
-// off: unknown. Whether it is a git repository is the agent's word, else
-// looked at on disk.
-func tellWorkPlace(h http.Header, to provider.Protocol, body []byte) {
+// off: unknown. Whether it is a git repository is the agent's word, else,
+// for an agent on this computer, looked at on disk.
+func tellWorkPlace(ctx context.Context, h http.Header, to provider.Protocol, body []byte) {
 	h.Del(provider.WorkDirHeader)
 	h.Del(provider.WorkGitHeader)
 	f := factsOf(to, body)
@@ -130,7 +141,7 @@ func tellWorkPlace(h http.Header, to provider.Protocol, body []byte) {
 	if dir == "" {
 		return
 	}
-	if git == "" {
+	if c, _ := ctx.Value(callerCtx{}).(caller); git == "" && !c.elsewhere {
 		git = provider.GitOnDisk(dir)
 	}
 	h.Set(provider.WorkDirHeader, url.PathEscape(dir))

@@ -48,15 +48,15 @@ const (
 )
 
 // rate is the points a second the pointer moves at over 600 points; 0
-// moves at once.
+// moves at once. The two are ChatGPT's own app's.
 func (s Speed) rate() float64 {
 	switch s {
 	case Deliberate:
-		return 900
+		return 2600
 	case Fast:
 		return 0
 	}
-	return 2400
+	return 5200
 }
 
 // moveTime is how long the pointer takes over d points: longer for a
@@ -681,18 +681,21 @@ func (e *Executor) keyUp(k Key) error {
 }
 
 // ReleaseAll lets go of every key and button the model holds, the last
-// first. It is done on every stop, pause and takeover.
-func (e *Executor) ReleaseAll() error {
+// first. It is done on every stop and pause.
+func (e *Executor) ReleaseAll() error { return e.LetGo(onBoth) }
+
+// LetGo lets go of what the model holds of h, the last first.
+func (e *Executor) LetGo(h Hands) error {
 	var first error
-	if b := e.heldButton(); b != "" {
+	if b := e.heldButton(); b != "" && h&OnMouse != 0 {
 		first = e.letGo(b)
 	}
-	for {
+	for h&OnKeys != 0 {
 		e.mu.Lock()
 		if len(e.keys) == 0 {
 			e.mods = 0
 			e.mu.Unlock()
-			return first
+			break
 		}
 		k := e.keys[len(e.keys)-1]
 		e.mu.Unlock()
@@ -700,6 +703,7 @@ func (e *Executor) ReleaseAll() error {
 			first = err
 		}
 	}
+	return first
 }
 
 func (e *Executor) tap(ctx context.Context, c Command) error {
@@ -728,6 +732,13 @@ func (e *Executor) tap(ctx context.Context, c Command) error {
 // character presses the key s is on, which gives the app s: a text field
 // takes the character, and a game the key. One no key has is typed as text.
 func (e *Executor) character(ctx context.Context, s string) error {
+	// a tab and a new line are what their keys do, no text to set on an event
+	switch s {
+	case "\t":
+		return e.chord(ctx, chord{key: "tab"})
+	case "\r", "\n", "\r\n":
+		return e.chord(ctx, chord{key: "return"})
+	}
 	r, size := utf8.DecodeRuneInString(s)
 	k, ok := KeyNamed(s, e.Desk.Layout)
 	if !ok || size != len(s) {

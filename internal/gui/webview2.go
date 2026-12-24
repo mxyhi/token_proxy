@@ -41,35 +41,35 @@ func webView2Notice(lang string) (title, body string) {
 }
 
 var webView2Words = map[string][2]string{
-	"en": {"magpie needs WebView2",
-		"magpie's windows need Microsoft Edge WebView2 Runtime, which isn't installed on this computer.\r\n\r\n" +
+	"en": {"TPX needs WebView2",
+		"TPX's windows need Microsoft Edge WebView2 Runtime, which isn't installed on this computer.\r\n\r\n" +
 			"Install it from:\r\n%s\r\n\r\nor in a terminal:\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"Until then, \"magpie web\" opens magpie in your browser and \"magpie tui\" in a terminal.\r\n\r\n" +
+			"Until then, \"tpx web\" opens TPX in your browser and \"tpx tui\" in a terminal.\r\n\r\n" +
 			"Open the download page now?"},
-	"zh": {"magpie 需要 WebView2",
-		"magpie 的窗口需要 Microsoft Edge WebView2 运行时，这台电脑上没有安装。\r\n\r\n" +
+	"zh": {"TPX 需要 WebView2",
+		"TPX 的窗口需要 Microsoft Edge WebView2 运行时，这台电脑上没有安装。\r\n\r\n" +
 			"请从这里安装：\r\n%s\r\n\r\n或在终端里运行：\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"装好之前，可以用 \"magpie web\" 在浏览器里打开 magpie，或用 \"magpie tui\" 在终端里打开。\r\n\r\n" +
+			"装好之前，可以用 \"tpx web\" 在浏览器里打开 TPX，或用 \"tpx tui\" 在终端里打开。\r\n\r\n" +
 			"现在打开下载页面吗？"},
-	"zh-TW": {"magpie 需要 WebView2",
-		"magpie 的視窗需要 Microsoft Edge WebView2 執行階段，這台電腦上沒有安裝。\r\n\r\n" +
+	"zh-TW": {"TPX 需要 WebView2",
+		"TPX 的視窗需要 Microsoft Edge WebView2 執行階段，這台電腦上沒有安裝。\r\n\r\n" +
 			"請從這裡安裝：\r\n%s\r\n\r\n或在終端機裡執行：\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"裝好之前，可以用 \"magpie web\" 在瀏覽器裡開啟 magpie，或用 \"magpie tui\" 在終端機裡開啟。\r\n\r\n" +
+			"裝好之前，可以用 \"tpx web\" 在瀏覽器裡開啟 TPX，或用 \"tpx tui\" 在終端機裡開啟。\r\n\r\n" +
 			"現在開啟下載頁面嗎？"},
-	"ja": {"magpie には WebView2 が必要です",
-		"magpie のウィンドウには Microsoft Edge WebView2 ランタイムが必要ですが、このコンピューターにはインストールされていません。\r\n\r\n" +
+	"ja": {"TPX には WebView2 が必要です",
+		"TPX のウィンドウには Microsoft Edge WebView2 ランタイムが必要ですが、このコンピューターにはインストールされていません。\r\n\r\n" +
 			"こちらからインストールしてください：\r\n%s\r\n\r\nまたはターミナルで：\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"それまでは \"magpie web\" でブラウザーから、\"magpie tui\" でターミナルから magpie を使えます。\r\n\r\n" +
+			"それまでは \"tpx web\" でブラウザーから、\"tpx tui\" でターミナルから TPX を使えます。\r\n\r\n" +
 			"今すぐダウンロードページを開きますか？"},
-	"de": {"magpie braucht WebView2",
-		"Die Fenster von magpie brauchen die Microsoft Edge WebView2 Runtime, die auf diesem Computer nicht installiert ist.\r\n\r\n" +
+	"de": {"TPX braucht WebView2",
+		"Die Fenster von TPX brauchen die Microsoft Edge WebView2 Runtime, die auf diesem Computer nicht installiert ist.\r\n\r\n" +
 			"Installieren Sie sie von:\r\n%s\r\n\r\noder im Terminal:\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"Bis dahin öffnet \"magpie web\" magpie im Browser und \"magpie tui\" im Terminal.\r\n\r\n" +
+			"Bis dahin öffnet \"tpx web\" TPX im Browser und \"tpx tui\" im Terminal.\r\n\r\n" +
 			"Die Download-Seite jetzt öffnen?"},
-	"ko": {"magpie에 WebView2가 필요해요",
-		"magpie 창을 띄우려면 Microsoft Edge WebView2 Runtime이 필요한데, 이 컴퓨터에 설치되어 있지 않아요.\r\n\r\n" +
+	"ko": {"TPX에 WebView2가 필요해요",
+		"TPX 창을 띄우려면 Microsoft Edge WebView2 Runtime이 필요한데, 이 컴퓨터에 설치되어 있지 않아요.\r\n\r\n" +
 			"아래에서 설치해 주세요:\r\n%s\r\n\r\n또는 터미널에서:\r\nwinget install Microsoft.EdgeWebView2Runtime\r\n\r\n" +
-			"설치하기 전까지는 \"magpie web\" 명령으로 브라우저에서, \"magpie tui\" 명령으로 터미널에서 magpie를 쓸 수 있어요.\r\n\r\n" +
+			"설치하기 전까지는 \"tpx web\" 명령으로 브라우저에서, \"tpx tui\" 명령으로 터미널에서 TPX를 쓸 수 있어요.\r\n\r\n" +
 			"지금 다운로드 페이지를 열까요?"},
 }
 
@@ -248,9 +248,9 @@ func awaitWebView2Folder(free func() bool, max, step time.Duration, sleep func(t
 // has none of its own).
 func webView2FailedNotice(lang, reason, version string) (title, body string) {
 	if strings.HasPrefix(lang, "zh") {
-		return "magpie 的窗口没能打开",
-			fmt.Sprintf("WebView2 在 %d 次启动里都没有就绪（运行时 %s）。\r\n\r\n%s\r\n\r\n请结束残留的 msedgewebview2.exe 后重新打开 magpie；也可以用 \"magpie web\" 在浏览器里打开。详情见 magpie 的日志。", webView2Tries, version, reason)
+		return "TPX 的窗口没能打开",
+			fmt.Sprintf("WebView2 在 %d 次启动里都没有就绪（运行时 %s）。\r\n\r\n%s\r\n\r\n请结束残留的 msedgewebview2.exe 后重新打开 TPX；也可以用 \"tpx web\" 在浏览器里打开。详情见 TPX 的日志。", webView2Tries, version, reason)
 	}
-	return "magpie's window didn't open",
-		fmt.Sprintf("WebView2 was not ready in %d starts (runtime %s).\r\n\r\n%s\r\n\r\nEnd any leftover msedgewebview2.exe and open magpie again, or use \"magpie web\" in your browser. The details are in magpie's log.", webView2Tries, version, reason)
+	return "TPX's window didn't open",
+		fmt.Sprintf("WebView2 was not ready in %d starts (runtime %s).\r\n\r\n%s\r\n\r\nEnd any leftover msedgewebview2.exe and open TPX again, or use \"tpx web\" in your browser. The details are in TPX's log.", webView2Tries, version, reason)
 }

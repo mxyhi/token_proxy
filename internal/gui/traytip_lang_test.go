@@ -18,13 +18,13 @@ import (
 func TestTrayTooltipFollowsMagpiesLanguage(t *testing.T) {
 	// yi_time's numbers
 	today := usage.Totals{Calls: 3, Input: 2_900, Output: 180, CacheRead: 118_000}
-	if got, want := trayIdleTip("zh", today, "usd", 0), "magpie\n今天：121K token（输入 2.9K · 输出 180 · 缓存 118K）\n3 个请求"; got != want {
+	if got, want := trayIdleTip("zh", today, "usd", 0), "TPX\n今天：121K token（输入 2.9K · 输出 180 · 缓存 118K）\n3 个请求"; got != want {
 		t.Errorf("zh idle tip =\n%q, want\n%q", got, want)
 	}
-	if got, want := trayIdleTip("en", today, "usd", 0), "magpie\nToday: 121K tokens (2.9K in · 180 out · 118K cached)\n3 requests"; got != want {
+	if got, want := trayIdleTip("en", today, "usd", 0), "TPX\nToday: 121K tokens (2.9K in · 180 out · 118K cached)\n3 requests"; got != want {
 		t.Errorf("en idle tip =\n%q, want\n%q", got, want)
 	}
-	if got, want := trayTotalCard("zh", "usage:today", today, "usd", 0).Name, "magpie 今日\n121K token（输入 2.9K · 输出 180 · 缓存 118K）\n3 个请求"; got != want {
+	if got, want := trayTotalCard("zh", "usage:today", today, "usd", 0).Name, "TPX 今日\n121K token（输入 2.9K · 输出 180 · 缓存 118K）\n3 个请求"; got != want {
 		t.Errorf("zh total card =\n%q, want\n%q", got, want)
 	}
 

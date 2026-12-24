@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/proc"
 )
 
 // hexSHA is a commit, whole or abbreviated: 40 hex digits for a SHA-1
@@ -120,6 +122,17 @@ func cloneOrigin(dir string) string {
 	return first
 }
 
+// gitCommand is git asking a repository's host, through plugin downloads'
+// proxy, with every question asked on a terminal turned off. ctx ends (a
+// timeout), and what git started ends with it (ProbeContext): the
+// git-remote-https, the ssh or the user's credential helper that hadn't
+// answered was left running for good when git alone was killed.
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := proc.ProbeContext(ctx, "git", args...)
+	cmd.Env = append(dlEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	return cmd
+}
+
 // fetchEach is how long a fetch into bun's cache is waited for.
 const fetchEach = time.Minute
 
@@ -156,8 +169,7 @@ func refreshGitCache(ctx context.Context, spec string) error {
 			continue
 		}
 		fctx, cancel := context.WithTimeout(ctx, fetchEach)
-		cmd := command(fctx, "git", "-C", dir, "fetch", "--quiet", "origin", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
-		cmd.Env = append(dlEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+		cmd := gitCommand(fctx, "-C", dir, "fetch", "--quiet", "origin", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
@@ -179,13 +191,8 @@ func GitCommit(spec string) string {
 	if name == spec {
 		return ""
 	}
-	// what bun wrote beside the package it installed: owner-repo-<sha>
-	// for GitHub's, <sha> for one it cloned
-	if b, err := os.ReadFile(filepath.Join(Target(spec), ".bun-tag")); err == nil {
-		tag := strings.TrimSpace(string(b))
-		if c := tag[strings.LastIndex(tag, "-")+1:]; hexSHA.MatchString(c) {
-			return c
-		}
+	if c := tagCommit(Target(spec)); c != "" {
+		return c
 	}
 	// else bun.lock's: "<name>": ["<name>@<resolved>#<sha>", …]
 	if b, err := os.ReadFile(filepath.Join(Dir(), "bun.lock")); err == nil {
@@ -193,6 +200,21 @@ func GitCommit(spec string) string {
 		if m := re.FindSubmatch(b); m != nil {
 			return string(m[1])
 		}
+	}
+	return ""
+}
+
+// tagCommit is the commit bun wrote beside the git package it installed at
+// dir: owner-repo-<sha> for GitHub's, <sha> for one it cloned; "" when it
+// wrote none.
+func tagCommit(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, ".bun-tag"))
+	if err != nil {
+		return ""
+	}
+	tag := strings.TrimSpace(string(b))
+	if c := tag[strings.LastIndex(tag, "-")+1:]; hexSHA.MatchString(c) {
+		return c
 	}
 	return ""
 }
@@ -296,9 +318,7 @@ func lsRemote(ctx context.Context, remote, ref string) (string, error) {
 	} else {
 		args = append(args, "refs/heads/"+ref, "refs/tags/"+ref, "refs/tags/"+ref+"^{}")
 	}
-	cmd := command(ctx, "git", args...)
-	cmd.Env = append(dlEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
-	out, err := cmd.Output()
+	out, err := gitCommand(ctx, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("git ls-remote %s: %w", remote, err)
 	}

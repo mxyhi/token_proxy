@@ -248,7 +248,7 @@ func (h *host) ChooseFolder(title string) (string, error) {
 
 // panelTitle names the panel for Hyprland's rule, which places it, and
 // for niri and Umbriel, which find it by it (the main window is "magpie")
-const panelTitle = "magpie panel"
+const panelTitle = "TPX panel"
 
 // FitPanel grows or shrinks the panel to its content and keeps it anchored
 // under the tray icon; a shown panel glides there when g says how. height
@@ -496,7 +496,7 @@ func Run(version string, showMain bool, link string) error {
 		// second launch); it hands its arguments to the running one and quits.
 		// The Mac sends the link to the running app itself.
 		SingleInstance: singleInstance(h),
-		Name:           "Token Proxy",
+		Name:           "TPX",
 		Description:    "one place to pick every agent's model",
 		Icon:           appIconFor(),
 		Assets:         appAssets(handler),
@@ -712,10 +712,10 @@ func Run(version string, showMain bool, link string) error {
 	if runtime.GOOS == "linux" {
 		// set before the tray starts, it is the item's id too, which
 		// Omarchy's bar pins it by (Wails calls it "Wails" otherwise)
-		h.tray.SetLabel("Token Proxy")
+		h.tray.SetLabel("TPX")
 		go dropTrayName()
 	}
-	h.tray.SetTooltip("Token Proxy")
+	h.tray.SetTooltip("TPX")
 	if icon, template := trayIconFor(runtime.GOOS, traySchemeLight()); template {
 		h.tray.SetTemplateIcon(icon)
 	} else {
@@ -1011,7 +1011,7 @@ func (h *host) setBird(b []byte) {
 func panelOptions(goos, theme string) application.WebviewWindowOptions {
 	o := application.WebviewWindowOptions{
 		Name:            "panel",
-		Title:           "Token Proxy",
+		Title:           "TPX",
 		URL:             "/?mode=panel" + theme,
 		Width:           panelWidth,
 		Height:          520,

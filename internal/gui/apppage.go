@@ -147,7 +147,7 @@ var appPageServer = &appPage{wake: make(chan struct{}, 1)}
 
 // appPageWhere is where a browser turned away from the app's page finds
 // the key: no magpie web printed one (jenryai on X).
-const appPageWhere = "the k= in the link in the magpie app's Settings › Network and sharing › Browser access"
+const appPageWhere = "the k= in the link in the TPX app's Settings › Network and sharing › Browser access"
 
 // appPageRetry is how often a busy port is tried again.
 var appPageRetry = 4 * time.Second

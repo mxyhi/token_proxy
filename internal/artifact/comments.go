@@ -99,12 +99,14 @@ func (r *Run) unended() bool {
 	return r != nil && (r.State == "waiting" || r.State == "working")
 }
 
-// now is r, thread tid's, with one whose magpie is gone ended.
-func (r *Run) now(id, tid string) *Run {
+// now also reports whether the failure was inferred, not read. A worker
+// can save its answer and leave the queue between the read and RunHere.
+// In that case read the file once more before reporting a lost run.
+func (r *Run) now(id, tid string) (*Run, bool) {
 	if !r.lost(id, tid) {
-		return r
+		return r, false
 	}
-	return &Run{Agent: r.Agent, State: "failed", Error: QuitEarly, At: r.At}
+	return &Run{Agent: r.Agent, State: "failed", Error: QuitEarly, At: r.At}, true
 }
 
 // shown is r as a reader gets it: which process has it is the store's own.
@@ -331,6 +333,10 @@ func commentsPath(id string) string { return filepath.Join(folder(id), commentsN
 
 // readThreads is the artifact's threads; none when it has no file yet.
 func readThreads(id string) ([]Thread, error) {
+	return readThreadsWithRetry(id, true)
+}
+
+func readThreadsWithRetry(id string, retry bool) ([]Thread, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
 	}
@@ -352,7 +358,11 @@ func readThreads(id string) ([]Thread, error) {
 		return nil, fmt.Errorf("%s: %w", commentsPath(id), err)
 	}
 	for i, t := range f.Threads {
-		f.Threads[i].Run = t.Run.now(id, t.ID)
+		run, lost := t.Run.now(id, t.ID)
+		if lost && retry {
+			return readThreadsWithRetry(id, false)
+		}
+		f.Threads[i].Run = run
 	}
 	return f.Threads, nil
 }
@@ -399,7 +409,8 @@ func changeThreads(id string, fn func([]Thread) ([]Thread, error)) error {
 	if _, err := readMeta(id); err != nil {
 		return err
 	}
-	ts, err := readThreads(id)
+	// The store lock keeps the file from changing during this read.
+	ts, err := readThreadsWithRetry(id, false)
 	if err != nil {
 		return err
 	}

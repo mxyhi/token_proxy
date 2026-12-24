@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -238,6 +239,30 @@ func TestCarries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The client can get its answer before the writer gets to count the packet.
+// Hold that last count past cancellation, without relying on socket timing.
+func TestEndedCountsLastWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var got Stats
+		var counts [2]atomic.Int64
+		r := &Relay{
+			ctx: ctx, cancel: cancel, start: time.Now(),
+			carried: map[string]*[2]atomic.Int64{"udp 127.0.0.1:9": &counts},
+		}
+		r.o.Ended = func(s Stats) { got = s }
+		r.wg.Go(func() {
+			<-ctx.Done()
+			time.Sleep(time.Second)
+			counts[0].Add(3)
+		})
+		r.Close()
+		if got.Out != 3 {
+			t.Errorf("reported before the last write was counted: %+v", got)
+		}
+	})
 }
 
 // What another computer, or another address of this one, sends to a door

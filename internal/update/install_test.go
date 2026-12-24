@@ -269,11 +269,11 @@ func TestSettleKeepsTheWebViewProfile(t *testing.T) {
 func TestSettledClearsOnlyMagpiesFiles(t *testing.T) {
 	f := newInstallFixture(t)
 	dir := f.downloads
-	com := filepath.Join(dir, comName)
+	com := filepath.Join(dir, comName())
 	if err := os.WriteFile(com, comText([]byte("MZ launcher"), f.exe), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, shimName), []byte(shimText(f.exe)), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, shimName()), []byte(shimText(f.exe)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.exe+".old", []byte("MZ"), 0o755); err != nil {
@@ -285,7 +285,7 @@ func TestSettledClearsOnlyMagpiesFiles(t *testing.T) {
 	}
 	t.Setenv(installedFromEnv, f.exe)
 	Settled()
-	for _, p := range []string{com, filepath.Join(dir, shimName), f.exe + ".old", f.exe + ".new"} {
+	for _, p := range []string{com, filepath.Join(dir, shimName()), f.exe + ".old", f.exe + ".new"} {
 		if exists(p) {
 			t.Fatalf("%s left", filepath.Base(p))
 		}
@@ -299,7 +299,7 @@ func TestSettledClearsOnlyMagpiesFiles(t *testing.T) {
 
 	// the user's own, and magpie's for another program
 	own := []byte("@echo off\r\nrem mine\r\n\"%~dp0magpie-windows-amd64.exe\" %*\r\n")
-	if err := os.WriteFile(filepath.Join(dir, shimName), own, 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, shimName()), own, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	other := comText([]byte("MZ launcher"), filepath.Join(dir, "magpie-windows-amd64 (1).exe"))
@@ -308,7 +308,7 @@ func TestSettledClearsOnlyMagpiesFiles(t *testing.T) {
 	}
 	t.Setenv(installedFromEnv, f.exe)
 	Settled()
-	if b, err := os.ReadFile(filepath.Join(dir, shimName)); err != nil || !bytes.Equal(b, own) {
+	if b, err := os.ReadFile(filepath.Join(dir, shimName())); err != nil || !bytes.Equal(b, own) {
 		t.Fatalf("the user's magpie.cmd: %q, %v", b, err)
 	}
 	if b, err := os.ReadFile(com); err != nil || !bytes.Equal(b, other) {
@@ -392,7 +392,7 @@ func TestNoCompanionBesideAForwardingDownload(t *testing.T) {
 	}
 	// nor one that runs where it is: a download folder gets one only from
 	// Add (TestNoCompanionPutBackOnTheDesktop)
-	if exists(filepath.Join(f.downloads, comName)) {
+	if exists(filepath.Join(f.downloads, comName())) {
 		t.Fatalf("magpie.com beside the download, forwarding: %v", forwards(f.exe))
 	}
 }
@@ -724,7 +724,7 @@ func TestInstalledApp(t *testing.T) {
 	if got := InstalledApp(); got != f.to {
 		t.Fatalf("a chosen folder with no app in it: %q; want the default %q", got, f.to)
 	}
-	chosen := filepath.Join(f.record, exeName)
+	chosen := filepath.Join(f.record, exeName())
 	writeAt(chosen)
 	if got := InstalledApp(); got != chosen {
 		t.Fatalf("installed in the chosen folder: %q; want %q", got, chosen)

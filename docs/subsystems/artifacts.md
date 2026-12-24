@@ -877,9 +877,12 @@ Sending to the agent:
   its update lets them finish, for as long as it lets replies. After a
   crash nobody writes the end, so a run whose magpie is gone reads as
   failed (`atWork` in atwork.go). So does one this magpie wrote and has no
-  more, as when its end couldn't be saved on a full disk (`RunHere`). A run
-  an older magpie wrote says no owner, and is believed for 25 minutes, a
-  little longer than a run may take.
+  more, as when its end couldn't be saved on a full disk (`RunHere`).
+  Before inferring failure, a reader checks the file once more: the worker
+  may have saved its answer and left the queue just after the first read.
+  This covers both the viewer's and visitors' threads (`TestRunEndedDuringRead`).
+  A run an older magpie wrote says no owner, and is believed for 25
+  minutes, a little longer than a run may take.
 - Not on usemagpie.ai: a shared copy has no shell and `comments`
   resolves null, whether or not its link takes comments ([Comments on a
   link](#comments-on-a-link)).

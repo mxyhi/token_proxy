@@ -6796,7 +6796,9 @@ log says why: ChatGPT is asked with the client's own offer, the addresses its
 answer names are given the client as the gateway's own, a UDP socket for each,
 and the packets are carried as they come (`TestSkydiveCarried`, `TestAnswer`).
 The gateway can then end the session and say how much went through it, not
-what. So go:
+what. The relay waits for the readers and writers before reporting its byte
+counts: a reply can arrive before the write returns (`TestEndedCountsLastWrite`).
+So go:
 
 - an offer the bridge doesn't know: no data channel, say (`ErrShape`);
 - a client behind a tunnel or a proxy, and one that asked at an address other

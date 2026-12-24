@@ -68,12 +68,18 @@ static void skydiveShadow(NSWindow *w) {
 	}
 	[skydiveShade setFrame:f display:YES];
 	CGRect all = CGRectMake(0, 0, f.size.width, f.size.height), in = CGRectInset(all, skydiveSpread, skydiveSpread);
-	CGPathRef shape = CGPathCreateWithRoundedRect(in, skydiveRound, skydiveRound, NULL);
+	// A new zoom dresses the old frame before it grows. CoreGraphics on
+	// macOS 15 aborts if a corner's diameter exceeds either side.
+	CGFloat side = MIN(in.size.width, in.size.height);
+	if (side <= 1) return; // no room for the inset mask yet
+	CGFloat radius = MIN(skydiveRound, side / 2);
+	CGPathRef shape = CGPathCreateWithRoundedRect(in, radius, radius, NULL);
 	// none of it under the glass, which would show it: half a point in, where
 	// the glass's edge is over it
 	CGMutablePathRef round = CGPathCreateMutable();
 	CGPathAddRect(round, NULL, all);
-	CGPathAddRoundedRect(round, NULL, CGRectInset(in, .5, .5), skydiveRound - .5, skydiveRound - .5);
+	CGFloat inner = MAX(0, radius - .5);
+	CGPathAddRoundedRect(round, NULL, CGRectInset(in, .5, .5), inner, inner);
 	CAShapeLayer *mask = [CAShapeLayer layer];
 	mask.frame = all;
 	mask.contentsScale = 2;

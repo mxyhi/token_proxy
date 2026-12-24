@@ -87,14 +87,15 @@ var ErrNoAddress = errors.New("the answer names no address to carry to")
 
 // Relay is one session's.
 type Relay struct {
-	o      Options
-	ctx    context.Context
-	cancel context.CancelFunc
-	doors  []*door
-	start  time.Time
-	last   atomic.Int64 // when the client's last packet came, since start
-	once   sync.Once
-	wg     sync.WaitGroup
+	o       Options
+	ctx     context.Context
+	cancel  context.CancelFunc
+	doors   []*door
+	start   time.Time
+	last    atomic.Int64 // when the client's last packet came, since start
+	once    sync.Once
+	wg      sync.WaitGroup // packet readers and writers
+	watcher sync.WaitGroup // watch can itself call end, which waits for wg
 
 	mu       sync.Mutex
 	carried  map[string]*[2]atomic.Int64 // by far.String: out, in
@@ -240,7 +241,7 @@ func Open(answer string, o Options) (string, *Relay, error) {
 	for _, d := range r.doors {
 		r.wg.Go(func() { r.serve(d) })
 	}
-	r.wg.Go(r.watch)
+	r.watcher.Go(r.watch)
 	return strings.Join(out, "\n"), r, nil
 }
 
@@ -469,7 +470,7 @@ func (r *Relay) watch() {
 // Close ends the relay, and returns once nothing of it is left.
 func (r *Relay) Close() {
 	r.end("closed")
-	r.wg.Wait()
+	r.watcher.Wait()
 }
 
 func (r *Relay) end(why string) {
@@ -478,10 +479,13 @@ func (r *Relay) end(why string) {
 		for _, d := range r.doors {
 			d.conn.Close()
 		}
+		st := Stats{Why: why, For: time.Since(r.start)}
+		// A reply can reach the client before either write returns and
+		// adds its bytes. Report only once both counters are final.
+		r.wg.Wait()
 		if r.o.Ended == nil {
 			return
 		}
-		st := Stats{Why: why, For: time.Since(r.start)}
 		most := int64(0)
 		for to, n := range r.carried {
 			out, in := n[0].Load(), n[1].Load()

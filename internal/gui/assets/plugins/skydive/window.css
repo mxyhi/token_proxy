@@ -34,6 +34,7 @@
 [hidden] { display: none !important; }
 html { background: transparent; }
 body {
+  --ground: var(--bg);
   margin: 0; overflow: hidden; cursor: default; color: var(--fg);
   font: var(--ui-style, normal) var(--ui-weight, 400) 13px/1.45 var(--ui-font, var(--font)); font-stretch: var(--ui-stretch, 100%);
   user-select: none; -webkit-user-select: none; --wails-draggable: drag;
@@ -42,8 +43,8 @@ body {
 /* what the words are read on: as large as the window, which follows the
    page's height a moment later, and short of the glass's edge, which has a
    light of its own */
-body::before { content: ""; position: fixed; z-index: -1; inset: 0; border-radius: 28px; background: var(--bg); background: color-mix(in srgb, var(--bg) 72%, transparent); }
-.glass::before { inset: 1px; border-radius: 27px; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+body::before { content: ""; position: fixed; z-index: -1; inset: 0; border-radius: 28px; background: var(--ground); background: color-mix(in srgb, var(--ground) 72%, transparent); }
+.glass::before { inset: 1px; border-radius: 27px; background: color-mix(in srgb, var(--ground) 60%, transparent); }
 /* the light its edge catches */
 .glass::after { content: ""; position: fixed; inset: 0; border-radius: 27px; pointer-events: none; box-shadow: inset 0 0 0 .5px color-mix(in srgb, white 20%, transparent), inset 0 1px .5px color-mix(in srgb, white 28%, transparent); }
 /* what is behind the glass shows through, so its greys are nearer the words' own */
@@ -133,7 +134,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 }
 /* whoever asked macOS for less to see through, or for more contrast */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  body::before, .glass::before { background: var(--bg); }
+  body::before, .glass::before { background: var(--ground); }
 }
 @media (prefers-contrast: more) {
   .glass::after, body:not(.glass)::after { box-shadow: inset 0 0 0 1px var(--fg); }

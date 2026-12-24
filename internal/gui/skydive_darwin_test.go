@@ -57,8 +57,8 @@ func TestSkydiveGlass(t *testing.T) {
 }
 
 type skydiveGrounds struct {
-	Dark, Light, Tall windowshape.Ground
-	Left              int // windows of ours once it is let go
+	Dark, Light, Tall, Zoomed windowshape.Ground
+	Left                      int // windows of ours once it is let go
 }
 
 // The window itself, measured: nothing is drawn under the page's own veil
@@ -105,6 +105,9 @@ func TestSkydiveWindowGround(t *testing.T) {
 			t.Errorf("%s: macOS's shadow %v, its own %v, clear and out of the way %v, %v round it", what, c.Shadow, c.Shade, c.Through, c.Spread)
 		}
 	}
+	if want := [2]float64{skydiveWidth * 1.5, skydiveStart * 1.5}; g.Zoomed.Content != want || !g.Zoomed.Shade {
+		t.Errorf("zoomed window: %v, want %v with a shadow", g.Zoomed, want)
+	}
 	if g.Left != 0 {
 		t.Errorf("%d windows left once it is let go", g.Left)
 	}
@@ -140,6 +143,10 @@ func init() {
 				}
 			}
 			as("dark", &g.Dark)
+			// The new corners reach the shadow while the frame is still small.
+			h.textSize.Store(150)
+			as("light", &g.Zoomed)
+			h.textSize.Store(100)
 			as("light", &g.Light)
 			h.FitSkydive(112)
 			application.InvokeSync(func() { g.Tall = windowshape.Behind(h.sky.win.NativeWindow()) })

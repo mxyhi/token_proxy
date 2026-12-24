@@ -512,7 +512,9 @@ and a change in Settings ends the wait of that read (`skydiveDesk.looked`,
   content; Wails has it a point larger (`skydiveDress`, `skydiveFit`,
   `TestSkydiveWindowGround`, in a real window).
 - The window has no shadow, for macOS's is a hard line round the glass. A soft
-  one is drawn in a window of its own under it (`skydiveShade`). See-through
+  one is drawn in a window of its own under it (`skydiveShade`). Its corners
+  stay within the current frame even while a larger text size is applied
+  before the window grows (`skydiveShadow`, `TestSkydiveWindowGround`). See-through
   room for it in the same window wouldn't do: glass takes every click in its
   window, so those just beside the capsule would never get to the app there.
   The shade lets all of them through, and has a hole where the glass is, which

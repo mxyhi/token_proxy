@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
@@ -50,6 +49,7 @@ import (
 	"github.com/yetone/magpie/internal/tui"
 	"github.com/yetone/magpie/internal/tuihelper"
 	"github.com/yetone/magpie/internal/update"
+	stats "github.com/yetone/magpie/internal/usage"
 )
 
 // version is the root main package's, set at build time
@@ -192,6 +192,9 @@ const usage = `Token Proxy — one place to pick every agent's model
   magpie heap [<file>]            a Go heap profile of the running magpie, with its memory numbers, for a report of it using too much memory
   magpie cpu [<file>] [--seconds N]   a Go CPU profile of the running magpie over 30s (5..120) while you use it, for a report of it using too much CPU
   magpie goroutines [<file>]      every goroutine of the running magpie, its stack and how long it waited, for a report of it stuck at something
+  magpie doctor [--json] [--accounts]
+                                  what doesn't work here and why: the gateway, each provider's address, accounts and keys, models, connected
+                                  agents, reasoning levels, the usage log; changes nothing, asks no model, and names no account unless told to
   magpie log [--path] [-n N] [-f]  where magpie's logs are, to send with a report: the app's (app.log), the service's; -n prints the app log's last N lines, -f follows it
   magpie gateway-key list|add <name> [--read-only]|rotate <id> [--key -]|remove <id>   manage the keys clients use to call a shared gateway
   magpie gateway-key limit <id> [list|off|reset [n]|remove <n>|[add] day|week|month|<N>d|<N>h|account --tokens N --cost USD --cache-reads --model openai/*]   a key's own limits, and what it used; --model counts only those models; account --account <provider>/<account> --window <name> follows that window, --stop-at 80 stops the key at 80% of it
@@ -223,6 +226,8 @@ const usage = `Token Proxy — one place to pick every agent's model
   magpie usage --csv [today|7d|30d|all]   every request as CSV: the model asked for, sent and served, tokens, cost, time, status, account
   magpie usage [--csv] [--agent <id>] [--key <gateway key>] [--model <id>] [--provider <id>] [--account <name>]   only the calls every filter given keeps
   magpie usage [--csv] --last <dur>|--days <n>   the same for a window ending now (24h, 90m, 1.5 days), not from a midnight
+  magpie route <route id> [--json] [--accounts]
+                                  why a request went where it did: who it could go to and in what order, each try and rest, where the time went
   magpie sessions [--model <m>] [--folder <f>] [--json]   the latest Claude Code, Codex, OpenCode and Pi sessions, with what each cost
   magpie sessions --days N|today|all [--model <m>] [--folder <f>] [--json]
                                   what every session spent, day by day, with the top models and folders (7 days)
@@ -275,7 +280,7 @@ var (
 
 // Main runs magpie with os.Args, at the version the build was stamped with.
 func Main(v string) {
-	version = v
+	version, catalog.Build = v, v
 	// before anything looks a name up: on Android, Go's resolver finds no
 	// resolv.conf and asks this machine's port 53, where nothing answers
 	// (#2872)
@@ -482,10 +487,20 @@ func run(args []string) error {
 	// in the background: that ask started a plugin host the command left
 	// behind as it exited, beside the running gateway's (#7146)
 	listed := plugin.ListInBackground(servesPages(args))
+	// nor does it leave a new catalog's prices to be asked behind it
+	aside := stats.PricesAside(servesPages(args))
 	defer func() {
 		agent.SyncCatalogSettled()
+		// nor does it end while a plugin is being taken out of an agent's
+		// own plugins, or put there, behind it (library.Settled)
+		if !servesPages(args) {
+			for _, p := range library.Settled() {
+				fmt.Fprintln(os.Stderr, amber.Render("!"), p.Agent, muted.Render(p.What+":"), p.Error)
+			}
+		}
 		catalog.Changed = was
 		plugin.ListInBackground(listed)
+		stats.PricesAside(aside)
 	}()
 	// claude-magpie (claude_launch_cli.go): every argument after run is
 	// claude's, --help too
@@ -566,6 +581,11 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "goroutines" {
 		// the running magpie's goroutines: asks it, and moves nothing here
 		return goroutinesCmd(args[1:])
+	}
+	if len(args) > 0 && args[0] == "doctor" {
+		// what the running magpie finds of its own setup: asks it, and
+		// changes no file
+		return doctorCmd(args[1:])
 	}
 	if len(args) > 0 && (args[0] == "log" || args[0] == "logs") {
 		// where magpie's logs are, and the app log's last lines: reads
@@ -694,9 +714,14 @@ func run(args []string) error {
 	// a Codex that reaches magpie for account failover alone is handed
 	// only its own models (#1385)
 	gateway.CodexOwnOnly = agent.CodexOwnOnly
+	// what magpie doctor asks this one of the agents set to it
+	gateway.DoctorAgents, gateway.DoctorAgentModels = agent.Doctor, agent.DoctorModels
 	// a Claude Code or Claude Desktop whose user turned its tool search
 	// off is given the router's tools on demand (#7349)
 	gateway.HubSearchOff = agent.HubSearchOff
+	// and an OpenCode 2, whose code mode searches its MCP tools, every
+	// tool whole (#6200)
+	gateway.HubFindsFrom = agent.HubFindsFrom
 	// what magpie writes into an agent's TOML, YAML or dotenv config says
 	// so in a comment, for whoever reads it once magpie is gone
 	agent.MarkWritten()
@@ -826,14 +851,7 @@ func run(args []string) error {
 		}
 		return agentConfigCmd(args[1:])
 	case "sync":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := catalog.Sync(ctx); err != nil {
-			return err
-		}
-		fmt.Println(green.Render("✓"), "catalog saved to", catalog.CachePath())
-		refreshLive(ctx)
-		return nil
+		return refreshLive(context.Background())
 	case "save", "use", "rm", "rename", "profiles":
 		return profiles(args)
 	case "import":
@@ -864,6 +882,8 @@ func run(args []string) error {
 		return accountsCmd(args)
 	case "usage":
 		return usageCmd(args)
+	case "route":
+		return routeCmd(args[1:])
 	case "sessions":
 		return sessionsCmd(args)
 	case "artifacts", "artifact":

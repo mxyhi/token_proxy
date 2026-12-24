@@ -29,6 +29,8 @@ import (
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/provider"
+	skybridge "github.com/yetone/magpie/internal/skydive/bridge"
+	"github.com/yetone/magpie/internal/skydive/memory"
 	skyrelay "github.com/yetone/magpie/internal/skydive/relay"
 )
 
@@ -39,11 +41,13 @@ var skydiveLook = 5 * time.Second
 // skydiveRelays are the sessions that go through the gateway now.
 type skydiveRelays struct {
 	mu    sync.Mutex
-	on    map[skydiveCloser]bool
+	on    map[skydiveCloser]string // whose each is (skydiveWhose)
 	ended bool
 	// deaf are the other computers whose packets didn't reach the gateway,
 	// and until when that is taken to be so
 	deaf map[netip.Addr]time.Time
+	// book is what the sessions leave for the next ones
+	book memory.Book
 }
 
 // skydiveCloser is a session's relay or bridge.
@@ -51,19 +55,71 @@ type skydiveCloser interface{ Close() }
 
 var errSkydiveEnding = errors.New("magpie is restarting")
 
-// add keeps c until gone, for end to close; false when the gateway is
-// ending, and c is the caller's to close.
-func (s *skydiveRelays) add(c skydiveCloser) bool {
+// skydiveMost is how many sessions the gateway has at once, and
+// skydiveEach how many of them one key's are, or one other computer's
+// without a key. Each has sockets and a history of its own, for half a
+// minute when its client never comes, and an offer that names a model
+// other than ChatGPT's costs whoever makes it nothing.
+const (
+	skydiveMost = 64
+	skydiveEach = 16
+)
+
+// skydiveWhose is whom r's session counts as: the key, for one issued the
+// key it was issued under, and the other computer for a request without
+// one; "" for this computer.
+func skydiveWhose(r *http.Request) string {
+	if who := access.Caller(r.Context()); who.KeyID != "" {
+		for who.Issuer != nil {
+			who = *who.Issuer
+		}
+		return "key " + who.KeyID
+	}
+	if at := skydiveClient(r); at.IsValid() {
+		return "from " + at.String()
+	}
+	return ""
+}
+
+// room is why whose may have no session more now, nil when it may.
+func (s *skydiveRelays) room(whose string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.roomLocked(whose)
+}
+
+func (s *skydiveRelays) roomLocked(whose string) error {
 	if s.ended {
-		return false
+		return skydiveRefused{http.StatusServiceUnavailable, errSkydiveEnding}
+	}
+	if len(s.on) >= skydiveMost {
+		return skydiveRefused{http.StatusServiceUnavailable, fmt.Errorf("magpie has %d Skydive sessions open, the most it has at once: end one first", len(s.on))}
+	}
+	n := 0
+	for _, w := range s.on {
+		if w == whose {
+			n++
+		}
+	}
+	if whose != "" && n >= skydiveEach {
+		return skydiveRefused{http.StatusTooManyRequests, fmt.Errorf("you have %d Skydive sessions open, the most one key or computer has at once: end one first", n)}
+	}
+	return nil
+}
+
+// add keeps c, a session of whose, until gone, for end to close. Where it
+// says why it may not be, c is the caller's to close.
+func (s *skydiveRelays) add(c skydiveCloser, whose string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.roomLocked(whose); err != nil {
+		return err
 	}
 	if s.on == nil {
-		s.on = map[skydiveCloser]bool{}
+		s.on = map[skydiveCloser]string{}
 	}
-	s.on[c] = true
-	return true
+	s.on[c] = whose
+	return nil
 }
 
 func (s *skydiveRelays) gone(c skydiveCloser) {
@@ -72,12 +128,13 @@ func (s *skydiveRelays) gone(c skydiveCloser) {
 	delete(s.on, c)
 }
 
-// open starts one for answer and gives the answer the client is to have.
-func (s *skydiveRelays) open(answer string, o skyrelay.Options) (string, error) {
+// open starts one of whose for answer and gives the answer the client is
+// to have.
+func (s *skydiveRelays) open(answer, whose string, o skyrelay.Options) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ended {
-		return "", errSkydiveEnding
+	if err := s.roomLocked(whose); err != nil {
+		return "", err
 	}
 	var r *skyrelay.Relay
 	told := o.Ended
@@ -92,9 +149,9 @@ func (s *skydiveRelays) open(answer string, o skyrelay.Options) (string, error) 
 		return "", err
 	}
 	if r = opened; s.on == nil {
-		s.on = map[skydiveCloser]bool{}
+		s.on = map[skydiveCloser]string{}
 	}
-	s.on[r] = true
+	s.on[r] = whose
 	return sdp, nil
 }
 
@@ -125,9 +182,9 @@ func (s *skydiveRelays) carry(r *http.Request, c candidate, body []byte) ([]byte
 	var proxied bool
 	o.NoUDP, proxied, o.Dial = skydiveGoesOut(r, c)
 	o.Look = skydiveLook
-	o.Live = skydiveLive(r)
+	o.Live = skydiveLive(r, c)
 	o.Ended = func(st skyrelay.Stats) { s.carried(r, c, proxied, st) }
-	carried, err := skydiveAnswered(body, func(sdp string) (string, error) { return s.open(sdp, o) })
+	carried, err := skydiveAnswered(body, func(sdp string) (string, error) { return s.open(sdp, skydiveWhose(r), o) })
 	if errors.Is(err, skyrelay.ErrNoAddress) {
 		log.Printf("skydive: a session on %s isn't carried by the gateway: %v", c.label(), err)
 		return body, nil
@@ -144,6 +201,7 @@ func (s *skydiveRelays) carried(r *http.Request, c candidate, proxied bool, st s
 		s.heard(skydiveClient(r), true) // so its next is one the gateway reads
 	}
 	log.Printf("skydive: %s", skydiveCarried(c.label(), proxied, st))
+	skydiveRecorded("ChatGPT, carried unread", proxied, skybridge.Stats{Why: st.Why, For: st.For, Client: st.Out > 0, Out: st.Out, In: st.In, Via: st.Via, FarError: st.FarError}, "")
 }
 
 // skydiveDoors is where r's client reaches the relay, and from where; not
@@ -191,11 +249,11 @@ func skydiveDoors(r *http.Request) (skyrelay.Options, bool) {
 
 // skydiveLive says whether r's session, carried sealed, may go on: what may
 // (skydiveMay), but for one of a key that has been given a time since,
-// which isn't counted here.
-func skydiveLive(r *http.Request) func() bool {
+// which isn't counted here, and one that would be masked by now.
+func skydiveLive(r *http.Request, c candidate) func() bool {
 	who := access.Caller(r.Context())
 	return func() bool {
-		if _, why := skydiveMay(who); why != "" {
+		if _, why := skydiveMay(r, false); why != "" || skydiveMasks(r, c) != "" {
 			return false
 		}
 		now, ok := access.Lately(who)

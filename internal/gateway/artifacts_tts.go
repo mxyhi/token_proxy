@@ -95,7 +95,7 @@ func (s *Server) artifactTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	model := AudioModel(catalog.ServesSpeech)
 	if model == "" {
-		artifactAPIError(w, http.StatusServiceUnavailable, "unavailable", audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (tts-1, gpt-4o-mini-tts…): add a provider that serves one in magpie"))
+		artifactAPIError(w, http.StatusServiceUnavailable, "unavailable", audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (gemini-3.8-flash-tts, voxtral-mini-tts…): add a provider that serves one in magpie"))
 		return
 	}
 	if !artifactTTSLines.allow(a.ID) {
@@ -103,8 +103,9 @@ func (s *Server) artifactTTS(w http.ResponseWriter, r *http.Request) {
 		artifactAPIError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("a page reads at most %d lines a minute", artifactTTSMost))
 		return
 	}
-	reqBody := map[string]any{"model": model, "input": text, "voice": voice, "response_format": "mp3"}
-	if c.Language != "" && strings.Contains(strings.ToLower(model), "4o") {
+	// named by speak, which picks another when Automatic's is retired
+	reqBody := map[string]any{"input": text, "voice": voice, "response_format": "mp3"}
+	if c.Language != "" && takesInstructions(model) {
 		reqBody["instructions"] = "Speak in " + c.Language
 	}
 	b, _ := json.Marshal(reqBody)

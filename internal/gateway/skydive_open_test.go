@@ -120,13 +120,26 @@ func skydiveOffered(t *testing.T, context string) (*skydiveEnd, string) {
 // offered: seen is what it was asked with.
 func skydiveChatGPT(t *testing.T, refuse func(acct string) bool) (far *skydiveEnd, seen func() []skydiveSeen) {
 	t.Helper()
-	far = skydivePeer(t)
+	far = skydiveTheirs(t)
+	return far, skydiveChatGPTs(t, refuse, func() *skydiveEnd { return far })
+}
+
+// skydiveTheirs is ChatGPT's end of one session.
+func skydiveTheirs(t *testing.T) *skydiveEnd {
+	far := skydivePeer(t)
 	far.pc.OnDataChannel(func(d *webrtc.DataChannel) { far.has(d) })
+	return far
+}
+
+// skydiveChatGPTs is skydiveChatGPT with an end for each session: next gives
+// the one that joins.
+func skydiveChatGPTs(t *testing.T, refuse func(acct string) bool, next func() *skydiveEnd) (seen func() []skydiveSeen) {
+	t.Helper()
 	seen = skydiveUp(t, func(acct string) (int, string) {
 		if refuse != nil && refuse(acct) {
 			return http.StatusTooManyRequests, `{"error":{"message":"no more today"}}`
 		}
-		all := seen()
+		all, far := seen(), next()
 		offer := gjson.Get(all[len(all)-1].body, "transport.sdp").String()
 		if err := far.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err != nil {
 			return http.StatusBadRequest, `{"error":{"message":"` + err.Error() + `"}}`
@@ -139,7 +152,7 @@ func skydiveChatGPT(t *testing.T, refuse func(acct string) bool) (far *skydiveEn
 		told := gjson.Get(all[len(all)-1].body, "session.context").Raw
 		return http.StatusCreated, `{"session":{"id":"sess_1","context":` + told + `},"transport":{"type":"webrtc","sdp":` + string(s) + `}}`
 	})
-	return far, seen
+	return seen
 }
 
 func skydivePost(s *Server, body string, set func(*http.Request)) *httptest.ResponseRecorder {
@@ -181,8 +194,22 @@ func skydiveServer(t *testing.T) *Server {
 	codexSignedIn(t)
 	skydiveOn(t)
 	s := New()
-	t.Cleanup(s.skydives.end)
+	skydiveBegan = append(skydiveBegan, s.skydives.end)
+	t.Cleanup(skydiveOver)
 	return s
+}
+
+// skydiveBegan end the sessions of each gateway skydiveServer gave.
+var skydiveBegan []func()
+
+// skydiveOver returns once no session is left. One asks again and again
+// whether it may go on, so a test puts what it asks by back only after this:
+// a stand-in for ChatGPT begun after the gateway is cleaned up before it.
+func skydiveOver() {
+	for _, end := range skydiveBegan {
+		end()
+	}
+	skydiveBegan = nil
 }
 
 // skydiveRead are the sessions s reads now.
@@ -220,6 +247,8 @@ func TestSkydiveRead(t *testing.T) {
 	s := skydiveServer(t)
 	far, seen := skydiveChatGPT(t, nil)
 	client, offer := skydiveOffered(t, "be brief "+skydiveSecret)
+	// it keeps the session's memory itself
+	offer = strings.Replace(offer, `{"platform":"macos"}`, `{"platform":"macos"}, "history":{"id":"h", "number":4}`, 1)
 	w := skydivePost(s, offer, nil)
 	skydiveJoin(t, client, far, w)
 
@@ -257,6 +286,11 @@ func TestSkydiveRead(t *testing.T) {
 	do := `{"type":"computer.commands","batch_seq":1,"updates":[{"op":"begin","command_id":"c0","command":{"type":"computer.click","x":9}},{"op":"ready","command_id":"c1","command":{"type":"computer.click","x":400,"y":300}},{"command_id":"c2","command":{"type":"computer.type","text":"hi \"you\""}}]}`
 	far.send(t, do)
 	if got := client.hears(t); got != do {
+		t.Errorf("the client was told %s", got)
+	}
+	keep := `{"type":"memory.update", "update":{"update_id":"u","base_revision":0}}`
+	far.send(t, keep)
+	if got := client.hears(t); got != keep {
 		t.Errorf("the client was told %s", got)
 	}
 	did := `{"type":"computer.command.results","results":[{"command_id":"c1","status":"succeeded","timestamp":1.5},{"command_id":"c2","status":"failed","timestamp":2,"code":"denied"}],"held_modifiers":[]}`
@@ -317,9 +351,31 @@ func TestSkydiveMasked(t *testing.T) {
 	}
 	far, seen := skydiveChatGPT(t, nil)
 	client, offer := skydiveOffered(t, "my key is "+skydiveSecret)
+	// what is beside the session and the description goes to ChatGPT too
+	for old, with := range map[string]string{
+		`"extra":[1.50]`:  `"extra":[1.50], "note":{"said":["` + skydiveSecret + ` here"]}`,
+		`"type":"webrtc"`: `"type":"webrtc","hint":"` + skydiveSecret + `"`,
+		// an object in the session, as well as its string
+		`"computer":{`: `"about":{"notes":["` + skydiveSecret + ` too"]}, "computer":{`,
+	} {
+		if strings.Count(offer, old) != 1 {
+			t.Fatalf("the offer has no %s", old)
+		}
+		offer = strings.Replace(offer, old, with, 1)
+	}
 	w := skydivePost(s, offer, nil)
 	skydiveJoin(t, client, far, w)
-	asked := gjson.Get(seen()[0].body, "session")
+	whole := gjson.Parse(seen()[0].body)
+	if note := whole.Get("note.said.0").Str; strings.Contains(whole.Raw, skydiveSecret) || !strings.HasSuffix(note, " here") || whole.Get("transport.hint").Str == "" {
+		t.Errorf("ChatGPT was asked with the note %q and the hint %s", note, whole.Get("transport.hint").Raw)
+	}
+	if whole.Get("extra").Raw != "[1.50]" || whole.Get("transport.type").Str != "webrtc" || !strings.HasPrefix(whole.Get("transport.sdp").Str, "v=0") {
+		t.Errorf("masking changed what has nothing in it: %s", whole.Get("extra").Raw)
+	}
+	asked := whole.Get("session")
+	if about := asked.Get("about.notes.0").Str; !strings.HasSuffix(about, " too") {
+		t.Errorf("ChatGPT was asked with the notes %q", about)
+	}
 	if c := gjson.Get(w.Body.String(), "session.context").Str; c != "my key is "+skydiveSecret {
 		t.Errorf("the client was answered with %q", c)
 	}
@@ -347,6 +403,12 @@ func TestSkydiveMasked(t *testing.T) {
 		t.Errorf("ChatGPT was told %s", got)
 	}
 
+	// nor is one of its fields a setting, called as a request's are
+	client.send(t, `{"type":"input.text.append","text":{"value":"`+skydiveSecret+`"},"reasoning":{"why":"`+skydiveSecret+`"}}`)
+	if got := far.hears(t); strings.Contains(got, skydiveSecret) || gjson.Get(got, "text.value").Str == "" || gjson.Get(got, "reasoning.why").Str == "" {
+		t.Errorf("ChatGPT was told %s", got)
+	}
+
 	client.send(t, "not JSON "+skydiveSecret)
 	if got := client.hears(t); gjson.Get(got, "type").Str != "error" || gjson.Get(got, "error.code").Str != "held_back" || gjson.Get(got, "error.message").Str == "" {
 		t.Errorf("the client was told %s", got)
@@ -369,8 +431,8 @@ func TestSkydiveMasked(t *testing.T) {
 			n++
 		}
 	}
-	if n != 3 {
-		t.Errorf("%d records of what was masked, want 3", n)
+	if n != 6 { // the session, the hint, the note and three messages
+		t.Errorf("%d records of what was masked, want 6", n)
 	}
 }
 
@@ -561,6 +623,10 @@ func TestSkydiveMapped(t *testing.T) {
 
 // What passes unmasked is what came of a command and nothing else.
 func TestSkydivePlain(t *testing.T) {
+	const hand = `{"type":"computer.input.nack","event_id":"e1","held_modifiers":["shift"],"nack":"NACK user-input scope=keyboard since=1439.060483 latest=1441.120342\nNACK user-input scope=all since=1437.888064 latest=1438.020837"}`
+	if !skydivePlain([]byte(hand)) {
+		t.Error("the user's being at the computer is masked")
+	}
 	const ok = `{"type":"computer.command.results","event_id":"e1","results":[{"command_id":"c1","status":"succeeded","timestamp":1.5},{"command_id":"c2","status":"failed","timestamp":2,"code":"not_allowed"}],"held_modifiers":["shift"]}`
 	if !skydivePlain([]byte(ok)) {
 		t.Error("what came of a command is masked")
@@ -578,6 +644,15 @@ func TestSkydivePlain(t *testing.T) {
 		strings.Replace(ok, `"event_id"`, `"text"`, 1),
 		ok + ` {"text":"more"}`,
 		strings.TrimSuffix(ok, "}"),
+		strings.Replace(hand, `scope=all`, `scope=John`, 1),
+		strings.Replace(hand, `1438.020837"`, `1438.020837 call John Smith"`, 1),
+		strings.Replace(hand, `"NACK user`, `"John Smith NACK user`, 1),
+		strings.Replace(hand, `"shift"`, `"John Smith"`, 1),
+		strings.Replace(hand, `"event_id"`, `"text"`, 1),
+		strings.Replace(hand, `"computer.input.nack"`, `"input.text.append","text":"computer.input.nack"`, 1),
+		`{"type":"input.text.append","text":"\"computer.input.nack\""}`,
+		`{"type":"computer.input.nack","nack":""}`,
+		hand + ` {"text":"more"}`,
 	} {
 		if skydivePlain([]byte(c)) {
 			t.Errorf("goes unmasked: %s", c)

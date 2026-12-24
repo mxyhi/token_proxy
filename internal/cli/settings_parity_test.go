@@ -609,9 +609,13 @@ var notYet = map[string]string{
 	"POST /api/omarchy/widget":                   W,  // omarchy.go
 	"GET /api/plugin-pages":                      W,  // pluginpage.go
 	"GET /api/skydive":                           W,  // skydive.go: the use of this Mac's screen, answered to the app's own windows alone
+	"GET /api/skydive/models":                    W,  // skydive.go: what the window's model menu lists
+	"GET /api/skydive/typed":                     W,  // skydive.go: what was typed before, which ↑ in its window brings back
 	"POST /api/skydive/on":                       W,  // skydive.go
 	"POST /api/skydive/prefs":                    W,  // skydive.go
 	"POST /api/skydive/do":                       W,  // skydive.go
+	"POST /api/skydive/forget":                   W,  // skydive.go: all that is remembered of earlier sessions
+	"POST /api/skydive/diagnostics":              W,  // skydive_report.go: the app's own record of its sessions, which no other process has
 	"GET /api/plugin-panels":                     W,  // pluginpage.go
 	"POST /api/plugin-pages/image":               W,  // pageimage.go
 	"POST /api/image":                            W,  // pageimage.go: the window's own pictures (Routing's savings card)

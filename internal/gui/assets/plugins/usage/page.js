@@ -516,6 +516,13 @@ function noCallsIn(p) {
   return { today: "No calls today.", "last:24h": "No calls in the last 24 hours.", "7d": "No calls in the last 7 days.", "30d": "No calls in the last 30 days.", all: "No calls yet." }[p] || "No calls yet.";
 }
 
+// logUnread is what the page says while magpie can't read its log to the
+// end (another program holds the file, #11204): calls may be missing, not
+// that there were none.
+function logUnread(file) {
+  return t("Couldn't read {file}, so calls may be missing here. magpie keeps trying.", { file });
+}
+
 // openRangeMenu is the app's own menu for picking days (#1492): a few
 // spans a click away, and a month to pick the first day on, then the last.
 // Days after today can't be picked. choose gets the two days, in order.
@@ -724,6 +731,11 @@ function costHead(c, note, title, models) {
   }
   cost.append(s);
   cost.title = title;
+}
+// costUnread: the figure of calls that couldn't be read is not known, not $0
+function costUnread(file) {
+  costHead("—", "", logUnread(file));
+  $("#usageCost span").remove();
 }
 // a request magpie sent a provider by itself to test it (SourceProbe)
 const probeWhy = () => t("magpie sent this itself to test the provider (Test, Detect APIs or a model list), not for an agent. It is not counted in any total.");
@@ -1337,7 +1349,8 @@ function renderUsage() {
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   renderPeriod();
-  costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced), (u.models || []).filter((g) => g.unpriced && (g.asked || g.model)).map((g) => ({ model: g.asked || g.model, n: usageTokens(g) })));
+  if (!u.calls && u.unread) costUnread(u.unread);
+  else costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced), (u.models || []).filter((g) => g.unpriced && (g.asked || g.model)).map((g) => ({ model: g.asked || g.model, n: usageTokens(g) })));
 
   const stats = $("#stats");
   stats.replaceChildren();
@@ -1360,8 +1373,8 @@ function renderUsage() {
     const why = usageVia === "all"
       ? t("Calls through magpie and agents' own session files are counted here.")
       : t("Calls through magpie are counted here. Agents' own calls are under Requests › not through magpie.");
-    stats.append(el("div", "none", t(none, { n: periodHours(period) }) + " " + why));
-    readsNote(stats);
+    stats.append(el("div", "none", u.unread ? logUnread(u.unread) : t(none, { n: periodHours(period) }) + " " + why));
+    if (!u.unread) readsNote(stats);
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
     $("#usageRecap").hidden = true;
@@ -1622,7 +1635,7 @@ function renderUsage() {
   list("usageAccounts", usageSorted(u.accounts || [], "accounts"));
   list("usageKeys", usageSorted(u.callerKeys || [], "keys"));
   usageLineUp();
-  $("#usageNote").textContent = t(usageVia === "all"
+  $("#usageNote").textContent = (u.unread ? logUnread(u.unread) + " " : "") + t(usageVia === "all"
     ? "Counted from gateway usage reports and agents' own session files · {path}"
     : "Counted from the providers' own usage reports on every call through the gateway · {path}", { path: u.path });
   const clear = $("#usageClear");
@@ -2024,7 +2037,7 @@ function spendRow(sub) {
   const g = sub.spend, cost = fmtCost(g, sub.provider), tokens = usageTokens(g);
   const b = el("div", "quota-balance quota-spend");
   b.title = t("Calls through magpie in this period: the provider tells no balance magpie can read");
-  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || fmtN(g.calls)));
+  b.append(el("span", "", t(cost ? "Cost" : "Requests")), el("b", "", cost || (!g.calls && usage?.unread ? "—" : fmtN(g.calls))));
   const line = [cost && spendCalls(g), tokens && t("{n} tokens", { n: fmtN(tokens) })].filter(Boolean);
   if (line.length) b.append(el("div", "quota-read", line.join(" · ")));
   return b;
@@ -4773,7 +4786,9 @@ function renderLedger() {
   renderPeriod();
   renderArchive();
 
-  costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
+  const unknown = !l.total && l.unread; // none read, not none made (#11204)
+  if (unknown) costUnread(l.unread);
+  else costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
 
   // the filters: choices seen in the period, and failures alone
   sessPick($("#ledPurpose"), "All purposes", ledPurpose, purposeOptions(l.purposes || [], ledPurpose), "Purpose", (v) => { ledPurpose = v; ledOwn("purpose"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
@@ -4814,7 +4829,8 @@ function renderLedger() {
   // each count short, and exact in the line's tooltip
   const sum = [], exact = [];
   const say = (k, n) => { sum.push(t(k, { n: fmtN(n || 0) })); exact.push(t(k, { n: ledNum(n) })); };
-  say(l.total === 1 ? "{n} request" : "{n} requests", l.total);
+  if (unknown) sum.push(t("{n} requests", { n: "—" }));
+  else say(l.total === 1 ? "{n} request" : "{n} requests", l.total);
   if (l.total) {
     say("{n} in", l.input); say("{n} out", l.output); say("{n} cache write", l.cache_write); say("{n} cache read", l.cache_read);
     if (l.errors) say("{n} failed", l.errors);
@@ -4829,7 +4845,7 @@ function renderLedger() {
     jump.onclick = () => window.openUsageRoute({ id: big.route, time: big.at, model: big.model });
     $("#ledSum").append(" · ", jump);
   }
-  $("#ledSum").title = sum.join() == exact.join() ? "" : exact.join(" · ");
+  $("#ledSum").title = unknown || sum.join() == exact.join() ? "" : exact.join(" · ");
   // the two sources and their total, in the same block of cells as the totals
   // above them: what magpie carried, what it only read about in the agents'
   // own session files, and the two together. Each is a filter: picking one
@@ -4907,8 +4923,8 @@ function renderLedger() {
     wrap.classList.add("none");
     const filtered = ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
     const none = noCallsIn(period);
-    wrap.replaceChildren(el("div", "led-none", filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
-    if (!filtered) readsNote(wrap.firstChild);
+    wrap.replaceChildren(el("div", "led-none", l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
+    if (!filtered && !l.unread) readsNote(wrap.firstChild);
     ledFit();
     ledHScroll();
     pager.hidden = true;
@@ -5162,7 +5178,7 @@ function renderLedger() {
     next.onclick = () => { ledOffset = l.offset + LED_PAGE; loadLedger().catch((e) => status(e.message, "err")); };
     pager.append(prev, el("span", "", t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) })), next);
   }
-  $("#ledNote").textContent = t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
+  $("#ledNote").textContent = (l.unread ? logUnread(l.unread) + " " : "") + t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
 }
 
 {

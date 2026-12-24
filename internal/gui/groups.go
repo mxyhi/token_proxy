@@ -413,6 +413,19 @@ type poolJSON struct {
 // says so, and nothing said otherwise (provider.Entry).
 func seesImages(e provider.Entry) bool { return e.Images && (e.ImageInput == nil || *e.ImageInput) }
 
+// sightRef is e as a picker of models that see lists it, false for one that
+// isn't to be offered: it takes no images, or its provider isn't set up.
+func sightRef(e provider.Entry) (modelRef, bool) {
+	if !seesImages(e) || e.Group == "" && !e.Provider.Ready() {
+		return modelRef{}, false
+	}
+	m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
+	if e.Group != "" {
+		m.Provider, m.PName = "", e.Group
+	}
+	return m, true
+}
+
 // imagesUnknown is whether nothing was read of the model's images either way:
 // no list said so, and what magpie reads of it doesn't say it sees. Such a
 // model counts text-only for a describer (gateway.blindTo), which is not its
@@ -593,13 +606,14 @@ func groupsState() groupsJSON {
 		}
 	}
 	// the image models, as Settings › Models › Images lists them: each provider's
-	// Drawers less those unticked in its editor, but one a group names
+	// Drawers less those disabled in Settings › Models, which no route
+	// serves, and those unticked in its editor, but one a group names
 	// already, so its card still reads it. draws: every one, an unticked
 	// one included, which draws all the same
 	// draws holds each provider by address: held by value, a provider was
 	// copied to the heap for each of its image models, 5 MB of what 16 GUI
 	// polls allocated in a sandbox
-	draws := map[string]*provider.Provider{}
+	draws, disabled := map[string]*provider.Provider{}, provider.DisabledPattern()
 	ps := provider.All()
 	for i := range ps {
 		p := ps[i]
@@ -609,7 +623,7 @@ func groupsState() groupsJSON {
 		for _, m := range gateway.Drawers(p) {
 			ref := p.ID + "/" + m.ID
 			draws[ref] = &ps[i]
-			if chat[ref] || p.DrawerHidden(m.ID) && !named[ref] {
+			if chat[ref] || disabled(p.ID, m.ID) != "" || p.DrawerHidden(m.ID) && !named[ref] {
 				continue
 			}
 			out.Drawers = append(out.Drawers, modelRef{ID: ref, Name: cmp.Or(m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon, VendorPicks: gateway.VendorPicksDrawer(p), ModelTest: testWhy(p), Released: cmp.Or(m.Released, catalog.ReleasedOf(m.ID))})

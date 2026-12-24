@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -44,6 +45,10 @@ type DesktopWindowController interface {
 	SetTray(opts map[string]any)
 	RemoveTray()
 	ShowNotification(title, body string)
+	// Hold has the window be plain, whatever the page set: opaque, whole on
+	// the screen, never kept over others, every click its shell's. It is so
+	// once Hold returns, and what the page set comes back with Hold(false).
+	Hold(on bool)
 }
 
 // DesktopEventSink delivers native OS events (menu clicks, tray presses,
@@ -59,7 +64,9 @@ type DesktopWindowExtras interface {
 
 // DesktopHostBridge provides OS-level desktop capabilities registered by
 // Magpie's GUI host (displays, cursor position, notifications, global
-// shortcuts, dock, tray, and popup menus).
+// shortcuts, dock, tray, and popup menus). RegisterShortcut refuses a key that
+// types something with no Command, Control or Alt: a page would have every
+// key pressed in every app.
 type DesktopHostBridge interface {
 	AllDisplays() []map[string]any
 	CursorScreenPoint() (x, y int, ok bool)
@@ -71,7 +78,8 @@ type DesktopHostBridge interface {
 	SetDockIcon(icon string) error
 	SetTray(artID, handleID string, opts map[string]any, emit DesktopEventSink) error
 	RemoveTray(artID string)
-	PopupMenu(artID, handleID string, items []map[string]any, emit DesktopEventSink) error
+	// PopupMenu returns once the menu is closed, which ctx's end does.
+	PopupMenu(ctx context.Context, artID, handleID string, items []map[string]any, emit DesktopEventSink) error
 }
 
 // DesktopWindowOpener opens a native standalone desktop window for artifact id
@@ -123,13 +131,13 @@ type desktopState struct {
 	visible   bool
 	regions   []map[string]any
 	menuID    string
-	trayID    string
-	dockBadge string
+	tray      bool              // it has a tray icon
 	shortcuts map[string]string // accelerator -> callback id
 	procs     map[string]*desktopProc
 	subs      map[chan desktopEvent]struct{}
 	installed bool
-	watched   bool       // procs are being looked at
+	plain     bool       // the window is held, for a question of a shell's
+	watched   bool       // what it has going is being looked at
 	opening   sync.Mutex // held while the native window opens
 }
 
@@ -254,6 +262,10 @@ func (s *Server) artifactDesktop(w http.ResponseWriter, r *http.Request) {
 		// Permissions. It is not a module's method: those carry whatever the
 		// page asked for, and the page must never set its own tier.
 		Tier string `json:"tier"`
+		// Ask starts ("on"), keeps ("keep") and ends ("off") a question of
+		// the shell's own, AskID; a tier that gives more names its question.
+		Ask   string `json:"ask"`
+		AskID string `json:"id"`
 	}
 	if err := json.Unmarshal(body, &c); err != nil {
 		writeJSON(w, http.StatusBadRequest, desktopErr("EINVAL", "invalid JSON: "+err.Error()))
@@ -270,6 +282,14 @@ func (s *Server) artifactDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	if !artifact.ShellTokenOK(id, c.Token) {
 		writeJSON(w, http.StatusForbidden, desktopErr("EPERM", "only the viewer shell may call desktop RPCs"))
+		return
+	}
+	if c.Ask != "" {
+		if c.Tier != "" || c.Module != "" || c.Method != "" {
+			writeJSON(w, http.StatusBadRequest, desktopErr("EINVAL", "ask is sent alone"))
+			return
+		}
+		writeJSON(w, http.StatusOK, desktopAskOp(c.Ask, id, c.AskID))
 		return
 	}
 	a, err := artifact.Get(id)
@@ -294,6 +314,10 @@ func (s *Server) artifactDesktop(w http.ResponseWriter, r *http.Request) {
 		next, ok := artifact.ParseDesktopTier(c.Tier)
 		if !ok || c.Module != "" || c.Method != "" {
 			writeJSON(w, http.StatusBadRequest, desktopErr("EINVAL", "tier must be default, app, or full, and sent alone"))
+			return
+		}
+		if !artifact.DesktopTierAllows(tier, next) && !desktopAnswered(id, c.AskID) {
+			writeJSON(w, http.StatusForbidden, desktopErr("EPERM", "more access is given in answer to a question that is up"))
 			return
 		}
 		if err := artifact.SetDesktopTier(id, next); err != nil {
@@ -342,6 +366,10 @@ func (s *Server) artifactDesktop(w http.ResponseWriter, r *http.Request) {
 		opts := argMap(c.Args, 0)
 		title, _ := opts["title"].(string)
 		msg, _ := opts["body"].(string)
+		if !desktopNotifyPace.take(time.Now()) {
+			writeJSON(w, http.StatusOK, desktopErr("EBUSY", "too many notifications: show the next one later"))
+			return
+		}
 		st.mu.Lock()
 		ctrl := st.ctrl
 		st.mu.Unlock()
@@ -362,11 +390,15 @@ func (s *Server) artifactDesktop(w http.ResponseWriter, r *http.Request) {
 	case "globalShortcut":
 		writeJSON(w, http.StatusOK, handleDesktopShortcuts(st, c.Method, c.Args))
 	case "Menu":
-		writeJSON(w, http.StatusOK, handleDesktopMenu(st, c.Method, c.Args))
+		writeJSON(w, http.StatusOK, handleDesktopMenu(r.Context(), st, c.Method, c.Args))
 	case "app":
 		writeJSON(w, http.StatusOK, handleDesktopApp(st, c.Method, c.Args))
 	case "tray":
 		writeJSON(w, http.StatusOK, handleDesktopTray(st, c.Method, c.Args))
+	case "dialog":
+		writeJSON(w, http.StatusOK, handleDesktopDialog(r.Context(), c.Method, c.Args))
+	case "clipboard":
+		writeJSON(w, http.StatusOK, handleDesktopClipboard(r.Context(), c.Method, c.Args))
 	case "install":
 		writeJSON(w, http.StatusOK, handleDesktopInstall(st, a, cfg, c.Method))
 	default:
@@ -482,6 +514,13 @@ const (
 	desktopOptionText  = 512
 )
 
+// the least a window is, whatever the page asks: its shell's bar and a whole
+// question fit in it
+const (
+	desktopWidthLeast  = 360
+	desktopHeightLeast = 280
+)
+
 // desktopOptions is the options of opts a window takes.
 func desktopOptions(opts map[string]any) map[string]any {
 	out := map[string]any{}
@@ -490,8 +529,22 @@ func desktopOptions(opts map[string]any) map[string]any {
 			continue
 		}
 		switch t := v.(type) {
-		case bool, float64:
+		case bool:
 			out[k] = v
+		case float64:
+			switch k {
+			case "width", "minWidth":
+				t = max(t, desktopWidthLeast)
+			case "height", "minHeight":
+				t = max(t, desktopHeightLeast)
+			case "maxWidth", "maxHeight": // 0 or less is no most at all
+				if t > 0 && k == "maxWidth" {
+					t = max(t, desktopWidthLeast)
+				} else if t > 0 {
+					t = max(t, desktopHeightLeast)
+				}
+			}
+			out[k] = t
 		case string:
 			if len(t) <= desktopOptionText {
 				out[k] = v
@@ -512,7 +565,10 @@ func desktopBounds(b map[string]any) map[string]any {
 		}
 		lo, hi := -32768.0, 32768.0
 		if k == "width" || k == "height" {
-			lo, hi = 100, 10000
+			lo, hi = desktopWidthLeast, 10000
+			if k == "height" {
+				lo = desktopHeightLeast
+			}
 		}
 		out[k] = min(max(v, lo), hi)
 	}
@@ -528,19 +584,14 @@ func (st *desktopState) held(tier artifact.DesktopTier) {
 	if artifact.DesktopTierAllows(tier, artifact.DesktopTierApp) {
 		return
 	}
+	st.dropShortcuts()
+	st.dropTray()
 	st.mu.Lock()
-	clear(st.shortcuts)
-	st.trayID = ""
 	ctrl := st.ctrl
 	st.mu.Unlock()
-	if bridge := currentDesktopBridge(); bridge != nil {
-		bridge.UnregisterAllShortcuts(st.artID)
-		bridge.RemoveTray(st.artID)
-	}
 	if ctrl != nil {
 		ctrl.SetIgnoreMouseEvents(false)
 		ctrl.SetVisibleOnAllWorkspaces(false)
-		ctrl.RemoveTray()
 	}
 }
 
@@ -551,6 +602,12 @@ func handleDesktopWindow(st *desktopState, method string, args []any) map[string
 	st.mu.Lock()
 	ctrl := st.ctrl
 	st.mu.Unlock()
+	switch method {
+	case "setBounds", "place", "show", "hide", "print":
+		if desktopAsked() {
+			return desktopErr("EBUSY", desktopAsking)
+		}
+	}
 	switch method {
 	case "setOptions", "getOptions":
 		var opts map[string]any
@@ -693,6 +750,7 @@ func handleDesktopShortcuts(st *desktopState, method string, args []any) map[str
 			return desktopErr("EAGAIN", "this page has too many shortcuts")
 		}
 		st.shortcuts[accel] = cbID
+		st.look()
 		st.mu.Unlock()
 		if bridge != nil {
 			if ok := bridge.RegisterShortcut(st.artID, cbID, accel, st.sink()); !ok {
@@ -703,6 +761,21 @@ func handleDesktopShortcuts(st *desktopState, method string, args []any) map[str
 				st.mu.Unlock()
 				return desktopOK(false)
 			}
+		}
+		// the viewer may have taken the access back while the key was being
+		// registered, after its shortcuts were
+		if tier, err := artifact.GetDesktopTier(st.artID); err == nil && !artifact.DesktopTierAllows(tier, artifact.DesktopTierApp) {
+			st.held(tier)
+			return desktopErr("EPERM", "the viewer took the access back")
+		}
+		st.mu.Lock()
+		kept := st.shortcuts[accel] != ""
+		st.mu.Unlock()
+		if !kept { // taken back, or the page is gone, before the key was registered
+			if bridge != nil {
+				bridge.UnregisterShortcut(st.artID, accel)
+			}
+			return desktopOK(false)
 		}
 		return desktopOK(true)
 	case "unregister":
@@ -715,19 +788,14 @@ func handleDesktopShortcuts(st *desktopState, method string, args []any) map[str
 		}
 		return desktopOK(true)
 	case "unregisterAll":
-		st.mu.Lock()
-		clear(st.shortcuts)
-		st.mu.Unlock()
-		if bridge != nil {
-			bridge.UnregisterAllShortcuts(st.artID)
-		}
+		st.dropShortcuts()
 		return desktopOK(true)
 	default:
 		return desktopErr("EINVAL", "unknown globalShortcut method "+method)
 	}
 }
 
-func handleDesktopMenu(st *desktopState, method string, args []any) map[string]any {
+func handleDesktopMenu(ctx context.Context, st *desktopState, method string, args []any) map[string]any {
 	st.mu.Lock()
 	ctrl := st.ctrl
 	if method == "setApplicationMenu" {
@@ -740,7 +808,7 @@ func handleDesktopMenu(st *desktopState, method string, args []any) map[string]a
 		handleID := argStr(args, 0)
 		var items []map[string]any
 		if argAny(args, 0) != nil {
-			items = argItems(args, 1)
+			items = desktopMenu(argAny(args, 1))
 		}
 		if ext, ok := ctrl.(DesktopWindowExtras); ok {
 			_ = ext.SetApplicationMenuWithSink(handleID, items, st.sink())
@@ -749,12 +817,34 @@ func handleDesktopMenu(st *desktopState, method string, args []any) map[string]a
 		}
 		return desktopOK(true)
 	case "popup":
-		handleID := argStr(args, 0)
-		items := argItems(args, 1)
+		items := desktopMenu(argAny(args, 1))
+		// a dialog's place: a question of the shell's closes it, for it
+		// holds the app's main thread
+		mctx, done, busy := openDesktopDialog(ctx)
+		if busy != "" {
+			return desktopErr("EBUSY", busy)
+		}
+		if len(items) == 0 {
+			done()
+			return desktopOK(true)
+		}
+		if !desktopMenuPace.take(time.Now()) {
+			done()
+			return desktopErr("EBUSY", "too many menus: open the next one later")
+		}
+		// said once the menu's place is free: the page may open a dialog then
+		var said []func()
+		say := func(id, event string, payload any) {
+			said = append(said, func() { st.sink()(id, event, payload) })
+		}
 		if bridge != nil {
-			_ = bridge.PopupMenu(st.artID, handleID, items, st.sink())
+			_ = bridge.PopupMenu(mctx, st.artID, argStr(args, 0), items, say)
 		} else if ctrl != nil {
 			ctrl.PopupMenu(items)
+		}
+		done()
+		for _, f := range said {
+			f()
 		}
 		return desktopOK(true)
 	default:
@@ -763,26 +853,12 @@ func handleDesktopMenu(st *desktopState, method string, args []any) map[string]a
 }
 
 func handleDesktopApp(st *desktopState, method string, args []any) map[string]any {
-	bridge := currentDesktopBridge()
 	switch method {
 	case "setDockBadge":
-		badge := argStr(args, 0)
-		st.mu.Lock()
-		st.dockBadge = badge
-		ctrl := st.ctrl
-		st.mu.Unlock()
-		if ctrl != nil {
-			ctrl.SetDockBadge(badge)
-		}
-		if bridge != nil {
-			_ = bridge.SetDockBadge(badge)
-		}
+		st.setDock(&desktopDock.badge, desktopText(argStr(args, 0), desktopBadgeMax))
 		return desktopOK(true)
 	case "setDockIcon":
-		icon := argStr(args, 0)
-		if bridge != nil {
-			_ = bridge.SetDockIcon(icon)
-		}
+		st.setDock(&desktopDock.icon, argStr(args, 0))
 		return desktopOK(true)
 	default:
 		return desktopErr("EINVAL", "unknown app method "+method)
@@ -790,36 +866,34 @@ func handleDesktopApp(st *desktopState, method string, args []any) map[string]an
 }
 
 func handleDesktopTray(st *desktopState, method string, args []any) map[string]any {
-	if method != "set" && method != "remove" {
-		return desktopErr("EINVAL", "unknown tray method "+method)
-	}
-	handleID := ""
-	if method == "set" {
-		handleID = argStr(args, 0)
-	}
-	st.mu.Lock()
-	st.trayID = handleID
-	ctrl := st.ctrl
-	st.mu.Unlock()
-	bridge := currentDesktopBridge()
-	if method == "set" {
-		opts := argMap(args, 1)
-		if bridge != nil {
+	switch method {
+	case "set":
+		handleID, opts := argStr(args, 0), desktopTray(argMap(args, 1))
+		st.mu.Lock()
+		st.tray = true
+		st.look()
+		ctrl := st.ctrl
+		st.mu.Unlock()
+		if bridge := currentDesktopBridge(); bridge != nil {
 			if err := bridge.SetTray(st.artID, handleID, opts, st.sink()); err != nil {
 				return desktopErr("EIO", err.Error())
 			}
 		} else if ctrl != nil {
 			ctrl.SetTray(opts)
 		}
-	} else {
-		if bridge != nil {
-			bridge.RemoveTray(st.artID)
+		st.mu.Lock()
+		kept := st.tray
+		st.mu.Unlock()
+		if !kept { // taken back while it was being shown
+			st.dropTray()
 		}
-		if ctrl != nil {
-			ctrl.RemoveTray()
-		}
+		return desktopOK(true)
+	case "remove":
+		st.dropTray()
+		return desktopOK(true)
+	default:
+		return desktopErr("EINVAL", "unknown tray method "+method)
 	}
-	return desktopOK(true)
 }
 
 func handleDesktopInstall(st *desktopState, a *artifact.Artifact, cfg *artifact.DesktopConfig, method string) map[string]any {
@@ -857,11 +931,12 @@ func handleDesktopInstall(st *desktopState, a *artifact.Artifact, cfg *artifact.
 			}
 		}
 		st.mu.Lock()
-		defer st.mu.Unlock()
 		if ctrl != nil {
-			st.ctrl = ctrl
+			st.ctrl, st.plain = ctrl, false
 		}
 		st.installed = true
+		st.mu.Unlock()
+		holdDesktopWindows() // opened under a question
 		return desktopOK("installed")
 	default:
 		return desktopErr("EINVAL", "unknown install method "+method)

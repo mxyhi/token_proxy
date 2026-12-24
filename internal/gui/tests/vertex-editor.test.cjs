@@ -14,8 +14,10 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor } = require("./reader.cjs");
 
-const assets = path.resolve(__dirname, "../assets");
+// MAGPIE_GUI_ASSETS: an older assets folder, to see the test fail on it
+const assets = path.resolve(process.env.MAGPIE_GUI_ASSETS || path.resolve(__dirname, "../assets"));
 const SA = "magpie@my-project-123.iam.gserviceaccount.com";
 const presets = (added) => [
   { id: "google", name: "Google Gemini", icon: "gemini-color", kind: "vendor", chat: "https://generativelanguage.googleapis.com/v1beta/openai", note: "Gemini Developer API", added: false },
@@ -140,8 +142,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   const endpointsOf = (ed) => ed.locator(".eps .ep").evaluateAll((es) => es.map((e) => [e.querySelector(".pl").textContent, e.querySelector("code").textContent]));
   // a click, the page left where it was
   const click = async (page, loc) => {
-    await loc.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(200);
+    await inEditor(page, loc);
     const before = await loc.evaluate((e) => e.getBoundingClientRect().top);
     await loc.click();
     await page.waitForTimeout(250);
@@ -224,7 +225,26 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await press(page, posts, w.add, "save", 400), null);
       assert.equal(await ed.locator(".editor-error").textContent(), w.needed);
       assert(await focused(page, "vertex-project"));
-      assert.equal(await scroller.evaluate((e) => e.scrollTop), top, "the Add moved the editor");
+      const project = ed.locator("input.vertex-project");
+      const stays = async (what) => {
+        await page.waitForTimeout(400);
+        assert.equal(await scroller.evaluate((e) => e.scrollTop), top, what + " moved the editor");
+      };
+      await stays("the Add");
+      // WebKit scrolls the focused field into sight at a later layout, only
+      // at times (#7038): made by hand here, just after the Add and at rest
+      for (const wait of [0, 900]) {
+        await ed.locator(".bar").getByRole("button", { name: w.add, exact: true }).click();
+        await page.waitForTimeout(wait);
+        await project.evaluate((e) => e.scrollIntoView({ block: "nearest" }));
+        await stays(`the project shown ${wait}ms after the Add`);
+      }
+      // the reader's own wheel brings it into sight, and it stays there
+      await inEditor(page, project);
+      const seen = await scroller.evaluate((e) => e.scrollTop);
+      assert(seen < top, "the reader wheeled up to it");
+      await page.waitForTimeout(900);
+      assert.equal(await scroller.evaluate((e) => e.scrollTop), seen, "it stays where the reader wheeled to");
 
       // typed with stray spaces: the address shows, and Enter sends them
       // trimmed as vertex, with no key

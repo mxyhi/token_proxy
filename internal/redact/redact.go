@@ -17,9 +17,7 @@
 package redact
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
 	"html"
@@ -31,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -93,6 +92,12 @@ type Options struct {
 	// whose files or launcher changed (pii.Model's Generation) finds
 	// afresh what the old one found in a text sent before (sentSpans)
 	ModelGeneration string
+	// Unread is set by Model and ExtraModels, before they answer, where
+	// they answer without having read every text they were asked about:
+	// what they say of those is nothing yet, not that nothing is in them.
+	// Without it no message is remembered as having nothing in it while
+	// there is a model (cleanmemo.go).
+	Unread *atomic.Bool
 	// Route names where a request masked for a vendor may go (the gateway
 	// sets it: the providers a model, its fallbacks or a routing group's
 	// members are served by). A text sent on it before goes on it again
@@ -148,6 +153,11 @@ type Options struct {
 	// at, where set, is told where in the text each value apply masks,
 	// warns of or blocks is, with its hit (Places)
 	at func(start, end int, h Hit)
+	// keys makes the keys of this request's texts (keystate.go)
+	keys *textKeys
+	// touched, where set, is set where something is found in a text,
+	// whatever becomes of it (cleanmemo.go)
+	touched *bool
 }
 
 // covers says o masks what a rule of category cat finds: "" are the
@@ -194,12 +204,18 @@ type rule struct {
 	// one of fold a match can be: the pattern is only run there, as one
 	// that takes its words in any case is slow over all of a long text
 	back, ahead int
+	// near, where set, says a match can have its fold marker at s[at]: the
+	// pattern isn't run around one where none can
+	near func(s string, at int) bool
 	// cat is what turns the rule on (Options.covers): "" the secrets
 	cat string
 	// field is a rule that takes a value after a field's name and = or :,
 	// a space allowed between them: a value that is the next field's
 	// assignment is not this one's (fieldMatches)
 	field bool
+	// said is a rule that takes a person's or a device's value after a label
+	// in words, as boldPersonal does with the marks round one
+	said bool
 	// yours is a rule the user wrote (customRules)
 	yours bool
 	// anyGroup takes the first group that matched, for a pattern with a
@@ -279,7 +295,7 @@ var rules = append([]rule{
 	// at the last @ before the host, as net/url and redis-cli read it:
 	// redis://:root@agent2026@123@11.22.33.44:6379 went with only root
 	// masked and agent2026@123 as written.
-	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notAVariable, at: hiddenInURL},
+	{kind: "PASSWORD", re: lazyre.New(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]{3,})@`), markers: []string{"://"}, ok: notVariableLike, at: hiddenInURL},
 	// password = …, API_KEY: "…", as .env files and configs have them
 	{kind: "SECRET", re: lazyre.New(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames.pattern() + `)[A-Za-z0-9_.-]*` + quote + `[ \t]*[:=][ \t]*` + quote + `(` + secretCh + `{8,})`),
 		markers: secretNames.markers(), may: hasAssign, ok: secretValue, at: fieldAt, field: true},
@@ -307,9 +323,9 @@ var rules = append([]rule{
 	// and a dict or JSON text of the reply's headers holds it. Its name
 	// and its attributes (Path, Expires, HttpOnly) go as written.
 	{kind: "SECRET", re: lazyre.New(`(?im)^[ \t]*(?:[<>][ \t]*)?set-cookie2?[ \t]*:[ \t]*[^=;\s]+[ \t]*=[ \t]*"?([^;\s"]{8,})`),
-		markers: setCookieMarkers, ok: notAVariable},
+		markers: setCookieMarkers, ok: notVariableLike},
 	{kind: "SECRET", re: lazyre.New(`(?i)\\?["']set-cookie2?\\?["'][ \t]*:[ \t]*(?:\[[ \t]*)?\\?["'][^=;\s"'\\]+=([^;\s"'\\]{8,})`),
-		markers: setCookieMarkers, ok: notAVariable},
+		markers: setCookieMarkers, ok: notVariableLike},
 	// a field called key and nothing more, as providers.json has one: "key":
 	// "oc_sk_…" (#195). Only a long value of letters and digits both, since
 	// code calls anything a key: a map's "key": "value", sort_key, keyboard.
@@ -331,7 +347,7 @@ var rules = append([]rule{
 	// password = … and API_KEY: … in a config are the SECRET rule's above.
 	{kind: "SECRET", re: lazyre.New(`(?i)(?:` + secretNames.pattern() + `|pwd|api[ ]key|access[ ]key|secret[ ]key|key|\bpin(?:[ ]?code)?)` + quote +
 		`[ \t]*(?:[为為是][ \t]*[:：]?|：)[ \t]*(?:\\?["'“「])?(` + secretCh + `{3,}[A-Za-z0-9_\-/+=~!@#%^&*])`),
-		fold: cjkCopulas, back: 24, ahead: 260, at: keyAt, field: true},
+		fold: cjkCopulas, back: 24, ahead: 260, near: namedBefore, at: keyAt, field: true},
 
 	{kind: "EMAIL", re: lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), markers: []string{"@"}, bound: alnum + "_%+-", ok: realEmail, at: emailAt, cat: catPersonal},
 	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, may: digitRun(17), ok: chineseID, at: orderIDAt, cat: catPersonal},
@@ -566,8 +582,11 @@ func notCode(s string, a, b int) bool {
 	if a > 0 && (s[a-1] == '"' || s[a-1] == '\'') || !strings.HasSuffix(strings.TrimRight(s[:a], " \t"), ":") {
 		return true
 	}
-	return rest == "" || !strings.ContainsRune(";,)}]|?&<>", rune(rest[0]))
+	return rest == "" || strings.IndexByte(codeAfter, rest[0]) < 0
 }
+
+// codeAfter is what code goes on with after a type or a read (notCode).
+const codeAfter = ";,)}]|?&<>"
 
 // notUserinfo turns away what looks like an email at s[a:b] but is a
 // URL's user:password@host or user@host: its @ ends the userinfo, so
@@ -695,7 +714,10 @@ func notASlug(v string) bool {
 // stands for a variable (${TOKEN}, <token>, ****) is left alone.
 func headerValue(v string) bool {
 	v = strings.TrimSpace(v)
-	if v == "" || !notAVariable(v) {
+	if v == "" {
+		return false
+	}
+	if headerVariable(v) {
 		return false
 	}
 	notLetter := func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }
@@ -703,7 +725,7 @@ func headerValue(v string) bool {
 	if len(f) == 1 || len(f) == 2 && strings.IndexFunc(f[0], notLetter) < 0 {
 		// a word alone is prose's: a credential has a digit or a sign in it
 		cred := f[len(f)-1]
-		return len(cred) >= 8 && notAVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
+		return len(cred) >= 8 && !headerVariable(cred) && strings.IndexFunc(cred, notLetter) >= 0
 	}
 	for _, kv := range strings.Split(v, ";") {
 		if kv = strings.TrimSpace(kv); kv == "" {
@@ -975,9 +997,16 @@ var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 // value sent as written (Warn) is named by it in the record of what was
 // found, and a preview names each value by it.
 func tag(kind, v string) string {
-	h := hmac.New(sha256.New, key())
-	h.Write([]byte(kind + "\x00" + v))
-	return "{{" + kind + "_" + strings.ToLower(b32.EncodeToString(h.Sum(nil))[:8]) + "}}"
+	k := takeKeys()
+	defer giveKeys(k)
+	var name [8]byte
+	b32.Encode(name[:], k.tag(key(), kind, v)[:5])
+	for i, c := range name {
+		if 'A' <= c && c <= 'Z' {
+			name[i] = c + 'a' - 'A'
+		}
+	}
+	return "{{" + kind + "_" + string(name[:]) + "}}"
 }
 
 func placeholder(kind, v string) string {
@@ -992,7 +1021,6 @@ func placeholder(kind, v string) string {
 		values[p] = v
 		kinds[kind] = true
 		addKnown(p, v)
-		addLook(p)
 	}
 	touch(p)
 	mu.Unlock()
@@ -1036,7 +1064,6 @@ func makeRoom() {
 		}
 	}
 	reindexKnown()
-	reindexLooks()
 }
 
 // put is how o sends a value: as its placeholder, or as a made-up key of
@@ -1368,6 +1395,8 @@ func wholeWord(s string, a, b int) bool {
 // Mask swaps what o covers in s for placeholders, and says how many.
 func Mask(s string, o Options) (string, int) {
 	o.sent = true
+	o.keys = takeKeys()
+	defer giveKeys(o.keys)
 	return mask(s, withModel(o, []string{s}), o.put(), false)
 }
 
@@ -1508,6 +1537,9 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	if o.sent {
 		// the model was asked about raw
 		now := append(modelSpans(raw, o), pluginSpans(raw, o)...)
+		if len(now) > 0 {
+			o.touch()
+		}
 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
 		learnLate(raw, now, kept, o, escaped)
 		found = append(found, kept...)
@@ -1517,13 +1549,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 		found = append(found, pluginSpans(raw, o)...)
 		found = append(found, knownSpans(s, o)...)
 	}
+	if len(found) > 0 {
+		o.touch()
+	}
 	if escaped {
 		found = inStrings(raw, outsideEscapes(raw, found))
 	}
 	// a document's or a collaboration page's link is an address, not a
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
-	found = noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found))))
+	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
@@ -1534,9 +1569,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 // the text the finders read.
 func ruleSpans(s string, o Options) []span {
 	return memoRules(s, o, func() []span {
-		if len(s) >= ruleMemoMin {
-			ruleRuns.Add(1)
-		}
+		ruleRuns.Add(1)
 		var found []span
 		all := rules
 		if o.Secrets && len(o.Rules) > 0 {
@@ -1581,32 +1614,20 @@ func ruleSpans(s string, o Options) []span {
 					}
 					continue
 				}
-				a, b := m[0], m[1]
-				for g := 1; 2*g+1 < len(m); g++ {
-					if m[2*g] >= 0 {
-						a, b = m[2*g], m[2*g+1]
-						break
-					}
-					if !r.anyGroup {
-						break
-					}
-				}
-				ok := r.ok
-				if r.fix != nil {
-					var good bool
-					if a, b, good = r.fix(s, a, b); !good {
-						continue
-					}
-					ok = nil
-				}
-				if r.takes(s, a, b, ok) {
+				if a, b, ok := r.value(s, m); ok {
 					found = append(found, span{a, b, r.kind, r.by(), 0, false, knownByUnknown, ""})
 				}
 			}
 		}
 		if o.Secrets {
-			found = append(found, harSpans(s)...) // har.go
+			found = append(found, harSpans(s)...)           // har.go
+			found = append(found, markedSpans(s, lower)...) // marked.go
+			found = append(found, boldSpans(s)...)          // boldlabel.go
+			found = append(found, anchoredSpans(s)...)      // yamlanchor.go
+			found = append(found, codeSpans(s)...)          // mdvalue.go
+			found = append(found, cellSpans(s)...)          // mdvalue.go
 		}
+		found = append(found, boldPersonal(s, lower, o)...) // boldperson.go
 		for _, sp := range split {
 			found = slices.DeleteFunc(found, func(f span) bool {
 				return f.kind == "EMAIL" && f.start == sp.start && f.end <= sp.end
@@ -1614,6 +1635,28 @@ func ruleSpans(s string, o Options) []span {
 		}
 		return found
 	})
+}
+
+// value is where the value is in m, a match of r in s, and whether r takes it.
+func (r rule) value(s string, m []int) (a, b int, ok bool) {
+	a, b = m[0], m[1]
+	for g := 1; 2*g+1 < len(m); g++ {
+		if m[2*g] >= 0 {
+			a, b = m[2*g], m[2*g+1]
+			break
+		}
+		if !r.anyGroup {
+			break
+		}
+	}
+	is := r.ok
+	if r.fix != nil {
+		if a, b, ok = r.fix(s, a, b); !ok {
+			return a, b, false
+		}
+		is = nil
+	}
+	return a, b, r.takes(s, a, b, is)
 }
 
 // learnLate makes known what the model finds in raw now that it didn't
@@ -2079,6 +2122,9 @@ func (r rule) matches(s, lower string) [][]int {
 			}
 			at := i + j
 			i = at + len(f)
+			if r.near != nil && !r.near(s, at) {
+				continue
+			}
 			// from the line's start, or from where a word starts no further
 			// back than back: what the pattern takes for the text's start is
 			// where a line or a word starts in s too. The line's start is
@@ -2088,12 +2134,18 @@ func (r rule) matches(s, lower string) [][]int {
 			start := max(0, at-r.back)
 			if nl := strings.LastIndexByte(s[start:at], '\n'); nl >= 0 {
 				start += nl + 1
-			} else if start > 0 {
+			} else if start > 0 && r.near == nil {
 				for start < at && (strings.IndexByte(alnum+"_.-", s[start-1]) >= 0 || s[start]&0xc0 == 0x80) {
 					start++
 				}
 				if start == at && strings.IndexByte(alnum+"_", s[at-1]) >= 0 {
 					continue // inside a longer word
+				}
+			} else {
+				// the name near has seen can end a longer word:
+				// spring.datasource.reporting.password：
+				for s[start]&0xc0 == 0x80 {
+					start++
 				}
 			}
 			wins = append(wins, [2]int{start, min(len(s), i+r.ahead)})
@@ -2117,6 +2169,30 @@ func (r rule) matches(s, lower string) [][]int {
 		}
 	}
 	return out
+}
+
+// namedBefore says a name of a secret in English can end right before the 为,
+// 是 or ： at s[at], as few of a Chinese text's do.
+func namedBefore(s string, at int) bool {
+	head := strings.TrimRight(s[max(0, at-64):at], " \t")
+	for _, c := range cjkCopulas {
+		if t, ok := strings.CutSuffix(head, c); ok { // 密钥为：
+			head = strings.TrimRight(t, " \t")
+			break
+		}
+	}
+	if t := strings.TrimRight(head, `"'`); len(head)-len(t) == 1 {
+		head = strings.TrimSuffix(t, `\`)
+	}
+	return head != "" && head[len(head)-1] < 0x80 && (endsInLabel(head) || endsInPin(head))
+}
+
+// endsInPin says s ends in pin, pincode or pin code.
+func endsInPin(s string) bool {
+	if n := len(s) - len("code"); n > 0 && strings.EqualFold(s[n:], "code") {
+		s = strings.TrimSuffix(s[:n], " ")
+	}
+	return len(s) >= 3 && strings.EqualFold(s[len(s)-3:], "pin")
 }
 
 // findAll are r's matches in s: each of them, or, for a rule that reads
@@ -2459,8 +2535,9 @@ func containsAny(s string, subs []string) bool {
 //
 // Its hash may have any letter or digit: a model that read the placeholder
 // off an image's pixels (imgmask draws it in the box) writes a 1 for an
-// l, a 0 for an o (lookalike).
-var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9]{8}`)
+// l, a 0 for an o (lookalike), and may leave a letter out or put one in
+// (miscopied).
+var placeholderBody = lazyre.New(`[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9]{6,10}`)
 
 // The ways a model writes a placeholder's braces and the spaces in them
 // back: as given; percent-encoded, in a link's target; as an HTML page's
@@ -2479,15 +2556,17 @@ var (
 // braces, or changes the case. Any of those is put back too when what is
 // left names a placeholder this magpie made: its kind and the 8 of its
 // hash, which no other text has by chance (shensmart on Discord).
-func Restore(s string, escaped bool) string { return restore(s, escaped, nil, nil) }
+func Restore(s string, escaped bool) string { return restore(nil, s, escaped, nil, nil) }
 
 // restore is Restore, counting in put, when it isn't nil, each
 // placeholder it put a value back for, and in unresolved each placeholder
-// it no longer has a value for. Where it put each value back is
+// it no longer has a value for. g is the placeholders the model was given,
+// for one it misread or miscopied (lookalike, miscopied); nil puts back
+// only one copied right. Where it put each value back is
 // remembered (putback.go): a turn the vendor signs goes back with its
 // placeholder there, and nowhere else.
-func restore(s string, escaped bool, put map[string]int, unresolved *int) string {
-	out, backs := restoreNoting(s, escaped, put, unresolved, true)
+func restore(g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
+	out, backs := restoreNoting(g, s, escaped, put, unresolved, true)
 	if len(backs) > 0 {
 		t := trail{json: escaped, whole: true}
 		rememberPutBack(t.contexts(out, backs, nil))
@@ -2497,11 +2576,11 @@ func restore(s string, escaped bool, put map[string]int, unresolved *int) string
 
 // restoreNoting is restore, with where in what it gives back each value
 // was put back when note is set.
-func restoreNoting(s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
+func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
 	mu.RLock()
 	defer mu.RUnlock()
 	if unresolved != nil {
-		*unresolved += unresolvedIn(s)
+		*unresolved += unresolvedIn(g, s)
 	}
 	if len(values) == 0 {
 		return s, nil
@@ -2541,14 +2620,11 @@ func restoreNoting(s string, escaped bool, put map[string]int, unresolved *int, 
 		if a < last || a > 0 && isWordByte(s[a-1]) && !encodedBefore(s[:a]) || z < len(s) && isWordByte(s[z]) {
 			continue
 		}
-		p := canonical(s[a:z])
-		v, ok := values[p]
+		p, ok := meant(g, s, a, z)
 		if !ok {
-			if p, ok = lookalike(s[a:z]); !ok {
-				continue
-			}
-			v = values[p]
+			continue
 		}
+		v := values[p]
 		a, z, enc := braces(s, a, z)
 		if a < last {
 			continue
@@ -2589,13 +2665,13 @@ func restoreNoting(s string, escaped bool, put map[string]int, unresolved *int, 
 // unresolvedIn counts placeholders in s that values has no value for.
 // A canonical placeholder is enough to know magpie made one: its kind and
 // eight-letter hash are not ordinary text (canonical).
-func unresolvedIn(s string) int {
+func unresolvedIn(g *given, s string) int {
 	if !strings.Contains(s, "{{") || !strings.Contains(s, "_") {
 		return 0
 	}
 	n := 0
-	for _, p := range placeholderRe.FindAllString(s, -1) {
-		if _, ok := values[p]; !ok {
+	for _, m := range placeholderRe.FindAllStringIndex(s, -1) {
+		if _, ok := meant(g, s, m[0]+2, m[1]-2); !ok {
 			n++
 		}
 	}

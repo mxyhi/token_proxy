@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"os/exec"
@@ -133,7 +134,9 @@ type fakeDesktopBridge struct {
 	trayRemoved bool
 	popupHandle string
 	popupItems  []map[string]any
-	popupEmit   DesktopEventSink
+	popping     func(ctx context.Context) // while a popup menu is open
+	registering func()                    // as a shortcut is being registered
+	showing     func()                    // as a tray icon is being shown
 }
 
 func (f *fakeDesktopBridge) AllDisplays() []map[string]any {
@@ -153,6 +156,9 @@ func (f *fakeDesktopBridge) ShowNotification(title, body string) error {
 	return nil
 }
 func (f *fakeDesktopBridge) RegisterShortcut(artID, handleID, accelerator string, emit DesktopEventSink) bool {
+	if f.registering != nil {
+		f.registering()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.shortcuts == nil {
@@ -194,6 +200,9 @@ func (f *fakeDesktopBridge) SetDockIcon(icon string) error {
 	return nil
 }
 func (f *fakeDesktopBridge) SetTray(_ string, handleID string, opts map[string]any, emit DesktopEventSink) error {
+	if f.showing != nil {
+		f.showing()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.trayHandle, f.trayOpts, f.trayEmit, f.trayRemoved = handleID, opts, emit, false
@@ -204,10 +213,15 @@ func (f *fakeDesktopBridge) RemoveTray(_ string) {
 	defer f.mu.Unlock()
 	f.trayRemoved = true
 }
-func (f *fakeDesktopBridge) PopupMenu(_ string, handleID string, items []map[string]any, emit DesktopEventSink) error {
+func (f *fakeDesktopBridge) PopupMenu(ctx context.Context, _, handleID string, items []map[string]any, emit DesktopEventSink) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.popupHandle, f.popupItems, f.popupEmit = handleID, items, emit
+	f.popupHandle, f.popupItems = handleID, items
+	open := f.popping
+	f.mu.Unlock()
+	if open != nil {
+		open(ctx)
+	}
+	emit(handleID, "click", map[string]any{"item": "c2"})
 	return nil
 }
 
@@ -337,8 +351,16 @@ func TestDesktopHostBridgeDelegationAndCallbacks(t *testing.T) {
 	if code, _ := call("Menu", "popup", "pop-1", []any{map[string]any{"label": "Copy", "click": "c2"}}); code != "" {
 		t.Fatalf("Menu.popup failed: %s", code)
 	}
-	if bridge.popupEmit == nil || bridge.popupHandle != "pop-1" {
+	if bridge.popupHandle != "pop-1" {
 		t.Fatal("expected bridge popup menu call")
+	}
+	select {
+	case ev := <-evCh:
+		if ev.ID != "pop-1" || ev.Event != "click" {
+			t.Fatalf("unexpected popup menu event: %#v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for popup menu SSE event")
 	}
 
 	// Tray set & click
@@ -370,6 +392,26 @@ func TestDesktopHostBridgeDelegationAndCallbacks(t *testing.T) {
 	bridge.mu.Unlock()
 	if remShortcuts != 0 || !trayRemoved {
 		t.Fatalf("expected tier downgrade to clear shortcuts (%d) and remove tray (%v)", remShortcuts, trayRemoved)
+	}
+}
+
+// The viewer takes the access back while the system is being given the key:
+// their click has nothing to unregister yet, and the key stays taken.
+func TestDesktopShortcutEndsWithTheAccess(t *testing.T) {
+	id, _, call := deskPage(t)
+	setTier(t, id, artifact.DesktopTierApp)
+	bridge := &fakeDesktopBridge{registering: func() {
+		setTier(t, id, artifact.DesktopTierDefault)
+		desktopStateOf(id, nil).held(artifact.DesktopTierDefault)
+	}}
+	SetDesktopHostBridge(bridge)
+	t.Cleanup(func() { SetDesktopHostBridge(nil) })
+
+	if code, _ := call("globalShortcut", "register", "gs", "Cmd+V"); code != "EPERM" {
+		t.Errorf("a shortcut registered past the access: %q", code)
+	}
+	if n := len(bridge.shortcuts); n != 0 {
+		t.Errorf("%d shortcuts are still the page's", n)
 	}
 }
 

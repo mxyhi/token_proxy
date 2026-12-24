@@ -181,6 +181,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"%d fewer models":                             "少了 %d 个模型",
 		"same as last time":                           "与上次相同，没有变化",
 		"%d models from its list":                     "它的列表中有 %d 个模型",
+		"%d of %d keys not read":                      "%d 个密钥没读到（共 %d 个）",
 		"%d for agents (↵ picks)":                     "%d 个给 Agent（↵ 选择）",
 		"no model list · %s · m asks again":           "没有模型列表 · %s · m 重新获取",
 		"nothing to test":                             "没有可测试的",
@@ -227,7 +228,13 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"o switches it on":                                                      "o 开启它",
 		"family %s":                                                             "家族 %s",
 		"groups only":                                                           "仅分组",
-		"couldn't list its models: %s":                                          "无法列出它的模型：%s",
+		"Out of quota or rate limited":                                          "额度用完或被限流时",
+		"Only out of quota":                                                     "仅额度用完时",
+		"Never":                                                                 "从不",
+		"rests: %s":                                                             "暂停：%s",
+		"%s rests: %s":                                                          "%s 暂停：%s",
+		"%s's limits are the vendor's own: it always rests for them": "%s 的限额是供应商自己的：遇到时总会暂停",
+		"couldn't list its models: %s":                               "无法列出它的模型：%s",
 		"no WorkBuddy (China), Trae CN, MiniMax Code, Qoder or check-in plugin account is signed in · only they have the daily check-in": "没有登录 WorkBuddy（国内版）、Trae CN、MiniMax Code、Qoder 或签到插件的账号 · 只有它们有每日签到",
 		"%s checked in today":                            "%s 今天已签到",
 		"a %d-day streak":                                "连续 %d 天",
@@ -261,6 +268,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"no price":      "无价格",
 		"no calls in this time · route an agent through magpie and its usage shows up here": "这段时间没有调用 · 让 Agent 通过 magpie 路由，用量就会显示在这里",
 		"no calls through magpie in this time":                                              "这段时间没有经过 magpie 的调用",
+		"couldn't read %s, so calls may be missing here":                                    "读不到 %s，这里可能缺少部分调用",
 		"not through magpie · the agents' own requests, read from their session files":      "不经过 magpie · Agent 自己的请求，读自它们的会话文件",
 		"%s tokens":              "%s token",
 		"%d call%s":              "%d 次调用%s",
@@ -449,6 +457,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"snapshots every agent's current settings": "保存每个 Agent 当前设置的快照",
 		"provider":                             "供应商",
 		"list/groups only":                     "仅列表/分组",
+		"rests":                                "暂停",
 		"on/off":                               "开/关",
 		"fetch models":                         "获取模型",
 		"test":                                 "测试",
@@ -569,7 +578,8 @@ intent="一个简单问题"（由分组的 classifier=<模型> 判断）· compa
 time=09:00-18:00（22:00-08:00 跨过午夜）· days=mon-fri · tz=Asia/Shanghai（不填则用这台电脑的时区）· folders=~/work/acme,~/oss · except-folders=~/old · at=<n> 指定它的位置
 when="effort is not off" · when="tokens < 20k" · when="agent is not codex" · when=subagent · when="message contains …" · when="system matches ^You are a title"
 use-effort=low|medium|high|xhigh|max：不管 Agent 要求什么，都以这个推理强度请求模型
-或 pause=<模型> time=… days=… agents=… folders=… except-folders=…：届时把该模型排除在分组之外，连回退也不用`,
+或 pause=<模型> time=… days=… agents=… folders=… except-folders=…：届时把该模型排除在分组之外，连回退也不用
+加 after=100m：它在这段时间（没写时间就是当天）用满这么多 token 后才排除（cache-reads：缓存读取也算）`,
 
 		// Hermes's side tasks (hermes_aux.go), as the GUI says them
 		"Vision":               "视觉",

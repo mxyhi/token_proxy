@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -104,6 +106,8 @@ func TestHubMCPToolsOnDemand(t *testing.T) {
 		// the agent's own names for it: Alma's, Claude Code's
 		`{"name":"magpie__github_create_issue","arguments":{"title":"a"}}`,
 		`{"name":"mcp__magpie__github__create_issue","arguments":{"title":"a"}}`,
+		// as the instructions shorten a tool after its server's first
+		`{"name":"__create_issue","arguments":{"title":"a"}}`,
 	} {
 		ran := readMCP(t, hubPost(h, "opencode", here, toolsCall(hubCallTool, args)))
 		if ran.Result.IsError || ran.Result.Content[0].Text != "ran github create_issue" {
@@ -229,10 +233,18 @@ func TestHubFindToolsSaysWhatIsBehind(t *testing.T) {
 	if !strings.Contains(first, "magpie-image (Generate and edit images)") || !strings.Contains(first, "notes") {
 		t.Fatalf("find_tools' first line doesn't say what is behind it: %q", first)
 	}
-	for _, x := range []string{"generate_image (Generate an image from a text prompt)", "note_op12", "query"} {
+	for _, x := range []string{"magpie-image__generate_image (Generate an image from a text prompt)", "notes__note_op1", "__note_op12", "query"} {
 		if !strings.Contains(find, x) {
 			t.Fatalf("find_tools' description has no %q: %s", x, find)
 		}
+	}
+	// the same on every ask, or each would miss the prompt cache
+	if again := listedSpecs(t, hubPost(h, "opencode", here, toolsList).Body.String())[hubFindTool]; again != find {
+		t.Fatalf("asked again, find_tools says\n%s\nit said\n%s", again, find)
+	}
+	say := initInstructions(t, hubPost(h, "opencode", here, hubInit).Body.String())
+	if again := initInstructions(t, hubPost(h, "opencode", here, hubInit).Body.String()); again != say || !strings.Contains(say, "magpie-image__generate_image") {
+		t.Fatalf("asked again, the instructions are\n%s\nthey were\n%s", again, say)
 	}
 
 	// forty servers of twenty tools each: the description stays bounded
@@ -522,5 +534,147 @@ func TestHubMemorySearchAlwaysLoaded(t *testing.T) {
 		if m && n != want {
 			t.Errorf("%s is marked always loaded too", n)
 		}
+	}
+}
+
+// A name the server doesn't list is asked of it all the same, and when the
+// server refuses it, the answer says which of its tools are close: only
+// "unknown tool" left a model to guess again (srafyhucl-cpu, #9654). The
+// server's own words come first, as they were, and one that runs, or a
+// listed tool that failed, or a server whose list isn't known is answered
+// as before.
+func TestHubUnlistedToolSaysWhatIsClose(t *testing.T) {
+	fresh(t)
+	var ts []HubTool
+	for _, n := range []string{"get_me", "get_commit", "get_file_contents", "get_label", "get_latest_release", "get_tag", "get_teams", "issue_read", "issue_write"} {
+		ts = append(ts, HubTool{Server: "github", Tool: n, Spec: hubSpec(n)})
+	}
+	f := &fakeHub{on: true,
+		tools:   map[string][]HubTool{"opencode": ts},
+		servers: map[string][]HubServer{"opencode": {{Name: "github"}, {Name: "down"}}},
+	}
+	f.call = func(_ context.Context, server, tool string) (json.RawMessage, error) {
+		switch tool {
+		case "old_name":
+			return json.RawMessage(`{"content":[{"type":"text","text":"ran"}]}`), nil
+		case "says_itself":
+			return json.RawMessage(`{"content":[{"type":"text","text":"no such tool"}],"isError":true,"_meta":{"a":1}}`), nil
+		case "bare":
+			return json.RawMessage(`{"isError":true}`), nil
+		}
+		return nil, errors.New(`unknown tool "` + tool + `" (-32602)`)
+	}
+	withHub(t, f)
+	h := lanGuard(New().Handler())
+	const refused = `The MCP server github couldn't run get_issue: unknown tool "get_issue" (-32602)`
+	issues := "github lists no tool called get_issue. Close to it:\n"
+	for _, n := range []string{"issue_read", "issue_write", "get_me", "get_commit", "get_file_contents"} {
+		issues += "- github__" + n + ": Does " + n + "\n"
+	}
+	every := "github lists no tool called %s. What it lists: github (9 tools: get_me, get_commit, get_file_contents, get_label, get_latest_release, get_tag, get_teams, issue_read, issue_write)."
+	for _, c := range []struct {
+		name string
+		want []string
+	}{
+		{"github__get_issue", []string{refused, issues}},
+		{"github__frobnicate", []string{`The MCP server github couldn't run frobnicate: unknown tool "frobnicate" (-32602)`, fmt.Sprintf(every, "frobnicate")}},
+		{"github__says_itself", []string{"no such tool", fmt.Sprintf(every, "says_itself")}},
+		{"github__bare", []string{fmt.Sprintf(every, "bare")}},
+		{"github__old_name", []string{"ran"}},
+		{"github__get_me", []string{`The MCP server github couldn't run get_me: unknown tool "get_me" (-32602)`}},
+		{"down__get_issue", []string{`The MCP server down couldn't run get_issue: unknown tool "get_issue" (-32602)`}},
+	} {
+		for how, body := range map[string]string{
+			"tools/call": toolsCall(c.name, `{}`),
+			"call_tool":  toolsCall(hubCallTool, `{"name":"`+c.name+`"}`),
+		} {
+			m := readMCP(t, hubPost(h, "opencode", here, body))
+			var got []string
+			for _, p := range m.Result.Content {
+				got = append(got, p.Text)
+			}
+			if m.Error != nil || !slices.Equal(got, c.want) || m.Result.IsError != (c.name != "github__old_name") {
+				t.Errorf("%s %s: %q (error %v)\nwant %q", how, c.name, got, m.Result.IsError, c.want)
+			}
+		}
+	}
+	// a script is thrown both, so it can tell its model
+	code, _ := json.Marshal(map[string]string{"code": `try { await tools.github__get_issue({}) } catch (e) { return e.message }`})
+	if m := readMCP(t, hubPost(h, "opencode", here, toolsCall(hubCodeTool, string(code)))); m.Result.IsError || !strings.Contains(m.Result.Content[0].Text, refused+"\n"+strings.TrimSpace(issues)) {
+		t.Errorf("run_code: %+v", m)
+	}
+	// the request log keeps the server's reason
+	if rows := mcpRows(t); !slices.ContainsFunc(rows, func(r usage.Record) bool { return r.Requested == "github__get_issue" && r.Error == refused }) {
+		t.Errorf("rows %+v", rows)
+	}
+}
+
+// A name or a query of any length is answered at once: each word was
+// compared with every tool's, and a request of megabytes of them kept a
+// core busy long after its caller was gone. Past hubNameMax a name is no
+// tool's, whatever it ends with, and of a query hubQueryMax is looked for.
+func TestHubLongNamesAndQueriesAreBounded(t *testing.T) {
+	fresh(t)
+	f := &fakeHub{on: true,
+		tools:   map[string][]HubTool{"opencode": manyHubTools(20)},
+		servers: map[string][]HubServer{"opencode": {{Name: "github"}, {Name: "fs"}}},
+	}
+	f.call = func(_ context.Context, _, tool string) (json.RawMessage, error) {
+		return json.RawMessage(`{"content":[{"type":"text","text":"ran ` + tool + `"}]}`), nil
+	}
+	withHub(t, f)
+	h := lanGuard(New().Handler())
+	call := func(tool string, args map[string]any) string {
+		t.Helper()
+		b, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := readMCP(t, hubPost(h, "opencode", here, toolsCall(tool, string(b))))
+		if m.Error != nil || len(m.Result.Content) == 0 {
+			t.Fatalf("%s: %+v", tool, m)
+		}
+		return m.Result.Content[0].Text
+	}
+	const tool = "github__create_issue"
+	// as an agent names it, up to the longest one looked for
+	most := strings.Repeat("a ", (hubNameMax-len(tool))/2) + tool
+	if len(most) != hubNameMax {
+		t.Fatalf("%d bytes, not %d", len(most), hubNameMax)
+	}
+	script := func(name string) string {
+		return `try { return await tools[` + fmt.Sprintf("%q", name) + `]({}) } catch (e) { return e.message }`
+	}
+	if got := call(hubCallTool, map[string]any{"name": most}); got != "ran create_issue" {
+		t.Errorf("call_tool of a name of %d: %.300q", len(most), got)
+	}
+	if got := call(hubCodeTool, map[string]any{"code": script(most)}); !strings.Contains(got, "ran create_issue") {
+		t.Errorf("run_code of a name of %d: %.300q", len(most), got)
+	}
+	// past it neither found nor near anything
+	long := "a " + most
+	if got, want := call(hubCallTool, map[string]any{"name": long}), "No tool is called "+long+". "+hubFindTool+" gives the tools' names."; got != want {
+		t.Errorf("call_tool of a name of %d: %.600q", len(long), got)
+	}
+	if got := call(hubCodeTool, map[string]any{"code": script(long)}); !strings.Contains(got, "no tool is called "+long) || strings.Contains(got, "close to it") {
+		t.Errorf("run_code of a name of %d: %.600q", len(long), got)
+	}
+	// one a server is asked for that it doesn't list
+	if near := hubNear(hubTools(context.Background(), "opencode"), "create_issue"+strings.Repeat("_x", hubNameMax)); near != nil {
+		t.Errorf("%d tools near a name past hubNameMax", len(near))
+	}
+	// a query is looked for by its start alone
+	var many strings.Builder
+	for i := range hubQueryMax {
+		fmt.Fprintf(&many, "w%d ", i)
+	}
+	if n := len(strings.Join(hubKeyWords(many.String()), "")); n == 0 || n > hubQueryMax {
+		t.Errorf("%d bytes of key words from a query of %d", n, many.Len())
+	}
+	if n := len(strings.Join(hubKeyWords(strings.Repeat("截图", hubQueryMax)), "")); n == 0 || n > hubQueryMax {
+		t.Errorf("%d bytes of key words from a long Chinese query", n)
+	}
+	if got := call(hubFindTool, map[string]any{"query": "create issue" + strings.Repeat(" ", hubQueryMax) + many.String()}); !strings.Contains(got, tool) {
+		t.Errorf("find_tools with a long query: %.300q", got)
 	}
 }

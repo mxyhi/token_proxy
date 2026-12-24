@@ -3,6 +3,7 @@ package skydive
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,14 +56,18 @@ func TestParseCommands(t *testing.T) {
 
 func TestAmbiguousCommands(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"type":"hold","key":"a","button":"left"}`:    "ambiguous_key_change",
-		`{"type":"press","key":"a","character":"b"}`:   "ambiguous_key_command",
-		`{"type":"hotkey","name":"copy","key":"c"}`:    "ambiguous_key_command",
-		`{"type":"hotkey"}`:                            "unsupported_hotkey",
-		`{"x":1}`:                                      "invalid_command",
-		`{"type":"move","x":{"absolute":1}}`:           "",
-		`{"type":"move","x":{}}`:                       "invalid_command",
-		`{"type":"hotkey","keys":["mission_control"]}`: "",
+		`{"type":"hold","key":"a","button":"left"}`:          "ambiguous_key_change",
+		`{"type":"hold","character":"1"}`:                    "", // as ChatGPT's model sends it
+		`{"type":"release","character":"1"}`:                 "",
+		`{"type":"hold","character":"1","key":"a"}`:          "ambiguous_key_change",
+		`{"type":"release","character":"1","button":"left"}`: "ambiguous_key_change",
+		`{"type":"press","key":"a","character":"b"}`:         "ambiguous_key_command",
+		`{"type":"hotkey","name":"copy","key":"c"}`:          "ambiguous_key_command",
+		`{"type":"hotkey"}`:                                  "unsupported_hotkey",
+		`{"x":1}`:                                            "invalid_command",
+		`{"type":"move","x":{"absolute":1}}`:                 "",
+		`{"type":"move","x":{}}`:                             "invalid_command",
+		`{"type":"hotkey","keys":["mission_control"]}`:       "",
 	} {
 		if _, err := ParseCommand(json.RawMessage(raw)); code(err) != want {
 			t.Errorf("%s: %v, want %q", raw, err, want)
@@ -82,6 +87,9 @@ func TestParseOtherEvents(t *testing.T) {
 		`{"type":"computer.safety.finished","outcome":"blocked","explanation":"Action: Permanently delete the whole mailbox.\nReason: This would cause major irreversible destruction."}`: func(e Event) bool {
 			return e.Outcome == "blocked" && e.Why == "This would cause major irreversible destruction."
 		},
+		`{"type":"computer.inspect.started","event_id":"e","input_video_capture_ntp_ms":3975472800123.4}`: func(e Event) bool {
+			return e.Seen.Equal(FromNTP(3975472800123.4)) && e.Seen.Year() == 2025
+		},
 		`{"type":"unheard.of","x":[1]}`: func(e Event) bool { return e.Type == "unheard.of" && strings.Contains(string(e.Raw), "[1]") },
 	} {
 		if e, err := ParseEvent([]byte(raw)); err != nil || !check(e) {
@@ -91,8 +99,9 @@ func TestParseOtherEvents(t *testing.T) {
 }
 
 func TestResults(t *testing.T) {
-	at := time.UnixMicro(1766484000123500)
-	b := ResultsEvent([]Result{ResultOf("a", at, nil), ResultOf("b", at, errors.New("x")), ResultOf("c", at, fails("unsupported_key", "k"))}, nil)
+	at := 1439060483 * time.Microsecond
+	b := ResultsEvent([]Result{ResultOf("a", at, nil), ResultOf("b", at, errors.New("x")), ResultOf("c", at, fails("unsupported_key", "k")),
+		ResultOf("d", at, errInterrupted), ResultOf("e", at, fails(byReview, "")), ResultOf("f", at, fails(tooOld, "")), ResultOf("g", at, fails(noDetail, ""))}, nil)
 	var v struct {
 		Type    string
 		EventID string `json:"event_id"`
@@ -102,18 +111,20 @@ func TestResults(t *testing.T) {
 	if err := json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Type != "computer.command.results" || v.EventID == "" || v.Held == nil || len(v.Results) != 3 {
+	if v.Type != "computer.command.results" || v.EventID == "" || v.Held == nil || len(v.Results) != 7 {
 		t.Fatalf("%s", b)
 	}
-	if r := v.Results[0]; r["status"] != "succeeded" || r["timestamp"] != 1766484000123.5 || r["code"] != nil {
+	if r := v.Results[0]; r["status"] != "succeeded" || r["timestamp"] != 1439.060483 || r["code"] != nil {
 		t.Errorf("done: %v", r)
 	}
 	// a failed result without a code is refused
 	if r := v.Results[1]; r["status"] != "failed" || r["code"] != "execution_failed" {
 		t.Errorf("failed: %v", r)
 	}
-	if r := v.Results[2]; r["code"] != "unsupported_key" {
-		t.Errorf("failed with a code: %v", r)
+	for i, want := range []string{"failed unsupported_key", "interrupted user_input", "interrupted review_cancelled", "skipped stale_context", "skipped no_more_detail"} {
+		if r := v.Results[2+i]; fmt.Sprint(r["status"], " ", r["code"]) != want || r["timestamp"] != nil {
+			t.Errorf("%s: %v", want, r)
+		}
 	}
 }
 
@@ -157,6 +168,11 @@ func TestOfferBody(t *testing.T) {
 	// the vendor refuses null for a list
 	if s.Computer.Drawing.Supported == nil || s.Computer.Keyboard.Keys == nil || s.Computer.Keyboard.Hot == nil {
 		t.Errorf("a list left null: %.300s", b)
+	}
+	for _, on := range []bool{true, false} {
+		if b := (Offer{Inspect: on}).Body(); strings.Contains(string(b), `"inspect":true`) != on || strings.Contains(string(b), `"inspect":false`) {
+			t.Errorf("shown closer %v: %s", on, b)
+		}
 	}
 	if b := (Offer{Model: ModelFastest}).Body(); strings.Contains(string(b), `"context"`) || !strings.Contains(string(b), ModelFastest) {
 		t.Errorf("%s", b)

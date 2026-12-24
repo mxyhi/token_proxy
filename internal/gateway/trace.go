@@ -487,6 +487,10 @@ type Weighed struct {
 	CapWindow string `json:"capWindow,omitempty"`
 	CapOwn    bool   `json:"capOwn,omitempty"`
 	CapSpends string `json:"capSpends,omitempty"`
+	// CapPace: held as CapWindow is kept to its pace and more of it is
+	// used than its time gone by (provider/cap_pace.go): Capped is then
+	// the share of its time gone by, CapBack when time has caught up
+	CapPace bool `json:"capPace,omitempty"`
 	// PastCap: at or past the usage cap set on it, and not held there as
 	// the request is one the caps don't hold, Claude Code's auto mode
 	// check (capsPass, maoye_eth on X)
@@ -520,11 +524,13 @@ type Weighed struct {
 	SpendRate   float64    `json:"spendRate,omitempty"`
 	// Budget: the SpendCap is the provider's budget for SpendPeriod (day,
 	// week or month, #1410), not a key's; SpendFlight is what its
-	// requests under way are held at besides Spent, BudgetUnread that
-	// what it spent can't be read, so it is held rather than guessed
-	Budget       bool    `json:"budget,omitempty"`
-	BudgetUnread bool    `json:"budgetUnread,omitempty"`
-	SpendFlight  float64 `json:"spendFlight,omitempty"`
+	// requests under way are held at besides Spent
+	Budget      bool    `json:"budget,omitempty"`
+	SpendFlight float64 `json:"spendFlight,omitempty"`
+	// SpendUnread: why what the key or the provider spent can't be told,
+	// so it is held rather than guessed: which file of the usage log can't
+	// be read
+	SpendUnread string `json:"spendUnread,omitempty"`
 	// BudgetTokens: the Budget is one of tokens (SpendCap 0): TokensUsed
 	// of BudgetTokens over SpendPeriod, TokensFlight held by requests
 	// under way, BudgetCacheReads that cache reads count

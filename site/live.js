@@ -77,7 +77,7 @@
 
 import { LEVEL, parseRules, canRead, Store } from "./livedb.js";
 import { madeOnce, callerOf } from "./groups.js";
-import { json, refuse, sha256, randomToken, same, held, schema, capsOf, SITE, CONTENT } from "./shares.js";
+import { json, refuse, sha256, randomToken, same, held, schema, capsOf, SITE, PAGES, CONTENT } from "./shares.js";
 
 export const TOKEN_TTL = 12 * 36e5;
 const CODE_TTL = 10 * 6e4;
@@ -160,6 +160,22 @@ const liveSchema = (db) => madeOnce(made, db, async () => {
 });
 
 const enc = (s) => new TextEncoder().encode(s);
+
+// runesOn is where in s, from at on, n code points end, and how many of
+// them there were: fewer at its end.
+function runesOn(s, at, n) {
+  let i = 0;
+  for (; i < n && at < s.length; i++) at += s.codePointAt(at) > 0xffff ? 2 : 1;
+  return { at, n: i };
+}
+
+// spliceOf is a journaled text op as the ones after it are moved by it:
+// where it is, what it takes out and how many code points it puts in. One
+// that sets the whole text moves none.
+function spliceOf(seq, op) {
+  if (!op || typeof op.set === "string") return [];
+  return [{ seq, idx: Math.max(0, op.index | 0), del: Math.max(0, op.delete | 0), ins: [...String(op.insert || "")].length }];
+}
 function b64u(bytes) {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
@@ -294,11 +310,11 @@ function sixDigits() {
 
 // the mail with a code, in the viewer's language
 const MAIL = {
-  en: ["Your magpie sign-in code: %s", "Your code to sign in on usemagpie.ai is %s.", "It works for 10 minutes. If you didn't ask for it, you can ignore this email."],
-  zh: ["你的 magpie 登录验证码：%s", "你在 usemagpie.ai 登录的验证码是 %s。", "10 分钟内有效。如果不是你本人操作，忽略这封邮件即可。"],
-  "zh-tw": ["你的 magpie 登入驗證碼：%s", "你在 usemagpie.ai 登入的驗證碼是 %s。", "10 分鐘內有效。如果不是你本人操作，忽略這封郵件即可。"],
-  ja: ["magpie のサインインコード：%s", "usemagpie.ai にサインインするコードは %s です。", "10 分間有効です。心当たりがなければ、このメールは無視してください。"],
-  de: ["Dein magpie-Anmeldecode: %s", "Dein Code für die Anmeldung auf usemagpie.ai ist %s.", "Er gilt 10 Minuten. Wenn du ihn nicht angefordert hast, ignoriere diese E-Mail einfach."],
+  en: ["Your magpie sign-in code: %s", "Your code to sign in on magpieusercontent.com is %s.", "It works for 10 minutes. If you didn't ask for it, you can ignore this email."],
+  zh: ["你的 magpie 登录验证码：%s", "你在 magpieusercontent.com 登录的验证码是 %s。", "10 分钟内有效。如果不是你本人操作，忽略这封邮件即可。"],
+  "zh-tw": ["你的 magpie 登入驗證碼：%s", "你在 magpieusercontent.com 登入的驗證碼是 %s。", "10 分鐘內有效。如果不是你本人操作，忽略這封郵件即可。"],
+  ja: ["magpie のサインインコード：%s", "magpieusercontent.com にサインインするコードは %s です。", "10 分間有効です。心当たりがなければ、このメールは無視してください。"],
+  de: ["Dein magpie-Anmeldecode: %s", "Dein Code für die Anmeldung auf magpieusercontent.com ist %s.", "Er gilt 10 Minuten. Wenn du ihn nicht angefordert hast, ignoriere diese E-Mail einfach."],
 };
 function mailLang(lang) {
   const l = typeof lang === "string" ? lang.toLowerCase() : "";
@@ -334,10 +350,16 @@ function cors(res) {
 const rtError = (status, code, message) => cors(json({ error: { code, message } }, status));
 
 
+// AI requests an hour that shared pages may make on this server's key: from
+// one caller, on one share, and on all of them
+const SAMPLE_RATE = 20;
+const SAMPLE_SHARE_RATE = 200;
+const SAMPLE_ALL_RATE = 2000;
+
 // live answers whether a share with these capabilities has anything here
 // (user too: a page that asks who is viewing needs the session the link
 // page signs in)
-export const live = (caps) => !!(caps && (caps.db || caps.room || caps.user || caps.endpoints || caps.server || caps.sample));
+export const live = (caps) => !!(caps && (caps.db || caps.room || caps.user || caps.endpoints || caps.server || caps.sample || caps.reads));
 
 // commented answers whether a share's link takes comments. Its owner says
 // so (the comments a version or PATCH /access carries), and a link made
@@ -417,7 +439,7 @@ export async function drop(env, id) {
 }
 
 async function shareRow(db, id) {
-  return db.prepare("SELECT token, title, version, caps, owner_id, owner_name, access, default_role, epoch, comments, artifact_version FROM shares WHERE id = ?1").bind(id).first();
+  return db.prepare("SELECT token, title, version, caps, owner_id, owner_name, access, default_role, epoch, comments, artifact_version, pages FROM shares WHERE id = ?1").bind(id).first();
 }
 // ownerOf is the id a share's owner has on it: one is made the first time
 // they open or answer it
@@ -488,7 +510,7 @@ export async function api(req, env, ctx, now = Date.now()) {
   const url = new URL(req.url);
   const path = url.pathname;
   const vis = /^\/api\/visitors(\/me|\/email|\/email\/verify)?$/.test(path);
-  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|access|links|requests(?:\/[a-z2-7]+)?|rt\/db|rt\/profiles|rt\/live|rt\/server|rt\/endpoints|rt\/comments|rt\/sample)$/);
+  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|access|links|requests(?:\/[a-z2-7]+)?|rt\/db|rt\/profiles|rt\/live|rt\/server|rt\/endpoints|rt\/comments|rt\/sample|rt\/reads)$/);
   if (!vis && !sm) return null;
   if (req.method === "OPTIONS")
     return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE", "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Owner-Key", "Access-Control-Max-Age": "86400" } });
@@ -609,7 +631,9 @@ export async function api(req, env, ctx, now = Date.now()) {
       db.prepare("DELETE FROM codes WHERE exp < ?1").bind(now),
       db.prepare("INSERT INTO codes (code, share, exp) VALUES (?1, ?2, ?3)").bind(await sha256(code), id, now + CODE_TTL),
     ]);
-    return json({ code, url: `${SITE}/a/${id}#owner=${code}` });
+    // at the link its magpie holds: one released before links moved to
+    // PAGES refuses any other, and SITE sends the browser on (moved)
+    return json({ code, url: `${row.pages || SITE}/a/${id}#owner=${code}` });
   }
 
   if (what === "data") {
@@ -692,7 +716,7 @@ export async function api(req, env, ctx, now = Date.now()) {
         .prepare("INSERT INTO share_links (id, share, token, role, max_uses, uses, exp, created) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)")
         .bind(lid, id, await sha256(tok), role, maxUses, exp, now)
         .run();
-      return json({ id: lid, token: tok, url: `${SITE}/a/${id}#invite=${tok}`, role, maxUses, uses: 0, exp }, 201);
+      return json({ id: lid, token: tok, url: `${PAGES}/a/${id}#invite=${tok}`, role, maxUses, uses: 0, exp }, 201);
     }
     if (req.method === "DELETE") {
       const b = (await bodyOf(req, 4096)) || {};
@@ -824,7 +848,7 @@ export async function api(req, env, ctx, now = Date.now()) {
     // a socket is for a page with something live, or a viewer the bar shows
     const socket = live(caps) || comments || !!viewer.id;
     const sampleEnabled = !!(caps.sample && env.SHARE_SAMPLE_URL && env.SHARE_SAMPLE_KEY);
-    return json({ ...shown, socket, api: `${SITE}/api/shares/${id}/rt`, token, commentToken, version: row.version, exp, viewer, role: effRole, permissions: perms, comments, caps, access: accessMode, defaultRole: row.default_role || "interact", mail: !!env.EMAIL, ...(sampleEnabled ? { sampleEnabled: true } : {}), ...(ownerKey ? { ownerKey } : {}) });
+    return json({ ...shown, socket, api: `${url.origin}/api/shares/${id}/rt`, token, commentToken, version: row.version, exp, viewer, role: effRole, permissions: perms, comments, caps, access: accessMode, defaultRole: row.default_role || "interact", mail: !!env.EMAIL, ...(sampleEnabled ? { sampleEnabled: true } : {}), ...(ownerKey ? { ownerKey } : {}) });
   }
 
   // the frame's runtime: the token in the body, or for the socket in the
@@ -846,7 +870,7 @@ export async function api(req, env, ctx, now = Date.now()) {
   // comments are the link's page's: the frame is of no origin ("null"),
   // and another site's page has its own
   const from = what === "rt/comments" ? req.headers.get("Origin") : null;
-  if (from != null && from !== url.origin && from !== SITE) return json({ error: { code: "not_permitted", message: "comments are written on the link's page" } }, 403);
+  if (from != null && from !== url.origin) return json({ error: { code: "not_permitted", message: "comments are written on the link's page" } }, 403);
   const b = await bodyOf(req);
   if (!b || typeof b !== "object") return rtError(400, "invalid_argument", "the body isn't JSON");
   let viewer;
@@ -906,11 +930,42 @@ export async function api(req, env, ctx, now = Date.now()) {
     delete b.t;
     return cors(await toLive(env, id, "endpoints", { viewer, caps, body: JSON.stringify(b) }));
   }
+  if (what === "rt/reads") {
+    if (!caps.reads) return rtError(403, "not_granted", "the page doesn't declare reads");
+    const op = String(b.op || "");
+    if (op !== "get" && op !== "query") return rtError(403, "not_permitted", "reads is strictly read-only (get or query)");
+    const alias = String(b.alias || "");
+    const sources = caps.reads && typeof caps.reads.sources === "object" ? caps.reads.sources : {};
+    const rawTarget = String(sources[alias] || "");
+    const tm = rawTarget.match(/([a-z2-7]{16})/);
+    if (!tm) return rtError(404, "not_found", "reads alias does not point to a shared artifact id");
+    const targetID = tm[1];
+    const targetRow = await db.prepare("SELECT id, caps, access FROM shares WHERE id = ?1").bind(targetID).first();
+    if (!targetRow || targetRow.access === "invited") return rtError(404, "not_found", "target share is not publicly readable");
+    const targetCaps = capsOf(targetRow);
+    if (!targetCaps.db) return rtError(403, "not_granted", "target share does not declare db");
+    const fwd = { op };
+    if (op === "get") fwd.path = b.path;
+    else {
+      fwd.collection = b.collection;
+      if (Array.isArray(b.where)) fwd.where = b.where;
+      if (b.orderBy) fwd.orderBy = b.orderBy;
+      if (b.desc) fwd.desc = true;
+      if (b.limit) fwd.limit = b.limit;
+    }
+    // read as anyone with the other page's link: a visitor has one id on
+    // every share, and what they keep there for themselves alone
+    // (data/users/<id>, a {self} rule) isn't this page's to read
+    return cors(await toLive(env, targetID, "db", { viewer: { id: "", name: "", level: LEVEL.view, role: "view", guest: true }, caps: targetCaps, body: JSON.stringify(fwd) }));
+  }
   if (what === "rt/sample") {
     if (!caps.sample) return rtError(403, "not_granted", "the page doesn't declare sample");
     if (!env.SHARE_SAMPLE_URL || !env.SHARE_SAMPLE_KEY) return rtError(503, "sampling_disabled", "shared AI sampling is not configured on this server");
     if (!viewer.agent && viewer.level < LEVEL.interact) return rtError(403, "not_permitted", "sign in to use AI on this shared page");
-    if (!viewer.agent && (await held(db, req, now, "sample", 20))) return rtError(429, "rate_limited", "at most 20 AI requests an hour on shared pages; try again later");
+    // every caller counts, the share's own token too: anyone can make a share
+    // and has its token, and these run on this server's key
+    for (const [kind, most, by] of [["sample", SAMPLE_RATE, undefined], ["sample-share", SAMPLE_SHARE_RATE, id], ["sample-all", SAMPLE_ALL_RATE, "all"]])
+      if (await held(db, req, now, kind, most, by)) return rtError(429, "rate_limited", kind === "sample" ? `at most ${SAMPLE_RATE} AI requests an hour on shared pages; try again later` : "shared pages have asked AI a lot this hour; try again later");
     const turns = Array.isArray(b.messages) ? b.messages : [];
     const prompt = typeof b.prompt === "string" ? b.prompt : "";
     const msgs = [];
@@ -923,7 +978,8 @@ export async function api(req, env, ctx, now = Date.now()) {
     if (prompt && !msgs.some((m) => m.role === "user")) msgs.push({ role: "user", content: prompt.slice(0, 16384) });
     if (!msgs.length) return rtError(400, "invalid_request", "a prompt or messages array is required");
     const maxTokens = Math.min(2048, Math.max(16, Number(b.maxTokens) || 1024));
-    const model = String(env.SHARE_SAMPLE_MODEL || b.model || "gpt-4o-mini");
+    // the server's model, never one the page names: it pays
+    const model = String(env.SHARE_SAMPLE_MODEL || "gpt-4o-mini");
     let up;
     try {
       up = await fetch(String(env.SHARE_SAMPLE_URL), {
@@ -931,8 +987,9 @@ export async function api(req, env, ctx, now = Date.now()) {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + String(env.SHARE_SAMPLE_KEY) },
         body: JSON.stringify({ model, max_tokens: maxTokens, messages: msgs }),
       });
-    } catch (e) {
-      return rtError(502, "upstream_error", "sampling upstream failed: " + String(e && e.message || e));
+    } catch {
+      // the error's text would name the upstream to a page
+      return rtError(502, "upstream_error", "sampling upstream didn't answer");
     }
     if (!up.ok) return rtError(up.status === 429 ? 429 : 502, up.status === 429 ? "rate_limited" : "upstream_error", "sampling upstream answered " + up.status);
     let data;
@@ -1298,6 +1355,22 @@ export class ShareLive {
     if ((op === "sync" || op === "push") && ops.length) {
       if (!canWrite) return json({ error: { code: "not_permitted", message: "sign in to sync server operations" } }, 403);
       const over = this.serverWrite(() => {
+        // the texts these ops change, and the splices the journal has of
+        // each, read once: read again for every op, a call of 1000 over a
+        // full journal kept the page's object busy for some twenty seconds,
+        // and everyone on the page waiting
+        const texts = new Map();
+        const textOf = (k) => {
+          let t = texts.get(k);
+          if (!t) texts.set(k, (t = { v: this.sql.exec("SELECT v FROM server_texts WHERE k = ?", k).toArray()[0]?.v || "", prior: null }));
+          return t;
+        };
+        const priorOf = (t, k) => {
+          t.prior ??= this.sql.exec("SELECT seq, payload FROM server_ops WHERE kind = 'text' AND k = ? ORDER BY seq ASC", k).toArray().flatMap((r) => {
+            try { return spliceOf(r.seq, JSON.parse(r.payload)?.textOp); } catch { return []; }
+          });
+          return t.prior;
+        };
         for (const item of ops) {
           if (!item || typeof item !== "object") continue;
           const oid = String(item.id || viewerID()).slice(0, 128);
@@ -1305,42 +1378,35 @@ export class ShareLive {
           const kind = String(item.kind || "set").slice(0, 32);
           const k = String(item.key || "").slice(0, 200);
           if (kind === "text" && k && item.textOp && typeof item.textOp === "object") {
-            let cur = this.sql.exec("SELECT v FROM server_texts WHERE k = ?", k).toArray()[0]?.v || "";
+            const t = textOf(k);
             let effTextOp = item.textOp;
-            if (typeof item.textOp.set === "string") cur = item.textOp.set;
+            if (typeof item.textOp.set === "string") t.v = item.textOp.set;
             else {
               let idx = Math.max(0, item.textOp.index | 0);
               let del = Math.max(0, item.textOp.delete | 0);
               const baseSeq = Number(item.textOp.baseSeq) || 0;
               if (baseSeq > 0) {
-                const prior = this.sql.exec("SELECT payload FROM server_ops WHERE kind = 'text' AND k = ? AND seq > ? ORDER BY seq ASC", k, baseSeq).toArray();
-                for (const pr of prior) {
-                  let po = null;
-                  try { po = JSON.parse(pr.payload)?.textOp; } catch {}
-                  if (!po || typeof po.set === "string") continue;
-                  const pIdx = Math.max(0, po.index | 0);
-                  const pDel = Math.max(0, po.delete | 0);
-                  const pIns = [...String(po.insert || "")].length;
-                  const pEnd = pIdx + pDel;
+                for (const po of priorOf(t, k)) {
+                  if (!(po.seq > baseSeq)) continue;
+                  const pEnd = po.idx + po.del;
                   const myEnd = idx + del;
-                  if (pEnd <= idx) idx += pIns - pDel;
-                  else if (pIdx >= myEnd) {}
-                  else if (pIdx <= idx && pEnd >= myEnd) { idx = pIdx + pIns; del = 0; }
-                  else if (pIdx < idx) { del = Math.max(0, del - (pEnd - idx)); idx = pIdx + pIns; }
-                  else { del = Math.max(0, del - (Math.min(myEnd, pEnd) - pIdx)); }
+                  if (pEnd <= idx) idx += po.ins - po.del;
+                  else if (po.idx >= myEnd) {}
+                  else if (po.idx <= idx && pEnd >= myEnd) { idx = po.idx + po.ins; del = 0; }
+                  else if (po.idx < idx) { del = Math.max(0, del - (pEnd - idx)); idx = po.idx + po.ins; }
+                  else { del = Math.max(0, del - (Math.min(myEnd, pEnd) - po.idx)); }
                 }
               }
-              const runes = [...cur];
-              idx = Math.max(0, Math.min(runes.length, idx));
-              del = Math.max(0, Math.min(runes.length - idx, del));
               const ins = String(item.textOp.insert || "");
-              cur = runes.slice(0, idx).join("") + ins + runes.slice(idx + del).join("");
-              effTextOp = { ...item.textOp, index: idx, delete: del, insert: ins };
+              const from = runesOn(t.v, 0, idx);
+              const to = runesOn(t.v, from.at, del);
+              t.v = t.v.slice(0, from.at) + ins.toWellFormed() + t.v.slice(to.at);
+              effTextOp = { ...item.textOp, index: from.n, delete: to.n, insert: ins };
             }
-            if (enc(cur).length > MAX_SERVER_TEXT) throw new ServerFull(`a text is at most ${MAX_SERVER_TEXT >> 10} KiB`);
-            this.sql.exec("INSERT INTO server_ops (id, kind, k, payload, by_id, at) VALUES (?, ?, ?, ?, ?, ?)", oid, kind, k, JSON.stringify({ ...item, textOp: effTextOp }), viewer.id || "", now);
+            if (enc(t.v).length > MAX_SERVER_TEXT) throw new ServerFull(`a text is at most ${MAX_SERVER_TEXT >> 10} KiB`);
+            const { seq } = this.sql.exec("INSERT INTO server_ops (id, kind, k, payload, by_id, at) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq", oid, kind, k, JSON.stringify({ ...item, textOp: effTextOp }), viewer.id || "", now).one();
+            if (t.prior) t.prior.push(...spliceOf(seq, effTextOp));
             advanced = true;
-            this.sql.exec("INSERT INTO server_texts (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, cur);
             continue;
           }
           this.sql.exec("INSERT INTO server_ops (id, kind, k, payload, by_id, at) VALUES (?, ?, ?, ?, ?, ?)", oid, kind, k, JSON.stringify(item), viewer.id || "", now);
@@ -1351,6 +1417,7 @@ export class ShareLive {
             this.sql.exec("DELETE FROM server_kv WHERE k = ?", k);
           }
         }
+        for (const [k, t] of texts) this.sql.exec("INSERT INTO server_texts (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, t.v);
         this.sql.exec("DELETE FROM server_ops WHERE seq <= (SELECT MAX(seq) FROM server_ops) - ?", MAX_JOURNAL);
         // the newest that come to MAX_JOURNAL_BYTES
         this.sql.exec("DELETE FROM server_ops WHERE seq IN (SELECT seq FROM (SELECT seq, SUM(LENGTH(payload)) OVER (ORDER BY seq DESC) AS held FROM server_ops) WHERE held > ?) AND seq < (SELECT MAX(seq) FROM server_ops)", MAX_JOURNAL_BYTES);

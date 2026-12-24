@@ -342,8 +342,9 @@ func openClawAt(at place) *Agent {
 		return gjson.ParseBytes(s)
 	}
 	ours := func(c gjson.Result) bool { return prefixed(openClawPrimary(c.Get(openClawModel))) }
-	// patch applies sets and deletes to the file as it is, in one write
-	patch := func(set []edit.KV, del []string) error {
+	// patch applies sets and deletes to the file as it is, and then trim,
+	// if given, to what they left, in one write
+	patch := func(set []edit.KV, del []string, trim func(file string) error) error {
 		raw, err := edit.Read(path)
 		if err != nil {
 			return err
@@ -365,7 +366,12 @@ func openClawAt(at place) *Agent {
 				return err
 			}
 		}
-		if err := edit.WriteAtomic(path, out); err != nil {
+		if err := edit.Once(path, func(file string) error {
+			if err := edit.WriteAtomic(file, out); err != nil || trim == nil {
+				return err
+			}
+			return trim(file)
+		}); err != nil {
 			return err
 		}
 		// in a distro a file written through \\wsl.localhost comes out
@@ -376,7 +382,9 @@ func openClawAt(at place) *Agent {
 			if made {
 				at.chmod(filepath.Dir(path))
 			}
-			return at.chmod(path)
+			if isFile(path) {
+				return at.chmod(path)
+			}
 		}
 		return nil
 	}
@@ -389,8 +397,9 @@ func openClawAt(at place) *Agent {
 		var set []edit.KV
 		var del []string
 		p := c.Get(openClawProvider)
-		for k, v := range openClawProviderAt(at.gw()) {
-			if p.Get(k).String() != v || p.Get(k).Type != gjson.String {
+		entry := openClawProviderAt(at.gw())
+		for _, k := range sortedKeys(entry) {
+			if v := entry[k]; p.Get(k).String() != v || p.Get(k).Type != gjson.String {
 				set = append(set, edit.KV{Path: openClawProvider + "." + k, Value: v})
 			}
 		}
@@ -442,8 +451,7 @@ func openClawAt(at place) *Agent {
 		}
 		c := gjson.ParseBytes(s)
 		var was openClawWas
-		json.Unmarshal([]byte(unstash(keyWas)), &was)
-		forget(keyNames)
+		json.Unmarshal([]byte(stashShared()[keyWas]), &was)
 		var set []edit.KV
 		del := []string{openClawProvider}
 		m := c.Get(openClawModel)
@@ -496,34 +504,35 @@ func openClawAt(at place) *Agent {
 				set = append(set, edit.KV{Path: path, Value: list})
 			}
 		}
-		if err := patch(set, del); err != nil {
-			return err
-		}
-		// the objects magpie made, where nothing else is in them now,
-		// deepest first; and the file, where magpie made it and it is
-		// left empty
-		trimmed := false
-		for i := len(was.Made) - 1; i >= 0; i-- {
-			k := was.Made[i]
-			if strings.HasSuffix(k, "[]") {
-				continue
+		if err := patch(set, del, func(file string) error {
+			// the objects magpie made, where nothing else is in them now,
+			// deepest first; and the file, where magpie made it and it is
+			// left empty
+			left := func(k string) bool {
+				s, _ := openClawRead(file)
+				r := gjson.ParseBytes(s)
+				if k != "" {
+					r = r.Get(k)
+				}
+				return r.IsObject() && len(r.Map()) == 0
 			}
-			if r := read().Get(k); r.IsObject() && len(r.Map()) == 0 {
-				if err := edit.DelJSON(path, k); err != nil {
+			for i := len(was.Made) - 1; i >= 0; i-- {
+				k := was.Made[i]
+				if strings.HasSuffix(k, "[]") || !left(k) {
+					continue
+				}
+				if err := edit.DelJSON(file, k); err != nil {
 					return err
 				}
-				trimmed = true
 			}
-		}
-		if was.File {
-			if r := read(); r.IsObject() && len(r.Map()) == 0 {
-				return os.Remove(path)
+			if was.File && left("") {
+				return edit.Remove(file)
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		// written again through \\wsl.localhost, 0644 like patch's
-		if trimmed && at.chmod != nil {
-			return at.chmod(path)
-		}
+		forget(keyWas, keyNames)
 		return nil
 	}
 	// connect makes model, one of magpie's, the primary, stashing what was
@@ -553,7 +562,7 @@ func openClawAt(at place) *Agent {
 		was.madeAllows(set)
 		b, _ := json.Marshal(was)
 		stash(map[string]string{keyWas: string(b)})
-		return patch(set, del)
+		return patch(set, del, nil)
 	}
 	return atomic(&Agent{
 		ID: "openclaw", Name: "OpenClaw", Icon: "openclaw", Spelled: prefixed,
@@ -584,7 +593,7 @@ func openClawAt(at place) *Agent {
 			if len(set) == 0 && len(del) == 0 {
 				return nil
 			}
-			return patch(set, del)
+			return patch(set, del, nil)
 		},
 		Check: func() string {
 			s, err := openClawLook(path)
@@ -626,9 +635,9 @@ func openClawAt(at place) *Agent {
 					return nil
 				}
 				if m := c.Get(openClawModel); m.IsObject() {
-					return patch([]edit.KV{{Path: openClawModel + ".primary", Value: v}}, nil)
+					return patch([]edit.KV{{Path: openClawModel + ".primary", Value: v}}, nil, nil)
 				}
-				return patch([]edit.KV{{Path: openClawModel, Value: v}}, nil)
+				return patch([]edit.KV{{Path: openClawModel, Value: v}}, nil, nil)
 			},
 			Options: func(cur map[string]string) []Option {
 				return withVia(openClawOwn(keyWas, cur["model"]), "openclaw", magpieID+"/")

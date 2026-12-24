@@ -444,7 +444,7 @@ func (t *sigTidy) write(b []byte) []byte {
 			t.buf = append(t.buf, b...)
 		}
 		if t.sse {
-			if i := bytes.LastIndexByte(t.buf, '\n'); i >= 0 {
+			if i := lineEnded(t.buf, len(b)); i >= 0 {
 				noteGeminiSigners(t.buf[:i+1], t.by)
 				t.buf = append(t.buf[:0], t.buf[i+1:]...)
 			}
@@ -455,7 +455,7 @@ func (t *sigTidy) write(b []byte) []byte {
 	if !t.sse {
 		return nil
 	}
-	i := bytes.LastIndexByte(t.buf, '\n')
+	i := lineEnded(t.buf, len(b))
 	if i < 0 {
 		return nil
 	}
@@ -758,19 +758,19 @@ func geminiBodySignatures(body []byte, by string, keep bool) []byte {
 	}
 	var q map[string]json.RawMessage
 	var contents []map[string]json.RawMessage
-	if json.Unmarshal(body, &q) != nil || json.Unmarshal(q["contents"], &contents) != nil {
+	if decodeJSONView(body, &q) != nil || decodePart(q["contents"], &contents, shareRaw) != nil {
 		return body
 	}
 	changed := false
 	for _, c := range contents {
 		var parts []map[string]json.RawMessage
-		if json.Unmarshal(c["parts"], &parts) != nil {
+		if decodePart(c["parts"], &parts, shareRaw) != nil {
 			continue
 		}
 		edited := false
 		for _, p := range parts {
 			var sig string
-			if json.Unmarshal(p["thoughtSignature"], &sig) != nil || sig == "" || sig == skipSignature {
+			if decodePart(p["thoughtSignature"], &sig, shareRaw) != nil || sig == "" || sig == skipSignature {
 				continue
 			}
 			if keep && !foreignSignature(sig, by) {

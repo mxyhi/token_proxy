@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"maps"
 	"strings"
 	"sync"
@@ -27,6 +28,9 @@ type wailsArtifactWindow struct {
 	tray    *application.SystemTray
 	options map[string]any
 	bounds  map[string]any
+	ignore  bool             // clicks go through it
+	regions []map[string]any // what drags it
+	held    bool             // plain, for a question of a shell's
 }
 
 // win is the window, nil once it is closed.
@@ -48,69 +52,125 @@ func (a *wailsArtifactWindow) SetOptions(opts map[string]any) map[string]any {
 	a.mu.Unlock()
 
 	if w != nil {
-		title, _ := opts["title"].(string)
-		top, setTop := opts["alwaysOnTop"].(bool)
-		res, setRes := opts["resizable"].(bool)
-		frame, setFrame := opts["frameless"].(bool)
-		trans, setTrans := opts["transparent"].(bool)
-		bgStr, setBG := opts["backgroundColor"].(string)
-		opacity, setOpacity := opts["opacity"].(float64)
-		minW, hasMinW := opts["minWidth"].(float64)
-		minH, hasMinH := opts["minHeight"].(float64)
-		maxW, hasMaxW := opts["maxWidth"].(float64)
-		maxH, hasMaxH := opts["maxHeight"].(float64)
-		ww, hasW := opts["width"].(float64)
-		hh, hasH := opts["height"].(float64)
-
 		application.InvokeAsync(func() {
-			if title != "" {
-				w.SetTitle(title)
+			if a.isHeld() {
+				opts = artifactPlainOptions(opts)
 			}
-			if setTop {
-				w.SetAlwaysOnTop(top)
-			}
-			if setRes {
-				w.SetResizable(res)
-			}
-			if setFrame {
-				w.SetFrameless(frame)
-			}
-			if setTrans {
-				if trans {
-					w.SetBackgroundColour(application.NewRGBA(0, 0, 0, 0))
-				}
-				setArtifactWindowTransparent(w.NativeWindow(), trans)
-			}
-			if setBG {
-				if r, g, b, al, ok := parseHexColor(bgStr); ok {
-					w.SetBackgroundColour(application.NewRGBA(r, g, b, al))
-					if al < 255 {
-						setArtifactWindowTransparent(w.NativeWindow(), true)
-					}
-				}
-			}
-			if setOpacity {
-				setArtifactWindowOpacity(w.NativeWindow(), opacity)
-			}
-			if hasMinW || hasMinH {
-				mw, mh := int(minW), int(minH)
-				if mw <= 0 {
-					mw = 240
-				}
-				if mh <= 0 {
-					mh = 180
-				}
-				w.SetMinSize(mw, mh)
-			}
-			if hasMaxW || hasMaxH {
-				w.SetMaxSize(int(maxW), int(maxH))
-			}
-			if hasW && hasH && ww > 0 && hh > 0 {
-				w.SetSize(int(ww), int(hh))
-			}
+			applyArtifactOptions(w, opts)
 		})
 	}
 	return snap
+}
+
+func (a *wailsArtifactWindow) isHeld() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held
+}
+
+// applyArtifactOptions gives w the options opts names, on the main thread.
+func applyArtifactOptions(w *application.WebviewWindow, opts map[string]any) {
+	if title, _ := opts["title"].(string); title != "" {
+		w.SetTitle(title)
+	}
+	if top, ok := opts["alwaysOnTop"].(bool); ok {
+		w.SetAlwaysOnTop(top)
+	}
+	if res, ok := opts["resizable"].(bool); ok {
+		w.SetResizable(res)
+	}
+	if frame, ok := opts["frameless"].(bool); ok {
+		w.SetFrameless(frame)
+	}
+	if trans, ok := opts["transparent"].(bool); ok {
+		if trans {
+			w.SetBackgroundColour(application.NewRGBA(0, 0, 0, 0))
+		}
+		setArtifactWindowTransparent(w.NativeWindow(), trans)
+	}
+	if bg, ok := opts["backgroundColor"].(string); ok {
+		if r, g, b, al, ok := parseHexColor(bg); ok {
+			w.SetBackgroundColour(application.NewRGBA(r, g, b, al))
+			if al < 255 {
+				setArtifactWindowTransparent(w.NativeWindow(), true)
+			}
+		}
+	}
+	if opacity, ok := opts["opacity"].(float64); ok {
+		setArtifactWindowOpacity(w.NativeWindow(), opacity)
+	}
+	minW, hasMinW := opts["minWidth"].(float64)
+	minH, hasMinH := opts["minHeight"].(float64)
+	if hasMinW || hasMinH {
+		w.SetMinSize(max(int(minW), artifactWindowMinWidth), max(int(minH), artifactWindowMinHeight))
+	}
+	maxW, hasMaxW := opts["maxWidth"].(float64)
+	maxH, hasMaxH := opts["maxHeight"].(float64)
+	if hasMaxW || hasMaxH {
+		w.SetMaxSize(int(maxW), int(maxH))
+	}
+	width, _ := opts["width"].(float64)
+	height, _ := opts["height"].(float64)
+	if width > 0 && height > 0 {
+		w.SetSize(int(width), int(height))
+	}
+}
+
+// Hold has the window be plain while a shell asks the viewer something: what
+// the question says is read through nothing, under nothing, and its buttons
+// are where they are seen. A window that was kept on top and isn't the one
+// in use goes behind the rest, where it covers no question of another's.
+// Changes on their way are the main thread's, before this one or held.
+func (a *wailsArtifactWindow) Hold(on bool) {
+	a.mu.Lock()
+	a.held = on
+	w := a.w
+	opts := maps.Clone(a.options)
+	regions, ignore := a.regions, a.ignore
+	a.mu.Unlock()
+	if w == nil {
+		return
+	}
+	if !on {
+		application.InvokeAsync(func() {
+			if a.isHeld() || a.win() == nil {
+				return
+			}
+			applyArtifactOptions(w, artifactPageLook(opts))
+			setArtifactWindowDragRegions(w.NativeWindow(), regions)
+			if ignore {
+				w.SetIgnoreMouseEvents(true)
+			}
+		})
+		return
+	}
+	application.InvokeSync(func() {
+		if a.win() == nil {
+			return
+		}
+		applyArtifactOptions(w, artifactPlainOptions(artifactPageLook(opts)))
+		clearArtifactWindowDragRegions(w.NativeWindow())
+		w.SetIgnoreMouseEvents(false)
+		if top, _ := opts["alwaysOnTop"].(bool); top && !w.IsFocused() {
+			artifactWindowToBack(w.NativeWindow())
+		}
+		if !w.IsVisible() || w.IsFullscreen() || w.IsMinimised() {
+			return
+		}
+		scr, err := w.GetScreen()
+		if err != nil || scr == nil {
+			return
+		}
+		x, y := w.Position()
+		ww, hh := w.Size()
+		was := desktopRect{X: x, Y: y, Width: ww, Height: hh}
+		if in := windowInside(was, desktopRect(scr.WorkArea)); in != was {
+			if in.Width != ww || in.Height != hh {
+				w.SetSize(in.Width, in.Height)
+			}
+			w.SetPosition(in.X, in.Y)
+		}
+	})
 }
 
 func (a *wailsArtifactWindow) GetOptions() map[string]any {
@@ -121,6 +181,10 @@ func (a *wailsArtifactWindow) GetOptions() map[string]any {
 
 func (a *wailsArtifactWindow) SetBounds(b map[string]any) map[string]any {
 	a.mu.Lock()
+	if a.held {
+		defer a.mu.Unlock()
+		return maps.Clone(a.bounds)
+	}
 	maps.Copy(a.bounds, b)
 	w := a.w
 	ww, _ := a.bounds["width"].(float64)
@@ -132,6 +196,9 @@ func (a *wailsArtifactWindow) SetBounds(b map[string]any) map[string]any {
 
 	if w != nil {
 		application.InvokeAsync(func() {
+			if a.isHeld() {
+				return
+			}
 			if ww > 0 && hh > 0 {
 				w.SetSize(int(ww), int(hh))
 			}
@@ -225,8 +292,12 @@ func (a *wailsArtifactWindow) Print() error {
 }
 
 func (a *wailsArtifactWindow) SetIgnoreMouseEvents(ignore bool) {
-	if w := a.win(); w != nil {
-		application.InvokeAsync(func() { w.SetIgnoreMouseEvents(ignore) })
+	a.mu.Lock()
+	a.ignore = ignore
+	w := a.w
+	a.mu.Unlock()
+	if w != nil {
+		application.InvokeAsync(func() { w.SetIgnoreMouseEvents(ignore && !a.isHeld()) })
 	}
 }
 
@@ -239,13 +310,19 @@ func (a *wailsArtifactWindow) SetVisibleOnAllWorkspaces(on bool) {
 }
 
 func (a *wailsArtifactWindow) SetDraggableRegions(regs []map[string]any) {
-	if w := a.win(); w != nil {
-		cp := make([]map[string]any, len(regs))
-		for i, r := range regs {
-			cp[i] = maps.Clone(r)
-		}
+	cp := make([]map[string]any, len(regs))
+	for i, r := range regs {
+		cp[i] = maps.Clone(r)
+	}
+	a.mu.Lock()
+	a.regions = cp
+	w := a.w
+	a.mu.Unlock()
+	if w != nil {
 		application.InvokeAsync(func() {
-			setArtifactWindowDragRegions(w.NativeWindow(), cp)
+			if !a.isHeld() {
+				setArtifactWindowDragRegions(w.NativeWindow(), cp)
+			}
 		})
 	}
 }
@@ -324,7 +401,7 @@ func (a *wailsArtifactWindow) SetApplicationMenuWithSink(handleID string, items 
 }
 
 func (a *wailsArtifactWindow) PopupMenu(items []map[string]any) {
-	_ = nativePopupMenu("", items, nil)
+	_ = nativePopupMenu(context.Background(), "", items, nil)
 }
 
 func (a *wailsArtifactWindow) SetDockBadge(badge string) {
@@ -335,11 +412,12 @@ func (a *wailsArtifactWindow) SetTray(opts map[string]any) {
 	if a.app == nil {
 		return
 	}
-	a.mu.Lock()
-	old := a.tray
-	a.tray = nil
-	a.mu.Unlock()
 	application.InvokeAsync(func() {
+		// taken here: of two calls at once, the second must find the first's
+		a.mu.Lock()
+		old := a.tray
+		a.tray = nil
+		a.mu.Unlock()
 		if old != nil {
 			old.Destroy()
 		}
@@ -484,12 +562,13 @@ func (d *wailsDesktopHost) SetTray(artID, handleID string, opts map[string]any, 
 	if d.app == nil {
 		return nil
 	}
-	d.mu.Lock()
-	old := d.trays[artID]
-	delete(d.trays, artID)
-	d.mu.Unlock()
-
 	application.InvokeSync(func() {
+		// taken here: of two calls at once, the second must find the first's,
+		// or its icon stays with nothing left to remove it
+		d.mu.Lock()
+		old := d.trays[artID]
+		delete(d.trays, artID)
+		d.mu.Unlock()
 		if old != nil {
 			old.Destroy()
 		}
@@ -513,8 +592,8 @@ func (d *wailsDesktopHost) RemoveTray(artID string) {
 	}
 }
 
-func (d *wailsDesktopHost) PopupMenu(_ string, handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
-	return nativePopupMenu(handleID, items, emit)
+func (d *wailsDesktopHost) PopupMenu(ctx context.Context, _, handleID string, items []map[string]any, emit gateway.DesktopEventSink) error {
+	return nativePopupMenu(ctx, handleID, items, emit)
 }
 
 func (h *host) installArtifactDesktopHost() {
@@ -540,6 +619,7 @@ func (h *host) installArtifactDesktopHost() {
 		if height <= 0 {
 			height = 720
 		}
+		width, height = max(width, artifactWindowMinWidth), max(height, artifactWindowMinHeight)
 		aw := &wailsArtifactWindow{
 			app:     h.app,
 			artID:   id,
@@ -554,8 +634,8 @@ func (h *host) installArtifactDesktopHost() {
 				URL:       url,
 				Width:     width,
 				Height:    height,
-				MinWidth:  360,
-				MinHeight: 280,
+				MinWidth:  artifactWindowMinWidth,
+				MinHeight: artifactWindowMinHeight,
 				Zoom:      h.zoom(),
 			})
 			aw.mu.Lock()

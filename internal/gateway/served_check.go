@@ -32,12 +32,13 @@ import (
 // rows below read it as they read any other.
 //
 // What no field says is a lesser model answering under the asked-for
-// name with the header naming the asked-for model too. Nothing magpie
-// can see differs then but how the reply was written: its speed and how
-// much it reasoned, set beside the user's other accounts on the same
-// model. Those are shown as numbers and a hint ("unlike your other
-// accounts"), never as a verdict, and they say nothing when every
-// account is served the same lesser model.
+// name with the header naming the asked-for model too. What magpie can
+// see differ then is how the reply was written, its speed and how much it
+// reasoned, and in a check the top_p it says it ran at (served_top_p.go),
+// each set beside the user's other accounts on the same model. Those are
+// shown as numbers and a hint ("unlike your other accounts"), never as a
+// verdict, and they say nothing when every account is served the same
+// lesser model.
 
 // servedModelHeaders are the headers the ChatGPT backend names the model
 // that ran a turn in, as Codex reads them.
@@ -389,7 +390,11 @@ func servedStatsOf(providerID string, recs []usage.Record) ServedStatsResult {
 // A reply that isn't the count asked for is a failed check (Wrong): a
 // right answer, however slow, is not. Slow is told as the time it took
 // and beside the others' speed, never as another model, which only the
-// backend's word says (Moved).
+// backend's word says (Moved). TopP is the top_p a ChatGPT account's reply
+// named, and OthersTopP the others' when that is another (tellTopP).
+// Named is given for a lone ChatGPT account only: the model the backend
+// said it ran the call on, the one asked for or another, "" when it said
+// none, and Moved rests on it alone.
 type ServedProbe struct {
 	Account   string  `json:"account"`
 	ID        string  `json:"id"`
@@ -398,12 +403,18 @@ type ServedProbe struct {
 	Wrong     bool    `json:"wrong,omitempty"`
 	Served    string  `json:"served,omitempty"`
 	Moved     bool    `json:"moved,omitempty"`
+	Named     string  `json:"named,omitempty"`
 	Reasoning int     `json:"reasoning,omitempty"`
 	Output    int     `json:"output,omitempty"`
 	TPS       float64 `json:"tps,omitempty"`
 	TTFT      int64   `json:"ttft_ms,omitempty"`
 	Millis    int64   `json:"ms"`
 	Unlike    string  `json:"unlike,omitempty"`
+
+	TopP       float64 `json:"top_p,omitempty"`
+	OthersTopP float64 `json:"others_top_p,omitempty"`
+
+	tier, effort string // what its call went at
 }
 
 // ServedCheckResult is a check of one model on each account of one
@@ -424,7 +435,8 @@ const servedUnlikeLeast = 3
 // speed. It costs what the calls cost, so it is made only when the user
 // asks for it. Moved rests only on what the backend said served the
 // call; the speeds are set side by side, and one far from the others'
-// median is told as unlike them, a hint and no more.
+// median is told as unlike them, as a top_p other than the others' is, a
+// hint and no more.
 func (s *Server) CheckServed(ctx context.Context, providerID, model string) ServedCheckResult {
 	out := ServedCheckResult{Provider: providerID, Model: model, Accounts: []ServedProbe{}}
 	p, err := provider.Find(providerID)
@@ -446,6 +458,9 @@ func (s *Server) CheckServed(ctx context.Context, providerID, model string) Serv
 			out.Accounts = append(out.Accounts, ServedProbe{Account: a.User, ID: a.ID})
 		}
 	}
+	// a lone ChatGPT account has no other to be set beside: it is told by
+	// the backend's word alone
+	lone := p.Account != nil && p.Account.Agent == "codex" && len(out.Accounts) == 1
 	ref := providerID + "/" + model
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 3)
@@ -456,7 +471,8 @@ func (s *Server) CheckServed(ctx context.Context, providerID, model string) Serv
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			pr := &out.Accounts[i]
-			part, rec := s.relayCallRec(ctx, ref, count, false, providerID+"/"+pr.ID)
+			hear := &topPHearing{}
+			part, rec := s.relayCallRec(ctx, ref, count, false, providerID+"/"+pr.ID, hear)
 			pr.Millis, pr.OK, pr.Error = part.Millis, part.OK, part.Error
 			if part.OK && strings.Join(strings.Fields(part.Got), " ") != strings.Join(nums, " ") {
 				// answered wrong: the check failed, whatever model answered
@@ -469,8 +485,19 @@ func (s *Server) CheckServed(ctx context.Context, providerID, model string) Serv
 				pr.OK, pr.Error = false, "another account answered"
 				return
 			}
-			if rec.Served != "" && relayAnother(providerID, model, rec.Served) {
-				pr.Served, pr.Moved = rec.Served, true
+			served, said := rec.Served, hear.named()
+			switch {
+			case lone:
+				pr.Named, served = said, said
+			case served == "" || !relayAnother(providerID, model, served):
+				// the call is translated, and its record has no word a
+				// stream event's headers carry
+				served = said
+			}
+			if served != "" && relayAnother(providerID, model, served) {
+				pr.Served, pr.Moved = served, true
+			} else {
+				pr.TopP, pr.tier, pr.effort = hear.topP(), cmp.Or(rec.TierServed, rec.TierSent), rec.Effort
 			}
 			pr.Reasoning, pr.Output, pr.TTFT = rec.Reasoning, rec.Output, rec.TTFT
 			if v, ok := decodeSpeed(*rec); ok {
@@ -480,6 +507,7 @@ func (s *Server) CheckServed(ctx context.Context, providerID, model string) Serv
 	}
 	wg.Wait()
 	unlikeOthers(out.Accounts)
+	tellTopP(out.Accounts)
 	return out
 }
 

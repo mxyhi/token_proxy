@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"log"
 	"reflect"
 	"runtime"
 	"slices"
@@ -54,15 +53,15 @@ func (l *loops) Go(name string, f func()) {
 }
 
 // end starts no loop after it, and waits for those running, for at most
-// loopsEndFor. Their ctx has ended: each one ends on its own.
-func (l *loops) end() {
-	l.endThen(nil)
+// loopsEndFor: still names the ones running yet. Their ctx has ended: each
+// one ends on its own.
+func (l *loops) end() (still []string) {
+	return l.endThen(nil)
 }
 
-// endThen keeps after behind the actual end of every loop, even when the
-// bounded wait expires. Serving ownership must not pass to another
-// gateway while an old loop is still finishing a write.
-func (l *loops) endThen(after func()) {
+// The wait is bounded, but serving ownership must not pass to another
+// gateway while an old worker is still finishing a write.
+func (l *loops) endThen(after func()) (still []string) {
 	l.mu.Lock()
 	l.ended = true
 	l.mu.Unlock()
@@ -80,14 +79,25 @@ func (l *loops) endThen(after func()) {
 	case <-done:
 	case <-t.C:
 		l.mu.Lock()
-		var names []string
 		for n := range l.running {
-			names = append(names, n)
+			still = append(still, n)
 		}
 		l.mu.Unlock()
-		slices.Sort(names)
-		log.Printf("gateway: ending with %s still running %s after its end", strings.Join(names, ", "), loopsEndFor)
+		slices.Sort(still)
 	}
+	return still
+}
+
+// endLoops ends each of all at once: one wait of loopsEndFor for them all,
+// not one after another.
+func endLoops(all ...*loops) (still []string) {
+	each := make([][]string, len(all))
+	var wg sync.WaitGroup
+	for i, l := range all {
+		wg.Go(func() { each[i] = l.end() })
+	}
+	wg.Wait()
+	return slices.Concat(each...)
 }
 
 // loopName is f's function name, for the log of a loop that outlived the

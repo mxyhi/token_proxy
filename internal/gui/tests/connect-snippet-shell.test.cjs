@@ -6,7 +6,6 @@ const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { recordNavigationErrors } = require("./reader.cjs");
 const { fixture } = require("./fixtures/caller-keys.cjs");
-const { reach, settled } = require("./reader.cjs");
 
 // FourLeafTec on #1514: at home on Windows, but mostly running things on a
 // Linux server over ssh. Connect's Shell and curl snippets start as the
@@ -76,8 +75,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // picked macOS · Linux: export, and nothing moves under the click
         const at = async () => page.evaluate(() => [document.querySelector("#connect .snip-os").getBoundingClientRect().top,
           document.scrollingElement.scrollTop, document.querySelector("#view-gateway").scrollTop]);
-        await settled(page);
-        await reach(page, os(page, "macOS · Linux"));
+        // wheeled into view first, as a reader does: at 390 wide the switch is
+        // below the fold once all is drawn, Playwright scrolls to what it
+        // clicks, and the page puts back a scroll that isn't the reader's
+        const view = page.locator("#view-gateway"), box = await view.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const inView = () => os(page, "macOS · Linux").evaluate((b) => b.getBoundingClientRect().bottom < innerHeight - 100);
+        for (let i = 0; i < 20 && !(await inView()); i++) {
+          await page.mouse.wheel(0, 100);
+          // until the view has been still for ten frames
+          await view.evaluate((v) => new Promise((done) => {
+            let top = v.scrollTop, still = 0;
+            const look = () => { still = v.scrollTop === top ? still + 1 : 0; top = v.scrollTop; still < 10 ? requestAnimationFrame(look) : done(); };
+            requestAnimationFrame(look);
+          }));
+        }
+        assert.ok(await inView(), "the switch is in view");
         const before = await at();
         await os(page, "macOS · Linux").click();
         await snipIs(page, /^export /);

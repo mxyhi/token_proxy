@@ -254,7 +254,7 @@ func seersRanked(skip func(string) bool) []rankedSeer {
 // recognition's Automatic pick is held to (heldPick), before every other
 // of its readiness: a Claude account added later doesn't take it over. A
 // Claude or Codex account held to with only a flagship that sees is not
-// held first (#8989).
+// held first (#8989). A provider kept to some agents goes after the rest.
 func seersRankedHeld(skip func(string) bool, held string) []rankedSeer {
 	tier := func(p provider.Provider, c smallCand) int {
 		// a Claude or Codex account whose only model that sees is a
@@ -263,6 +263,8 @@ func seersRankedHeld(skip func(string) bool, held string) []rankedSeer {
 		// with other accounts, after every API key's model, by cost
 		plan := p.Account != nil && (p.Account.Agent == "claude" || p.Account.Agent == "codex")
 		switch {
+		case p.KeptToSome():
+			return 4 // not every agent's images may be asked of it
 		case plan && c.large:
 			return 3
 		case held != "" && p.ID == held:
@@ -819,7 +821,9 @@ func (s *Server) sendVision(ctx context.Context, body []byte) (said string, cut 
 // seenBody is the body with each of its images described by model in its
 // place. An image of the latest turn that can't be described is an error:
 // the model would be asked about what it isn't given. One in an older turn
-// or a tool's result is left out, as textOnlyBody leaves it.
+// or a tool's result is left out, as textOnlyBody leaves it. What is said of
+// an image has the values covered in it put back, and body goes to a vendor
+// that was sent none of them: it is masked first (lateMasked).
 func (s *Server) seenBody(ctx context.Context, proto provider.Protocol, body []byte, model string) ([]byte, error) {
 	// the images described before a route is begun: a wait magpie knows
 	// of (unrouted.go)
@@ -862,6 +866,9 @@ func (s *Server) seenBody(ctx context.Context, proto provider.Protocol, body []b
 			}
 			defer func() { <-slots }()
 			text, by, err := s.describeKeyed(ctx, model, src, keys[i])
+			if err == nil {
+				text, err = lateMasked(ctx, text)
+			}
 			results[i] = result{text, by, err}
 		}()
 	}

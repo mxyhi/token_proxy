@@ -77,7 +77,7 @@ func (s *Server) decideTries(g provider.Group, ms []provider.Member) ([]candidat
 // it rests.
 func (s *Server) decideFailed(c candidate, status int, header http.Header, body []byte) (string, *Rest) {
 	body = provider.Unechoed(body) // the vendor's words, not an echoed request (#10873)
-	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || !retryableOn(c.p, status, body) {
+	if shapeRefused(status, body) || promptRefused(status, body) || protectionRefused(status, body) || zdrRefused(status, body) || retentionRefused(status, body) || !retryableOn(c.p, status, body) {
 		return failureOf(c, status, body), nil
 	}
 	rest := s.restAfter(c, status, header, body)
@@ -108,9 +108,11 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	// a model a pause rule holds for now is out, as for a chat
-	ms, paused := provider.PausedOut(g, ms, ruleAgentOf(r), "", ruleClock())
+	ms, paused := provider.PausedOut(g, ms, ruleAgentOf(r), "", ruleClock(), amountUsed)
 	if len(ms) == 0 && len(paused) > 0 {
-		writeError(w, provider.Chat, http.StatusServiceUnavailable, pausedError(asked, paused))
+		st, msg, back := pausedRefusal(asked, paused, withKey(r.Context()), ruleClock())
+		retryAfterOn(w, back)
+		writeError(w, provider.Chat, st, msg)
 		return
 	}
 	// a request with audio asks only the members that read it (#7790)
@@ -366,7 +368,7 @@ func (s *Server) askDecisionGroup(wait time.Duration, who access.Identity, model
 		return verdict{}, false, nil
 	}
 	g = g.Live()
-	ms, _ = provider.PausedOut(g, ms, RouterAgent, "", ruleClock())
+	ms, _ = provider.PausedOut(g, ms, RouterAgent, "", ruleClock(), amountUsed)
 	cs, _, _ := s.decideTries(g, ms)
 	// held to the group's own accounts, if it is: no request carries a
 	// caller here to hold (heldByGroup); and to who's, the accounts the

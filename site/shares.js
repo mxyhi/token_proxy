@@ -2,10 +2,10 @@
 // agent published with Magpie Artifacts, which its user chose to share,
 // served to anyone with its link.
 //
-// The link is usemagpie.ai/a/<id>: a page of the site's own, a slim bar
+// The link is magpieusercontent.com/a/<id> (PAGES): a page of ours, a slim bar
 // with the artifact's title and a Report link over a frame. The artifact
 // itself is in the frame, served from a host of its own (CONTENT,
-// a.usemagpie.ai/<id>/<version>/<path>) under a CSP sandbox without
+// a.magpieusercontent.com/<id>/<version>/<path>) under a CSP sandbox without
 // allow-same-origin, as magpie serves it on the user's computer: someone
 // else's code, with an opaque origin that reads nothing of the site's. A
 // browser that opens the content host's page at the top (a link in a new
@@ -39,7 +39,14 @@ import { madeOnce, callerOf } from "./groups.js";
 import { COMMENTS_CSS, COMMENTS_MARKUP, talk } from "./linkcomments.js";
 
 export const SITE = "https://usemagpie.ai";
-export const CONTENT = "a.usemagpie.ai";
+// Shared pages are strangers' pages, so they are on a domain that holds
+// nothing else: one reported as phishing can get its whole domain blocked,
+// and usemagpie.ai is the site, the downloads and the mail. The API answers
+// on both: a magpie shares through SITE, and the link's page asks its own.
+export const PAGES = "https://magpieusercontent.com";
+export const CONTENT = "a.magpieusercontent.com";
+// where the content was while links were usemagpie.ai/a/<id> (moved)
+const OLD_CONTENT = "a.usemagpie.ai";
 export const MAX_BYTES = 32 << 20; // a version's files together
 export const MAX_FILES = 256; // the page included
 export const RATE = 30; // shares and updates an address makes in an hour
@@ -101,6 +108,10 @@ const COLUMNS = [
   // which version of the artifact this one is, as its magpie counts them
   // (the link counts its own from 1); 0 when it didn't say
   ["artifact_version", "INTEGER NOT NULL DEFAULT 0"],
+  // the site its link was given on, PAGES by now; nothing on a share made
+  // while links were on SITE, whose magpie holds that link and takes an
+  // owner's link at no other (live.js "owner")
+  ["pages", "TEXT"],
 ];
 async function migrate(db) {
   await db.batch(SCHEMA.map((s) => db.prepare(s)));
@@ -120,7 +131,7 @@ export const schema = (db) => madeOnce(made, db, () => migrate(db));
 
 const TYPES = {
   html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
-  js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", json: "application/json; charset=utf-8",
+  js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", jsx: "text/javascript; charset=utf-8", tsx: "text/javascript; charset=utf-8", ts: "text/javascript; charset=utf-8", json: "application/json; charset=utf-8",
   map: "application/json; charset=utf-8", txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8",
   csv: "text/csv; charset=utf-8", xml: "application/xml; charset=utf-8", svg: "image/svg+xml",
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
@@ -272,7 +283,24 @@ async function dropPrefix(bucket, prefix) {
   }
 }
 
-const shareURL = (id) => `${SITE}/a/${id}`;
+const shareURL = (id) => `${PAGES}/a/${id}`;
+
+// moved sends an address shared pages had on usemagpie.ai to the one they
+// have now, and plain http there to https; null for any other. A browser
+// carries the link's #owner= or #invite= along.
+export function moved(req) {
+  const url = new URL(req.url);
+  let to;
+  if (url.hostname === OLD_CONTENT) to = `https://${CONTENT}`;
+  else if (url.hostname === new URL(SITE).hostname && url.pathname.startsWith("/a/")) to = PAGES;
+  else if (url.protocol === "http:" && [CONTENT, new URL(PAGES).hostname].includes(url.hostname)) to = `https://${url.hostname}`;
+  if (!to) return null;
+  return new Response(null, {
+    status: 301,
+    // a page open since before asks for its files across the two hosts
+    headers: { Location: to + url.pathname + url.search, "Cache-Control": "public, max-age=3600", "Access-Control-Allow-Origin": "*" },
+  });
+}
 
 // capsOf is a share's row's capabilities, {} when there are none
 export function capsOf(row) {
@@ -319,8 +347,8 @@ export async function api(req, env, ctx, now = Date.now()) {
       // be opened
       if (v.data && v.caps.db) await Live.seed(env, id, v.caps, v.data);
       await db
-        .prepare("INSERT INTO shares (id, token, title, description, version, files, bytes, created, updated, caps, owner_id, comments, artifact_version) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)")
-        .bind(id, await sha256(token), v.title, v.description, JSON.stringify(v.files.map((f) => f.path)), v.bytes, now, JSON.stringify(v.caps), v.owner, v.comments ? 1 : 0, v.made)
+        .prepare("INSERT INTO shares (id, token, title, description, version, files, bytes, created, updated, caps, owner_id, comments, artifact_version, pages) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)")
+        .bind(id, await sha256(token), v.title, v.description, JSON.stringify(v.files.map((f) => f.path)), v.bytes, now, JSON.stringify(v.caps), v.owner, v.comments ? 1 : 0, v.made, PAGES)
         .run();
     } catch (e) {
       ctx.waitUntil(dropPrefix(bucket, `${id}/`));
@@ -542,7 +570,46 @@ function ogCard(row) {
 // a session: that there is a page, not its name or what it is about
 const HIDDEN = { title: "Shared page", description: "", caps: "{}" };
 
-// page answers usemagpie.ai/a/<id>[/<path>]: the bar and the frame, or
+// oembed answers GET /api/oembed?url=... for public link-accessible shares
+// (returning standard oEmbed 1.0 JSON pointing to ?embed=1; invited shares
+// are never disclosed).
+export async function oembed(req, env) {
+  if (req.method !== "GET" && req.method !== "HEAD") return refuse(405, "GET /api/oembed");
+  const url = new URL(req.url);
+  const target = url.searchParams.get("url") || "";
+  const m = target.match(/\/a\/([a-z2-7]{16})(?:\/|$|\?|#)/);
+  if (!m) return json({ error: "missing or invalid shared artifact url" }, 400);
+  if (!env.SHARES_DB) return json({ error: "not found" }, 404);
+  await schema(env.SHARES_DB);
+  const row = await env.SHARES_DB.prepare("SELECT title, description, access FROM shares WHERE id = ?1").bind(m[1]).first();
+  if (!row || row.access === "invited") return json({ error: "not found" }, 404);
+  const mw = Math.min(1920, Math.max(240, Number(url.searchParams.get("maxwidth")) || 800));
+  const mh = Math.min(1200, Math.max(180, Number(url.searchParams.get("maxheight")) || 600));
+  const embedSrc = `${shareURL(m[1])}?embed=1`;
+  const payload = {
+    type: "rich",
+    version: "1.0",
+    title: row.title || "Magpie Artifact",
+    provider_name: "Magpie",
+    provider_url: SITE,
+    width: mw,
+    height: mh,
+    thumbnail_url: `${shareURL(m[1])}/og.svg`,
+    thumbnail_width: 1200,
+    thumbnail_height: 630,
+    html: `<iframe src="${esc(embedSrc)}" width="${mw}" height="${mh}" style="border:0;border-radius:10px" loading="lazy" allowfullscreen></iframe>`,
+  };
+  return new Response(req.method === "HEAD" ? null : JSON.stringify(payload), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "public, max-age=300",
+    },
+  });
+}
+
+// page answers magpieusercontent.com/a/<id>[/<path>]: the bar and the frame, or
 // null for another path. An invited share's is the bar alone: its title
 // and the address of its content come with the session, which only those
 // invited are given.
@@ -564,6 +631,7 @@ export async function page(req, env) {
   const row = await env.SHARES_DB.prepare("SELECT title, description, version, caps, access, comments FROM shares WHERE id = ?1").bind(m[1]).first();
   if (!row) return gone();
   const invited = row.access === "invited";
+  const embed = !invited && url.searchParams.get("embed") === "1";
   // who may see an invited share is settled by its session, so where none
   // can be opened nothing is shown
   if (invited && !(env.LIVE && env.LIVE_KEY)) return gone();
@@ -601,7 +669,7 @@ ${desc ? `<meta name="description" content="${desc}">\n<meta property="og:descri
 <meta name="twitter:title" content="${title}">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="/favicon.png">
+${!invited ? `<link rel="alternate" type="application/json+oembed" href="${esc(SITE + "/api/oembed?url=" + encodeURIComponent(shareURL(m[1])))}">\n` : ""}<link rel="icon" href="${SITE}/favicon.png">
 <style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#1d1d1f;--mute:#6e6e73;--line:rgba(0,0,0,.1)}
 @media (prefers-color-scheme:dark){:root{--bg:#1c1c1e;--fg:#f5f5f7;--mute:#98989d;--line:rgba(255,255,255,.12)}}
@@ -622,9 +690,8 @@ iframe{flex:1;width:100%;border:0;margin:0 auto;display:block}
 ${live ? LIVE_CSS : ""}${comments ? COMMENTS_CSS : ""}</style>
 </head>
 <body>
-<header><h1 title="${title}">${title}</h1>${live ? `<span class="peers" hidden></span><button class="follow-tag" type="button" hidden></button>${comments ? `<button class="cmt-btn" type="button" hidden></button>` : ""}${own ? `<button class="remix-btn" type="button" hidden>Remix</button><button class="qr-btn" type="button" hidden>QR</button>` : ""}<button class="more-btn" type="button" hidden aria-label="More">⋯</button><button class="me" type="button" hidden></button>` : ""}<a class="brand" href="${SITE}/" target="_blank" rel="noopener"><img src="${SITE}/img/magpie-small.svg" alt="">magpie</a><a class="report" href="${esc(report)}">Report</a></header>
-${comments ? `<div class="stage"><div class="view">` : ""}<iframe${invited ? "" : ` src="${esc(live ? src + "#magpie-share=" + key : src)}"`} title="${title}" sandbox="${SANDBOX}" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
-${comments ? `<div class="pins"></div></div>${COMMENTS_MARKUP}</div>
+${embed ? "" : `<header><h1 title="${title}">${title}</h1>${live ? `<span class="peers" hidden></span><button class="follow-tag" type="button" hidden></button>${comments ? `<button class="cmt-btn" type="button" hidden></button>` : ""}${own ? `<button class="remix-btn" type="button" hidden>Remix</button><button class="qr-btn" type="button" hidden>QR</button>` : ""}<button class="more-btn" type="button" hidden aria-label="More">⋯</button><button class="me" type="button" hidden></button>` : ""}<a class="brand" href="${SITE}/" target="_blank" rel="noopener"><img src="${SITE}/img/magpie-small.svg" alt="">magpie</a><a class="report" href="${esc(report)}">Report</a></header>\n`}${comments && !embed ? `<div class="stage"><div class="view">` : ""}<iframe${invited ? "" : ` src="${esc(live ? src + "#magpie-share=" + key : src)}"`} title="${title}" sandbox="${SANDBOX}" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
+${comments && !embed ? `<div class="pins"></div></div>${COMMENTS_MARKUP}</div>
 ` : ""}${live ? `<div class="more-menu" hidden><button class="theme-btn" type="button">Theme: Auto</button><button class="width-btn" type="button">Width: Full</button><button class="src-btn" type="button">View source</button><button class="access-btn" type="button" hidden>Manage access</button></div>
 <div class="gate" hidden><div class="gate-card"><h2>Access required</h2><p class="gate-msg">This shared artifact is invite-only.</p><form class="gate-form"><input class="gate-note" maxlength="300" placeholder="Note for the owner (optional)"><button type="submit">Request access</button></form></div></div>
 <div class="qr-modal" hidden><div class="qr-card"><div class="qr-svg"></div><div class="qr-url"></div><button class="qr-close" type="button">Close</button></div></div>
@@ -644,7 +711,7 @@ ${comments ? `<div class="pins"></div></div>${COMMENTS_MARKUP}</div>
       // page is served as its author wrote it, with nothing of the site run
       // in it
       "Cache-Control": "no-cache, no-transform",
-      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src ${SITE}; frame-src https://${CONTENT}; connect-src 'self' ${SITE.replace(/^https:/, "wss:")}; base-uri 'none'; form-action 'none'`,
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src ${SITE}; frame-src https://${CONTENT}; connect-src 'self' ${PAGES.replace(/^https:/, "wss:")}; base-uri 'none'; form-action 'none'${invited ? "; frame-ancestors 'none'" : ""}`,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
     },

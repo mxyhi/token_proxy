@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -77,6 +78,10 @@ func logPartName(n int, gz bool) string {
 	return s
 }
 
+// logPartPath is where p of the log at path is, name being the file it is
+// read from.
+func logPartPath(path, name string) string { return filepath.Join(logArchiveDir(path), name) }
+
 // logPartHead is what a gzipped part says of itself, in its header's
 // comment: where it starts in the log, how long it is unpacked, the
 // SHA-256 of its own bytes, and the log's running SHA-256 state at its
@@ -125,6 +130,128 @@ func (s *logStream) size() int64 {
 	return s.base + s.info.Size()
 }
 
+// LogUnreadable is a LogFault as someone given a gateway key is told it: not
+// where the file is, nor what its owner's account or folder is called.
+const LogUnreadable = "the usage log can't be read"
+
+// LogFault is why the log, which is there, couldn't be read to its end.
+type LogFault struct {
+	File string // usage.jsonl, or the part of the log in usage-archive/
+	Err  error
+}
+
+func (f *LogFault) Error() string {
+	return "the usage log " + f.Where() + " can't be read (" + f.Why() + ")"
+}
+
+func (f *LogFault) Unwrap() error { return f.Err }
+
+// Archived: the file is a part of the log in usage-archive/, without which
+// the rest can be read.
+func (f *LogFault) Archived() bool {
+	return filepath.Base(filepath.Dir(f.File)) == logArchiveName
+}
+
+// Where is the file, the home folder written ~.
+func (f *LogFault) Where() string {
+	home, err := os.UserHomeDir()
+	if rest, ok := strings.CutPrefix(f.File, home); err == nil && home != "" && ok && rest != "" && os.IsPathSeparator(rest[0]) {
+		return "~" + rest
+	}
+	return f.File
+}
+
+// Why is what is wrong with it, without its path.
+func (f *LogFault) Why() string {
+	why := f.Err
+	var p *fs.PathError
+	switch {
+	case errors.As(f.Err, &p):
+		why = p.Err
+	case errors.Is(f.Err, io.ErrUnexpectedEOF):
+		return "it breaks off partway"
+	case errors.Is(f.Err, errLogMoving):
+		return "it is being moved"
+	}
+	return strings.TrimPrefix(fmt.Sprint(why), "usage: ")
+}
+
+const (
+	// logFaultRest is how long a log that couldn't be read isn't tried
+	// again, at least: every request for a key with a cap asks.
+	logFaultRest = 5 * time.Second
+	// and at most, for a long log whose reading takes a while before it
+	// breaks off, and one that is broken for good
+	logFaultRestMost = 5 * time.Minute
+)
+
+// rest is how long f stands, after a read of took: what is wrong in the
+// file itself lasts until the file changes.
+func (f *LogFault) rest(took time.Duration) time.Duration {
+	if f.lasting() {
+		return logFaultRestMost
+	}
+	return min(max(logFaultRest, 20*took), logFaultRestMost)
+}
+
+// lasting: f is of what is in the file, which only a change of the file
+// puts right, and not of the file being held or out of reach. usage.jsonl
+// is written to all the time.
+func (f *LogFault) lasting() bool {
+	var p *fs.PathError
+	return f.Archived() && !errors.As(f.Err, &p) && !errors.Is(f.Err, errLogMoving)
+}
+
+// logUnread is the fault the log was last read to, for the pages: kept apart
+// from the snapshot so that asking neither reads the log nor waits for one
+// who does.
+var logUnread atomic.Pointer[pathFault]
+
+type pathFault struct {
+	path  string
+	fault *LogFault
+}
+
+// noteLogUnread keeps what a read of the log at path came to.
+func noteLogUnread(path string, f *LogFault) {
+	was := logUnread.Load()
+	if was == nil && f == nil || was != nil && was.path == path && was.fault == f {
+		return
+	}
+	logUnread.Store(&pathFault{path, f})
+}
+
+// LogUnread is why the log couldn't be read to its end when it was last
+// read, nil when it could: a page then says that calls may be missing.
+func LogUnread() *LogFault {
+	if u := logUnread.Load(); u != nil && u.path == Path() {
+		return u.fault
+	}
+	return nil
+}
+
+// logFaultOf is err as the fault it is of the log at path.
+func logFaultOf(path string, err error) *LogFault {
+	var f *LogFault
+	if errors.As(err, &f) {
+		return f
+	}
+	var p *fs.PathError
+	if errors.As(err, &p) && p.Path != "" {
+		return &LogFault{File: p.Path, Err: err}
+	}
+	return &LogFault{File: path, Err: err}
+}
+
+// logPartFault is err as the fault of the log's file at path, which gzip
+// and JSON don't name.
+func logPartFault(path string, err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	return logFaultOf(path, err)
+}
+
 // logPartHeads keeps the gzipped parts' heads read, by the file's name,
 // size and time: a part is written once, and its head is read for every
 // look at the log. logPartStates keeps the states found by hashing a
@@ -148,14 +275,17 @@ func readLogPartHead(p, id string) (logPartHead, error) {
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(bufio.NewReaderSize(f, 4096))
+	if err == io.EOF { // cut short to nothing
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
-		return h, err
+		return h, logPartFault(p, err)
 	}
 	if err := json.Unmarshal([]byte(zr.Header.Comment), &h); err != nil {
-		return h, err
+		return h, logPartFault(p, err)
 	}
 	if h.Magpie != 1 || h.Size < 0 || h.Start < 0 {
-		return h, fmt.Errorf("usage: %s: not a part of the log", p)
+		return h, logPartFault(p, errors.New("usage: not a part of the log"))
 	}
 	logPartHeads.Lock()
 	if logPartHeads.heads == nil {
@@ -170,7 +300,11 @@ func readLogPartHead(p, id string) (logPartHead, error) {
 // file can't be looked at, or a gzipped one whose head can't be read,
 // makes the whole list unknown: a log read without it would be a log
 // with less in it.
-func listLogParts(path string) ([]logPart, error) {
+func listLogParts(path string) ([]logPart, error) { return listLogPartsSince(path, time.Time{}) }
+
+// listLogPartsSince is listLogParts of the parts written to after from,
+// all of them for the zero time: one it leaves out is not opened.
+func listLogPartsSince(path string, from time.Time) ([]logPart, error) {
 	dir := logArchiveDir(path)
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -229,6 +363,9 @@ func listLogParts(path string) ([]logPart, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !from.IsZero() && !info.ModTime().After(from) {
+			continue
+		}
 		part := logPart{n: n, name: e.Name(), gz: e == p.gz, start: start}
 		part.id = fmt.Sprintf("%s:%d:%d", part.name, info.Size(), info.ModTime().UnixNano())
 		if part.gz {
@@ -263,21 +400,25 @@ func logPartsKey(parts []logPart) string {
 // they stood together. A part moved in while it looked is looked at
 // again, so the parts it lists and the usage.jsonl it stats are never
 // one part short or one part twice.
-func statLogStream(path string) (*logStream, error) {
+func statLogStream(path string) (*logStream, error) { return statLogStreamSince(path, time.Time{}) }
+
+// statLogStreamSince is statLogStream of the parts listLogPartsSince lists:
+// a log of its own, that begins with the first of them.
+func statLogStreamSince(path string, from time.Time) (*logStream, error) {
 	var err error
 	for try := 0; try < 50; try++ {
 		if try > 0 {
 			time.Sleep(time.Millisecond)
 		}
 		var parts []logPart
-		if parts, err = listLogParts(path); err != nil {
+		if parts, err = listLogPartsSince(path, from); err != nil {
 			return nil, err
 		}
 		info, serr := statLogFile(path)
 		if serr != nil && !errors.Is(serr, fs.ErrNotExist) {
 			return nil, serr
 		}
-		again, lerr := listLogParts(path)
+		again, lerr := listLogPartsSince(path, from)
 		if lerr != nil {
 			return nil, lerr
 		}
@@ -322,6 +463,7 @@ type logStreamReader struct {
 	r    io.Reader
 	gz   *gzip.Reader
 	file *os.File
+	name string // the open piece's path, or the last one tried
 }
 
 func (r *logStreamReader) Read(b []byte) (int, error) {
@@ -331,13 +473,13 @@ func (r *logStreamReader) Read(b []byte) (int, error) {
 		}
 		if r.r == nil {
 			if err := r.next(); err != nil {
-				return 0, err
+				return 0, logPartFault(r.name, err)
 			}
 		}
 		n, err := r.r.Read(b)
 		r.off += int64(n)
 		if r.off == r.end {
-			err = r.closePiece(true)
+			err = logPartFault(r.name, r.closePiece(true))
 			if n > 0 || err != nil {
 				return n, err
 			}
@@ -347,7 +489,7 @@ func (r *logStreamReader) Read(b []byte) (int, error) {
 			// a part or usage.jsonl shorter than it was when looked at
 			err = io.ErrUnexpectedEOF
 		}
-		return n, err
+		return n, logPartFault(r.name, err)
 	}
 }
 
@@ -356,6 +498,7 @@ func (r *logStreamReader) next() error {
 	s := r.s
 	i := sort.Search(len(s.parts), func(i int) bool { return s.parts[i].start+s.parts[i].size > r.off })
 	if i == len(s.parts) {
+		r.name = s.path
 		f, err := os.Open(s.path)
 		if err != nil {
 			return err
@@ -377,13 +520,13 @@ func (r *logStreamReader) next() error {
 		return nil
 	}
 	p := s.parts[i]
-	dir := logArchiveDir(s.path)
-	name, gz := p.name, p.gz
-	f, err := os.Open(filepath.Join(dir, name))
+	gz := p.gz
+	r.name = logPartPath(s.path, p.name)
+	f, err := os.Open(r.name)
 	if errors.Is(err, fs.ErrNotExist) && !gz {
 		// gzipped since it was looked at: the same bytes
-		name, gz = logPartName(p.n, true), true
-		f, err = os.Open(filepath.Join(dir, name))
+		gz, r.name = true, logPartPath(s.path, logPartName(p.n, true))
+		f, err = os.Open(r.name)
 	}
 	if err != nil {
 		return err
@@ -401,6 +544,9 @@ func (r *logStreamReader) next() error {
 	zr, err := gzip.NewReader(bufio.NewReaderSize(f, 64<<10))
 	if err != nil {
 		r.closePiece(false)
+		if err == io.EOF { // cut short to nothing
+			err = io.ErrUnexpectedEOF
+		}
 		return err
 	}
 	r.gz = zr

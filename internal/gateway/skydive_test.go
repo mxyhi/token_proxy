@@ -56,7 +56,10 @@ func skydiveUp(t *testing.T, answer func(acct string) (int, string)) func() []sk
 	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	t.Cleanup(func() { provider.CodexBase = was })
+	t.Cleanup(func() {
+		skydiveOver()
+		provider.CodexBase = was
+	})
 	return func() []skydiveSeen {
 		mu.Lock()
 		defer mu.Unlock()
@@ -126,11 +129,14 @@ func TestSkydiveOffer(t *testing.T) {
 		}
 		slices.Sort(names)
 		// Accept-Encoding and Content-Length are Go's transport's
-		if want := []string{"Accept-Encoding", "Authorization", "Chatgpt-Account-Id", "Content-Length", "Content-Type", "User-Agent", "X-Skydive-Preview"}; !slices.Equal(names, want) {
+		if want := []string{"Accept-Encoding", "Authorization", "Chatgpt-Account-Id", "Content-Length", "Content-Type", "Oai-Client-Version", "User-Agent", "X-Skydive-Preview"}; !slices.Equal(names, want) {
 			t.Errorf("%s: headers %v, want %v", path, names, want)
 		}
 		if a := got[0].header.Get("Authorization"); !strings.HasPrefix(a, "Bearer h.") {
 			t.Errorf("%s: signed %.12q", path, a)
+		}
+		if v := got[0].header.Get("OAI-Client-Version"); v != skydiveVersion {
+			t.Errorf("%s: OAI-Client-Version %q", path, v)
 		}
 		if ua := got[0].header.Get("User-Agent"); ua != "skydive-client/1.0" {
 			t.Errorf("%s: User-Agent %q", path, ua)
@@ -165,9 +171,14 @@ func TestSkydiveModelNamed(t *testing.T) {
 	codexSignedIn(t)
 	seen := skydiveUp(t, nil)
 	skydiveOn(t)
-	for _, body := range []string{``, `{`, `{}`, `{"model":"sd-fast"}`, `{"session":{"model":7}}`, `{"session":{"model":"gpt-5.5"}}`, `{"session":{"model":"sd-"}}`, `{"session":{"model":"plan/sd-fast"}}`} {
+	for _, body := range []string{``, `{`, `{}`, `{"model":"sd-fast"}`, `{"session":{"model":7}}`} {
 		if w := skydiveSend("/realtime/sd", body, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "sd-fast") {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	for _, model := range []string{"sd-", "plan/sd-fast", "gpt-5.5"} {
+		if w := skydiveSend("/realtime/sd", `{"session":{"model":"`+model+`"}}`, ""); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), model) {
+			t.Errorf("%s: %d %s", model, w.Code, w.Body)
 		}
 	}
 	// named twice, what is checked here may not be what ChatGPT reads
@@ -177,7 +188,7 @@ func TestSkydiveModelNamed(t *testing.T) {
 		`{"session":{"model":"gpt-5.5","mod\u0065l":"sd-fast"}}`, `{"session":{"mod\u0065l":"gpt-5.5","model":"sd-fast"}}`,
 		`{"session":{"model":"sd-fast"},"s\u0065ssion":{"model":"gpt-5.5"}}`, `{"session":{"model":["gpt-5.5"],"model":"sd-fast"}}`,
 	} {
-		if w := skydiveSend("/realtime/sd", body, ""); w.Code != http.StatusBadRequest {
+		if w := skydiveSend("/realtime/sd", body, ""); w.Code != http.StatusBadRequest && w.Code != http.StatusNotFound {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body)
 		}
 	}

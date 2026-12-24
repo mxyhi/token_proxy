@@ -85,30 +85,35 @@ func atomcodeIn(at place) *Agent {
 		}
 		return false
 	}
-	// setDefaults points both defaults at the model table key v, or takes
-	// both out for "".
-	setDefaults := func(v string) error {
+	// putBack sets the default k to v, or takes it out for "".
+	putBack := func(file, k, v string) error {
 		if v == "" {
-			return edit.DelTOMLTop(path, "default_provider", "default_model")
+			return edit.DelTOMLTop(file, k)
 		}
-		return edit.SetTOMLTop(path,
-			edit.KV{Path: "default_provider", Value: v},
-			edit.KV{Path: "default_model", Value: v})
+		return edit.SetTOMLTop(file, edit.KV{Path: k, Value: v})
 	}
-	setOwn := func(v string) error {
-		if atomcodeHasLegacyProvider(path, v) {
-			if err := edit.DelTOMLTop(path, "default_model"); err != nil {
+	setOwn := func(file, v string) error {
+		if atomcodeHasLegacyProvider(file, v) {
+			if err := edit.DelTOMLTop(file, "default_model"); err != nil {
 				return err
 			}
-			return edit.SetTOMLTop(path, edit.KV{Path: "default_provider", Value: v})
+			return edit.SetTOMLTop(file, edit.KV{Path: "default_provider", Value: v})
 		}
-		return edit.SetTOMLTop(path, edit.KV{Path: "default_model", Value: v})
+		return edit.SetTOMLTop(file, edit.KV{Path: "default_model", Value: v})
 	}
-	writeMagpie := func() error {
-		return edit.SetTOMLTablesMatching(path, atomcodeAccountNames, atomcodeTablePrefixes, atomcodeTablesAt(path, at.v1(), agentKeyAt("atomcode", at.gw())))
+	// writeMagpie puts magpie's tables in file, the config in edit.Once,
+	// that of on among them: the model AtomCode is on, unless the gateway
+	// refuses it (sharedModelsWith)
+	writeMagpie := func(file, on string) error {
+		ref := strings.TrimPrefix(on, magpieID+"/")
+		tables := atomcodeTablesAt(file, at.v1(), agentKeyAt("atomcode", at.gw()), ref)
+		if _, err := keepUnsure("atomcode", ref, file, tables, "models."+strconv.Quote(on), "account"); err != nil {
+			return err
+		}
+		return edit.SetTOMLTablesMatching(file, atomcodeAccountNames, atomcodeTablePrefixes, tables)
 	}
-	dropMagpie := func() error {
-		return edit.SetTOMLTablesMatching(path, atomcodeAccountNames, atomcodeTablePrefixes, nil)
+	dropMagpie := func(file string) error {
+		return edit.SetTOMLTablesMatching(file, atomcodeAccountNames, atomcodeTablePrefixes, nil)
 	}
 	return atomic(&Agent{
 		ID: "atomcode", Name: "AtomCode", Icon: "atomcode", Spelled: prefixed, NoNames: true,
@@ -120,12 +125,16 @@ func atomcodeIn(at place) *Agent {
 			if err != nil {
 				return err
 			}
-			for _, t := range ts {
-				if atomcodeAccountTable(t) || atomcodeMagpieModelTable(t) {
-					return writeMagpie()
+			// on magpie's model with none of its tables left: they are what
+			// it lost
+			on := cur()
+			if !usesMagpie(on) {
+				if !slices.ContainsFunc(ts, func(t string) bool { return atomcodeAccountTable(t) || atomcodeMagpieModelTable(t) }) {
+					return nil
 				}
+				on = ""
 			}
-			return nil
+			return edit.Once(path, func(file string) error { return writeMagpie(file, on) })
 		},
 		Notice: func() string {
 			if Running(`(^|/)atomcode( |$)`) {
@@ -143,7 +152,7 @@ func atomcodeIn(at place) *Agent {
 				return err.Error()
 			}
 			if t == nil {
-				return "AtomCode's [models." + strconv.Quote(k) + "] (config.toml) is gone, so it no longer reaches magpie"
+				return modelGone("atomcode", "AtomCode", k, path, strings.TrimPrefix(k, magpieID+"/"))
 			}
 			a, err := atomcodeAccountValues(path)
 			if err != nil {
@@ -160,17 +169,24 @@ func atomcodeIn(at place) *Agent {
 			Get: cur,
 			Set: func(v string) error {
 				was := cur()
-				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
+				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok {
+					if refused("atomcode", ref) {
+						return unserved("AtomCode", ref)
+					}
 					if !usesMagpie(was) {
 						stash(map[string]string{
 							key + ":default_provider": get("default_provider"),
 							key + ":default_model":    get("default_model"),
 						})
 					}
-					if err := writeMagpie(); err != nil {
-						return err
-					}
-					return setDefaults(v)
+					return edit.Once(path, func(file string) error {
+						if err := writeMagpie(file, v); err != nil {
+							return err
+						}
+						return edit.SetTOMLTop(file,
+							edit.KV{Path: "default_provider", Value: v},
+							edit.KV{Path: "default_model", Value: v})
+					})
 				}
 				if !usesMagpie(was) {
 					// no model of magpie's was in use: the pick moves
@@ -178,42 +194,33 @@ func atomcodeIn(at place) *Agent {
 					if v == "" {
 						return edit.DelTOMLTop(path, "default_provider", "default_model")
 					}
-					return setOwn(v)
+					return edit.Once(path, func(file string) error { return setOwn(file, v) })
 				}
 				// magpie was in use: the defaults the user had come back
 				// where AtomCode still has them
 				saved := stashLoad()
-				p, m := saved[key+":default_provider"], saved[key+":default_model"]
-				if p != "" && !usesMagpie(p) && own(p) {
-					if err := edit.SetTOMLTop(path, edit.KV{Path: "default_provider", Value: p}); err != nil {
-						return err
+				had := func(k string) string {
+					if d := saved[key+":"+k]; !usesMagpie(d) && own(d) {
+						return d
 					}
-				} else {
-					if err := edit.DelTOMLTop(path, "default_provider"); err != nil {
-						return err
-					}
+					return ""
 				}
-				if v == "" {
-					if m != "" && !usesMagpie(m) && own(m) {
-						if err := edit.SetTOMLTop(path, edit.KV{Path: "default_model", Value: m}); err != nil {
+				p, m := had("default_provider"), had("default_model")
+				if err := edit.Once(path, func(file string) error {
+					if err := putBack(file, "default_provider", p); err != nil {
+						return err
+					}
+					if v == "" {
+						if err := putBack(file, "default_model", m); err != nil {
 							return err
 						}
-					} else {
-						if err := edit.DelTOMLTop(path, "default_model"); err != nil {
-							return err
-						}
-					}
-					if err := dropMagpie(); err != nil {
+					} else if err := setOwn(file, v); err != nil {
+						// a model of the user's own picked: it is the
+						// current one
 						return err
 					}
-					forget(key+":default_provider", key+":default_model")
-					return nil
-				}
-				// a model of the user's own picked: it is the current one
-				if err := setOwn(v); err != nil {
-					return err
-				}
-				if err := dropMagpie(); err != nil {
+					return dropMagpie(file)
+				}); err != nil {
 					return err
 				}
 				forget(key+":default_provider", key+":default_model")
@@ -261,7 +268,7 @@ func atomcodeIn(at place) *Agent {
 				}
 				ref := strings.TrimPrefix(k, magpieID+"/")
 				var offered []string
-				for _, m := range sharedModels("atomcode") {
+				for _, m := range sharedModelsWith("atomcode", ref) {
 					if m.ID == ref {
 						offered = atomcodeSupportedEfforts(m.Efforts)
 						break
@@ -274,7 +281,7 @@ func atomcodeIn(at place) *Agent {
 			},
 			Options: func(c map[string]string) []Option {
 				if ref, ok := strings.CutPrefix(c["model"], magpieID+"/"); ok {
-					for _, m := range sharedModels("atomcode") {
+					for _, m := range sharedModelsWith("atomcode", ref) {
 						if m.ID == ref {
 							return static(atomcodeSupportedEfforts(m.Efforts)...)
 						}
@@ -297,8 +304,9 @@ func atomcodeTables(path string) []edit.Table {
 }
 
 // atomcodeTablesAt is atomcodeTables for an AtomCode reaching the
-// gateway's /v1 at v1 with key.
-func atomcodeTablesAt(path, v1, key string) []edit.Table {
+// gateway's /v1 at v1 with key, with the tables of the models it must
+// have besides (sharedModelsWith).
+func atomcodeTablesAt(path, v1, key string, refs ...string) []edit.Table {
 	efforts := atomcodeExistingEfforts(path)
 	out := []edit.Table{{Name: atomcodeAccount, KVs: []edit.KV{
 		// openai-compatible is the documented preset for a custom endpoint
@@ -306,7 +314,7 @@ func atomcodeTablesAt(path, v1, key string) []edit.Table {
 		{Path: "base_url", Value: v1},
 		{Path: "api_key", Value: key},
 	}}}
-	for _, m := range sharedModels("atomcode") {
+	for _, m := range sharedModelsWith("atomcode", refs...) {
 		ctx := m.Context
 		if ctx <= 0 {
 			ctx = unknownWindow(atomcodeContext)

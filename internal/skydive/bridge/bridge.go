@@ -12,6 +12,9 @@
 //
 // A session a Bridge can't end (ErrShape) can still be carried unread, by
 // package relay.
+//
+// A session that isn't ChatGPT's at all has one end here and no other: Host
+// answers the client itself, for whoever does the model's part.
 package bridge
 
 import (
@@ -24,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/netip"
 	"sync"
@@ -38,6 +42,7 @@ import (
 	"github.com/pion/sctp"
 	"github.com/pion/srtp/v3"
 
+	"github.com/yetone/magpie/internal/netguard"
 	"github.com/yetone/magpie/internal/skydive/relay"
 )
 
@@ -80,7 +85,10 @@ type Options struct {
 	// client is told before it ends, nil for none.
 	Live func() (last []byte, on bool)
 	Look time.Duration
-	// Ended is told once, when a session Answer started is over.
+	// Opened is told of each channel the client opens with Host, once it
+	// can be told something (Say). It holds up that channel alone.
+	Opened func(channel string)
+	// Ended is told once, when a session Answer or Host started is over.
 	Ended func(Stats)
 }
 
@@ -90,6 +98,9 @@ type Message struct {
 	Channel string // its label
 	Text    bool   // and not bytes
 	Data    []byte
+	// Stream tells the one that sent it each of these, as bytes and in no
+	// haste: what else it is told goes between them. It doesn't wait.
+	Stream func(iter.Seq[[]byte])
 }
 
 // Stats is what went through a Bridge.
@@ -120,13 +131,14 @@ type Bridge struct {
 	done   chan struct{}
 	wg     sync.WaitGroup
 
+	alone       bool // there is no far end: Host's
 	client, far end
 	up, down    crossing
 	channels    channels
 
 	theirs party // what the client's offer says
 	doors  []*door
-	udp    *net.UDPConn
+	udp    everywhere
 	fars   []*far
 	byAddr map[netip.AddrPort]*far // of those over UDP
 	byName map[netip.AddrPort]*far // by far.as
@@ -143,6 +155,7 @@ type end struct {
 	talk  *talk
 	to    atomic.Pointer[way]
 	find  func(local, remote ice.Candidate) *way
+	init  []byte // how the Bridge's SCTP with it begins, as its description says
 
 	mu    sync.Mutex
 	conn  *dtls.Conn
@@ -157,38 +170,54 @@ var quiet = &logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: l
 // Bridge's own. Nothing is sent until Answer; a Bridge that gets none is
 // closed by whoever opened it.
 func Open(offer string, o Options) (*Bridge, string, error) {
-	theirs, err := describe(offer)
+	b, err := newBridge(offer, o)
 	if err != nil {
 		return nil, "", err
+	}
+	if b.far.init, err = sctp.GenerateOutOfBandToken(association(b.far.name)...); err != nil {
+		b.cancel()
+		return nil, "", err
+	}
+	var cands []string
+	if !o.NoUDP {
+		if b.udp, err = listenEverywhere(); err != nil {
+			b.cancel()
+			return nil, "", err
+		}
+		for i, a := range o.Own {
+			if c := b.udp.to(a.Unmap()); c != nil {
+				cands = append(cands, hostCandidate(i, netip.AddrPortFrom(a, c.LocalAddr().(*net.UDPAddr).AddrPort().Port())))
+			}
+		}
+	}
+	ours := b.me
+	ours.init = b.far.init
+	return b, retold(offer, ours, cands, false), nil
+}
+
+// newBridge reads the client's offer and readies the Bridge's own keys.
+func newBridge(offer string, o Options) (*Bridge, error) {
+	theirs, err := describe(offer)
+	if err != nil {
+		return nil, err
 	}
 	b := &Bridge{o: o, theirs: theirs, start: time.Now(), done: make(chan struct{})}
 	if b.cert, err = selfsign.GenerateSelfSigned(); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	leaf, err := x509.ParseCertificate(b.cert.Certificate[0])
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if b.me.print, err = fingerprint.Fingerprint(leaf, crypto.SHA256); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	b.me.ufrag, b.me.pwd = rand.Text()[:8], rand.Text()
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	b.client.name, b.far.name = "the client", "ChatGPT"
 	b.up, b.down = crossing{to: &b.far, hold: 256}, crossing{to: &b.client, hold: 64}
 	b.client.talk, b.far.talk = newTalk(&b.client.to), newTalk(&b.far.to)
-	var cands []string
-	if !o.NoUDP {
-		if b.udp, err = listen(netip.AddrPort{}); err != nil {
-			b.cancel()
-			return nil, "", err
-		}
-		port := b.udp.LocalAddr().(*net.UDPAddr).Port
-		for i, a := range o.Own {
-			cands = append(cands, hostCandidate(i, netip.AddrPortFrom(a, uint16(port))))
-		}
-	}
-	return b, retold(offer, b.me, cands, false), nil
+	return b, nil
 }
 
 // hostCandidate is the i-th best of a list of candidates, at.
@@ -213,24 +242,8 @@ func (b *Bridge) Answer(answer string) (string, error) {
 	if len(b.fars) == 0 {
 		return "", relay.ErrNoAddress
 	}
-	var failed error
-	for _, at := range b.o.At[:min(len(b.o.At), maxAt)] {
-		d, err := openDoor(at)
-		if err != nil {
-			failed = err
-			continue
-		}
-		b.doors = append(b.doors, d)
-	}
-	if len(b.doors) == 0 {
-		return "", cmp.Or(failed, relay.ErrNoAddress)
-	}
-	var cands []string
-	var inner sockets
-	for i, d := range b.doors {
-		cands, inner = append(cands, hostCandidate(i, d.local.AddrPort())), append(inner, d.checks)
-	}
-	if err := b.client.listen(b, inner); err != nil {
+	cands, err := b.openDoors()
+	if err != nil {
 		return "", err
 	}
 	if err := b.far.listen(b, sockets{b.sock}); err != nil {
@@ -245,24 +258,16 @@ func (b *Bridge) Answer(answer string) (string, error) {
 			return "", err
 		}
 	}
-	for _, d := range b.doors {
+	b.answerDoors(&b.up)
+	b.udp.each(func(c *net.UDPConn) {
 		b.wg.Go(func() {
-			receive(b.ctx, d.conn, func(p []byte, from netip.AddrPort) {
-				if b.o.From(d.at, from.Addr()) {
-					b.client.took(p, d.checks, from, &b.up)
-				}
-			})
-		})
-	}
-	if b.udp != nil {
-		b.wg.Go(func() {
-			receive(b.ctx, b.udp, func(p []byte, from netip.AddrPort) {
+			receive(b.ctx, c, func(p []byte, from netip.AddrPort) {
 				if f := b.byAddr[from]; f != nil {
 					b.fromFar(f, p)
 				}
 			})
 		})
-	}
+	})
 	b.start = time.Now()
 	b.begun.Store(true)
 	b.wg.Go(b.watch)
@@ -291,12 +296,16 @@ func (b *Bridge) reach(to []relay.Far) {
 			f.way = &way{name: t.String(), send: func(p []byte) { f.out.Add(int64(len(p))); b.queue(f, p) }}
 		} else {
 			at, err := netip.ParseAddrPort(t.Addr)
-			if err != nil || b.udp == nil {
+			if err != nil {
 				continue
 			}
 			f.udp = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
+			udp := b.udp.to(f.udp.Addr())
+			if udp == nil || netguard.HeldAddrPort(f.udp) != nil {
+				continue
+			}
 			f.way = &way{name: t.String(), send: func(p []byte) {
-				if _, err := b.udp.WriteToUDPAddrPort(p, f.udp); err != nil {
+				if _, err := udp.WriteToUDPAddrPort(p, f.udp); err != nil {
 					b.failed(f, err)
 					return
 				}
@@ -312,6 +321,27 @@ func (b *Bridge) reach(to []relay.Far) {
 		}
 		return nil
 	}
+}
+
+// openDoors opens the sockets the client is to reach, has its ICE agent
+// listen on them, and gives the candidates that name them.
+func (b *Bridge) openDoors() (cands []string, err error) {
+	var failed error
+	for _, at := range b.o.At[:min(len(b.o.At), maxAt)] {
+		d, err := openDoor(at)
+		if err != nil {
+			failed = err
+			continue
+		}
+		b.doors = append(b.doors, d)
+	}
+	if len(b.doors) == 0 {
+		return nil, cmp.Or(failed, relay.ErrNoAddress)
+	}
+	var inner sockets
+	for i, d := range b.doors {
+		cands, inner = append(cands, hostCandidate(i, d.local.AddrPort())), append(inner, d.checks)
+	}
 	b.client.find = func(local, remote ice.Candidate) *way {
 		for _, d := range b.doors {
 			if d.local.AddrPort() == addrOf(local) {
@@ -320,6 +350,21 @@ func (b *Bridge) reach(to []relay.Far) {
 			}
 		}
 		return nil
+	}
+	return cands, b.client.listen(b, inner)
+}
+
+// answerDoors takes what the client sends; its sound and picture go to
+// media, nil for nowhere.
+func (b *Bridge) answerDoors(media *crossing) {
+	for _, d := range b.doors {
+		b.wg.Go(func() {
+			receive(b.ctx, d.conn, func(p []byte, from netip.AddrPort) {
+				if b.o.From(d.at, from.Addr()) {
+					b.client.took(p, d.checks, from, media)
+				}
+			})
+		})
 	}
 }
 
@@ -340,7 +385,7 @@ func (e *end) took(p []byte, c *checks, from netip.AddrPort, media *crossing) {
 		c.took(p, from)
 	case first >= 20 && first < 64:
 		e.talk.took(p)
-	case first >= 128 && first < 192:
+	case first >= 128 && first < 192 && media != nil:
 		media.pass(p)
 	}
 }
@@ -437,8 +482,8 @@ func (b *Bridge) join(theirs party) (*end, error) {
 	b.down.ready(farOpen, clientSeal)
 	b.up.ready(clientOpen, farSeal)
 
-	b.wg.Go(func() { came <- b.client.associate(ctx, b) })
-	err = b.far.associate(ctx, b)
+	b.wg.Go(func() { came <- b.client.associate(ctx, b, nil) })
+	err = b.far.associate(ctx, b, theirs.init)
 	if err := <-came; err != nil {
 		return &b.client, notThere(err)
 	}
@@ -540,9 +585,19 @@ func (h hearing) Read(p []byte) (int, error) {
 
 var errLeft = errors.New("left")
 
-func (e *end) associate(ctx context.Context, b *Bridge) error {
-	a, err := sctp.ClientContext(ctx, sctp.WithNetConn(hearing{e.conn, b, e}), sctp.WithName(e.name),
-		sctp.WithLoggerFactory(quiet), sctp.WithMaxMessageSize(maxMessage))
+// association is how the Bridge's SCTP with an end is set up.
+func association(name string) []sctp.ClientOption {
+	return []sctp.ClientOption{sctp.WithName(name), sctp.WithLoggerFactory(quiet), sctp.WithMaxMessageSize(maxMessage)}
+}
+
+// associate has e's data channels begin. When both descriptions say how
+// (e.init, and theirs), nothing need be asked: that saves two round trips.
+func (e *end) associate(ctx context.Context, b *Bridge, theirs []byte) error {
+	o := append(association(e.name), sctp.WithNetConn(hearing{e.conn, b, e}))
+	if len(e.init) > 0 && len(theirs) > 0 {
+		o = append(o, sctp.WithSNAP(e.init, theirs))
+	}
+	a, err := sctp.ClientContext(ctx, o...)
 	if err != nil {
 		return err
 	}
@@ -626,9 +681,7 @@ func (b *Bridge) finish(left *end, st Stats) {
 	for _, d := range b.doors {
 		d.conn.Close()
 	}
-	if b.udp != nil {
-		b.udp.Close()
-	}
+	b.udp.each(func(c *net.UDPConn) { c.Close() })
 	for _, f := range b.fars {
 		f.mu.Lock() // who saw b on has started what it starts
 		f.mu.Unlock()

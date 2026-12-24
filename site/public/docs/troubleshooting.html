@@ -204,6 +204,7 @@
     <p class="lede">An error from magpie’s gateway says what went wrong in its own words. This page lists the common ones, what causes them, and the fix.</p>
 
     <p>Every request is listed on magpie’s <span class="ui">Routing</span> page, with which provider and account it went to and how each try ended. <span class="ui">Copy Report</span> on a request copies what you need to ask for help.</p>
+    <p>Not sure where the fault is? <code>magpie doctor</code> checks the gateway, each provider’s address, the accounts and keys, the models, the connected agents and the usage log, and says what doesn’t work and why. It changes nothing and asks no model. It names no account, but it does show your providers’ names and addresses: look it over before you post it.</p>
 
     <h2 id="auth"><a class="anchor" href="#auth">401 and 403: a key or sign-in refused</a></h2>
     <p><b>From the vendor.</b> The provider turned down the key or sign-in magpie sent. magpie sets that key or account aside and tries the next one, so you see the error only when none is left. A sign-in that has run out says so, for example “the ChatGPT sign-in has expired — sign in again”.</p>
@@ -231,7 +232,7 @@
     <ul>
       <li><b>Ask it again now.</b> <span class="ui">Try now</span> ends the rest: the next request asks it again. Refused again, it rests again.</li>
       <li><b>Cap the rest.</b> <code>magpie provider rest-cap &lt;id&gt; 4h</code> sets the longest rest for a provider; <code>off</code> stops it resting for failures that say nothing of why.</li>
-      <li><b>A relay whose limits pass in a moment.</b> Untick <span class="ui">Set it aside when out of quota or rate limited</span> in the provider editor’s <span class="ui">Advanced</span>: a 429 then rests nothing, and the next request goes to it as usual.</li>
+      <li><b>A relay whose limits pass in a moment.</b> Set <span class="ui">Rests</span> to <span class="ui">Only out of quota</span> in the provider editor’s <span class="ui">Advanced</span>: a 429 that passes then rests nothing, and the next request goes to it as usual, while one whose quota is used up still rests until the reset. With <span class="ui">Never</span>, neither rests it.</li>
       <li><b>Never all at once.</b> Add a second account or a fallback model, so a spent one never stops the agent. <code>magpie accounts</code> shows how much of each account’s allowance is used.</li>
     </ul>
     <p>Rests are kept across restarts, so quitting magpie doesn’t bring a resting account back early.</p>

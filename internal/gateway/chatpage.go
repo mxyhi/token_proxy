@@ -276,10 +276,18 @@ const chatModelCookie = "magpie_chat_model"
 
 // chatPageModels lists the models the caller may chat with, for the
 // page's picker, and checks the key the page was given (the page's own
-// GET /models). images says the models are given generate_image
-// (chatDraws); without it the picker says where an image model is set.
+// GET /models). by is the provider that serves the model, which the
+// picker writes beside its name: several serve one of the same name (big
+// fish on Discord). It is left out where the name says it already, and a
+// routing group says group instead. A Remote magpie's model says who
+// serves it there, with the Remote's name in via (chatServedBy). A caller
+// the gateway is shared with isn't told the owner's name for a provider
+// (models_told.go), so by is its id there, the one /v1/models gives it as
+// owned_by. images says the models are given generate_image (chatDraws);
+// without it the picker says where an image model is set.
 func (s *Server) chatPageModels(w http.ResponseWriter, r *http.Request) {
 	shown := catalogFor(r)
+	trimmed := listTrimmed(r)
 	data := make([]map[string]any, 0, len(shown))
 	set := settings.Shared() // Model IDs as names, as magpie's window names models (#8645)
 	for _, e := range shown {
@@ -287,11 +295,55 @@ func (s *Server) chatPageModels(w http.ResponseWriter, r *http.Request) {
 		if set.IDNames {
 			name = e.Shown(set)
 		}
-		data = append(data, map[string]any{"id": e.ID, "object": "model", "display_name": name})
+		m := map[string]any{"id": e.ID, "object": "model", "display_name": name}
+		switch {
+		case e.Group != "":
+			m["group"] = true
+		case e.ProviderLabel() == "" || name == e.ID: // said by the name
+		default:
+			by, via, group := chatServedBy(e, trimmed)
+			if group {
+				m["group"] = true
+			} else {
+				m["by"] = by
+			}
+			if via != "" {
+				m["via"] = via
+			}
+		}
+		data = append(data, m)
 	}
 	_, draws := chatDraws(r)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "default": chatDefaultModel(shown), "images": draws})
+}
+
+// chatServedBy is who serves e: its provider, or, for a Remote magpie's
+// model, the provider there (or one of its routing groups) with the Remote
+// in via. A Remote can list several models of one name, each by another of
+// its providers, and its own name tells none of them apart (big fish on
+// Discord); so this doesn't wait for upstream-providers=on. Where the
+// Remote's list named nobody, and for a caller the gateway is shared with
+// (untold), the provider is the start of the model's id, which they are
+// told anyway.
+func chatServedBy(e provider.Entry, untold bool) (by, via string, group bool) {
+	by = e.Provider.Name
+	if untold {
+		by = e.Provider.ID
+	}
+	if !e.Provider.IsRemoteMagpie() {
+		return by, "", false
+	}
+	there, _, ok := strings.Cut(e.Model, "/")
+	switch {
+	case e.RemoteGroup() || ok && there == "group":
+		return "", by, true
+	case !untold && e.By != "":
+		return e.By, by, false
+	case ok && there != "":
+		return there, by, false
+	}
+	return by, "", false
 }
 
 var chatFlash = lazyre.New(`(?i)deepseek.*flash`)
@@ -471,9 +523,8 @@ func chatFileBlock(f *chatUpload) map[string]any {
 // Speech picks, else the first one a provider that is on serves
 // (audioModel), answering {"text"} as the page reads it.
 func (s *Server) chatASR(w http.ResponseWriter, r *http.Request) {
-	model := AudioModel(catalog.ServesTranscription)
-	if model == "" {
-		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesTranscription, "voice input needs a speech-to-text model (whisper, gpt-4o-transcribe…): add a provider that serves one in magpie"))
+	if AudioModel(catalog.ServesTranscription) == "" {
+		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesTranscription, "voice input needs a speech-to-text model (whisper-large-v3, gpt-transcribe…): add a provider that serves one in magpie"))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 30<<20)
@@ -485,7 +536,6 @@ func (s *Server) chatASR(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	var form bytes.Buffer
 	mw := multipart.NewWriter(&form)
-	mw.WriteField("model", model)
 	mw.WriteField("response_format", "json")
 	name := hdr.Filename
 	if name == "" {
@@ -508,9 +558,8 @@ var chatVoices = map[string]string{"stella": "nova", "tide": "onyx"}
 // one a provider that is on serves (audioModel), asked for raw PCM (24
 // kHz, 16-bit, mono on OpenAI's API, which is what the page plays).
 func (s *Server) chatTTS(w http.ResponseWriter, r *http.Request) {
-	model := AudioModel(catalog.ServesSpeech)
-	if model == "" {
-		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (tts-1, gpt-4o-mini-tts…): add a provider that serves one in magpie"))
+	if AudioModel(catalog.ServesSpeech) == "" {
+		chatError(w, http.StatusNotImplemented, audioUnset(catalog.ServesSpeech, "reading aloud needs a text-to-speech model (gemini-3.8-flash-tts, voxtral-mini-tts…): add a provider that serves one in magpie"))
 		return
 	}
 	var in struct {
@@ -530,7 +579,7 @@ func (s *Server) chatTTS(w http.ResponseWriter, r *http.Request) {
 	if voice == "" {
 		voice = "nova"
 	}
-	b, _ := json.Marshal(map[string]any{"model": model, "input": text, "voice": voice, "response_format": "pcm"})
+	b, _ := json.Marshal(map[string]any{"input": text, "voice": voice, "response_format": "pcm"})
 	s.speak(w, chatInner(r, "/v1/audio/speech", "application/json", b))
 }
 

@@ -5,7 +5,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
 const { sheetIn, sheetDone } = require("./model-sheet.cjs");
-const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
+const { watchSettingsReads, settingsDrawn, recordNavigationErrors } = require("./reader.cjs");
 const assets = path.resolve(__dirname, "../assets");
 const settings = { theme: "light", lang: "en", tray: "panel", textSize: 100, currency: "usd",
   dir: "/config/magpie", gateway: "http://127.0.0.1:3999", version: "0.1.900",
@@ -26,6 +26,8 @@ async function serve(route) {
   if (url.pathname === "/api/groups") return json({ groups: [], models: [] });
   if (url.pathname === "/api/usage/quotas") return json([]);
   if (url.pathname === "/api/plugins") return json({ plugins: [] });
+  // a list, as the server gives: without one the first line is an error in red
+  if (url.pathname === "/api/fonts") return json([{ name: "Arial", styles: [{ family: "Arial", name: "Regular", weight: 400, style: "normal", stretch: 100 }] }]);
   if (url.pathname.startsWith("/api/")) return json({});
   const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
   await route.fulfill({ body: await fs.readFile(file), contentType: { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)] });
@@ -76,7 +78,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
     page.setDefaultTimeout(5000);
     page.setDefaultNavigationTimeout(60000);
     const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    recordNavigationErrors(page, engine, errors);
     await page.route("**/*", serve);
 
     await t.test("connection instructions and editor help are readable in both themes", async () => {
@@ -117,14 +119,18 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       await settingsDrawn(page); // rows found are the ones that stay (#1659)
       const name = page.locator("#gwModels .name").nth(1);
       await name.waitFor();
-      const picked = await page.locator("#gwModels .selected .name").textContent();
+      const lit = () => page.locator("#gwModels .selected .name").allTextContents();
+      assert.deepEqual(await lit(), [], "no model is lit before one is picked");
       assert.equal(await selectText(page, name), await name.textContent());
-      assert.equal(await page.locator("#gwModels .selected .name").textContent(), picked);
+      assert.deepEqual(await lit(), [], "selecting its ID doesn't pick it");
       assert.equal(await page.locator("body").evaluate((e) => getComputedStyle(e).userSelect ?? getComputedStyle(e).webkitUserSelect), "none");
       await page.evaluate(() => { getSelection().removeAllRanges(); status("Connection refused: acme.test", "err", 60000); });
       assert.equal(await selectText(page, page.locator("#status")), "Connection refused: acme.test");
       await name.click();
-      assert.equal(await page.locator("#gwModels .selected .name").textContent(), await name.textContent(), "an ordinary click still picks the model");
+      assert.deepEqual(await lit(), [await name.textContent()], "an ordinary click still picks the model");
+      const other = page.locator("#gwModels .name").first();
+      assert.equal(await selectText(page, other), await other.textContent());
+      assert.deepEqual(await lit(), [await name.textContent()], "selecting another's ID leaves the pick");
       await page.locator('#nav button[data-view="providers"]').click();
       await page.locator("#providers .row.provider").click();
       await page.getByRole("button", { name: "Model settings", exact: true }).click();

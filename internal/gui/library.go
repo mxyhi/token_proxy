@@ -485,9 +485,15 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		var in struct {
 			Lang  string
 			Items []library.TranslateItem
+			// Installed: they are the installed skills' (skillAbouts)
+			Installed bool
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.Installed {
+			writeJSON(rw, skillAbouts(r.Context(), in.Lang, in.Items))
 			return
 		}
 		if translateOff() {
@@ -497,11 +503,13 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		}
 		if translateAsks() {
 			// not asked yet: shown as written, and the page asks whether
-			// to translate them with the model it would be (none: nothing
-			// to ask)
-			out := map[string]any{"texts": make([]string, len(in.Items))}
-			if m, _ := translateAuto(); m != "" {
-				out["ask"] = map[string]string{"model": m}
+			// to translate them with the model it would be (none, or every
+			// one already in the page's language: nothing to ask)
+			out := map[string]any{"texts": make([]string, len(in.Items)), "unanswered": true}
+			if slices.ContainsFunc(in.Items, func(it library.TranslateItem) bool { return library.NeedsTranslation(in.Lang, it.Text) }) {
+				if m, _ := translateAuto(); m != "" {
+					out["ask"] = map[string]string{"model": m}
+				}
 			}
 			writeJSON(rw, out)
 			return

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yetone/magpie/internal/artifact"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -25,15 +24,26 @@ const (
 	desktopExecMost  = 8 << 20 // bytes of each of exec's outputs kept
 )
 
-// how often a page's running commands are looked at, and how long they go
-// on with no tab of it open
+// how often what a page has going on the computer is looked at, and how long
+// it goes on with no tab of the page open
 var desktopWatchEvery, desktopAlone = 5 * time.Second, time.Minute
+
+// desktopPTYHandle abstracts a native platform pseudo-terminal whose process
+// lifecycle is tied to the PTY itself (such as Windows ConPTY).
+type desktopPTYHandle interface {
+	io.ReadWriteCloser
+	Resize(cols, rows int) error
+	Pid() int
+	Wait() (int, error)
+	Kill()
+}
 
 type desktopProc struct {
 	stdin     io.WriteCloser
-	ptyMaster *os.File   // non-nil when backed by a real OS pseudo-terminal
-	tree      *proc.Tree // nil until it has started
-	ended     bool       // killed, maybe before it started
+	ptyMaster *os.File         // non-nil on Unix when backed by /dev/ptmx
+	ptyHandle desktopPTYHandle // non-nil on Windows when backed by ConPTY
+	tree      *proc.Tree       // nil until it has started
+	ended     bool             // killed, maybe before it started
 }
 
 // hold keeps a place for a command under key, or answers why it can't.
@@ -48,10 +58,7 @@ func (st *desktopState) hold(key string) (*desktopProc, map[string]any) {
 	}
 	dp := &desktopProc{}
 	st.procs[key] = dp
-	if !st.watched {
-		st.watched = true
-		go st.watch(desktopWatchEvery, desktopAlone)
-	}
+	st.look()
 	return dp, nil
 }
 
@@ -79,6 +86,7 @@ func (st *desktopState) drop(key string) {
 func (st *desktopState) kill(key string) {
 	var trees []*proc.Tree
 	var masters []*os.File
+	var handles []desktopPTYHandle
 	st.mu.Lock()
 	for k, dp := range st.procs {
 		if key == "" || k == key {
@@ -87,44 +95,25 @@ func (st *desktopState) kill(key string) {
 				masters = append(masters, dp.ptyMaster)
 				dp.ptyMaster = nil
 			}
+			if dp.ptyHandle != nil {
+				handles = append(handles, dp.ptyHandle)
+				dp.ptyHandle = nil
+			}
 			if dp.tree != nil {
 				trees = append(trees, dp.tree)
 			}
 		}
 	}
 	st.mu.Unlock()
+	for _, h := range handles {
+		h.Kill()
+		_ = h.Close()
+	}
 	for _, m := range masters {
 		_ = m.Close()
 	}
 	for _, t := range trees {
 		t.Kill()
-	}
-}
-
-// watch ends the page's commands once it no longer has Full, whichever
-// process took it back or deleted the artifact, or once no tab has had the
-// page open for alone. It returns when none is left.
-func (st *desktopState) watch(every, alone time.Duration) {
-	var since time.Time
-	for {
-		time.Sleep(every)
-		st.mu.Lock()
-		if len(st.procs) == 0 {
-			st.watched = false
-			st.mu.Unlock()
-			return
-		}
-		if len(st.subs) > 0 {
-			since = time.Time{}
-		} else if since.IsZero() {
-			since = time.Now()
-		}
-		st.mu.Unlock()
-		// a tier that can't be read is not one that was taken back
-		tier, err := artifact.GetDesktopTier(st.artID)
-		if err == nil && tier != artifact.DesktopTierFull || !since.IsZero() && time.Since(since) >= alone {
-			st.kill("")
-		}
 	}
 }
 
@@ -252,11 +241,61 @@ func (st *desktopState) spawn(args []any, pty bool) map[string]any {
 			rows = int(r)
 		}
 	}
-	cmd := proc.CommandContext(context.Background(), bin, desktopArgs(argAny(args, 2))...)
+	cmdArgs := desktopArgs(argAny(args, 2))
+	var cmdDir string
 	if opts != nil {
-		cmd.Dir, _ = opts["cwd"].(string)
+		cmdDir, _ = opts["cwd"].(string)
 	}
-	if env := desktopProcEnv(opts, pty, cols, rows); len(env) > 0 {
+	env := desktopProcEnv(opts, pty, cols, rows)
+
+	// On Windows, attach directly to a native ConPTY (CreatePseudoConsole).
+	if pty {
+		if ph, perr := startPlatformPTY(bin, cmdArgs, cmdDir, env, cols, rows); perr == nil {
+			st.mu.Lock()
+			dp.stdin = ph
+			dp.ptyHandle = ph
+			ended := dp.ended
+			st.mu.Unlock()
+			if ended {
+				ph.Kill()
+				_ = ph.Close()
+				st.drop(id)
+				return desktopErr("EINTR", "process killed before start")
+			}
+			readDone := make(chan struct{})
+			go func() {
+				defer close(readDone)
+				buf := make([]byte, 8192)
+				for {
+					n, rerr := ph.Read(buf)
+					if n > 0 {
+						st.emit(desktopEvent{ID: id, Event: "data", Payload: string(buf[:n])})
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}()
+			go func() {
+				code, werr := ph.Wait()
+				select {
+				case <-readDone:
+				case <-time.After(150 * time.Millisecond):
+				}
+				_ = ph.Close()
+				<-readDone
+				st.drop(id)
+				st.emit(desktopEvent{ID: id, Event: "exit", Payload: map[string]any{"exitCode": desktopExit(code, werr)}})
+			}()
+			return desktopOK(map[string]any{"pid": ph.Pid(), "nativePty": true})
+		}
+	}
+
+	cmd := proc.CommandContext(context.Background(), bin, cmdArgs...)
+	if cmdDir != "" {
+		cmd.Dir = cmdDir
+	}
+	if len(env) > 0 {
 		cmd.Env = env
 	}
 
@@ -440,11 +479,17 @@ func handleDesktopPTY(st *desktopState, method string, args []any) map[string]an
 		rows := argInt(args, 2, 24)
 		st.mu.Lock()
 		var master *os.File
+		var ph desktopPTYHandle
 		if dp := st.procs[id]; dp != nil {
 			master = dp.ptyMaster
+			ph = dp.ptyHandle
 		}
 		st.mu.Unlock()
-		if master != nil {
+		if ph != nil {
+			if err := ph.Resize(cols, rows); err != nil {
+				return desktopErr("EIO", err.Error())
+			}
+		} else if master != nil {
 			if err := resizeDesktopPTY(master, cols, rows); err != nil {
 				return desktopErr("EIO", err.Error())
 			}

@@ -1,6 +1,7 @@
 package skydive
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/yetone/magpie/internal/skydive/turn"
 )
 
 // Display is one screen of the Mac.
@@ -17,6 +21,9 @@ type Display struct {
 	Name string `json:"name"`
 	Main bool   `json:"main"`
 	Rect `json:"rect"`
+	// Pixels is how many of its own a point of it has across, 0 where the
+	// Mac can't take a picture by them (before macOS 14).
+	Pixels float64 `json:"-"`
 }
 
 // Permission is one of the system's leaves the engine needs.
@@ -72,16 +79,30 @@ type Host interface {
 	Desktop
 	Displays() []Display
 	Permission(p Permission, ask bool) Grant
-	StartScreen(d Display, f Frame, fps, bitrate int, hide []uint32) error
+	// StartScreen tells the engine's Picture of each picture. At a bitrate
+	// of 0 there is no video: Picture is told of a whole one being there,
+	// with nothing in it, and Still gives them. beside are the displays in
+	// f's strip.
+	StartScreen(d Display, f Frame, beside []Thumb, fps, bitrate int, hide []uint32) error
 	StopScreen()
 	Keyframe()
 	Bitrate(b int)
 	Hide(windows []uint32)
+	// Still is the screen as it is once nothing on it has changed for quiet
+	// since the call, or after most: a JPEG of the frame's size. A change as
+	// small as a text cursor's blink doesn't count.
+	Still(ctx context.Context, quiet, most time.Duration) ([]byte, time.Time, error)
+	// Inspect is the screen being taken as it is now, once and at f's size:
+	// one whole picture of H.264 (Annex B), without the hidden windows.
+	Inspect(f Frame, beside []Thumb) ([]byte, time.Time, error)
 	StartMic() error
 	StopMic()
 	StartTap() error
 	StopTap()
+	// Over says one of windows is at x, y, and Under that it is the one a
+	// click there goes to.
 	Over(x, y float64, windows []uint32) bool
+	Under(x, y float64, windows []uint32) bool
 	// LetGo lets go of every key and mouse button that is down, whoever
 	// holds it.
 	LetGo()
@@ -111,8 +132,9 @@ type LinkEvents struct {
 type Config struct {
 	Model        string   `json:"model"`
 	Speed        Speed    `json:"speed"`
-	Display      uint32   `json:"display"`
+	Display      uint32   `json:"display"` // 0 for all of them, one at a time
 	Voice        bool     `json:"voice"`
+	Muted        bool     `json:"muted,omitempty"` // the voice begins with the microphone off
 	Instructions string   `json:"instructions"`
 	Folder       string   `json:"folder"`
 	SeeComposer  bool     `json:"seeComposer"`
@@ -162,6 +184,7 @@ type Note struct {
 	Displays []Display `json:"displays,omitempty"`
 	Grants   []Grant   `json:"grants,omitempty"`
 	Shows    bool      `json:"shows,omitempty"`
+	On       bool      `json:"on,omitempty"`
 	Event    string    `json:"event,omitempty"`
 }
 
@@ -177,8 +200,12 @@ type Engine struct {
 	NewLink func(LinkEvents) (Link, error)
 	Tell    func(Note)
 
-	now  func() time.Time // for tests
+	now  func() time.Time     // for tests
+	up   func() time.Duration // likewise
+	wait time.Duration        // likewise, for inspectWait
 	exec *Executor
+	// tally counts for the client's record what is too much for a line each
+	tally tally
 
 	// life is held while a session begins or ends and while the capture is
 	// turned on, so none is left on by a session that ended meanwhile; sound
@@ -191,12 +218,12 @@ type Engine struct {
 	mu        sync.Mutex
 	cfg       Config
 	link      Link
-	frame     Frame
-	shown     uint32 // the display in the picture
+	shot      shot // what is in the picture
 	state     string
 	reason    string
 	label     string
 	created   bool // session.created was heard
+	sees      bool // the screen is being taken
 	seen      bool // a whole picture was sent
 	begun     bool // both: the model has what it needs for a task
 	open      bool // and the picture is of the right display: it is given it
@@ -206,24 +233,67 @@ type Engine struct {
 	muted     bool
 	drawn     bool // drawings are on the screen
 	typing    bool // the composer has the keyboard
+	through   bool // and lets the pointer through
 	hold      string
 	dark      bool               // no picture is sent until the next whole one
+	closer    *closeUp           // sent for the model to look at closer, until the video goes on
+	closeUps  []*closeUp         // those commands may be decided on by
+	wanted    bool               // something was asked of the model, or it listens
+	told      time.Time          // when it was last told what the user typed
+	aside     string             // what it is to know once something is asked of it
 	gone      context.CancelFunc // ends the session's goroutines
 	ctx       context.Context
 	work      context.CancelFunc // ends the command being done
 	queue     chan Update
-	turning   bool     // the picture is going to another display
-	texts     []string // typed and not sent yet
+	turning   bool      // the picture is going to another display
+	texts     []string  // typed and not sent yet
+	turned    time.Time // since when the picture has been of what it is of
 	barrier   time.Time
 	halted    time.Time // when the user last stopped or paused it
 	barrierBy string
-	quiet     time.Time
-	lastEsc   time.Time
-	review    chan bool
-	bitrate   int
-	idle      *time.Timer
-	settle    *time.Timer
-	answer    chan Order
+	// what the user is at, as the model is told; when it last was, and that
+	// it is about to be
+	hands   [len(userScopes)]atHand
+	handAt  time.Time
+	handing bool
+	quiet   time.Time
+	lastEsc time.Time
+	review  chan bool
+	bitrate int
+	stills  bool        // the model works in turns: it asks for each picture
+	ahead   *unasked    // nil once the session was asked for
+	aheadTo time.Time   // none is connected ahead before
+	atTurn  bool        // it was asked for something and isn't done
+	taking  atomic.Bool // one is being taken
+	idle    *time.Timer
+	settle  *time.Timer
+	answer  chan Order
+}
+
+// unasked is a session connected before the user asked for one, so that they
+// don't wait for it: they are at the composer. Nothing is seen of the screen
+// or of the user meanwhile, and nobody is told of it. The next start takes it
+// over; without one it ends by itself.
+type unasked struct {
+	cfg Config
+	on  shot
+	end *time.Timer
+}
+
+// aheadFor is how long one waits to be asked for, and aheadAgain how long
+// none is tried after one that failed.
+var (
+	aheadFor   = time.Minute
+	aheadAgain = 5 * time.Minute
+)
+
+// awake is how long the computer has been awake, the clock the model is told
+// moments by.
+func (e *Engine) awake() time.Duration {
+	if e.up != nil {
+		return e.up()
+	}
+	return uptime()
 }
 
 func (e *Engine) clock() time.Time {
@@ -233,8 +303,20 @@ func (e *Engine) clock() time.Time {
 	return time.Now()
 }
 
+// pictureIn is how long a task waits for the first whole picture.
+var pictureIn = 2 * time.Second
+
 // Do carries out one order.
 func (e *Engine) Do(o Order) {
+	switch o.Do {
+	case "text", "voice", "mute", "stop", "pause", "resume", "approve", "reject":
+		e.mu.Lock()
+		none := e.ahead != nil
+		e.mu.Unlock()
+		if none {
+			return // about a session, and to the user there is none
+		}
+	}
 	switch o.Do {
 	case "status":
 		e.status()
@@ -247,6 +329,10 @@ func (e *Engine) Do(o Order) {
 		if o.Config != nil {
 			e.start(*o.Config)
 		}
+	case "ahead":
+		if o.Config != nil {
+			e.connectAhead(*o.Config)
+		}
 	case "answer":
 		e.mu.Lock()
 		ch := e.answer
@@ -258,7 +344,7 @@ func (e *Engine) Do(o Order) {
 			}
 		}
 	case "text":
-		e.text(o.Text)
+		e.text(o.Text, o.Reason)
 	case "voice":
 		e.setVoice(o.On)
 	case "mute":
@@ -303,6 +389,9 @@ func (e *Engine) tellState() {
 }
 
 func (e *Engine) to(state, reason string) {
+	if state != Working {
+		e.solid()
+	}
 	if e.state == state && e.reason == reason {
 		return
 	}
@@ -310,22 +399,48 @@ func (e *Engine) to(state, reason string) {
 	e.tellState()
 }
 
-func (e *Engine) display(id uint32) (Display, bool) {
-	ds := e.Host.Displays()
-	for _, d := range ds {
-		if d.ID == id {
-			return d, true
-		}
+// toSee is what the model is to be shown now: display want or, with 0, all of
+// them beginning with on.
+func (e *Engine) toSee(want, on uint32) (shot, bool) { return shotOf(e.Host.Displays(), want, on) }
+
+// thumbAt is the display whose small picture is at a point of the picture
+// taken at seen, 0 for none there. in is false for a point of the screen.
+func (e *Engine) thumbAt(seen time.Time, x, y float64) (id uint32, in bool) {
+	f := e.frameAt(seen)
+	if !f.InStrip(x, y) {
+		return 0, false
 	}
-	for _, d := range ds {
-		if d.Main {
-			return d, true
-		}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	id, _ = e.shot.thumbAt(f, y)
+	return id, true
+}
+
+// turnTo shows the model display id, as it asked by a click on its small
+// picture.
+func (e *Engine) turnTo(id uint32) error {
+	e.look(id, "")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.gone == nil:
+		return errInterrupted
+	case e.shot.ID != id:
+		return fails("execution_failed", "that display is gone")
 	}
-	if len(ds) > 0 {
-		return ds[0], true
+	return nil
+}
+
+// sview is what each picture says of the displays, nil when only one is
+// shown.
+func (e *Engine) sview() []byte {
+	e.mu.Lock()
+	s := e.shot
+	e.mu.Unlock()
+	if s.all == nil {
+		return nil
 	}
-	return Display{}, false
+	return s.sview(e.Host.Cursor())
 }
 
 func (e *Engine) hidden() []uint32 {
@@ -336,18 +451,41 @@ func (e *Engine) hidden() []uint32 {
 }
 
 // contextText is what the model is told beside the picture.
-func contextText(c Config, f Frame, now time.Time) string {
+func contextText(c Config, s shot, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Date: %s\nTime: %s\n", now.Format("Monday, January 2, 2006"), now.Format("15:04 MST"))
-	fmt.Fprintf(&b, "Coordinates are pixels in the image, which is %d by %d.\n", f.W, f.H)
+	switch {
+	case !turn.ByStills(c.Model):
+		b.WriteString("Coordinates are pixels in the image" + s.sizes() + "\n")
+	case s.all != nil: // each still comes with its own size
+		b.WriteString("This Mac has several displays and you see one at a time. The black strip at the right edge of the screenshot shows all of them small, the one you see with a red line around it: click another there to see that one and work on it.\n")
+	}
 	if c.Folder != "" {
 		fmt.Fprintf(&b, "Default save folder: %s\n", c.Folder)
 	}
-	b.WriteString("Before sending, buying or permanently deleting something the user didn't plainly ask for, ask them with a label on the screen and wait for the answer.\n")
-	if s := strings.TrimSpace(c.Instructions); s != "" {
-		fmt.Fprintf(&b, "User's custom instructions:\n%s\n", s)
+	ask := "ask them with a label on the screen"
+	if turn.ByStills(c.Model) {
+		ask = "ask them"
+	}
+	fmt.Fprintf(&b, "Before sending, buying or permanently deleting something the user didn't plainly ask for, %s and wait for the answer.\n", ask)
+	if own := strings.TrimSpace(c.Instructions); own != "" {
+		fmt.Fprintf(&b, "User's custom instructions:\n%s\n", own)
 	}
 	return b.String()
+}
+
+// sizes says how large the pictures are, for the model to give points in, or
+// which displays they are of where it is several.
+func (s shot) sizes() string {
+	if s.all != nil {
+		return ".\n" + strings.TrimSuffix(s.list(), "\n")
+	}
+	f := s.frame
+	out := fmt.Sprintf(", which is %d by %d.", f.W, f.H)
+	if c, more := InspectFor(s.Display, f); more {
+		out += fmt.Sprintf(" Screen %d×%d, inspect %d×%d.", f.W, f.H, c.W, c.H)
+	}
+	return out
 }
 
 // start begins a session and connects it on its own goroutine. The session
@@ -356,35 +494,141 @@ func (e *Engine) start(cfg Config) {
 	e.life.Lock()
 	defer e.life.Unlock()
 	e.mu.Lock()
-	if e.gone != nil {
-		e.mu.Unlock()
+	on, ahead := e.gone != nil, e.ahead
+	e.mu.Unlock()
+	if on && ahead == nil {
 		return // one session at a time
 	}
+	if on {
+		if s, ok := e.toSee(cfg.Display, 0); ok && ahead.fits(cfg, s) && e.asked(cfg, s) {
+			return
+		}
+		e.unused(ahead)
+	}
+	e.openSession(cfg, nil)
+}
+
+// connectAhead connects a session as cfg has it, for the start that is likely
+// to come. It never asks the user for anything, and what goes wrong with it is
+// left for that start to say.
+func (e *Engine) connectAhead(cfg Config) {
+	if turn.ByStills(cfg.Model) || e.Host.Permission(ScreenRecording, false) != Granted || e.Host.Permission(Accessibility, false) != Granted {
+		return
+	}
+	s, ok := e.toSee(cfg.Display, 0)
+	if !ok {
+		return
+	}
+	e.life.Lock()
+	defer e.life.Unlock()
+	e.mu.Lock()
+	on, ahead, early := e.gone != nil, e.ahead, e.clock().Before(e.aheadTo)
+	e.mu.Unlock()
+	if early || on && (ahead == nil || ahead.fits(cfg, s)) {
+		return
+	}
+	if on {
+		e.unused(ahead)
+	}
+	cfg.Voice = false
+	u := &unasked{cfg: cfg, on: s}
+	u.end = time.AfterFunc(aheadFor, func() {
+		e.life.Lock()
+		defer e.life.Unlock()
+		e.unused(u)
+	})
+	e.openSession(cfg, u)
+}
+
+// fits says a session as cfg has it, of s, would be offered as u was.
+func (u *unasked) fits(cfg Config, s shot) bool {
+	told := func(c Config) string { return contextText(c, s, time.Time{}) }
+	return u.on.same(s) && u.cfg.Model == cfg.Model && slices.Equal(u.cfg.Drawing, cfg.Drawing) && told(u.cfg) == told(cfg)
+}
+
+// asked has the session connected ahead be the one the user asks for, as cfg
+// has it, with life held: from here on the screen is seen. It is false when
+// that one is ending.
+func (e *Engine) asked(cfg Config, s shot) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return false
+	}
+	e.ahead.end.Stop()
+	e.ahead = nil
+	if cfg.Display != 0 {
+		cfg.Display = s.ID
+	}
+	e.cfg, e.wanted = cfg, cfg.Voice
+	e.fact("the connection made ahead is used")
+	e.to(Connecting, "")
+	ctx, rate := e.ctx, e.bitrate
+	go func() {
+		if err := e.see(ctx, s, rate); err != nil && ctx.Err() == nil {
+			e.end("", err)
+		}
+	}()
+	return true
+}
+
+// unused ends u with life held, unless it was asked for or has ended.
+func (e *Engine) unused(u *unasked) {
+	e.mu.Lock()
+	ctx, gone, on := e.ctx, e.gone, e.gone != nil && e.ahead == u
+	e.mu.Unlock()
+	if on {
+		gone()
+		e.close(ctx, "", nil)
+	}
+}
+
+// openSession begins a session with life held, ahead when it wasn't asked for
+// yet.
+func (e *Engine) openSession(cfg Config, ahead *unasked) {
+	e.mu.Lock()
 	ctx, gone := context.WithCancel(context.Background())
-	e.ctx, e.gone = ctx, gone
+	e.ctx, e.gone, e.ahead = ctx, gone, ahead
 	e.cfg, e.voice, e.muted = cfg, false, false
-	e.created, e.seen, e.begun, e.open = false, false, false, false
+	e.created, e.sees, e.seen, e.begun, e.open = false, false, false, false, false
 	e.hold, e.label, e.drawn, e.dark, e.turning = "", "", false, false, false
+	e.hands, e.handing, e.handAt = [len(e.hands)]atHand{}, false, time.Time{}
 	e.barrier, e.halted, e.quiet, e.bitrate = time.Time{}, time.Time{}, time.Time{}, maxBitrate
+	e.turned = time.Time{}
+	e.atTurn, e.told, e.aside = false, time.Time{}, ""
+	if e.stills = turn.ByStills(cfg.Model); e.stills {
+		e.bitrate = 0
+		e.cfg.Voice = false // it hears nothing
+	}
+	e.wanted = e.stills || e.cfg.Voice
+	e.tally.again(e.clock())
 	e.queue = make(chan Update, 256)
 	e.answer = make(chan Order, 1)
 	answer := e.answer
 	e.exec = &Executor{Desk: e.Host, now: e.now,
-		Frame:   func() Frame { e.mu.Lock(); defer e.mu.Unlock(); return e.frame },
+		Frame: e.frameAt,
+		Thumb: e.thumbAt, Turn: e.turnTo, Reach: e.reach,
 		Speed:   func() Speed { e.mu.Lock(); defer e.mu.Unlock(); return e.cfg.Speed },
 		Allowed: e.allowed, Review: e.ask,
 		Hangup: func() { go e.end("hangup", nil) },
 	}
-	e.to(Connecting, "")
+	if e.closer, e.closeUps = nil, nil; !e.stills {
+		e.exec.Inspect = e.inspect
+	}
+	if ahead == nil {
+		e.to(Connecting, "")
+	}
 	e.mu.Unlock()
 	go func() {
-		if err := e.connect(ctx, cfg, answer); err != nil && ctx.Err() == nil {
+		if err := e.connect(ctx, cfg, answer, ahead == nil); err != nil && ctx.Err() == nil {
 			e.end("", err)
 		}
 	}()
 }
 
-func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order) error {
+// connect connects the session of ctx; asked is that the user asked for it,
+// so that the screen is seen meanwhile.
+func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order, asked bool) error {
 	for _, p := range []struct {
 		p    Permission
 		name string
@@ -393,14 +637,13 @@ func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order) err
 			return &CommandError{Code: "permission", Message: p.name}
 		}
 	}
-	d, ok := e.display(cfg.Display)
+	s, ok := e.toSee(cfg.Display, 0)
 	if !ok {
 		return errors.New("no display")
 	}
-	f := FrameFor(d.Rect)
 	link, err := e.NewLink(LinkEvents{
 		Message:  e.message,
-		Keyframe: e.Host.Keyframe,
+		Keyframe: e.whole,
 		Quality:  e.quality,
 		Down:     func(why string) { go e.end("", &CommandError{Code: "connection", Message: why}) },
 	})
@@ -413,18 +656,19 @@ func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order) err
 		link.Close()
 		return ctx.Err()
 	}
-	e.link, e.frame, e.shown = link, f, d.ID
-	if e.cfg.Display == cfg.Display { // no other chosen since
-		e.cfg.Display = d.ID // this one, whatever is plugged in later
+	e.link, e.shot = link, s
+	stills, rate := e.stills, e.bitrate
+	if cfg.Display != 0 && e.cfg.Display == cfg.Display { // no other chosen since
+		e.cfg.Display = s.ID // this one, whatever is plugged in later
 	}
 	e.mu.Unlock()
+	e.showing(s)
 	// the picture comes before the offer: a screen that can't be had costs
 	// no session. None of it is sent until the connection is up
-	if err := e.shoot(ctx, d, f, maxBitrate); err != nil {
-		return &CommandError{Code: "capture", Message: err.Error()}
-	}
-	if err := e.living(ctx, e.Host.StartTap); err != nil {
-		return err
+	if asked {
+		if err := e.see(ctx, s, rate); err != nil {
+			return err
+		}
 	}
 	sdp, err := link.Offer(ctx)
 	if err == nil {
@@ -433,8 +677,9 @@ func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order) err
 	if err != nil {
 		return err
 	}
-	offer := Offer{Model: cfg.Model, Context: contextText(cfg, f, e.clock()), Drawing: cfg.Drawing, SDP: sdp}
-	if offer.Drawing == nil {
+	offer := Offer{Model: cfg.Model, Context: contextText(cfg, s, e.clock()), Drawing: cfg.Drawing, SDP: sdp,
+		Inspect: !stills && slices.ContainsFunc(e.Host.Displays(), func(d Display) bool { return d.Pixels > 0 })}
+	if offer.Drawing == nil && !stills {
 		offer.Drawing = DrawingNames()
 	}
 	e.Tell(Note{Note: "offer", Body: string(offer.Body())})
@@ -457,15 +702,47 @@ func (e *Engine) connect(ctx context.Context, cfg Config, answer chan Order) err
 		return err
 	}
 	go e.run(ctx)
+	go func() {
+		for t := time.NewTicker(tallyEvery); ; {
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+				e.count()
+			}
+		}
+	}()
 	select {
 	case <-ctx.Done():
 	case <-time.After(30 * time.Second):
 		e.mu.Lock()
-		up := e.open
+		up := e.created
 		e.mu.Unlock()
-		if !up {
+		switch {
+		case !up && stills:
+			return &CommandError{Code: "connection", Message: "no connection in 30 seconds"}
+		case !up:
 			return &CommandError{Code: "connection", Message: "no connection in 30 seconds: UDP 3478 or TCP 443 to OpenAI must be open"}
 		}
+	}
+	return nil
+}
+
+// see starts what the session is to know of this Mac: the picture, and when
+// the user has the mouse or the keyboard.
+func (e *Engine) see(ctx context.Context, s shot, rate int) error {
+	if err := e.shoot(ctx, s, rate); err != nil {
+		return &CommandError{Code: "capture", Message: err.Error()}
+	}
+	if err := e.living(ctx, e.Host.StartTap); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx == ctx {
+		e.sees = true
+		e.arrived()
 	}
 	return nil
 }
@@ -480,12 +757,12 @@ func (e *Engine) living(ctx context.Context, on func() error) error {
 	return on()
 }
 
-// shoot starts the picture of d.
-func (e *Engine) shoot(ctx context.Context, d Display, f Frame, rate int) error {
+// shoot starts the picture as s has it.
+func (e *Engine) shoot(ctx context.Context, s shot, rate int) error {
 	hidden := func() []uint32 { e.mu.Lock(); defer e.mu.Unlock(); return e.hidden() }
 	return e.living(ctx, func() error {
 		hide := hidden()
-		if err := e.Host.StartScreen(d, f, fps, rate, hide); err != nil {
+		if err := e.Host.StartScreen(s.Display, s.frame, s.thumbs(s.frame), fps, rate, hide); err != nil {
 			return err
 		}
 		if now := hidden(); !slices.Equal(now, hide) { // the composer opened meanwhile
@@ -536,14 +813,20 @@ func (e *Engine) end(reason string, err error) {
 	}
 	e.life.Lock()
 	defer e.life.Unlock()
+	e.close(ctx, reason, err)
+}
+
+// close is end for the session of ctx, with life held.
+func (e *Engine) close(ctx context.Context, reason string, err error) {
 	e.mu.Lock()
-	link := e.link
+	link, ahead := e.link, e.ahead
 	if e.gone == nil || e.ctx != ctx { // over, or another session
 		e.mu.Unlock()
 		return
 	}
-	e.gone, e.link, e.work, e.answer, e.turning = nil, nil, nil, nil, false
+	e.gone, e.link, e.work, e.answer, e.turning, e.ahead = nil, nil, nil, nil, false, nil
 	e.drawn, e.label = false, ""
+	e.solid()
 	e.texts = nil
 	for _, t := range []*time.Timer{e.idle, e.settle} {
 		if t != nil {
@@ -569,6 +852,18 @@ func (e *Engine) end(reason string, err error) {
 			n.Reason = "error"
 		}
 	}
+	e.count()
+	if ahead != nil { // nobody waits for it
+		ahead.end.Stop()
+		if err != nil {
+			e.mu.Lock()
+			e.aheadTo = e.clock().Add(aheadAgain)
+			e.mu.Unlock()
+		}
+		n.Note, n.State = "ahead", ""
+		e.Tell(n)
+		return
+	}
 	e.mu.Lock()
 	e.state, e.reason = Ended, n.Reason
 	e.mu.Unlock()
@@ -577,8 +872,15 @@ func (e *Engine) end(reason string, err error) {
 
 // Picture and Sound hand what the Mac captured to the link.
 func (e *Engine) Picture(b []byte, key bool, at time.Time) {
-	if l := e.linked(); l != nil && e.shared(key) {
-		if l.Video(b, at) && key {
+	if l := e.linked(); l != nil && e.shared(key, at) {
+		old := e.clock().Sub(at)
+		if len(b) > 0 {
+			now := e.awake()
+			b = timed(b, at, now-old, now, e.sview())
+		}
+		went := len(b) == 0 || l.Video(b, at)
+		e.tally.picture(len(b), key, went, old)
+		if went && key {
 			e.pictured()
 			go e.say(false)
 		}
@@ -588,21 +890,20 @@ func (e *Engine) Picture(b []byte, key bool, at time.Time) {
 // pictured opens the session when it waited for the first whole picture.
 func (e *Engine) pictured() {
 	e.mu.Lock()
-	first := !e.seen
-	e.seen = true
-	created, ctx := e.created, e.ctx
-	e.mu.Unlock()
-	if first && created {
-		go e.begin(ctx)
+	defer e.mu.Unlock()
+	if !e.seen {
+		e.seen = true
+		e.fact("the first whole picture was sent")
+		e.arrived()
 	}
 }
 
 // begin opens the session and gives the model what was typed meanwhile.
-func (e *Engine) begin(ctx context.Context) {
+func (e *Engine) begin(ctx context.Context) (begun bool) {
 	e.mu.Lock()
 	if e.begun || e.gone == nil || e.ctx != ctx {
 		e.mu.Unlock()
-		return
+		return false
 	}
 	e.begun = true
 	e.mu.Unlock()
@@ -610,13 +911,15 @@ func (e *Engine) begin(ctx context.Context) {
 	e.mu.Lock()
 	if e.gone == nil || e.ctx != ctx {
 		e.mu.Unlock()
-		return
+		return false
 	}
 	e.open = true
-	e.voice = e.voice || e.cfg.Voice
+	if !e.voice && e.cfg.Voice {
+		e.voice, e.muted = true, e.cfg.Muted
+	}
 	if e.hold != "" { // paused while it was connecting: resume begins it
 		e.mu.Unlock()
-		return
+		return true
 	}
 	asked, listen := len(e.texts) > 0, e.voice && !e.muted
 	if e.state = Ready; asked {
@@ -631,6 +934,7 @@ func (e *Engine) begin(ctx context.Context) {
 		e.listen()
 	}
 	e.say(false)
+	return true
 }
 
 // say sends what the user typed. After a pause it waits for the first whole
@@ -654,25 +958,91 @@ func (e *Engine) say(anyway bool) {
 		return
 	}
 	texts := e.texts
-	e.texts = nil
+	e.texts, e.atTurn, e.told = nil, e.stills, e.clock()
 	e.mu.Unlock()
 	for _, t := range texts {
 		e.send(TextEvent(t))
 	}
 }
 
-// shared says whether this picture is sent. While the session is paused or
-// stopped the screen isn't: it goes on with the next whole picture.
-func (e *Engine) shared(key bool) bool {
+// shared says whether this picture is sent. After a time without any it goes
+// on with the next whole one, and so it does after one the model asked to see
+// closer.
+func (e *Engine) shared(key bool, at time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch {
-	case e.hold != "":
-		e.dark = true
-	case key:
+	c := e.closer
+	if c != nil && !c.over {
+		return false
+	}
+	if e.watched() && key {
 		e.dark = false
 	}
+	if c != nil && !e.dark {
+		c.to, e.closer = at.UnixMilli(), nil
+	}
 	return !e.dark
+}
+
+// Watched says whether the model is to see the screen now. It isn't shown it
+// while the session is paused or stopped, nor while nothing is asked of it: a
+// window that is only open sends no picture of what the user does meanwhile.
+func (e *Engine) Watched() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.watched()
+}
+
+// watched is that with mu held.
+func (e *Engine) watched() bool {
+	if e.hold == "" && e.wanted {
+		return true
+	}
+	e.dark = true
+	return false
+}
+
+// wake has the model see the screen from here on: something is asked of it.
+func (e *Engine) wake() {
+	e.mu.Lock()
+	if e.gone == nil || e.wanted {
+		e.mu.Unlock()
+		return
+	}
+	e.wanted, e.dark = true, true
+	e.fact("pictures go again")
+	aside, on := e.aside, e.hold == ""
+	e.aside = ""
+	e.mu.Unlock()
+	if aside != "" {
+		e.send(TextEvent(aside))
+	}
+	if on {
+		e.Host.Keyframe()
+	}
+}
+
+// rest ends that, with mu held, unless there is still something it is to do
+// or to hear. One that is shown pictures one by one asks for each itself.
+func (e *Engine) rest() {
+	if !e.stills && e.hold == "" && !e.listens() && len(e.texts) == 0 && e.state != Working && e.state != Yielding && e.state != Reviewing {
+		if e.wanted {
+			e.fact("no picture goes, as nothing is asked of it")
+		}
+		e.wanted = false
+	}
+}
+
+// over is the model's stop: it is done with what it was asked, unless it said
+// so before it saw the user ask for more.
+func (e *Engine) over(seen time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.gone == nil || e.state != Working || len(e.queue) > 0 || len(e.texts) > 0 || seen.Before(e.told) {
+		return
+	}
+	e.to(Ready, "")
+	e.rest()
 }
 
 func (e *Engine) Sound(b []byte, at time.Time) {
@@ -725,10 +1095,14 @@ func (e *Engine) message(b []byte) {
 		return
 	}
 	e.mu.Lock()
-	trace := e.cfg.Trace
+	trace, ahead := e.cfg.Trace, e.ahead != nil
 	e.mu.Unlock()
 	if trace {
 		e.Tell(Note{Note: "trace", Event: ev.Type, Body: string(b)})
+	}
+	e.tally.event(ev.Type)
+	if ahead && ev.Type != "session.created" && ev.Type != "session.closed" && ev.Type != "error" {
+		return // it was shown nothing to say or do anything about
 	}
 	switch ev.Type {
 	case "session.created":
@@ -737,18 +1111,10 @@ func (e *Engine) message(b []byte) {
 			e.mu.Unlock()
 			return
 		}
+		defer e.mu.Unlock()
 		e.created = true
-		seen, ctx := e.seen, e.ctx
-		e.mu.Unlock()
-		if seen {
-			// not here: this is the connection's own thread, and what
-			// begins may have to close it
-			go e.begin(ctx)
-			return
-		}
-		// a task is about the screen: it waits for the first whole picture,
-		// though not for ever
-		time.AfterFunc(2*time.Second, func() { e.begin(ctx) })
+		e.fact("connected")
+		e.arrived()
 	case "session.closed":
 		var err error
 		if ev.Reason != "" && ev.Reason != "client_closed" {
@@ -767,15 +1133,18 @@ func (e *Engine) message(b []byte) {
 			if u.Seen.IsZero() {
 				u.Seen = e.clock()
 			}
+			u.Got = e.clock()
 			select {
 			case q <- u:
 			case <-ctx.Done():
 				return
 			default:
-				over = append(over, ResultOf(u.ID, e.clock(), fails("execution_failed", "too many commands at once")))
+				over = append(over, ResultOf(u.ID, e.awake(), fails("execution_failed", "too many commands at once")))
 			}
 		}
 		e.report(over)
+	case "computer.inspect.started":
+		e.inspected(ev.Seen)
 	case "computer.label.updated":
 		e.mu.Lock()
 		if e.label != ev.Label {
@@ -783,6 +1152,14 @@ func (e *Engine) message(b []byte) {
 			e.tellState()
 		}
 		e.mu.Unlock()
+	case turn.RequestEvent:
+		r, err := turn.ParseRequest(b)
+		if err != nil {
+			return
+		}
+		go e.still(r)
+	case turn.FinishedEvent:
+		e.finished(turn.ParseFinished(b))
 	case "computer.safety.started":
 		e.Tell(Note{Note: "safety", State: "started"})
 	case "computer.safety.finished":
@@ -792,8 +1169,149 @@ func (e *Engine) message(b []byte) {
 			go e.end("", &CommandError{Code: "usage", Message: ev.Message})
 			return
 		}
-		e.Tell(Note{Note: "error", Reason: ev.Code, Error: ev.Message})
+		if !ahead {
+			e.Tell(Note{Note: "error", Reason: ev.Code, Error: ev.Message})
+		}
 	}
+}
+
+// arrived begins the session, with mu held, once it was created and the
+// screen is being taken. A task is about the screen: one that was given waits
+// for the first whole picture, though not for ever.
+func (e *Engine) arrived() {
+	ctx := e.ctx
+	switch {
+	case !e.created || !e.sees:
+	case e.seen || !e.wanted:
+		// not here: this may be the connection's own thread, and what
+		// begins may have to close it
+		go e.begin(ctx)
+	default:
+		time.AfterFunc(pictureIn, func() {
+			if e.begin(ctx) {
+				e.say(true)
+			}
+		})
+	}
+}
+
+// stillWait is the longest a picture asked for waits for the user's hand to
+// be off the mouse and keyboard, and for a display that is changing.
+const stillWait = 5 * time.Minute
+
+// still gives the model the picture it asked for. While the user has the
+// mouse or the keyboard it waits: what it would decide on that picture
+// wouldn't be done. Paused, there is none.
+func (e *Engine) still(r turn.Request) {
+	e.mu.Lock()
+	ctx := e.ctx
+	live := e.gone != nil && e.stills
+	e.mu.Unlock()
+	if !live {
+		return
+	}
+	tell := func(s turn.Still) {
+		s.ID = r.ID
+		for _, b := range s.Events() {
+			if ctx.Err() != nil {
+				return
+			}
+			e.send(b)
+		}
+	}
+	if !e.taking.CompareAndSwap(false, true) {
+		tell(turn.Still{Code: turn.Busy})
+		return
+	}
+	defer e.taking.Store(false)
+	for end := time.Now().Add(stillWait); ; {
+		e.mu.Lock()
+		held, wait, turning, f := e.hold != "", e.quiet.Sub(e.clock()), e.turning, e.shot.frame
+		e.mu.Unlock()
+		if held {
+			tell(turn.Still{Code: turn.Paused})
+			return
+		}
+		if wait <= 0 && !turning {
+			e.working()
+			b, at, err := e.Host.Still(ctx, r.Quiet, r.Most)
+			e.mu.Lock()
+			same, ex := e.hold == "" && !e.turning && e.shot.frame == f, e.exec
+			after := !at.Before(e.barrier)
+			e.mu.Unlock()
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil && same:
+				tell(turn.Still{Code: turn.Failure, Message: err.Error()})
+				return
+			case same && after:
+				s := turn.Still{Width: f.W, Height: f.H, Type: turn.StillType, At: at, Data: b}
+				if ex != nil {
+					s.Held = ex.Down()
+				}
+				tell(s)
+				return
+			}
+		}
+		if time.Now().After(end) {
+			tell(turn.Still{Code: turn.Failure, Message: "the user is using the computer"})
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(min(max(wait, 20*time.Millisecond), 500*time.Millisecond)):
+		}
+	}
+}
+
+// settled waits until nothing has changed for quiet since the call, or for
+// most. still is how long nothing has, less than 0 with no picture yet.
+func settled(ctx context.Context, quiet, most time.Duration, still func() time.Duration) error {
+	begun := time.Now()
+	for {
+		same, past := still(), time.Since(begun)
+		if same >= 0 && (min(same, past) >= quiet || past >= most) {
+			return nil
+		}
+		if same < 0 && past >= max(most, 2*time.Second) {
+			return errors.New("the screen gave no picture")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
+// finished is the model being done with what it was asked, or waiting for
+// the user: say is its words to them. What it still holds down is let go,
+// as nothing would until its next task.
+func (e *Engine) finished(say string) {
+	e.mu.Lock()
+	ex, live := e.exec, e.gone != nil && e.stills
+	e.mu.Unlock()
+	if !live {
+		return
+	}
+	if ex != nil {
+		_ = ex.ReleaseAll()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.gone == nil {
+		return
+	}
+	if e.idle != nil {
+		e.idle.Stop()
+	}
+	e.atTurn = false
+	if e.label = say; e.state == Working || e.state == Yielding {
+		e.state, e.reason = Ready, ""
+	}
+	e.tellState()
 }
 
 // atOnce is how many results go in one event. The server confirms each event
@@ -839,24 +1357,28 @@ func (e *Engine) run(ctx context.Context) {
 			e.mu.Unlock()
 			// told before it is checked: a command refused still shows
 			// that the model is at work
-			if e.allowed(u.Command, u.Seen) == nil {
+			may := e.allowed(u) == nil
+			if may {
+				if u.Command.Kind() != "stop" {
+					e.wake() // it doesn't work blind
+				}
 				e.working()
 				e.report(done) // this one may take its time
 				done = nil
 			}
+			at := e.clock()
 			err := exec.Run(wctx, u)
 			cancel()
+			e.did(u, at, err)
 			e.mu.Lock()
 			if ctx.Err() != nil {
 				e.mu.Unlock()
 				return
 			}
 			e.work = nil
-			if k := u.Command.Kind(); err == nil && (k == "clear" || k == "eraser" || IsDrawing(u.Command)) {
-				if on := k != "clear" && k != "eraser"; on != e.drawn {
-					e.drawn = on
-					e.tellState()
-				}
+			if on, known := shows(u.Command); err == nil && known && on != e.drawn {
+				e.drawn = on
+				e.tellState()
 			}
 			trace := e.cfg.Trace
 			e.mu.Unlock()
@@ -867,10 +1389,17 @@ func (e *Engine) run(ctx context.Context) {
 				}
 				e.Tell(Note{Note: "trace", Event: "done " + u.Command.Type, Body: s})
 			}
-			done = append(done, ResultOf(u.ID, e.clock(), err))
+			r := ResultOf(u.ID, e.awake(), err)
+			if exec.beside {
+				r.At = 0 // nothing was done on the screen at any moment
+			}
+			done = append(done, r)
 			if err == nil || len(queue) == 0 || len(done) == atOnce {
 				e.report(done)
 				done = nil
+			}
+			if may && u.Command.Kind() == "stop" {
+				e.over(u.Seen)
 			}
 		}
 	}
@@ -880,6 +1409,10 @@ func (e *Engine) run(ctx context.Context) {
 // A task's first command came within 1.5 seconds and the longest pause inside
 // one, a safety check, was 5.3.
 const atWork = 6 * time.Second
+
+// atWorkInTurns is the same for a model that says itself when it is done:
+// only for one that never does.
+const atWorkInTurns = 3 * time.Minute
 
 // working shows the model at work, until it has sent nothing for a while.
 func (e *Engine) working() {
@@ -892,7 +1425,11 @@ func (e *Engine) working() {
 	if e.idle != nil {
 		e.idle.Stop()
 	}
-	e.idle = time.AfterFunc(atWork, func() {
+	wait := atWork
+	if e.stills {
+		wait = atWorkInTurns
+	}
+	e.idle = time.AfterFunc(wait, func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.state == Working && e.work == nil {
@@ -904,36 +1441,65 @@ func (e *Engine) working() {
 // allowed says why a command seen at t isn't done now. The user's hand
 // comes first: nothing is done while they use the mouse or the keyboard,
 // nor from a picture older than their last input.
-func (e *Engine) allowed(c Command, seen time.Time) error {
+func (e *Engine) allowed(u Update) error {
+	c := u.Command
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch c.Kind() {
 	case "release", "stop", "hangup", "clear", "confirm.cancel":
 		return nil // only ever lets go
 	}
-	if e.hold != "" || seen.Before(e.halted) {
-		return fails("execution_failed", "paused by the user")
+	if e.hold != "" {
+		return fails(byUser, "paused by the user")
+	}
+	// one that was here already is given up for what the user did; one that
+	// comes after it was decided on by a picture from before
+	before := func(t time.Time, by string) error {
+		if u.Got.After(t) {
+			by = tooOld
+		}
+		return fails(by, "decided on before the user stepped in")
+	}
+	if u.Seen.Before(e.halted) {
+		return before(e.halted, byUser)
 	}
 	if e.turning {
-		return fails("execution_failed", "the display is changing")
+		return fails(tooOld, "the display is changing")
+	}
+	if (IsDrawing(c) || mouse(c)) && u.Seen.Before(e.turned) {
+		return fails(tooOld, "decided on before the display changed")
 	}
 	// a wait decided on before the user's input is given up with the rest:
 	// waited out, it would hold back what the model decides on next
-	draws := IsDrawing(c)
-	if !draws && seen.Before(e.barrier) || acts(c) && e.clock().Before(e.quiet) {
-		return fails(first(e.barrierBy, "execution_failed"), "the user is using the computer")
+	if !IsDrawing(c) && u.Seen.Before(e.barrier) {
+		return before(e.barrier, e.barrierBy)
+	}
+	if acts(c) && e.clock().Before(e.quiet) {
+		return fails(byUser, "the user is using the computer")
 	}
 	if e.typing && keyboard(c) {
-		return fails("execution_failed", "the user is typing")
+		return fails(byUser, "the user is typing")
 	}
 	return nil
 }
 
 // acts says a command that does more than let go touches the mouse or
-// keyboard, which waiting and drawing don't.
+// keyboard, which waiting, looking closer and drawing don't.
 func acts(c Command) bool {
 	k := c.Kind()
-	return k != "sleep" && k != "wait" && !IsDrawing(c)
+	return k != "sleep" && k != "wait" && k != "inspect" && !IsDrawing(c)
+}
+
+// mouse says whether c is for the pointer. One without a point is for where the
+// pointer is.
+func mouse(c Command) bool {
+	switch c.Kind() {
+	case "move", "click", "drag", "scroll":
+		return true
+	case "hold":
+		return c.Key == "" && c.Character == ""
+	}
+	return false
 }
 
 func keyboard(c Command) bool {
@@ -941,7 +1507,7 @@ func keyboard(c Command) bool {
 	case "press", "key", "hotkey", "text", "type":
 		return true
 	case "hold":
-		return c.Key != ""
+		return c.Key != "" || c.Character != ""
 	}
 	return false
 }
@@ -956,8 +1522,11 @@ func (e *Engine) drop(code string) {
 	if work != nil {
 		work()
 	}
-	if ex != nil && ex.Holding() {
-		_ = ex.ReleaseAll()
+	if ex != nil {
+		ex.aimAt(0) // the pointer is where the user has it
+		if ex.Holding() {
+			_ = ex.ReleaseAll()
+		}
 	}
 }
 
@@ -994,8 +1563,9 @@ func (e *Engine) Input(u UserInput) {
 	// asked again only once the last input's quiet is half over: the
 	// pointer sends hundreds a second
 	fresh := e.quiet.Sub(now) < u.Kind.quiet()/2
+	through := e.through // the model's pointer is there, and theirs with it
 	e.mu.Unlock()
-	if u.Kind != UserTyped && fresh && len(windows) > 0 && e.Host.Over(u.X, u.Y, windows) {
+	if u.Kind != UserTyped && fresh && !through && len(windows) > 0 && e.Host.Over(u.X, u.Y, windows) {
 		return // the composer's own buttons
 	}
 	e.mu.Lock()
@@ -1003,7 +1573,7 @@ func (e *Engine) Input(u UserInput) {
 		e.quiet = q
 	}
 	wait := e.quiet.Sub(now)
-	busy := e.state == Working || e.state == Reviewing || e.work != nil
+	busy := e.state == Working || e.state == Reviewing || e.work != nil || e.atTurn
 	if busy && e.hold == "" {
 		e.to(Yielding, "")
 	}
@@ -1014,19 +1584,67 @@ func (e *Engine) Input(u UserInput) {
 		e.settle = time.AfterFunc(wait, func() {
 			e.mu.Lock()
 			defer e.mu.Unlock()
-			if e.state == Yielding {
+			switch {
+			case e.state == Yielding && e.atTurn: // it looks again now
+				e.to(Working, "")
+			case e.state == Yielding:
 				e.to(Ready, "")
 			}
 		})
 	}
 	e.mu.Unlock()
 	if fresh {
-		e.drop("execution_failed")
+		e.drop(byUser)
+	} else {
+		e.mu.Lock()
+		e.barrier = now
+		e.mu.Unlock()
+	}
+	e.atHand(u.Kind)
+}
+
+// A user who does nothing for handRest isn't at it any more, and the model
+// is told no oftener than every handTold that they are.
+const (
+	handRest = 1200 * time.Millisecond
+	handTold = 100 * time.Millisecond
+)
+
+// atHand tells the model of a task that the user is using the computer, as
+// they do: it needn't decide on what would be refused.
+func (e *Engine) atHand(k UserKind) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stills || !e.open || e.hold != "" || !e.wanted {
 		return
 	}
-	e.mu.Lock()
-	e.barrier = now
-	e.mu.Unlock()
+	now, h := e.awake(), &e.hands[k]
+	if h.last == 0 || now-h.last > handRest {
+		h.since = now
+	}
+	h.last = now
+	if e.handing {
+		return
+	}
+	e.handing = true
+	ctx := e.ctx
+	tell := func() {
+		e.mu.Lock()
+		if e.handing = false; e.ctx != ctx || e.gone == nil {
+			e.mu.Unlock()
+			return
+		}
+		at, held := e.hands, e.exec.Held()
+		for i := range at {
+			if e.awake()-at[i].last > handRest {
+				at[i] = atHand{}
+			}
+		}
+		e.handAt = e.clock()
+		e.mu.Unlock()
+		e.send(NackEvent(at, held))
+	}
+	time.AfterFunc(e.handAt.Add(handTold).Sub(e.clock()), tell)
 }
 
 // ask shows the user what is about to be done and waits the time the model
@@ -1065,9 +1683,9 @@ func (e *Engine) ask(ctx context.Context, c Command) error {
 	e.mu.Unlock()
 	if !ok {
 		e.mu.Lock()
-		e.barrier, e.barrierBy = e.clock(), "review_cancelled"
+		e.barrier, e.barrierBy = e.clock(), byReview
 		e.mu.Unlock()
-		return fails("review_cancelled", "the user called it off")
+		return fails(byReview, "the user called it off")
 	}
 	return nil
 }
@@ -1084,19 +1702,28 @@ func (e *Engine) reviewed(ok bool) {
 	}
 }
 
-func (e *Engine) text(s string) {
+func (e *Engine) text(s, hold string) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return
 	}
-	e.resume(false)
+	if hold != "" {
+		e.pause(hold)
+	}
+	e.wake()
+	if hold == "" {
+		e.resume(false)
+	}
 	e.mu.Lock()
 	if e.gone == nil {
 		e.mu.Unlock()
 		return
 	}
 	e.texts = append(e.texts, s)
-	open := e.open
+	if e.stills {
+		e.label = "" // what it said of the last
+	}
+	open := e.open && hold == ""
 	e.mu.Unlock()
 	if open {
 		e.working()
@@ -1112,13 +1739,14 @@ func (e *Engine) stop() {
 		e.mu.Unlock()
 		return
 	}
-	busy := e.state == Working || e.state == Yielding || e.state == Reviewing || e.work != nil
+	busy := e.state == Working || e.state == Yielding || e.state == Reviewing || e.work != nil || e.atTurn
 	e.hold, e.halted = "stopped", e.clock()
+	e.atTurn = false // it is told, and waits
 	e.to(Paused, "stopped")
 	e.mu.Unlock()
-	e.drop("execution_failed")
+	e.drop(byUser)
 	if busy {
-		e.send(TextEvent("Stop. Do nothing more until I say so."))
+		e.send(TextEvent(turn.StopText))
 	}
 	e.stillMic()
 }
@@ -1131,9 +1759,10 @@ func (e *Engine) pause(reason string) {
 		return
 	}
 	e.hold, e.halted = reason, e.clock()
+	e.atTurn = false // it is refused its next picture, and waits
 	e.to(Paused, reason)
 	e.mu.Unlock()
-	e.drop("execution_failed")
+	e.drop(byUser)
 	e.stillMic()
 }
 
@@ -1151,8 +1780,8 @@ func (e *Engine) resume(told bool) {
 	if was == "stopped" && !told {
 		e.texts = nil
 	}
-	if e.open && told && len(e.texts) == 0 {
-		e.texts = []string{"Go on."}
+	if e.open && told && len(e.texts) == 0 && e.wanted {
+		e.texts = []string{turn.GoOnText}
 	}
 	asked := len(e.texts) > 0
 	switch {
@@ -1175,7 +1804,7 @@ func (e *Engine) resume(told bool) {
 
 func (e *Engine) setVoice(on bool) {
 	e.mu.Lock()
-	if e.gone == nil {
+	if e.gone == nil || on && e.stills {
 		e.mu.Unlock()
 		return
 	}
@@ -1184,8 +1813,10 @@ func (e *Engine) setVoice(on bool) {
 		e.muted = false
 	}
 	e.tellState()
+	e.rest()
 	e.mu.Unlock()
 	if on {
+		e.wake()
 		e.resume(false)
 		e.listen()
 		return
@@ -1201,10 +1832,12 @@ func (e *Engine) setMuted(on bool) {
 	}
 	e.muted = on
 	e.tellState()
+	e.rest()
 	e.mu.Unlock()
 	if on {
 		e.stillMic()
 	} else {
+		e.wake()
 		e.listen()
 	}
 }
@@ -1282,6 +1915,7 @@ func (e *Engine) micFailed(err error) {
 	e.mu.Lock()
 	e.voice, e.mic = false, false
 	e.tellState()
+	e.rest()
 	e.mu.Unlock()
 	n := Note{Note: "error", Reason: "microphone", Error: err.Error()}
 	var ce *CommandError
@@ -1311,7 +1945,7 @@ func (e *Engine) Cleared() { go e.clearDrawings() }
 
 // Arranged is the displays being others than they were, or elsewhere.
 func (e *Engine) Arranged() {
-	e.look("The display changed.")
+	e.look(0, "The display changed.")
 	e.status()
 }
 
@@ -1325,24 +1959,25 @@ func (e *Engine) setDisplay(id uint32) {
 	e.mu.Lock()
 	e.cfg.Display = id
 	e.mu.Unlock()
-	go e.look("You now see another display.")
+	go e.look(0, "You now see another display.")
 }
 
-// look takes the picture again when it isn't of the display it is to be of,
-// or that is elsewhere now, by which every click would be off. told is what
-// the model is told of it.
-func (e *Engine) look(told string) {
+// look takes the picture again when it isn't of what it is to be of, or that
+// is elsewhere now, by which every click would be off. told is what the model
+// is told of it, and to the display it chose itself, 0 for none: then it
+// knows, and what it is doing goes on.
+func (e *Engine) look(to uint32, told string) {
 	e.turn.Lock()
 	defer e.turn.Unlock()
 	e.mu.Lock()
-	want, shown, was := e.cfg.Display, e.shown, e.frame.Display
+	want, was := e.cfg.Display, e.shot
 	begun, ctx, rate := e.begun && e.gone != nil, e.ctx, e.bitrate
 	e.mu.Unlock()
 	if !begun {
 		return // begin comes here then
 	}
-	d, ok := e.display(want)
-	if ok && d.ID == shown && d.Rect == was {
+	s, ok := e.toSee(want, cmp.Or(to, was.ID))
+	if ok && s.same(was) {
 		return
 	}
 	fail := func(why string) {
@@ -1359,15 +1994,31 @@ func (e *Engine) look(told string) {
 		e.mu.Unlock()
 		return
 	}
-	if e.cfg.Display == want {
-		e.cfg.Display = d.ID
+	if want != 0 && e.cfg.Display == want {
+		e.cfg.Display = s.ID
 	}
 	e.turning = true // no click lands by the old picture
 	e.mu.Unlock()
-	e.drop("execution_failed")
+	if to == 0 {
+		e.drop(tooOld)
+	}
 	e.Host.ClearDrawings()
-	f := FrameFor(d.Rect)
-	if err := e.shoot(ctx, d, f, rate); err != nil {
+	// every picture from here on is the new one's
+	if e.living(ctx, func() error { e.Host.StopScreen(); return nil }) != nil {
+		return
+	}
+	e.mu.Lock()
+	if e.ctx != ctx || e.gone == nil {
+		e.mu.Unlock()
+		return
+	}
+	e.shot, e.turned = s, e.clock()
+	e.closer, e.closeUps = nil, nil // of the one before
+	if to == 0 {
+		e.barrier = e.turned
+	}
+	e.mu.Unlock()
+	if err := e.shoot(ctx, s, rate); err != nil {
 		fail(err.Error())
 		return
 	}
@@ -1376,10 +2027,21 @@ func (e *Engine) look(told string) {
 		e.mu.Unlock()
 		return
 	}
-	e.frame, e.shown, e.drawn, e.turning = f, d.ID, false, false
-	e.barrier = e.clock()
+	e.drawn, e.turning = false, false
+	stills := e.stills
+	if told != "" {
+		told += " Coordinates are pixels in its image" + s.sizes()
+		if !e.wanted {
+			e.aside = told
+			told = ""
+		}
+	}
 	e.mu.Unlock()
-	e.send(TextEvent(fmt.Sprintf("%s Coordinates are pixels in its image, which is %d by %d.", told, f.W, f.H)))
+	e.showing(s)
+	if stills || told == "" {
+		return // the next picture says it; a word here would begin a turn
+	}
+	e.send(TextEvent(told))
 }
 
 // composer says which windows are the client's own and whether one has the
@@ -1394,16 +2056,79 @@ func (e *Engine) composer(ids []uint32, typing bool) {
 		e.cfg.Composer = ids
 	}
 	e.typing = typing
-	hide, on := e.hidden(), e.link != nil
+	hide, on := e.hidden(), e.link != nil && e.ahead == nil
 	e.mu.Unlock()
 	if !same && ids != nil && on {
 		e.Host.Hide(hide)
 	}
 }
 
+// reachMost is how long the composer is given to let the pointer through. It
+// takes it a few milliseconds.
+var reachMost = time.Second
+
+// reach has what the model does with the pointer at x, y get to the app
+// there. The composer is over the other apps and left out of the model's
+// picture, so the model would press its buttons unawares, and the one that
+// says yes to what it asks leave for is among them. It lets the pointer
+// through for as long as the model is at work there.
+func (e *Engine) reach(ctx context.Context, x, y float64) error {
+	e.mu.Lock()
+	windows, sees, through := e.cfg.Composer, e.cfg.SeeComposer, e.through
+	e.mu.Unlock()
+	if len(windows) == 0 {
+		return nil
+	}
+	if !e.Host.Under(x, y, windows) {
+		if through && !e.Host.Over(x, y, windows) {
+			e.mu.Lock()
+			e.solid()
+			e.mu.Unlock()
+		}
+		return nil
+	}
+	if sees {
+		return fails("execution_failed", "that window is for the user alone")
+	}
+	e.mu.Lock()
+	if err := ctx.Err(); err != nil || e.state != Working {
+		e.mu.Unlock()
+		return cmp.Or(err, error(errInterrupted))
+	}
+	e.through = true
+	e.Tell(Note{Note: "through", On: true})
+	e.mu.Unlock()
+	most, again := time.NewTimer(reachMost), time.NewTicker(2*time.Millisecond)
+	defer most.Stop()
+	defer again.Stop()
+	for e.Host.Under(x, y, windows) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-most.C:
+			return fails("execution_failed", "another window is over that point")
+		case <-again.C:
+		}
+	}
+	return nil
+}
+
+// solid has the composer take the pointer again, with mu held.
+func (e *Engine) solid() {
+	if e.through {
+		e.through = false
+		e.Tell(Note{Note: "through"})
+	}
+}
+
 // quality fits the picture to the link.
 func (e *Engine) quality(lost float64, rtt time.Duration) {
 	e.mu.Lock()
+	if e.stills {
+		e.mu.Unlock()
+		return
+	}
+	e.tally.quality(lost, rtt)
 	b := nextBitrate(e.bitrate, lost, rtt)
 	same := b == e.bitrate
 	e.bitrate = b

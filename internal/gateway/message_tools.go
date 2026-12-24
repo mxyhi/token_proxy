@@ -26,23 +26,30 @@ import (
 // tools. A request with no message tools, or one that doesn't parse, is
 // as it came.
 func liftMessageTools(body []byte) []byte {
-	if !bodyHas(body, `"tools"`) {
+	first := bodyIndex(body, `"tools"`)
+	if first < 0 {
 		return body
 	}
 	// a message's tools are a "tools" key in the conversation: one with
-	// none is passed by a search of its bytes, not a walk of each message
-	conv := body
-	if _, v, long := topRaw(body, "messages"); long {
-		conv = v
+	// none is passed by a search of its bytes, not a walk of each message.
+	// The first of the body says it alone unless it comes before the
+	// conversation, as a request's own tools may
+	in := true
+	if at, v, long := topRaw(body, "messages"); long {
+		if first >= at {
+			in = first < at+len(v)
+		} else {
+			in = bodyHas(v, `"tools"`)
+		}
 	}
-	if !bodyHas(conv, `"tools"`) || len(gjson.GetBytes(body, "messages.#.tools").Array()) == 0 {
+	if !in || len(gjson.GetBytes(body, "messages.#.tools").Array()) == 0 {
 		return body
 	}
 	var v struct {
 		Messages []json.RawMessage `json:"messages"`
 		Tools    []json.RawMessage `json:"tools"`
 	}
-	if json.Unmarshal(body, &v) != nil {
+	if decodeJSONView(body, &v) != nil {
 		return body
 	}
 	have := map[string]bool{}
@@ -72,7 +79,7 @@ func liftMessageTools(body []byte) []byte {
 			continue
 		}
 		var mm map[string]json.RawMessage
-		if json.Unmarshal(raw, &mm) != nil {
+		if decodePart(raw, &mm, shareRaw) != nil {
 			msgs = append(msgs, raw)
 			continue
 		}

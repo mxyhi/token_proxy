@@ -151,6 +151,7 @@ How a group routes:
   "time": {"from":"HH:MM","to":"HH:MM","days":["mon",…]} hours of the day.
   "useEffort": the reasoning level the member is asked for on this rule's requests.
   "pause": true with "time"/"agents": keep "use" OUT of the group while it holds (e.g. a vendor's peak hours).
+  "after": {"tokens": 100000000} with "pause" only: a limit of tokens on "use"; it is kept out once it has used that many since the "time" began (of the day, with no "time"), and the other members take over.
 - "classifier": a model ("provider/model") asked which intent a turn is. Only with intent rules. When you are given decision models, pick one of them: they are made to judge a turn. Else pick a fast, cheap model that does not reason.
 
 Rules of the answer:
@@ -180,7 +181,7 @@ func draftUser(ask DraftAsk, ms []rated, ds []Entry, missing []string, groups []
 		e := m.e
 		fmt.Fprintf(&b, "%s | %s | %s", e.ID, cmp.Or(e.Name, e.Model), e.Provider.Name)
 		in, out := 0.0, m.out
-		if pr, ok := MakerPrice(e.Model); ok {
+		if pr, ok := makerPriceIn(st, e.Provider.ID, e.Model); ok {
 			in = pr.Input
 		} else if pr, ok := priceOf(st, *e.Provider, true, e.Model, time.Time{}); ok {
 			in = pr.Input
@@ -308,6 +309,10 @@ func groupOfDraft(a DraftAnswer, ask DraftAsk, known, classifiers map[string]boo
 		r.MapUses(clean)
 		for _, u := range r.Uses() {
 			check(u)
+		}
+		if r.After != nil && r.Time == nil && ask.Zone != "" {
+			w := r.amountWindow() // the day is the user's too
+			r.Time = &w
 		}
 		if r.Time != nil && r.Time.Zone == "" {
 			r.Time.Zone = ask.Zone

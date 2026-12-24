@@ -29,9 +29,13 @@ import (
 // system keeps on a file in the config folder: a gateway that finds it
 // held answers requests at once, as any magpie may (each refresh and each
 // file change is locked across processes: filelock, host.js lockRenew),
-// and starts the work once the other lets go, after its cancelled
-// workers finish cleanup, or the process ends. A file system
-// that has no locks is read as no other magpie, as before there was one.
+// and starts the work once the other lets go: once its context has ended (a
+// SIGTERM's drain, a quit, a handover) and the work with it, or as its
+// process exits. loopsEndFor bounds shutdown, not ownership.
+// The lock was let go as the context ended, and the next magpie's
+// work could begin while a renewal or a check-in of the last one was still
+// ending (#11292). A file system that has no locks is read as no other
+// magpie, as before there was one.
 
 // servingLockFile is the lock's file in the config folder.
 const servingLockFile = "gateway.serving.lock"
@@ -99,7 +103,7 @@ func (h *serving) take(path string) (held, done bool) {
 // holdServing runs work once this gateway holds the serving lock: at once
 // when no other magpie holds it, else when that one lets go, never once
 // ctx has ended. The lock is let go by the returned release, which the
-// gateway calls once its serving workers finish after cancellation.
+// gateway calls once what work started has ended.
 func holdServing(ctx context.Context, path string, work func()) (release func()) {
 	h := &serving{}
 	if held, done := h.take(path); held || done {
@@ -109,8 +113,9 @@ func holdServing(ctx context.Context, path string, work func()) (release func())
 		return h.release
 	}
 	log.Printf("gateway: another magpie serves from %s (a rolling update's old pod, or another instance): this one answers requests now, and renews sign-ins, checks in and updates plugins once that one ends", filepath.Dir(path))
+	every := servingRetry // read here: this gateway may end before the loop below begins
 	go func() {
-		t := time.NewTicker(servingRetry)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {

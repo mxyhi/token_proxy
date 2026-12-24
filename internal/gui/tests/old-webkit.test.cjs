@@ -164,7 +164,7 @@ test("compat.js is the first of the page's own scripts", async () => {
   // when a saved profile's Rename is pressed, keyspend.js when the
   // provider editor draws a key's row, syncfiles.js when Sync's server form,
   // Export or Import opens, agentcompact.js when an agent sheet holds Long
-  // conversations, balfound.js when the editor draws a relay's balance
+  // conversations, agentrows.js when an agent's Details or sheet opens, balfound.js when the editor draws a relay's balance
   // with no Balance URL or a custom one's Account balance, passerrors.js when it draws a key provider's
   // Errors, tlscerts.js when it draws the certificate rows,
   // keybalance.js when it draws a key whose vendor tells no
@@ -210,6 +210,9 @@ test("compat.js is the first of the page's own scripts", async () => {
   // still read them. Resolve literal imports from the importing script,
   // and the URL-based imports of page plugins from the document root.
   const lazy = new Set();
+  // Skydive's floating window has its own entry point, not index.html.
+  const windowHTML = await read("plugins/skydive/window.html");
+  for (const m of windowHTML.matchAll(/<script\s+src="([^"]+)"/g)) lazy.add(path.posix.join("plugins/skydive", m[1]));
   for (const f of await scripts()) {
     const code = stripComments(await read(f));
     const record = (specifier) => {
@@ -378,7 +381,17 @@ for (const [engine, launch] of [["chromium", chromium], ["webkit", webkit]]) tes
       window.compatChanges = 0;
       new MutationObserver((records) => { window.compatChanges += records.length; }).observe(row, { attributes: true, attributeFilter: ["class"] });
     });
-    const aligned = (value) => page.waitForFunction((value) => getComputedStyle(document.querySelector("#compatRow > .ic")).alignSelf === value, value);
+    // Engines may serialize flex-start as flow-start. Compare against
+    // the same declaration computed by the browser under test.
+    const start = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.alignSelf = "flex-start";
+      const value = getComputedStyle(probe).alignSelf;
+      probe.remove();
+      return value;
+    });
+    assert.notEqual(start, "auto");
+    const aligned = (value) => page.waitForFunction((want) => getComputedStyle(document.querySelector("#compatRow > .ic")).alignSelf === want, value === "flex-start" ? start : value);
     await aligned("auto");
     await page.evaluate(() => document.querySelector("#compatRow .sub").append(document.createTextNode("A second line")));
     await aligned("flex-start");

@@ -6,6 +6,7 @@ package gateway
 // reads goes on, and ends it when it is used up.
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -59,22 +61,62 @@ func skydiveSpent(w http.ResponseWriter, who access.Identity) (int, string) {
 	return http.StatusTooManyRequests, skydiveUsedUp(t)
 }
 
-// skydiveMay is why a session of who's may not go on, by what the user has
+// skydiveNow is r's caller as its key and its agent are set by now, for a
+// session, which outlives the request it came with. With its key gone it is
+// as it was then: skydiveMay ends that one.
+func skydiveNow(r *http.Request) access.Identity {
+	who := access.Caller(r.Context())
+	if who.KeyID == "" {
+		who.Redact = "" // its agent's, which is asked again
+	} else if now, ok := access.Lately(who); ok {
+		who = now
+	}
+	return access.Caller(agentRedacted(r.WithContext(access.WithIdentity(r.Context(), who))).Context())
+}
+
+// skydiveMasks is why a session of r's on c's account that isn't masked may
+// not go on: it would be masked, or have been refused for it, if it began
+// now; "" when neither. Whether one is masked is settled as it begins, so
+// one that isn't is asked again for as long as it goes on: the user who
+// turns masking on means what they say next, and the app has a session
+// waiting before they say anything.
+func skydiveMasks(r *http.Request, c candidate) string {
+	if p, err := provider.Find(c.p.ID); err == nil {
+		c.p = *p
+	}
+	who := skydiveNow(r)
+	if c.unmasked() || !redactionWantedFor(access.WithIdentity(r.Context(), who)) {
+		return ""
+	}
+	// who may have been set to mask since skydiveMay was asked. Another
+	// session is no way out then.
+	return cmp.Or(skydiveBarred(who), skydiveMasked)
+}
+
+// skydiveMasked is why a session that began before masking was turned on is
+// over: ChatGPT has what was said in it as it was written.
+const skydiveMasked = "masking was turned on in magpie after this session began, so it can't go on: start another"
+
+// skydiveMay is why a session of r's may not go on, by what the user has
 // set since it began: code is a client's, "rate_limit_exceeded" for the
-// time used up, as ChatGPT's own is.
-func skydiveMay(who access.Identity) (code, why string) {
+// time used up, as ChatGPT's own is. steps says each of its model's steps
+// is a request of the caller's own, held to what the key is by itself.
+func skydiveMay(r *http.Request, steps bool) (code, why string) {
 	if !settings.Shared().Skydive {
 		return "session_ended", "Skydive was turned off in magpie"
 	}
-	if who.KeyID == "" {
-		return "", ""
-	}
+	who := access.Caller(r.Context())
 	now, ok := access.Lately(who)
-	if !ok {
+	if who.KeyID != "" && !ok {
 		return "session_ended", fmt.Sprintf("the gateway key %q may no longer be used", who.KeyName)
 	}
-	if why := skydiveBarred(now); why != "" {
-		return "session_ended", why
+	if !steps {
+		if why := skydiveBarred(skydiveNow(r)); why != "" {
+			return "session_ended", why
+		}
+	}
+	if who.KeyID == "" {
+		return "", ""
 	}
 	t, err := access.SkydiveLeft(now)
 	if err != nil {
@@ -92,7 +134,10 @@ func (t *skydiveTry) goesOn() (last []byte, on bool) {
 	if t.bridge.Came() {
 		t.count(false)
 	}
-	code, why := skydiveMay(access.Caller(t.r.Context()))
+	code, why := skydiveMay(t.r, false)
+	if why == "" && t.mask == nil {
+		code, why = "session_ended", skydiveMasks(t.r, t.c)
+	}
 	if why == "" {
 		return nil, true
 	}
@@ -104,9 +149,15 @@ func (t *skydiveTry) goesOn() (last []byte, on bool) {
 // has used today. The bridge asks goesOn, and then says ended, one at a
 // time.
 func (t *skydiveTry) count(over bool) {
+	t.counted = skydiveCount(t.r, t.counted, over)
+}
+
+// skydiveCount adds the time since to what r's key has used today, and
+// gives until when it is counted.
+func skydiveCount(r *http.Request, since time.Time, over bool) time.Time {
 	now := time.Now()
-	access.SkydiveSpend(access.Caller(t.r.Context()), now.Sub(t.counted), over)
-	t.counted = now
+	access.SkydiveSpend(access.Caller(r.Context()), now.Sub(since), over)
+	return now
 }
 
 // skydiveError is an error as a session's client is told one.

@@ -11,8 +11,7 @@ package agent
 // keyed "magpie/<provider>/<model>", so the catalog joins Kimi's /model
 // picker. The default the user had is stashed and put back when magpie steps
 // out. Kimi refuses a config whose default_model or a model's provider is
-// missing, so the provider goes in before the models and the default after,
-// and out the other way round.
+// missing, so all of a change is one write (edit.Once).
 
 import (
 	"encoding/json"
@@ -61,12 +60,13 @@ func kimiDir(at place) (dir string, legacy bool) {
 // kimiModelTables are magpie's model tables; the new Kimi Code is told of
 // tool calling too, which kimi-cli has no word for and refuses. wrote is
 // what magpie wrote in them last (kimiOwn), and the tables come back with
-// what this write puts there.
-func kimiModelTables(path string, legacy bool, wrote map[string]map[string]string) ([]edit.Table, map[string]map[string]string) {
+// what this write puts there. refs are the models it must have a table of
+// besides (sharedModelsWith).
+func kimiModelTables(path string, legacy bool, wrote map[string]map[string]string, refs ...string) ([]edit.Table, map[string]map[string]string) {
 	var out []edit.Table
 	now := map[string]map[string]string{}
 	names, _ := edit.TOMLTables(path)
-	for _, m := range sharedModels("kimi") {
+	for _, m := range sharedModelsWith("kimi", refs...) {
 		name := "models." + strconv.Quote(magpieID+"/"+m.ID)
 		ctx := m.Context
 		if ctx <= 0 {
@@ -258,20 +258,32 @@ func kimiIn(at place) *Agent {
 	key := "kimi:" + path + ":default_model"
 	get := func() string { v, _ := edit.GetTOMLTop(path, "default_model"); return v }
 	providerTable := "providers." + magpieID
-	writeMagpie := func() error {
+	// addMagpie puts magpie's tables in file, the config in onceThen, that
+	// of on among them: the model sessions start on, unless the gateway
+	// refuses it (sharedModelsWith)
+	addMagpie := func(file string, then func(func()), on string) error {
 		// magpie's tables a magpie before 0.1.5239 left after another
 		// tool's block at the end (moshi-hook's), before it, once
-		if err := edit.LiftTOMLTables(path, []string{providerTable, kimiSecondary, kimiSecondary + ".models"}, []string{kimiModelTable}); err != nil {
+		if err := edit.LiftTOMLTables(file, []string{providerTable, kimiSecondary, kimiSecondary + ".models"}, []string{kimiModelTable}); err != nil {
 			return err
 		}
-		if err := kimiProvider(path, providerTable,
+		if err := kimiProvider(file, providerTable,
 			edit.KV{Path: "type", Value: "kimi"},
 			edit.KV{Path: "base_url", Value: at.v1()},
 			edit.KV{Path: "api_key", Value: at.gwKey()},
 		); err != nil {
 			return err
 		}
-		tables, wrote := kimiModelTables(path, legacy, kimiWrote(path))
+		last := kimiWrote(path)
+		tables, wrote := kimiModelTables(file, legacy, last, on)
+		name := "models." + strconv.Quote(magpieID+"/"+on)
+		kept, err := keepUnsure("kimi", on, file, tables, name)
+		if err != nil {
+			return err
+		}
+		if m, ok := last[name]; ok && kept {
+			wrote[name] = m
+		}
 		if !legacy {
 			// a model gone from the catalog out of the subagents' first:
 			// Kimi refuses a pool naming a model it doesn't have
@@ -281,38 +293,56 @@ func kimiIn(at place) *Agent {
 					names[k] = true
 				}
 			}
-			if err := kimiPruneSecondary(path, func(k string) bool { return names[k] }, kimiSecStashed(path)); err != nil {
+			if err := kimiPruneSecondary(file, func(k string) bool { return names[k] }, kimiSecStashed(path)); err != nil {
 				return err
 			}
 		}
-		if err := edit.SetTOMLTables(path, []string{kimiModelTable}, tables); err != nil {
-			return err
-		}
-		b, _ := json.Marshal(wrote)
-		stash(map[string]string{kimiWroteKey(path): string(b)})
-		return nil
+		then(func() {
+			b, _ := json.Marshal(wrote)
+			stash(map[string]string{kimiWroteKey(path): string(b)})
+		})
+		return edit.SetTOMLTables(file, []string{kimiModelTable}, tables)
 	}
-	dropMagpie := func() error {
-		if !legacy {
-			// magpie's models out of the subagents' first, the model they
-			// had back
-			if err := kimiPruneSecondary(path, func(string) bool { return false }, kimiSecStashed(path)); err != nil {
-				return err
-			}
-			forget(kimiSecStashKey(path))
-		}
-		if err := edit.SetTOMLTables(path, []string{kimiModelTable}, nil); err != nil {
-			return err
-		}
-		forget(kimiWroteKey(path))
-		return edit.DelTOMLTable(path, providerTable)
-	}
-	// setDefault sets default_model, or takes it out for ""
-	setDefault := func(v string) error {
+	// setDefault sets default_model in file, or takes it out for ""
+	setDefault := func(file, v string) error {
 		if v == "" {
-			return edit.DelTOMLTop(path, "default_model")
+			return edit.DelTOMLTop(file, "default_model")
 		}
-		return edit.SetTOMLTop(path, edit.KV{Path: "default_model", Value: v})
+		return edit.SetTOMLTop(file, edit.KV{Path: "default_model", Value: v})
+	}
+	// writeMagpie is addMagpie as one write, with the model sessions start
+	// on, unless it's ""
+	writeMagpie := func(on, lead string) error {
+		return onceThen(path, func(file string, then func(func())) error {
+			if err := addMagpie(file, then, on); err != nil || lead == "" {
+				return err
+			}
+			return setDefault(file, lead)
+		})
+	}
+	// dropMagpie takes magpie out in one write, and leaves lead, "" for
+	// none, as the model sessions start on
+	dropMagpie := func(lead string) error {
+		return onceThen(path, func(file string, then func(func())) error {
+			if lead != get() {
+				if err := setDefault(file, lead); err != nil {
+					return err
+				}
+			}
+			if !legacy {
+				// magpie's models out of the subagents' too, the model
+				// they had back
+				if err := kimiPruneSecondary(file, func(string) bool { return false }, kimiSecStashed(path)); err != nil {
+					return err
+				}
+				then(func() { forget(kimiSecStashKey(path)) })
+			}
+			if err := edit.SetTOMLTables(file, []string{kimiModelTable}, nil); err != nil {
+				return err
+			}
+			then(func() { forget(kimiWroteKey(path)) })
+			return edit.DelTOMLTable(file, providerTable)
+		})
 	}
 	// ownModel reports whether Kimi has a model of the user's by this key
 	ownModel := func(k string) bool {
@@ -324,9 +354,16 @@ func kimiIn(at place) *Agent {
 	// beside magpie's, so a lead of their own (kimi-code/k3.1-pro), picked
 	// there or on the Agents page, leaves Kimi Code connected, as Hermes
 	// (yingxianyu on X: the pick turned its switch off by itself)
-	joined := func() bool {
-		t, err := edit.GetTOMLTable(path, providerTable)
+	joined := func(file string) bool {
+		t, err := edit.GetTOMLTable(file, providerTable)
 		return err == nil && t != nil
+	}
+	// leads is the model of magpie's sessions start on, "" for any other
+	leads := func() string {
+		if v := get(); usesMagpie(v) {
+			return strings.TrimPrefix(v, magpieID+"/")
+		}
+		return ""
 	}
 	// the footer's quota (kimi_statusline.go), taken out with magpie
 	statusField := kimiStatusField(at, dir, legacy)
@@ -340,19 +377,24 @@ func kimiIn(at place) *Agent {
 		ListOnly: true,
 		Sync: func() error {
 			t, err := edit.GetTOMLTable(path, providerTable)
-			if err != nil || t == nil {
+			if err != nil {
 				return err
 			}
-			return writeMagpie()
+			// on magpie's model with its provider gone: that is what it lost
+			on := leads()
+			if t == nil && on == "" {
+				return nil
+			}
+			return writeMagpie(on, "")
 		},
-		Joined: joined,
+		Joined: func() bool { return joined(path) },
 		// Disconnect on a lead of the user's own takes magpie out and
 		// leaves the lead; one of magpie's goes back by the model field
 		Unwire: func() error {
-			if !joined() || usesMagpie(get()) {
+			if !joined(path) || usesMagpie(get()) {
 				return nil
 			}
-			return dropMagpie()
+			return dropMagpie(get())
 		},
 		Notice: func() string {
 			if Running(`(^|/)kimi( |$)`, `(^|/)kimi-cli( |$)`) {
@@ -370,7 +412,7 @@ func kimiIn(at place) *Agent {
 				return err.Error()
 			}
 			if m == nil {
-				return "Kimi Code's [models." + strconv.Quote(v) + "] (config.toml) is gone, so it no longer reaches magpie"
+				return modelGone("kimi", "Kimi Code", v, path, leads())
 			}
 			t, err := edit.GetTOMLTable(path, providerTable)
 			if err != nil {
@@ -387,19 +429,19 @@ func kimiIn(at place) *Agent {
 			Get: get,
 			Set: func(v string) error {
 				cur := get()
-				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
+				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok {
+					if refused("kimi", ref) {
+						return unserved("Kimi Code", ref)
+					}
 					if !usesMagpie(cur) {
 						stash(map[string]string{key: cur})
 					}
-					if err := writeMagpie(); err != nil {
-						return err
-					}
-					return setDefault(v)
+					return writeMagpie(ref, v)
 				}
 				if v != "" {
 					// one of the user's own: the lead alone moves, magpie's
 					// models stay in /model beside it (joined)
-					return setDefault(v)
+					return setDefault(path, v)
 				}
 				// Default: Kimi Code as installed, magpie out
 				was := unstash(key)
@@ -412,15 +454,12 @@ func kimiIn(at place) *Agent {
 					// on a lead of the user's own (Disconnect too): it stays
 					v = cur
 				}
-				if err := setDefault(v); err != nil {
-					return err
-				}
-				return dropMagpie()
+				return dropMagpie(v)
 			},
 			Options: func(cur map[string]string) []Option {
 				return withVia(kimiOwnOptions(path, cur["model"]), "kimi", magpieID+"/")
 			},
-		}, kimiThinkingField(path, legacy, at.cold)}, kimiSubagents(path, legacy, at.cold, joined, writeMagpie)...),
+		}, kimiThinkingField(path, legacy, at.cold)}, kimiSubagents(path, legacy, at.cold, joined, func(file string, then func(func())) error { return addMagpie(file, then, leads()) })...),
 	}
 	if legacy {
 		return atomic(a, path)
@@ -480,18 +519,22 @@ func kimiThinkingField(path string, legacy, cold bool) Field {
 		Set: func(v string) error {
 			switch v {
 			case "":
-				if err := edit.DelTOMLKey(path, "thinking", "effort"); err != nil {
-					return err
-				}
-				return edit.DelTOMLKey(path, "thinking", "enabled")
+				return edit.Once(path, func(file string) error {
+					if err := edit.DelTOMLKey(file, "thinking", "effort"); err != nil {
+						return err
+					}
+					return edit.DelTOMLKey(file, "thinking", "enabled")
+				})
 			case "off":
 				// as Kimi Code's own off: the level stays for the next on
 				return edit.SetTOMLKey(path, "thinking", "enabled", false)
 			}
-			if err := edit.SetTOMLKey(path, "thinking", "enabled", true); err != nil {
-				return err
-			}
-			return edit.SetTOMLKey(path, "thinking", "effort", v)
+			return edit.Once(path, func(file string) error {
+				if err := edit.SetTOMLKey(file, "thinking", "enabled", true); err != nil {
+					return err
+				}
+				return edit.SetTOMLKey(file, "thinking", "effort", v)
+			})
 		},
 		Options: func(cur map[string]string) []Option {
 			if cold {

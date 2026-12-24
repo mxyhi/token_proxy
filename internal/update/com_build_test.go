@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,11 +61,21 @@ func TestLauncherSameAtEveryCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A caller may pin the build to a worktree. Never let git init, add
+	// or commit in this fixture target that checkout or its index.
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+		k, _, _ := strings.Cut(v, "=")
+		switch strings.ToUpper(k) {
+		case "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY":
+			return true
+		}
+		return false
+	})
 	run := func(name string, args ...string) {
 		t.Helper()
 		cmd := proc.Command(name, args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local",
+		cmd.Env = append(env, "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local",
 			"CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64",
 			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t.invalid")
 		if out, err := cmd.CombinedOutput(); err != nil {

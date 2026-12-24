@@ -114,22 +114,7 @@ func newAccountsBackend(t *testing.T, used map[string]float64, cost func([]byte)
 		}
 	}))
 	t.Cleanup(up.Close)
-	was := provider.CodexBase
-	provider.CodexBase = up.URL + "/backend-api/codex"
-	t.Cleanup(func() {
-		// A refused turn may have queued a batch whose individual login
-		// reads aren't pending yet. Drain the batch before checking those.
-		if n := provider.ReadsOutEnded(time.Minute); n > 0 {
-			t.Errorf("%d usage reads still running after a minute", n)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		provider.LoginReadsDone(ctx)
-		if err := ctx.Err(); err != nil {
-			t.Errorf("waiting for login reads: %v", err)
-		}
-		provider.CodexBase = was
-	})
+	codexBaseIs(t, up.URL+"/backend-api/codex")
 	return b
 }
 

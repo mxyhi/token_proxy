@@ -723,6 +723,13 @@ tag and not the browser's. Chromium and WebKit, at 1100px and 390px.
 `TestDatesFollowGUILanguage` (Go, run in CI) fails on any formatting call in
 the assets given no locale, `[]` or `undefined`.
 
+`list-names.test.cjs` checks `listNames` (i18n.js), which joins every list of
+names in a sentence: Chinese's 和 takes a space beside Latin letters, digits
+and their signs and none beside Chinese, and the other languages' lists are
+as `Intl.ListFormat` makes them. Chromium and WebKit.
+`TestNamesJoinedInOnePlace` (Go, run in CI) fails on an `Intl.ListFormat`
+anywhere else in the assets.
+
 `codex-scope.test.cjs` checks Codex's "applies to" on the window's opened,
 connected Codex row (wendy94ji1 on X): the row, its picker and the status
 line say All of Codex and codex -p magpie only in the page's language, the
@@ -4408,3 +4415,14 @@ and 420px; `BROWSER` narrows a run:
 ```sh
 node --test internal/gui/tests/provider-replay-thinking.test.cjs
 ```
+
+# A plugin's ban risk before it is added
+
+`teleagent-risk.test.cjs` checks that a plugin whose vendor bans accounts
+says so before it is installed (qtwaiter on X: his TeleAgent account was
+banned, and nothing had said it could be). Discover's card, the week's
+ranks and the plugin's page carry the "Ban risk" mark, with magpie's words
+for the two TeleAgent plugins and the package's own for one that declares
+a risk; one that declares none has no mark. The Add sheet's tile and the
+first sign-in say the same words. Every language, 980 and 420 wide, both
+engines; `MAGPIE_ASSETS`, `BROWSER`, `LANGS` and `ARTIFACT_DIR` as above.

@@ -47,7 +47,7 @@ magpie says it itself for a vendor known to ban accounts whose plugins declare n
 
 The mark is on Discover's cards, its week's picks and a plugin's page too, before the plugin is installed (`pluginRisk` in `riskmark.js`): for a package magpie knows, else for one whose package.json declares a risk. npm's copy (`npmOf`, a search's hit through `npmKinds`) and a tagged repository's (`readTagged`) carry that as `plugin.BanRisk`; of several providers', the first with a note of its own is said. `magpie plugin add` says it once the plugin is added (`provider.PluginAddRisk`), and the first sign-in asks (`TestListedPluginsCarryRisk`, `TestPluginAddSaysTheRisk`, `TestTeleAgentAskedFirst`, `teleagent-risk.test.cjs`).
 
-A plugin declares that a provider works in a folder on the computer magpie runs on, as one that runs the vendor's CLI there does, in its package.json as `magpie.providers.<id>.localFolder: true`. [`plugin.LocalFolder`](../../internal/plugin/local_folder.go) reads it (cached until the file changes; a half-written package.json keeps the last answer; anything but `true` declares nothing) and knows, by package name, the published plugins that work so and don't say it (`worksHere`, a line each, empty so far). Such a provider only answers agents that connect to magpie directly there: `agentElsewhere`, the check every request already gets (`provider.AskerElsewhere`, which the gateway sets), decides, and no client's name does. `provider.StaysHere` is the question every route asks. A routing group, or a provider's own fallbacks, pass over it (`notElsewhere` in [`local_folder.go`](../../internal/gateway/local_folder.go)) with the reason in the call's record (`Call.Fallback`, `provider.LocalFolderSkip`; no page of the window shows it), and nothing rests and no failure is counted. When nothing else is left the request gets 403 with `provider.LocalFolderError`. Images, videos, embeddings, realtime and speech are refused the same; a token count is the local estimate. `Provider.do` holds every request to a plugin's account to it where it goes out, for a route that picks its own providers. A Remote magpie's refusal of the kind (`provider.LocalFolderRefused`) rests nothing here either; a magpie from before this reads a model that isn't served, and sets aside that model alone. magpie's own work, which no agent asked for, counts as here. Model lists still show these models to every caller. `TestLocalFolderAnswersDirectAgentsOnly`, `TestLocalFolderMemberPassedOver`, `TestLocalFolderOtherRoutes`, `TestLocalFolderHeldWhereItGoesOut`, `TestLocalFolderRefusalRestsNothing`, `TestLocalFolderFromPackage`.
+A plugin declares that a provider works in a folder on the computer magpie runs on, as one that runs the vendor's CLI there does, in its package.json as `magpie.providers.<id>.localFolder: true`. [`plugin.LocalFolder`](../../internal/plugin/local_folder.go) reads it (cached until the file changes; a half-written package.json keeps the last answer; anything but `true` declares nothing) and knows, by package name, the published plugins that work so and don't say it (`worksHere`, a line each, empty so far). Such a provider only answers agents that connect to magpie directly there: `agentElsewhere`, the check every request already gets (`provider.AskerElsewhere`, which the gateway sets), decides, and no client's name does. `provider.StaysHere` is the question every route asks. A routing group, or a provider's own fallbacks, pass over it (`notElsewhere` in [`local_folder.go`](../../internal/gateway/local_folder.go)) with the reason in the call's record (`Call.Fallback`, `provider.LocalFolderSkip`; no page of the window shows it), and nothing rests and no failure is counted. When nothing else is left the request gets 403 with `provider.LocalFolderError`. Images, videos, embeddings, realtime and speech are refused the same; a token count is the local estimate. `Provider.do` holds every request to a plugin's account to it where it goes out, for a route that picks its own providers. A Remote magpie's refusal of the kind (`provider.LocalFolderRefused`) rests nothing here either; a magpie from before this reads a model that isn't served, and sets aside that model alone. magpie's own work, which no agent asked for, counts as here. What magpie asks for somebody counts as that one's: a page's call or AI thread is its viewer's (`sampleInner`, `sampleShown`), so a browser on another computer, signed in to magpie web, isn't answered by such a provider; a visitor's comment carried out by Claude Code never is (`visitorRunMessages`), as its words are a stranger's; and a routing group's classifier is told the agent's message, so one that works so isn't asked for an agent elsewhere (`Identity.FromElsewhere`, `forElsewhere`): that turn goes on unjudged, its record says why, and the classifier doesn't rest (`notForAsker`). Model lists still show these models to every caller. `TestLocalFolderAnswersDirectAgentsOnly`, `TestLocalFolderMemberPassedOver`, `TestLocalFolderOtherRoutes`, `TestLocalFolderHeldWhereItGoesOut`, `TestLocalFolderRefusalRestsNothing`, `TestLocalFolderFromPackage`, `TestLocalFolderPageAsksForItsViewer`, `TestLocalFolderNotForAVisitor`, `TestLocalFolderClassifier`.
 
 Before the GUI or CLI offers to take a pasted callback address for a plugin's browser sign-in, `PluginPastesCallback` looks for the loopback ports the sign-in page sends the browser back to (`loopbackPorts` in [`pluginsignin_paste.go`](../../internal/provider/pluginsignin_paste.go)). It reads the page's query, and the query of a hash-routed page's fragment (`#/login?redirect_uri=…`, LobsterAI, #7385, `TestLoopbackPorts`). Command Code stays on its pasted key, since its page posts the key itself.
 
@@ -926,12 +926,49 @@ exit the host with status 1 and break every plugin provider (#7868, #10291).
 `host.js` catches `unhandledRejection` and `uncaughtException` (tagging work
 started inside a plugin's load with `loadScope`), logs the stack with the
 plugin spec to stderr and the event log, and keeps the host alive for all
-other plugins. If the host still exits unexpectedly (for example via
-`process.exit` or a native crash), `host.go` retains a bounded tail of its
-recent stderr (`stderrTail`, waited on for at most 200 ms after exit so a
-grandchild holding stderr cannot stall reaping) and includes it in `quitErr`.
-Tests: `TestHostSurvivesPluginUnhandledRejectionAndUncaughtException`,
+other plugins. If the host still exits unexpectedly, `host.go` retains a
+bounded tail of its recent stderr (`stderrTail`, waited on for at most 200 ms
+after exit so a grandchild holding stderr cannot stall reaping) and includes it
+in `quitErr`. Tests:
+`TestHostSurvivesPluginUnhandledRejectionAndUncaughtException`,
 `TestHostQuitIncludesStderrTail`.
+
+A plugin that asks for the process to end no longer ends it (meetingzw on X:
+npm's `orca`, a command and no plugin, calls `process.exit(1)` as it is
+imported, and no plugin started). `host.js` guards `process.exit`,
+`reallyExit`, `abort`, `execve` and a `kill` of its own process: each throws a
+`PluginExit` where it was called (`refuse`), so the code after it doesn't run.
+While the plugin loads, that is its load's error, whatever its own code catches
+(`whileLoading`), with the call in `Loaded.Ended`; later, only that call
+fails. A plugin that goes on asking (`REFUSED_MAX`) does end the host, which
+leaves by `leave` as it does for its own ends. Tests:
+`TestPluginExitEndsOnlyItself`, `TestPluginExitAfterItLoaded`,
+`TestPluginExitForever`.
+
+What no guard stops, a native module's crash or a signal from a program the
+plugin runs, still ends the host. When it dies once the loads have begun (its
+`loading` events, `loadDeath`), `startWithout` starts it again with the plugins
+loaded one at a time, the one it died in first the next time, and leaves that
+one out only when the host dies in its load again. The others start, and its
+row has the error with `Loaded.Crashed`. A search its caller has no time left
+for goes on with the next start (`suspects`). The plugin left out is kept in `plugin-left-out.json`,
+so a restart of the host or of magpie neither runs the crash again nor searches
+for it. The plugin is loaded again once its files, its version or Bun change
+(`leftOutKey`), or the user switches it off and on, updates it or adds it again
+(`letIn`, `keepLeftOut`). `plugins.json` isn't changed. Tests:
+`TestPluginThatCrashesTheHostIsLeftOut`,
+`TestPluginLeftOutStaysOutAcrossRestarts`, `TestPluginLeftOutIsTriedAgain`,
+`TestPluginLeftOutLoadsItsNewVersion`, `TestPluginHostDeathOnceLeavesNoneOut`,
+`TestPluginCrashSearchGoesOn` and, for both rows on Plugins › Installed,
+`tests/plugin-ended-row.test.cjs`. The words of a row that didn't
+load, in the page's language, are in `pluginended.js`, imported when a row has
+an error, apart from the core's scripts and their budget.
+
+`Add` refuses a package that is surely a command and no plugin (`notPlugin`):
+one that names no file to load, or whose `main` is a command's own file that
+exports nothing (`commandAlone`). Anything less certain is added, and the guard
+above holds it. Tests: `TestCommandOnlyPackageIsNoPlugin`,
+`TestCommandAsMainIsNoPlugin`, `TestCommandBesidePluginIsKept`.
 
 ## Native Responses compaction
 

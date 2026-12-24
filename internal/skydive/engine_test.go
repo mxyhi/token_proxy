@@ -25,6 +25,7 @@ type box struct {
 	tap          bool
 	over         bool                          // the pointer is over the composer
 	composer     Rect                          // or where that is
+	wide         uint32                        // a window that is wherever the pointer is
 	through      bool                          // it lets the pointer through
 	deaf         bool                          // it never does
 	pressed      int                           // how often the model's pointer got to the composer
@@ -43,6 +44,9 @@ type box struct {
 	frame        Frame
 	beside       []Thumb // with the picture, and with the last one taken closer
 	besideCloser []Thumb
+	reads        bool     // something aloud
+	said         []string // all it was told to
+	mute         error    // it has no voice
 }
 
 // only is the shot of a display that is the only one.
@@ -127,13 +131,19 @@ func (b *box) StartMic() error {
 	b.mic = b.micErr == nil
 	return b.micErr
 }
-func (b *box) StopMic()        { defer b.lock()(); b.mic = false }
+func (b *box) StopMic() { defer b.lock()(); b.mic = false }
+func (b *box) Speak(n int, text string) error {
+	defer b.lock()()
+	b.reads, b.said = true, append(b.said, text)
+	return b.mute
+}
+func (b *box) Hush()           { defer b.lock()(); b.reads = false }
 func (b *box) StartTap() error { defer b.lock()(); b.tap = true; return nil }
 func (b *box) StopTap()        { defer b.lock()(); b.tap = false }
 func (b *box) LetGo()          { defer b.lock()(); b.letGo++ }
-func (b *box) Over(x, y float64, _ []uint32) bool {
+func (b *box) Over(x, y float64, ids []uint32) bool {
 	defer b.lock()()
-	return b.over || b.composer.Contains(x, y)
+	return b.over || b.composer.Contains(x, y) || b.wide != 0 && slices.Contains(ids, b.wide)
 }
 func (b *box) Under(x, y float64, ids []uint32) bool {
 	over := b.Over(x, y, ids)
@@ -178,13 +188,14 @@ type wire struct {
 	sent   []map[string]any
 	video  string
 	closed bool
+	audio  string // each packet
 	up     bool   // answered
 	ending func() // runs as it is closed
 }
 
 func (w *wire) Offer(context.Context) (string, error) { return "v=0 offer", nil }
 func (w *wire) Answer(sdp string) error {
-	if sdp != "v=0 answer" {
+	if !strings.HasPrefix(sdp, "v=0 answer") {
 		return fmt.Errorf("answered with %q", sdp)
 	}
 	w.on.Keyframe() // connected, as far as the engine sees
@@ -210,7 +221,8 @@ func (w *wire) Video(b []byte, _ time.Time) bool {
 	w.video += string(b)
 	return true
 }
-func (w *wire) Audio([]byte, time.Time) {}
+func (w *wire) Audio(b []byte, _ time.Time) { w.mu.Lock(); defer w.mu.Unlock(); w.audio += string(b) }
+func (w *wire) heard() string               { w.mu.Lock(); defer w.mu.Unlock(); return w.audio }
 func (w *wire) Close() {
 	w.mu.Lock()
 	w.closed = true
@@ -443,6 +455,201 @@ func TestTakeover(t *testing.T) {
 	}
 }
 
+// The user's hand takes from the model only what it is at. In a game played by
+// keys the model stopped, and let go of them all, at each nudge of the mouse.
+func TestUserTakesWhatTheyAreAt(t *testing.T) {
+	const (
+		d     = `{"type":"hold","character":"d"}`
+		shift = `{"type":"hold","key":"shift"}`
+		left  = `{"type":"hold","button":"left"}`
+		nap   = `{"type":"sleep","ms":300}`
+		press = `{"type":"press","key":"left"}`
+		click = `{"type":"click"}`
+		move  = `{"type":"move","x":9,"y":9}`
+	)
+	for name, c := range map[string]struct {
+		holds []string
+		does  string // before and as the user steps in
+		user  UserKind
+		still int    // held after it
+		first string // what came of the one being done,
+		then  string // of the one decided on with it
+		next  string // and of one decided on just after it
+		do    string // which is this
+		state string
+	}{
+		"the mouse moved, at keys":         {[]string{d}, press, UserMoved, 1, "succeeded", "succeeded", "succeeded", press, Working},
+		"the wheel, at keys":               {[]string{d}, press, UserScrolled, 1, "succeeded", "succeeded", "succeeded", press, Working},
+		"the mouse moved, then a click":    {[]string{d}, press, UserMoved, 1, "succeeded", "succeeded", "user_input", click, Working},
+		"the mouse moved, shift held":      {[]string{shift, d}, press, UserMoved, 0, "user_input", "user_input", "user_input", press, Yielding},
+		"a click of theirs, at keys":       {[]string{d}, press, UserClicked, 0, "user_input", "user_input", "user_input", press, Yielding},
+		"a key of theirs, at keys":         {[]string{d}, press, UserTyped, 0, "user_input", "user_input", "user_input", press, Yielding},
+		"a key of theirs, at a move":       {[]string{d}, move, UserTyped, 0, "succeeded", "succeeded", "succeeded", move, Working},
+		"a key of theirs, then a click":    {[]string{d}, move, UserTyped, 0, "succeeded", "succeeded", "user_input", click, Working},
+		"a key of theirs, at a click":      {[]string{d}, click, UserTyped, 0, "user_input", "user_input", "user_input", click, Yielding},
+		"a key of theirs, a button held":   {[]string{left}, `{"type":"move","x":9,"y":9}`, UserTyped, 1, "succeeded", "succeeded", "user_input", press, Working},
+		"the mouse moved, at the mouse":    {[]string{d}, click, UserMoved, 1, "user_input", "user_input", "user_input", click, Yielding},
+		"the mouse moved, a button held":   {[]string{left}, `{"type":"move","x":9,"y":9}`, UserMoved, 0, "user_input", "user_input", "user_input", click, Yielding},
+		"the mouse moved, keys afterwards": {nil, click, UserMoved, 0, "user_input", "user_input", "succeeded", press, Yielding},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := started(t, Config{Speed: Fast})
+			p.Do(Order{Do: "text", Text: "go"})
+			for _, raw := range append(c.holds, c.does) {
+				if got := p.result(p.model(raw)[0]); got != "succeeded" {
+					t.Fatalf("%s: %s", raw, got)
+				}
+			}
+			ids := p.model(nap, c.does)
+			p.until("at it", func() bool { p.Engine.mu.Lock(); defer p.Engine.mu.Unlock(); return p.Engine.work != nil })
+			p.pass(10 * time.Millisecond)
+			p.Input(UserInput{Kind: c.user, X: 5, Y: 5})
+			if n := p.box.held(); n != c.still {
+				t.Errorf("%d held, want %d", n, c.still)
+			}
+			if got := p.last("state").State; got != c.state {
+				t.Errorf("says it is %s, want %s", got, c.state)
+			}
+			// decided on by a picture from after it
+			p.pass(10 * time.Millisecond)
+			next := p.model(c.do)[0]
+			if a, b := p.result(ids[0]), p.result(ids[1]); a != c.first || b != c.then {
+				t.Errorf("came to %s, %s, want %s, %s", a, b, c.first, c.then)
+			}
+			if got := p.result(next); got != c.next {
+				t.Errorf("the next came to %s, want %s", got, c.next)
+			}
+		})
+	}
+	// what it types is for the field it was to click first
+	t.Run("a click refused", func(t *testing.T) {
+		p := started(t, Config{Speed: Fast})
+		p.result(p.model(press)[0])
+		p.box.take()
+		seen := p.clock()
+		p.pass(10 * time.Millisecond)
+		p.Input(UserInput{Kind: UserMoved, X: 5, Y: 5})
+		p.pass(10 * time.Millisecond)
+		ids := p.modelAt(seen, click, `{"type":"text","text":"rm"}`)
+		if a, b := p.result(ids[0]), p.result(ids[1]); a != "stale_context" || b != "stale_context" || p.box.take() != "" {
+			t.Errorf("came to %s, %s", a, b)
+		}
+	})
+	t.Run("a click refused while they move it", func(t *testing.T) {
+		p := started(t, Config{Speed: Fast})
+		p.Input(UserInput{Kind: UserMoved, X: 5, Y: 5})
+		p.pass(10 * time.Millisecond)
+		seen := p.clock()
+		p.pass(10 * time.Millisecond)
+		ids := p.modelAt(seen, click, `{"type":"text","text":"rm"}`)
+		if a, b := p.result(ids[0]), p.result(ids[1]); a != "user_input" || b != "user_input" || p.box.take() != "" {
+			t.Errorf("came to %s, %s", a, b)
+		}
+	})
+	t.Run("a wait given up", func(t *testing.T) {
+		p := started(t, Config{Speed: Fast})
+		p.result(p.model(click)[0])
+		p.box.take()
+		ids := p.model(nap, `{"type":"text","text":"rm"}`)
+		p.until("at it", func() bool { p.Engine.mu.Lock(); defer p.Engine.mu.Unlock(); return p.Engine.work != nil })
+		p.pass(10 * time.Millisecond)
+		p.Input(UserInput{Kind: UserMoved, X: 5, Y: 5})
+		if a, b := p.result(ids[0]), p.result(ids[1]); a != "user_input" || b != "user_input" || p.box.take() != "" {
+			t.Errorf("came to %s, %s", a, b)
+		}
+	})
+}
+
+// What the user is writing isn't sent elsewhere by a click of the model's: it
+// presses nothing until they have stopped for a while, in the composer too.
+func TestNoPressAsTheyType(t *testing.T) {
+	const click, text = `{"type":"click"}`, `{"type":"text","text":"rm"}`
+	presses := []string{click, `{"type":"drag","x":9,"y":9}`, `{"type":"hold","button":"left"}`}
+	moves := []string{`{"type":"move","x":9,"y":9}`, `{"type":"scroll","dy":10}`}
+	key := UserInput{Kind: UserTyped, Code: 0}
+	for _, composer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in the composer %v", composer), func(t *testing.T) {
+			p := started(t, Config{Speed: Fast, Composer: []uint32{9}})
+			p.Do(Order{Do: "composer", On: composer})
+			for _, raw := range presses {
+				p.Input(key)
+				p.pass(keyedRest - 2*time.Millisecond)
+				seen := p.clock()
+				p.pass(time.Millisecond)
+				p.box.take()
+				ids := p.modelAt(seen, raw, text)
+				if a, b := p.result(ids[0]), p.result(ids[1]); a != "user_input" || b != "user_input" || p.box.take() != "" {
+					t.Errorf("%s: %s, and the text after it %s", raw, a, b)
+				}
+				p.pass(time.Millisecond)
+				if got := p.result(p.model(raw)[0]); got != "succeeded" {
+					t.Errorf("%s once they stopped: %s", raw, got)
+				}
+				p.result(p.model(`{"type":"release"}`)[0])
+			}
+			p.Input(key)
+			for _, raw := range moves {
+				if got := p.result(p.model(raw)[0]); got != "succeeded" {
+					t.Errorf("%s: %s", raw, got)
+				}
+			}
+		})
+	}
+	t.Run("as it goes there", func(t *testing.T) {
+		p := started(t, Config{Speed: Fast, Composer: []uint32{9}})
+		p.Do(Order{Do: "composer", On: true})
+		ids := p.model(`{"type":"click","x":500,"y":300,"speed":1}`)
+		p.until("at it", func() bool { p.Engine.mu.Lock(); defer p.Engine.mu.Unlock(); return p.Engine.work != nil })
+		p.Input(key)
+		if got := p.result(ids[0]); got != "user_input" || strings.Contains(p.box.take(), "left") {
+			t.Errorf("came to %s", got)
+		}
+	})
+	// what they wrote is sent, or the keyboard is another app's again
+	for name, done := range map[string]Order{
+		"sent":      {Do: "text", Text: "go"},
+		"let go of": {Do: "composer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := started(t, Config{Speed: Fast, Composer: []uint32{9}})
+			p.Do(Order{Do: "composer", On: true})
+			p.Input(key)
+			p.Do(done)
+			if got := p.result(p.model(click)[0]); got != "succeeded" {
+				t.Errorf("the model's first click: %s", got)
+			}
+		})
+	}
+}
+
+// A button of the user's that is down keeps the model off until they let go,
+// however still they hold it: its move would drag what they have elsewhere.
+func TestUserHoldsAButton(t *testing.T) {
+	p := started(t, Config{Speed: Fast})
+	const move = `{"type":"move","x":9,"y":9}`
+	p.Input(UserInput{Kind: UserClicked, X: 5, Y: 5})
+	p.pass(3 * time.Second)
+	for _, raw := range []string{move, `{"type":"press","key":"left"}`} {
+		if got := p.result(p.model(raw)[0]); got != "user_input" {
+			t.Errorf("%s with their button down: %s", raw, got)
+		}
+	}
+	p.Input(UserInput{Kind: UserLetGo, X: 5, Y: 5})
+	p.pass(UserLetGo.quiet() - time.Millisecond)
+	if got := p.result(p.model(move)[0]); got != "user_input" {
+		t.Errorf("at once: %s", got)
+	}
+	p.pass(time.Millisecond)
+	if got := p.result(p.model(move)[0]); got != "succeeded" {
+		t.Errorf("once they let go: %s", got)
+	}
+	// of a press the model was never kept off for
+	p.Input(UserInput{Kind: UserLetGo, X: 5, Y: 5})
+	if got := p.result(p.model(move)[0]); got != "succeeded" {
+		t.Errorf("a button let go in the composer: %s", got)
+	}
+}
+
 // The model is told of the user's own hand while they are at it: at what,
 // since when, and not at every step of the pointer. One that was asked
 // nothing isn't told what they do.
@@ -495,8 +702,11 @@ func TestUserAtHand(t *testing.T) {
 		t.Errorf("told %d times in %v", n, d)
 	}
 	up.Store(102_300)
+	p.Input(UserInput{Kind: UserScrolled})
+	told("scope=pointer since=102.300000 latest=102.300000")
+	up.Store(103_600)
 	p.Input(UserInput{Kind: UserTyped})
-	told("scope=keyboard since=102.300000 latest=102.300000")
+	told("scope=keyboard since=103.600000 latest=103.600000")
 	p.Do(Order{Do: "stop"})
 	quiet("once it was stopped")
 }
@@ -510,7 +720,7 @@ func TestComposerIsNoTakeover(t *testing.T) {
 	}
 	p.Do(Order{Do: "composer", On: true})
 	p.Input(UserInput{Kind: UserTyped, Code: 0})
-	if got := p.result(p.model(`{"type":"click"}`)[0]); got != "succeeded" {
+	if got := p.result(p.model(`{"type":"scroll","dy":10}`)[0]); got != "succeeded" {
 		t.Errorf("the pointer while a follow-up is typed: %s", got)
 	}
 	// but the model's keys mustn't land in what the user is writing
@@ -519,6 +729,30 @@ func TestComposerIsNoTakeover(t *testing.T) {
 			t.Errorf("%s while a follow-up is typed: %s, %d held", raw, got, p.box.held())
 		}
 	}
+}
+
+// The composer's shadow is left out of the model's picture as it is, but the
+// pointer goes through it: beside the composer the user is in another app.
+func TestComposersShadow(t *testing.T) {
+	p := started(t, Config{Speed: Fast, Composer: []uint32{9}, Shades: []uint32{10}})
+	hides := func(want ...uint32) {
+		t.Helper()
+		defer p.box.lock()()
+		if !slices.Equal(p.box.hidden, want) {
+			t.Errorf("%v left out, not %v", p.box.hidden, want)
+		}
+	}
+	hides(9, 10)
+	p.Do(Order{Do: "composer", IDs: []uint32{9}, Shades: []uint32{11}})
+	hides(9, 11)
+	p.Do(Order{Do: "composer", On: true}) // only that it has the keyboard
+	p.Do(Order{Do: "composer"})
+	hides(9, 11)
+	p.Do(Order{Do: "text", Text: "Open Notes"})
+	p.state(Working)
+	p.box.wide = 11
+	p.Input(UserInput{Kind: UserClicked})
+	p.state(Yielding)
 }
 
 // The composer is over the other apps and not in the model's picture: what the
@@ -1400,7 +1634,8 @@ func TestNextBitrate(t *testing.T) {
 func TestContext(t *testing.T) {
 	at := time.Date(2026, 12, 23, 15, 4, 0, 0, time.UTC)
 	got := contextText(Config{Folder: "/Users/a/Desktop", Instructions: " Use British spelling. "}, only(Rect{0, 0, 1920, 1080}), at)
-	for _, want := range []string{"Wednesday, December 23, 2026", "15:04 UTC", "1280 by 720", "/Users/a/Desktop", "Use British spelling.\n", "ask them with a label on the screen"} {
+	for _, want := range []string{"Wednesday, December 23, 2026", "15:04 UTC", "1280 by 720", "/Users/a/Desktop", "Use British spelling.\n", "ask them with a label on the screen",
+		"Pointer speed: balanced as", "balanced 5200 points a second, deliberate 2600"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/testenv"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -22,6 +23,13 @@ func TestDistributionSupportsAutomaticUpdates(t *testing.T) {
 	if got := update.AppAsset(); !strings.HasPrefix(got, "token-proxy-darwin-") {
 		t.Fatalf("更新请求了其他发行版的安装包: %s", got)
 	}
+}
+
+// The tests run the go command, whose module and build caches are in the
+// user's home, so the home stays and only the network is held.
+func TestMain(m *testing.M) {
+	testenv.Offline()
+	os.Exit(m.Run())
 }
 
 // moejs compiles Intl's CLDR, Unicode, ICU and V8 material into every build

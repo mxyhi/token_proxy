@@ -397,6 +397,23 @@ func TestCharacterIsItsKey(t *testing.T) {
 	}
 }
 
+// A tab and a new line are pressed as their keys, on a keyboard that says
+// which keys give them, as a Mac's does. Set as text on an event a tab had
+// none, and reading its first unit ended magpie.
+func TestTabAndNewLineAreKeys(t *testing.T) {
+	for _, c := range []struct{ char, want string }{
+		{"\t", "48+ 48-"}, {"\r", "36+ 36-"}, {"\n", "36+ 36-"}, {"\r\n", "36+ 36-"},
+	} {
+		d := &desk{layout: map[rune]uint16{'\t': 48, '\r': 36}}
+		if err := executor(d).Run(t.Context(), command(t, fmt.Sprintf(`{"type":"press","character":%q}`, c.char))); err != nil {
+			t.Errorf("%q: %v", c.char, err)
+		}
+		if got := d.take(); got != c.want {
+			t.Errorf("%q did %q, want %q", c.char, got, c.want)
+		}
+	}
+}
+
 // A key that couldn't be pressed isn't held after: what is typed next goes.
 func TestKeyRefused(t *testing.T) {
 	d := &desk{stuck: 8}
@@ -487,8 +504,11 @@ func TestMoveTime(t *testing.T) {
 	if near <= 0 || far <= near || far > time.Second {
 		t.Errorf("100 points %v, 1500 points %v", near, far)
 	}
-	if got := moveTime(Deliberate, 600).Seconds(); math.Abs(got-600./900) > .01 {
+	if got := moveTime(Deliberate, 600).Seconds(); math.Abs(got-600./2600) > .01 {
 		t.Errorf("deliberate over 600 points: %.3fs", got)
+	}
+	if got := moveTime(Balanced, 600).Seconds(); math.Abs(got-600./5200) > .01 {
+		t.Errorf("balanced over 600 points: %.3fs", got)
 	}
 	if moveTime(Fast, 1500) != 0 {
 		t.Error("fast isn't at once")

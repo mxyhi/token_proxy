@@ -23,7 +23,7 @@ Who views it: a page opens on this computer, from magpie, and its viewer is its 
 
 Values from db, a model's answer or a file are never markup: set them with textContent, or escape & < > " ' before they join HTML.
 
-Offline bundled libraries (served from magpie, no internet required): /a/_libs/react.js (React 18), /a/_libs/react-dom.js (ReactDOM 18), /a/_libs/jsx.js (Sucrase JSX/TSX/TypeScript compiler + auto-runner for <script type="text/tsx|text/jsx|text/babel"> + LucideReact proxy), /a/_libs/tailwind.js (Twind Tailwind v3 live utility CSS), /a/_libs/lucide.js (Lucide icons), /a/_libs/d3.js (D3 v7), /a/_libs/three.js (Three.js r170), /a/_libs/katex.js + /a/_libs/katex.css (KaTeX math), /a/_libs/chart.js (Chart.js 4.5), /a/_libs/grid.js + /a/_libs/grid.css (Grid.js 5), /a/_libs/mermaid.js (Mermaid 11), /a/_libs/marked.js (Marked 15; raw HTML comes out as text), /a/_libs/fonts.css (Inter/DM Sans/Space Grotesk), plus /a/_libs/manifest.json. Supporting .jsx/.tsx/.ts files are transparently compiled to JS on serve, and publish_artifact accepts standalone .jsx/.tsx file_path components directly.
+Offline bundled libraries (served from magpie, no internet required): /a/_libs/react.js (React 18), /a/_libs/react-dom.js (ReactDOM 18), /a/_libs/jsx.js (Sucrase JSX/TSX/TypeScript compiler + auto-runner for <script type="text/tsx|text/jsx|text/babel"> + LucideReact proxy), /a/_libs/tailwind.js (Twind Tailwind v3 live utility CSS), /a/_libs/lucide.js (Lucide icons), /a/_libs/recharts.js (Recharts 2.15 + PropTypes), /a/_libs/papaparse.js (PapaParse CSV), /a/_libs/lodash.js (Lodash 4.17), /a/_libs/d3.js (D3 v7), /a/_libs/three.js (Three.js r170), /a/_libs/katex.js + /a/_libs/katex.css (KaTeX math), /a/_libs/chart.js (Chart.js 4.5), /a/_libs/grid.js + /a/_libs/grid.css (Grid.js 5), /a/_libs/mermaid.js (Mermaid 11), /a/_libs/marked.js (Marked 15; raw HTML comes out as text), /a/_libs/fonts.css (Inter/DM Sans/Space Grotesk), plus /a/_libs/importmap.json, /a/_libs/esm-*.mjs (standard ES module shims), and /a/_libs/manifest.json. Supporting .jsx/.tsx/.ts files are transparently compiled to JS on serve, and publish_artifact accepts standalone .jsx/.tsx file_path components directly.
 `
 
 var guideCaps = []struct{ name, text string }{
@@ -37,7 +37,9 @@ Paths: segments joined by "/"; an odd count is a collection ("votes"), an even o
   await ref.delete()
   const added = await db.collection("votes").add({choice: "a"})   // a ref with a new id
   const q = db.collection("votes").where("choice", "==", "a").orderBy("at", "desc").limit(50)
-  const qs = await q.get()                // qs.docs (each like snap), qs.size, qs.empty, qs.docChanges()
+  const qs = await q.get()                // qs.docs (each like snap), qs.size, qs.empty, qs.docChanges(); q.startAfter(lastSnap), await q.count()
+  const batch = db.writeBatch(); batch.set(ref, {n: db.FieldValue.increment(1), ts: db.FieldValue.serverTimestamp()}); await batch.commit()
+  await db.runTransaction(async (tx) => { const s = await tx.get(ref); tx.update(ref, {tags: db.FieldValue.arrayUnion("ok")}); })
   const off = q.onSnapshot((qs) => render(qs.docs.map((d) => ({id: d.id, ...d.data()}))), (err) => show(err))
   off()                                   // stop listening
   ref.onSnapshot((snap) => ..., (err) => ...)   // one document, the same way
@@ -200,16 +202,17 @@ Declare {"reads": {"sources": {"inventory": "<artifact-id-or-url>"}}} (or {"alia
   const qs = await inv.collection("items").where("active", "==", true).orderBy("name").limit(50).get()
   const off = inv.collection("items").onSnapshot((qs) => render(qs.docs), (err) => show(err))
 Read-only: no set/update/delete/add. Codes: invalid_argument, not_granted, unavailable.`},
-	{"embed", `embed: embed pinned components or other local artifacts inside the page via <artifact-embed src="..."> or embed.render(el, target).
+	{"embed", `embed: embed pinned components or other local artifacts inside the page via <artifact-embed src="...">, embed.render(el, target), or embed.picture(el, linkOrId).
 Declare {"embed": {}} (or {"embed": {"frames": true, "pins": [{"uuid": "...", "path": "_dep/0/"}]}}).
   const embed = await claude.use("embed")
   await embed.list()                          // pinned components
-  const h = await embed.render(el, {slug: "<id-or-url>"})   // {status, onStatus, onMessage, update, remove, chip, zooms}
+  const h = await embed.render(el, {slug: "<id-or-url>"})   // {status, onStatus, onMessage, onKey, takes, chip, zooms, update, remove}
+  const pic = await embed.picture(el, "<id-or-url>")        // lazy inert preview snapshot ({remove})
   // Declarative custom element: <artifact-embed src="<id-or-url>"></artifact-embed> (dispatches "claude:embed" with detail.state: loading|ready|error|unresolved)`},
 	{"ui", `ui: native viewer controls and custom elements (<claude-share>, <claude-comment>, <claude-people>, <claude-header>, <claude-composer>) bridged to the viewer shell.
 Declare {"ui": {}} (add {"composer": true} for <claude-composer>).
   const ui = await claude.use("ui")
-  const ctl = await ui.comment({at: btn, change: (s) => ...})   // {set({open, menu, list}), release()}
+  const ctl = await ui.comment({at: btn, change: (s) => ...})   // {set({open, menu, list, avoid}), release()}
   await ui.share({at: btn, change: (s) => ...})
   await ui.people({at: btn, change: (s) => ...})
   await ui.composer({in: host, grows: "up", change: (s) => ...})`},
@@ -228,11 +231,11 @@ Declare {"session": {}}.
   await chat.send("Summarize the board")
   await chat.stop()
 Codes: invalid_request, rate_limited, unavailable, upstream_error.`},
-	{"endpoints", `endpoints: custom OpenAPI HTTP endpoints backed by a sandboxed JS handler (_endpoints.js or entry) running in-process in moejs (zero host/Node module access) with eventloop timers, Web Crypto (randomUUID/getRandomValues/subtle SHA & HMAC), TextEncoder/TextDecoder, URL, db access, per-artifact secret ctx.env, and SSRF-safe fetch strictly scoped to capabilities.network.origins.
-Declare {"endpoints": {"openapi": "3.1.0", "paths": {"/items": {"get": {}, "post": {}}}}}.
+	{"endpoints", `endpoints: custom OpenAPI HTTP endpoints backed by a sandboxed JS handler (_endpoints.js or entry) running in-process in moejs (zero host/Node module access) with eventloop timers, Web Crypto (randomUUID/getRandomValues/subtle SHA & HMAC), TextEncoder/TextDecoder, URL, db access, per-artifact secret ctx.env, SSRF-safe fetch strictly scoped to capabilities.network.origins, binary/SSE Response & FormData support, and declarative schedules (endpoints.schedules).
+Declare {"endpoints": {"openapi": "3.1.0", "paths": {"/items": {"get": {}, "post": {}}}, "schedules": [{"name": "sync", "everySeconds": 300, "path": "/items", "method": "POST"}]}}.
   const ep = await claude.use("endpoints")
   const spec = await ep.openapi()
-  const res = await ep.fetch("/items", {method: "POST", query: {filter: "open"}, body: {name: "Milk"}})   // standard Response
+  const res = await ep.fetch("/items", {method: "POST", query: {filter: "open"}, body: {name: "Milk"}})   // standard Response (JSON, text, binary ArrayBuffer, or SSE ReadableStream; body also accepts FormData/Uint8Array)
 Codes: invalid_request, not_granted, tool_error, cancelled, upstream_error.`},
 	{"server", `server: local-first sync engine with journal, offline unsent queue, computed projections, OT concurrent text splices, scoped files, and lazy/digest/capture/follow sub-modules.
 Declare {"server": {}} (optional {"entry": "_server.js"}). Everyone who has the page has the same state, and sees each op; what is one viewer's own goes in db, with rules. At most 256 KiB a text or file, and 8 MiB in all.

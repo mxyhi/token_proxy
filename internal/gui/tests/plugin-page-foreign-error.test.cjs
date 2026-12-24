@@ -70,6 +70,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const page = await (await browser.newContext({ viewport: { width: 1100, height: 700 }, reducedMotion: "reduce" })).newPage();
     page.setDefaultTimeout(8000);
     page.setDefaultNavigationTimeout(60000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message.replace(/^Error: /, ""))); // WebKit's says "Error: " first
     await page.route("**/*", server);
     await page.goto("http://magpie.test/");
     await page.locator("#nav button[data-plugin-page]").nth(pages.length - 1).waitFor({ state: "attached" });
@@ -78,18 +80,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const key = name.toLowerCase();
       await page.evaluate((k) => show("plugin-" + k), key);
       const frame = () => page.frames().find((x) => x.url().includes(tok(v.c)));
-      for (let i = 0; i < 100 && !frame(); i++) await page.waitForTimeout(50);
-      assert.ok(frame(), name + ": the frame opened");
-      await frame().waitForFunction(() => window.magpie?.theme).catch(() => {});
-      // the window answers a frame's messages in order, so once this answer
-      // is back, whatever the page raised before it has been heard
-      if (!v.broken) {
+      // a page its own bug breaks may be gone before anyone looks for its
+      // frame: the note in its place says it opened
+      if (v.broken) await page.locator(`#view-plugin-${key} .slot-error`).waitFor();
+      else {
+        for (let i = 0; i < 100 && !frame(); i++) await page.waitForTimeout(50);
+        assert.ok(frame(), name + ": the frame opened");
+        await frame().waitForFunction(() => window.magpie?.theme).catch(() => {});
+        // the window answers a frame's messages in order, so once this answer
+        // is back, whatever the page raised before it has been heard
         assert.ok(frame(), `${name}: the page's frame is still there`);
         await frame().evaluate(() => window.done);
       }
-      else await page.locator(`#view-plugin-${key} .slot-error`).waitFor();
       const broke = await page.locator(`#view-plugin-${key} .slot-error`).count();
       assert.equal(broke, v.broken ? 1 : 0, `${name}: ${v.broken ? "its own bug breaks the page" : "the page is not broken"}`);
     }
+    assert.deepEqual([...new Set(errors)], ["the page's own bug"]); // the bridge keeps the rest from the console too
   });
 }

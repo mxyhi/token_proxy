@@ -2033,6 +2033,10 @@ type SkydivePrefs struct {
 	// Display is the only display shown to the model, 0 for all of them. One
 	// that is no longer connected counts as the main one.
 	Display uint32 `json:"display,omitempty"`
+	// KnowsAll says the user knows that 0 is all of the displays: until
+	// v0.1.7336 it was the main one alone. Whoever turns Skydive on or
+	// chooses a display since does; the others are told once, in its window.
+	KnowsAll bool `json:"knowsAll,omitempty"`
 	// Instructions are the user's own, given to the model as a session
 	// starts.
 	Instructions string `json:"instructions,omitempty"`
@@ -3541,6 +3545,9 @@ func SetSkydive(on bool) error {
 	if err != nil {
 		return err
 	}
+	if on && !s.Skydive {
+		s.SkydivePrefs.KnowsAll = true // its page has the choice right there
+	}
 	s.Skydive = on
 	return save(s, false)
 }
@@ -4311,7 +4318,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 		}
 		return err
 	}
-	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")

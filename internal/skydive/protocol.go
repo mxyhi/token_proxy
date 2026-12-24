@@ -196,6 +196,7 @@ type Event struct {
 	Code     string // of an error
 	Message  string
 	Label    string // of computer.label.updated
+	Text     string // of what was heard
 	SafetyID string // of computer.safety.*
 	Outcome  string // of computer.safety.finished
 	Why      string // of computer.safety.finished: the check's own words
@@ -269,6 +270,10 @@ func ParseEvent(raw []byte) (Event, error) {
 		if e.Label = str(v.Label); e.Label == "" {
 			e.Label = str(v.Text)
 		}
+	case turn.HeardEvent:
+		e.Text = str(v.Text)
+	case turn.UnheardEvent:
+		e.Message = str(v.Message)
 	case "computer.safety.finished":
 		if e.Outcome = str(v.Outcome); e.Outcome == "" {
 			e.Outcome = str(v.Status)
@@ -441,7 +446,7 @@ func (o Offer) Body() []byte {
 	}
 	computer := map[string]any{
 		"platform":           "macos",
-		"reasoning_effort":   "low",
+		"reasoning_effort":   "xhigh", // as its own app asks
 		"command_extensions": []string{"hangup"},
 		"drawing":            map[string]any{"supported": list(o.Drawing)},
 		"previews":           []string{},

@@ -510,7 +510,7 @@ export async function api(req, env, ctx, now = Date.now()) {
   const url = new URL(req.url);
   const path = url.pathname;
   const vis = /^\/api\/visitors(\/me|\/email|\/email\/verify)?$/.test(path);
-  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|access|links|requests(?:\/[a-z2-7]+)?|rt\/db|rt\/profiles|rt\/live|rt\/server|rt\/endpoints|rt\/comments|rt\/sample|rt\/reads)$/);
+  const sm = path.match(/^\/api\/shares\/([a-z2-7]{16})\/(session|owner|data|access|links|requests(?:\/[a-z2-7]+)?|rt\/db|rt\/profiles|rt\/search|rt\/live|rt\/server|rt\/endpoints|rt\/comments|rt\/sample|rt\/reads)$/);
   if (!vis && !sm) return null;
   if (req.method === "OPTIONS")
     return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE", "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Owner-Key", "Access-Control-Max-Age": "86400" } });
@@ -916,6 +916,47 @@ export async function api(req, env, ctx, now = Date.now()) {
       if (names && row.owner_id && profiles[row.owner_id]) profiles[row.owner_id].name = row.owner_name || "";
     }
     return cors(json({ profiles }));
+  }
+  if (what === "rt/search") {
+    const names = !!(caps.user && Array.isArray(caps.user.scopes) && caps.user.scopes.includes("profile"));
+    if (!names) return cors(json({ users: [] }));
+    const q = typeof b.query === "string" ? b.query.trim() : "";
+    if ([...q].length > 100) return cors(json({ users: [] }));
+    const needle = q.toLowerCase();
+    const familiarOnly = b.familiar === true;
+    const byId = new Map();
+    const add = (uid, name, guest, familiar) => {
+      if (!uid || !name) return;
+      const prev = byId.get(uid);
+      if (prev) {
+        if (!prev.name) prev.name = name;
+        prev.guest = prev.guest && !!guest;
+        prev.familiar = prev.familiar || !!familiar;
+      } else {
+        byId.set(uid, { id: uid, name, guest: !!guest, familiar: !!familiar });
+      }
+    };
+    if (row.owner_id && row.owner_name) add(row.owner_id, row.owner_name, false, true);
+    if (viewer.id && viewer.name) add(viewer.id, viewer.name, !!viewer.guest, !viewer.guest || viewer.level >= LEVEL.interact);
+    // who else has access is told to those who were given it, as the page's
+    // people picker needs; a link's other visitors, and anyone who only
+    // asked, see the owner and themselves. An ACL subject is a visitor's or
+    // an identity's; its label is the owner's note (an address), not a name.
+    const acl = (
+      await db
+        .prepare(
+          "SELECT v.id, v.name, EXISTS (SELECT 1 FROM identities i WHERE i.visitor = v.id) AS signed FROM visitors v WHERE v.id IN (SELECT substr(subject, 9) FROM share_acl WHERE share = ?1 AND subject LIKE 'visitor:%' UNION SELECT i.visitor FROM share_acl a JOIN identities i ON i.provider = substr(a.subject, 1, instr(a.subject, ':') - 1) AND i.subject = substr(a.subject, instr(a.subject, ':') + 1) WHERE a.share = ?1)",
+        )
+        .bind(id)
+        .all()
+    ).results || [];
+    if (viewer.agent || viewer.level >= LEVEL.owner || acl.some((r) => r.id === viewer.id)) for (const r of acl) add(r.id, r.name || "", !r.signed, true);
+    const users = [...byId.values()]
+      .filter((u) => (!familiarOnly || u.familiar) && (!needle || u.name.toLowerCase().includes(needle)))
+      .sort((a, b2) => a.name.localeCompare(b2.name))
+      .slice(0, 50)
+      .map((u) => ({ id: u.id, name: u.name, guest: u.guest }));
+    return cors(json({ users }));
   }
   if (what === "rt/server") {
     if (!caps.server) return rtError(403, "not_granted", "the page doesn't declare server");

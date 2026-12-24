@@ -15,37 +15,32 @@ import (
 )
 
 // severalWrites are the agents whose change is still several writes of one
-// file, to be made one with edit.Once (#11288). An agent comes off this
-// list with its fix, and none goes on it. Those marked so write the file
-// magpie made for them emptied, which says what no file does, and then take
-// it away (beforeMagpie.restore, once Disconnect has set every field).
+// file (#11288). An agent comes off this list when its change is made one
+// with edit.Once, and none goes on it without a reason why the file in
+// between does no harm.
 var severalWrites = []string{
-	"ante",
-	"antigravity",
+	// magpie's provider goes in before the default that names it, and the
+	// default out before the provider: in between is a provider nobody uses.
 	"bub",
-	"claude-desktop",
-	"cline",
 	"deveco",
+	"mimocode",
+	"mothx",
+	"omp",
+	"opencode",
+	// All of it goes in one write, and what is left empty by it in the next.
+	"morph",
+	"openmausbot",
+	"paimon",
+	// Each of T3 Code's instances is a whole of its own.
+	"t3code",
+	// Read as the app starts, not while it runs. Claude Desktop's switch to
+	// magpie goes on after what it points at, and off before.
+	"antigravity",
+	"claude-desktop",
+	// Still to do: several profiles, in a lock and a memo of their own.
 	"ds-bot",
 	"dsh",
 	"dsh-desktop",
-	"gemini",
-	"hermes",
-	"mimocode",
-	"morph",
-	"mothx",
-	"oi",
-	"omp",
-	"opencode",
-	"openmausbot",
-	"paimon",
-	"qoder",
-	"qoder-cn",
-	"qwen",
-	"reasonix",
-	"stepcode",
-	"t3code",
-	"zed",
 }
 
 // ownConfigs are configs of the user's own, with a model of theirs, for
@@ -57,6 +52,24 @@ var ownConfigs = map[string]string{
   "theme": "dark",
   "endpoint_transport": {"base_url": "https://llm.example/v1", "auth": "bearer"},
   "model": "muse-spark-1.1"
+}
+`,
+	"qoder": `{
+  "model": {"name": "own-1", "reasoningEffort": "high", "preferences": {"own-1": {"reasoning": {"effort": "high"}}}},
+  "providers": {"mine": {"baseUrl": "https://llm.example/v1"}}
+}
+`,
+	"hermes": "# mine\nmodel:\n  provider: mine\n  default: glm-4.6\nproviders:\n  mine:\n    base_url: https://llm.example/v1\nagent:\n  reasoning_effort: high\n",
+	"zed": `{
+  // mine
+  "theme": "One Dark",
+  "agent": {"default_model": {"provider": "zed.dev", "model": "claude-sonnet-4"}},
+  "language_models": {"openai_compatible": {"mine": {"api_url": "https://llm.example/v1", "available_models": []}}}
+}
+`,
+	"oi": `{
+  "model": "mine/m",
+  "providers": {"mine": {"base_url": "https://llm.example/v1"}}
 }
 `,
 	"claude": `{
@@ -158,6 +171,9 @@ func TestEachChangeIsOneWrite(t *testing.T) {
 				if n > 1 {
 					more = append(more, name+": "+filepath.Base(p)+" changed "+strings.Repeat("|", n))
 				}
+			}
+			for _, where := range draftNamed(t, home) {
+				t.Errorf("%s: %s names a file that was only in memory (place.real)", name, where)
 			}
 			return err
 		})
@@ -295,6 +311,37 @@ func changes(t *testing.T, a *Agent, do func(name string, change func() error) e
 	pick(func(o Option) bool { return o.Ref == "" })
 	made("connect again", a.Connect)
 	made("disconnect", a.Disconnect)
+}
+
+// draftNamed are the files under home, magpie's own too, that name one a
+// change only had in memory (edit.Once): what the stash keeps by a file's
+// path, kept by that one's, is never found again.
+func draftNamed(t *testing.T, home string) (in []string) {
+	t.Helper()
+	filepath.WalkDir(home, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return nil
+		}
+		if b, _ := os.ReadFile(p); bytes.Contains(b, []byte("\x00once-")) || bytes.Contains(b, []byte(`\u0000once-`)) {
+			in = append(in, p)
+		}
+		return nil
+	})
+	return in
+}
+
+// writeOrder is the files among names fn wrote, in turn.
+func writeOrder(t *testing.T, fn func() error, names ...string) (order []string) {
+	t.Helper()
+	if err := edit.Filtered(func(p string, data []byte) []byte {
+		if n := filepath.Base(p); slices.Contains(names, n) {
+			order = append(order, n)
+		}
+		return data
+	}, fn); err != nil {
+		t.Fatal(err)
+	}
+	return order
 }
 
 // Claude Code keeps settings.json itself (/model, /config). What it writes

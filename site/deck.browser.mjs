@@ -115,9 +115,10 @@ async function glass(page) {
   }, b64);
 }
 // how light the middle of the screen is, 0 to 255, on the card's face in
-// the hand and in the deal's shot alike; and its glare, the share of a
-// wider middle lit over 120 (the night card's own gold medal stays
-// under it face on; a glare's veil over its dark sky doesn't)
+// the hand and in the deal's shot alike; its glare, the share of a
+// wider middle lit over 120 (the night card's own gold bird stays
+// under it face on; a glare's veil over its dark ground doesn't); and its
+// ground, the middle's median level, which is the card's own black
 async function tone(page) {
   const b64 = (await page.screenshot()).toString("base64");
   return page.evaluate(async (b64) => {
@@ -140,7 +141,7 @@ async function tone(page) {
     const med = Float32Array.from(lum).sort()[lum.length >> 1];
     let busy = 0;
     for (const v of lum) if (Math.abs(v - med) > 12) busy++;
-    return { mean, glare: t / (p.length / 4), busy: busy / lum.length };
+    return { mean, ground: med, glare: t / (p.length / 4), busy: busy / lum.length };
   }, b64);
 }
 // Which two cards pass through each other, now: for each pair of cards in
@@ -500,6 +501,70 @@ for (const [ename, engine] of engines) {
     }
     await ctx.close();
   }
+  // Into the binder from any other way of looking, no card is left a speck
+  // on its way: one out of sight went on its way at a hundredth of its size,
+  // and one squeezed small was held there, so 30 cards flew about for up to
+  // 3.6 seconds the size of a stamp (chen on Discord, A003). Each card's time
+  // small is told in the deck's own time, and only for cards the binder shows.
+  {
+    const name = `${ename}-1280-no-specks`;
+    runs++;
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: "en", deviceScaleFactor: 1 });
+    await shut(ctx);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    try {
+      await page.goto(`${base}/cards?lang=en`, { waitUntil: "load" });
+      await page.waitForFunction(() => window.__deck && window.__deck.big.size > 0, null, { timeout: 15000 });
+      await settle(page);
+      await page.evaluate(() => {
+        const d = window.__deck;
+        let t = d.state.t;
+        const f = () => {
+          const dt = d.state.t - t, small = window.__small;
+          t = d.state.t;
+          if (small) for (let i = 0; i < d.S.length; i++) if (d.S[i] > 0.005 && d.S[i] < 0.4) small[i] += dt;
+          requestAnimationFrame(f);
+        };
+        requestAnimationFrame(f);
+      });
+      const got = [], bad = [];
+      // from the galaxy each card is small until its turn comes, so its bar
+      // is higher
+      for (const [from, most, bar] of [["book", 0.01, 0.6], ["spread", 0.01, 0.6], ["sky", 0.25, 1.1]]) for (const how of ["still", "keys", "wheel"]) {
+        await page.click(`.dk-modes button[data-m=${from}]`);
+        await settle(page, most);
+        await page.evaluate(() => { window.__deck.jumpQuiet(40); });
+        await page.waitForTimeout(400);
+        await settle(page, most);
+        await page.evaluate(() => { window.__small = new Float32Array(window.__deck.S.length); });
+        await page.click(".dk-modes button[data-m=wheel]");
+        await page.waitForTimeout(150);
+        if (how === "keys") for (let k = 0; k < 12; k++) { await page.keyboard.press("ArrowRight"); await page.waitForTimeout(60); }
+        if (how === "wheel") { await page.mouse.move(640, 410); for (let k = 0; k < 20; k++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(30); } }
+        await settle(page);
+        await page.waitForTimeout(500);
+        const r = await page.evaluate((bar) => {
+          const d = window.__deck, small = window.__small, f = Math.round(d.state.f), near = (i) => Math.abs(i - f) <= 17;
+          window.__small = null;
+          let long = 0, top = 0, less = 0;
+          for (let i = 0; i < small.length; i++) if (near(i)) { top = Math.max(top, small[i]); if (small[i] > bar) long++; if (d.S[i] < 0.98) less++; }
+          return { long, top, less };
+        }, bar);
+        got.push(`${from}/${how} ${r.top.toFixed(2)}s`);
+        if (r.long || r.less) bad.push(`${from}, ${how}: ${r.long} cards small for more than ${bar}s (the longest ${r.top.toFixed(2)}s), ${r.less} not full size at rest`);
+      }
+      assert.deepEqual(bad, [], `cards left small in the binder: ${bad.join("; ")}`);
+      assert.deepEqual(errors, []);
+      console.log(`ok ${name} (${got.join(", ")})`);
+    } catch (e) {
+      fails++;
+      console.log(`FAIL ${name}: ${e.message}`);
+      if (shots) await page.screenshot({ path: `${shots}/${name}-FAIL.png` }).catch(() => {});
+    }
+    await ctx.close();
+  }
   // The card in the hand, turned far round, is never cut by the deck behind
   // it: inside its own outline (the card drawn alone) the whole scene draws
   // what it draws. 1920x960 is where 翻阅's pile is nearest it (a wider
@@ -615,7 +680,9 @@ for (const [ename, engine] of engines) {
       // in the page: of a shot against the one without the canvas, the
       // card's columns, and where it covers the magenta whole (its
       // outline's smoothing is magenta mixed in) the 6 pixels at each end
-      // of each row: how many, the gold ones among them and the brightest
+      // of each row: how many, the gold ones among them and the brightest,
+      // at the end nearer the camera, the taller, where its side shows (the
+      // other end is the far edge of its face, whose rim is gold)
       const measure = (b64) => page.evaluate(async (b64s) => {
         const [w, b] = await Promise.all(b64s.map(async (b64) => {
           const im = new Image();
@@ -628,19 +695,26 @@ for (const [ename, engine] of engines) {
           return x.getImageData(0, 0, im.width, im.height).data;
         }));
         const W = 1280, cols = new Set();
-        let n = 0, gold = 0, light = 0;
+        const ends = [{ n: 0, gold: 0, light: 0, rows: [] }, { n: 0, gold: 0, light: 0, rows: [] }];
         const on = (j) => Math.abs(w[j] - b[j]) + Math.abs(w[j + 1] - b[j + 1]) + Math.abs(w[j + 2] - b[j + 2]) >= 160;
         for (let y = 0; y < w.length / 4 / W; y++) {
           const row = [];
           for (let x = 0; x < W; x++) if (on((y * W + x) * 4)) { row.push(x); cols.add(x); }
-          for (const x of new Set([...row.slice(0, 6), ...row.slice(-6)])) {
-            const j = (y * W + x) * 4;
-            n++;
-            if (w[j] - w[j + 2] > 14) gold++;
-            light = Math.max(light, w[j] + w[j + 1] + w[j + 2]);
+          if (row.length) for (const [e, xs] of [[ends[0], row.slice(0, 6)], [ends[1], row.slice(-6)]]) {
+            e.rows.push(xs[0]);
+            for (const x of xs) {
+              const j = (y * W + x) * 4;
+              e.n++;
+              if (w[j] - w[j + 2] > 14) e.gold++;
+              e.light = Math.max(e.light, w[j] + w[j + 1] + w[j + 2]);
+            }
           }
         }
-        return { cols: cols.size, n, gold, light };
+        // an end is as tall as the rows that reach its outermost columns
+        const [x0, x1] = [Math.min(...cols), Math.max(...cols)];
+        const tall = [ends[0].rows.filter((x) => x < x0 + 8).length, ends[1].rows.filter((x) => x > x1 - 14).length];
+        const { n, gold, light } = ends[tall[1] > tall[0] ? 1 : 0];
+        return { cols: cols.size, n, gold, light, tall };
       }, [b64, none]);
       const shot = async (path) => (await page.screenshot(path ? { path } : {})).toString("base64");
       const frames = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
@@ -661,6 +735,7 @@ for (const [ename, engine] of engines) {
       await page.mouse.up();
       assert.ok(m.cols < 120, `the card never turned edge on: ${m.cols} columns wide at best`);
       assert.ok(m.n > 1500, `the card's side isn't drawn: ${m.n} px`);
+      assert.ok(Math.abs(m.tall[0] - m.tall[1]) > 40, `neither end of the card is the nearer: ${m.tall} px tall`);
       assert.ok(m.gold / m.n < 0.1, `the night card's side is gold: ${m.gold} of its ${m.n} px`);
       console.log(`ok ${name} (${m.cols} px wide, ${m.gold} of ${m.n} px gold, brightest ${m.light})`);
     } catch (e) {
@@ -975,18 +1050,17 @@ for (const [ename, engine] of engines) {
       assert.ok(Math.abs(shot.cx) < 0.15 && Math.abs(shot.cy) < 0.2, `the card isn't in the middle of the shot: ${JSON.stringify(shot)}`);
       assert.ok(shot.face > 0.9, `the card doesn't face the camera: ${shot.face}`);
       assert.ok(shot.fov < before.fov - 1, `the camera didn't narrow: ${shot.fov}`);
-      // lit as in the hand: the room's light off its face doesn't wash the
-      // night card's black lacquer out to grey
       const got = await tone(page), shotTone = got.mean;
       glare.push(got.glare);
-      console.log(`  ${name}: face ${shotTone.toFixed(1)} in the shot, ${handTone.toFixed(1)} in the hand; glare ${glare.map((g) => g.toFixed(3))}, ${hand.glare.toFixed(3)} in the hand`);
+      console.log(`  ${name}: face ${shotTone.toFixed(1)} in the shot, ${handTone.toFixed(1)} in the hand; glare ${glare.map((g) => g.toFixed(3))}, ${hand.glare.toFixed(3)} in the hand; ground ${got.ground.toFixed(1)}, ${hand.ground.toFixed(1)} in the hand`);
       // close up, the key light's glare isn't a veil on its face (not a
-      // quarter round: there the night card's medal faces the key light and
+      // quarter round: there the night card's bird faces the key light and
       // is lit full, paint as bright as any glare)
       assert.ok(Math.max(...glare) < 0.05, `the key light's glare sits on the card's face: ${glare.map((g) => g.toFixed(3))} at the stop and in the shot`);
-      // nor its lacquer's mirror of the room a milky veil over the black:
-      // close up, the black card is darker than in the hand
-      assert.ok(shotTone < handTone * 0.5, `the card's face is washed out in the shot: ${shotTone.toFixed(1)}, ${handTone.toFixed(1)} in the hand`);
+      // nor the room's light a milky veil over the black, in the shot or in
+      // the hand: a clear coat's was, and the card looked laminated
+      assert.ok(Math.max(got.ground, hand.ground) < 30, `the black card is grey: ${got.ground.toFixed(1)} in the shot, ${hand.ground.toFixed(1)} in the hand`);
+      assert.ok(shotTone < handTone * 0.6, `the card's face is washed out in the shot: ${shotTone.toFixed(1)}, ${handTone.toFixed(1)} in the hand`);
       assert.equal(await page.$eval(".dk-bar", (b) => getComputedStyle(b).visibility), "hidden");
       assert.equal(await page.$eval(".dk-acts", (b) => getComputedStyle(b).visibility), "hidden", "the card's buttons are over the shot");
       // a touch: both come back, the card still in the hand, not turned over

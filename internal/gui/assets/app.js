@@ -1603,8 +1603,10 @@ function connectLine(a, kind) {
     say(c.say ? tNotice(c.say) : t("Choose this file in {agent}'s {where} and approve it there", { agent: a.name, where: c.where }), c.mark);
     // in the words, so they wrap with them in a narrow window, both at once (ag-stale-copy)
     const b = words.appendChild(el("span", "ag-stale-copy"));
+    words.classList.add("has-copy");
     for (const [k, v, w] of [["Copy file path", c.path, "Path"], ["Copy key", c.key, "Key"]])
       if (v) b.appendChild(el("button", "ag-quiet", t(k))).onclick = (e) => { e.stopPropagation(); copy(v, t(w)); };
+    b.classList.toggle("pair", b.childElementCount > 1);
     return line;
   }
   // its ChatGPT account used up: until when, and what is off till then
@@ -8017,7 +8019,9 @@ function proxyRowParts(curMode, curURL, curRef, choices, onSet) {
   addr.classList.toggle("off", curMode !== "custom");
   const login = proxyLoginRow(addr, (v) => onSet({ url: v }));
   const saved = savedProxyButton(curRef, (v) => onSet({ ref: v }));
+  const row = el("div", "proxy-row"), at = el("div", "proxy-at");
   const place = (v) => {
+    at.hidden = v !== "custom" && v !== "saved";
     addr.classList.toggle("off", v !== "custom");
     addr.classList.toggle("gone", v === "saved");
     login.classList.toggle("off", v !== "custom");
@@ -8035,7 +8039,6 @@ function proxyRowParts(curMode, curURL, curRef, choices, onSet) {
   });
   seg.classList.add("proxy-mode");
   place(curMode || "");
-  const row = el("div", "proxy-row"), at = el("div", "proxy-at");
   at.append(addr, saved);
   row.append(seg, at);
   return { row, login, saved };
@@ -9286,9 +9289,6 @@ function holdModal(later) {
     if (y == null || now == null) return;
     const at0 = modalHold.off + now + modalScrolled(at);
     if (!stood || modalHold.screen == null) { modalHold.screen = at0; return; }
-    // A key switch can reorder the account list; keep the list in place
-    // while its selected row is updated.
-    if (at.matches(".key-switch") || modalHold.key && at.matches(".acc[data-account-id]")) { modalHold.screen = at0; return; }
     const by = at0 - modalHold.screen;
     if (Math.abs(by) < 0.5) return;
     for (let x = at.parentElement; x && x !== m; x = x.parentElement) {
@@ -9334,8 +9334,6 @@ $("#modal").addEventListener("focusin", () => import("./modalpin.js").catch(() =
   // the reader's own press or key: from here the dialog holds its place
   m.addEventListener("pointerdown", (e) => {
     modalHold.touched = true;
-    // a key switch pressed: WebKit then focuses its row, marked by focusin
-    modalHold.key = !!e.target.closest(".key-switch");
     // Hold the button throughout the press. While it scales, modalDepth
     // measures its top. On release a label inside it would measure lower
     // by its inset, lifting the dialog by that much on every click.
@@ -15515,8 +15513,11 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   if (anchor.hasAttribute("aria-expanded")) anchor.setAttribute("aria-expanded", "true");
   // A live pick can shrink the list or wrap its heading and clamp the scroll.
   // Only the reader's scroll dismisses it; the click guard holds its anchor.
+  const body = anchor.closest(".ebody"), top = body?.scrollTop, left = body?.scrollLeft;
   const scroll = (e) => {
     if (box.touching || live && !readerTurn()) return;
+    // WebKit can deliver an earlier editor scroll after the menu gets focus.
+    if (e.target === body && body.scrollTop === top && body.scrollLeft === left) return;
     if (scrollCloses(box, e)) closeProtoMenu();
   };
   const keys = (e) => {

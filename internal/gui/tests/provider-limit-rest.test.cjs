@@ -25,6 +25,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { inEditor } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const base = {
@@ -132,7 +133,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const picked = async (page) => (await pick(page).innerText()).trim();
       const menu = (page) => page.locator(".proto-menu.sess-menu");
       const open3 = async (page) => {
-        await pick(page).scrollIntoViewIfNeeded();
+        await inEditor(page, pick(page));
         await pick(page).click();
         await menu(page).waitFor();
       };
@@ -165,6 +166,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         for (let i = 0; i < 50 && posts.length === n; i++) await page.waitForTimeout(50);
         return posts.at(-1);
       };
+
+      if (lang === "en") test(`${engine} ${width}: only a moved editor closes the limit menu`, async (t) => {
+        const { page } = await open(t, "Local Aggregator");
+        await unfold(page);
+        await open3(page);
+        const body = page.locator(".editor > .ebody");
+        await body.evaluate((el) => el.dispatchEvent(new Event("scroll")));
+        assert.equal(await menu(page).count(), 1, "a delayed scroll event didn't move the editor");
+        await body.evaluate((el) => { el.scrollTop += el.scrollTop > 20 ? -20 : 20; });
+        await menu(page).waitFor({ state: "detached" });
+      });
 
       test(`${engine} ${lang} ${width}: a provider of the user's rests for both by default, and is saved never to`, async (t) => {
         const { page, errors, posts, w } = await open(t, "Local Aggregator");

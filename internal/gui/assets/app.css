@@ -1089,7 +1089,9 @@ body.window .row.agent .who .ag-cli { flex: 0 1 auto; overflow: hidden; }
 /* it takes the room left on the line and never asks for more: sized by
    its content, a long line pushed the CLI's part under the name */
 .ag-log { flex: 1 1 auto; width: 0; min-width: 0; max-width: 360px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); text-overflow: ellipsis; cursor: default; }
-body.window .row.agent .who .ag-cli:has(> .ag-log) { flex-grow: 1; }
+@supports selector(:has(> *)) {
+  body.window .row.agent .who .ag-cli:has(> .ag-log) { flex-grow: 1; }
+}
 @container (max-width: 250px) { body.window .row.agent .ag-log { display: none; } }
 /* Update all (#727): a line above the list once two or more agents' CLIs
    are behind, its pill like a row's */
@@ -2414,7 +2416,9 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a window row's own, which are bigger */
 .sess-pick.model-btn > .ic svg { opacity: 1; }
 .pop.proto-menu.sess-menu { width: 340px; max-height: min(360px, 70vh); overflow-y: auto; overscroll-behavior: contain; display: block; background: var(--card); }
-.pop.proto-menu.sess-menu:has(> .sc-top:first-child) { padding-top: 0; }
+@supports selector(:has(> *)) {
+  .pop.proto-menu.sess-menu:has(> .sc-top:first-child) { padding-top: 0; }
+}
 .sess-menu > .pm-item + .pm-item { margin-top: 1px; }
 .sess-menu .pm-name, .sess-menu .pm-note { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .sess-menu .sc-top { position: sticky; top: 0; z-index: 1; padding: 4px 0 6px; background: var(--card); }
@@ -4757,9 +4761,8 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .editor .proxy-row .proxy-saved { flex: 1 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 /* the address or saved proxy and their Test: none for Global proxy or Direct */
 .editor .proxy-row .proxy-at { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
-.editor .proxy-row .proxy-at:has(> input.proxy-url.off + .proxy-saved[hidden]) { display: none; }
+.editor .proxy-row .proxy-at[hidden] { display: none; }
 .editor .proxy-row .proxy-test { flex: none; }
-.editor .proxy-row .proxy-saved[hidden] + .proxy-test { display: none; }
 /* the Failure rest row (restcap.js): its modes, then the minutes when Custom */
 .editor .rest-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .editor .rest-cap .rest-cap-mode { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; }
@@ -5106,7 +5109,9 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 /* an address changed on its own row (decisionsurl.js): text as the others
    are till its pencil is pressed, then a field whose text starts there */
 .ep-at { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.ep-at:has(input) { flex: 1; }
+@supports selector(:has(> *)) {
+  .ep-at:has(input) { flex: 1; }
+}
 /* a long refusal gives way: it was drawn over the pencil in a narrow window */
 .ep-at ~ .res.bad { flex-shrink: 1; min-width: 0; }
 .ep-at .unset { font-family: inherit; color: var(--muted); cursor: default; }
@@ -5703,7 +5708,11 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
 :where(#syncList) .row.pref:not(.auto-backup) > .who { flex: 1 1 180px; }
 /* This computer: with a pointer only its short title is in sight, so its
    choices stay beside it while they fit */
-@media (hover: hover) { :where(#syncList) .row.pref > .who:has(> .sync-follows) { flex-basis: 110px; } }
+@media (hover: hover) {
+  @supports selector(:has(> *)) {
+    :where(#syncList) .row.pref > .who:has(> .sync-follows) { flex-basis: 110px; }
+  }
+}
 :where(#syncList) .row.pref:not(.auto-backup) > .val { max-width: 100%; margin-left: auto; }
 :where(#syncList) .row.pref:not(.auto-backup) .segs { max-width: 100%; flex-wrap: wrap; }
 :where(#syncList) .row.pref:not(.auto-backup) .name { white-space: normal; overflow-wrap: anywhere; }
@@ -6287,7 +6296,9 @@ body.panel .modal { padding: 16px 12px; }
   body.web input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   body.web textarea, body.web select { font-size: 16px; min-height: 44px; }
   /* the row makes room for its field, which was drawn over the address above */
-  body.web .ep:has(input) { height: auto; }
+  @supports selector(:has(> *)) {
+    body.web .ep:has(input) { height: auto; }
+  }
   body.web { --field-h: 44px; } /* the height above, for the names beside such a field */
   /* a field beside its Off/On keeps to the switch's height, .opt's 28px
      here and the .segs' 2px round it, not the 44px above ([type] outweighs
@@ -6302,7 +6313,7 @@ body.panel .modal { padding: 16px 12px; }
   body.web .editor .proxy-row { flex-wrap: wrap; }
   body.web .editor .proxy-row input.proxy-url { flex-basis: 100%; }
   /* a Custom address or saved proxy keeps its Test beside it, on a line of their own */
-  body.web .editor .proxy-row .proxy-at:has(> input.proxy-url:not(.off), > .proxy-saved:not([hidden])) { flex-basis: 100%; }
+  body.web .editor .proxy-row .proxy-at:not([hidden]) { flex-basis: 100%; }
   body.web .editor .proxy-row .proxy-at > input.proxy-url { flex-basis: auto; }
   body.web .editor .bar { flex-wrap: wrap; }
   body.web .pop { max-width: calc(100vw - 16px); max-height: calc(100% - 16px); }
@@ -6922,13 +6933,13 @@ details.adv-fold { display: block; }
 .ag-st-t > .ag-stale-copy { white-space: nowrap; }
 .ag-st-t > .ag-stale-copy::before { content: " "; white-space: normal; word-spacing: 7px; }
 .ag-st-t > .ag-stale-copy .ag-quiet:first-child { margin-left: -6px; }
-.ag-st.why .ag-st-t:has(> .ag-stale-copy) { overflow: visible; }
+.ag-st.why .ag-st-t.has-copy { overflow: visible; }
 /* a phone's line can be shorter than the two (ja, de): they start under the
    words there, and one that doesn't fit goes under the other */
 @media (max-width: 480px) {
-  .ag-st-t > .ag-stale-copy:has(> :nth-child(2)) { display: flex; flex-wrap: wrap; margin-left: -10px; }
-  .ag-st-t > .ag-stale-copy:has(> :nth-child(2))::before { content: none; }
-  .ag-st-t > .ag-stale-copy:has(> :nth-child(2)) .ag-quiet { margin-left: 4px; }
+  .ag-st-t > .ag-stale-copy.pair { display: flex; flex-wrap: wrap; margin-left: -10px; }
+  .ag-st-t > .ag-stale-copy.pair::before { content: none; }
+  .ag-st-t > .ag-stale-copy.pair .ag-quiet { margin-left: 4px; }
 }
 .ag-hint { font-size: 12px; color: var(--muted); }
 /* what an agent's last change said past the status line (agentnote.js):

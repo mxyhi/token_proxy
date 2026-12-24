@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { scrollStill } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const models = [{ id: "a/opus", name: "opus", providerName: "A", icon: "generic", context: 1000000, ready: true }];
@@ -83,6 +84,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       for (const [opener, menu] of [[".rt-rmore", ".row-menu"], [".rt-addc", ".proto-menu"]]) {
         await box.fill(LONG);
         await box.press("End");
+        // Let the view finish scrolling to the focused input. Only the
+        // input's own horizontal scroll on blur should overlap the menu.
+        await scrollStill(page.locator(".view").filter({ has: row }));
         assert(await box.evaluate((b) => b.scrollWidth > b.clientWidth), "the folders run past their box");
         await press(page, row.locator(opener));
         await page.waitForTimeout(400);

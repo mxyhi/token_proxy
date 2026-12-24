@@ -63,6 +63,36 @@ async function open(page, url, want, where) {
 const keep = (page, v) => page.evaluate((x) => localStorage.setItem("magpie.lastView", x), v);
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: the plugin list arrives before start.js`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    recordNavigationErrors(page, engine, errors);
+    await page.addInitScript(() => {
+      const text = Response.prototype.text;
+      Response.prototype.text = async function () {
+        const body = await text.call(this);
+        if (this.url.endsWith("/api/plugin-pages")) window.listRead = true;
+        return body;
+      };
+    });
+    await page.route("**/*", server({ web: true, gateway: true }));
+    // Hold the last script until api() has read the list, not just its headers.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route("**/start.js", async (route) => { await held; await route.fallback(); });
+    await page.goto(BASE + "?view=plugin-alpha", { waitUntil: "commit" });
+    try {
+      await page.waitForFunction(() => window.listRead);
+      assert.equal(await page.locator("#nav [data-plugin-page]").count(), 0);
+    } finally { release(); }
+    await page.waitForSelector('#nav button.on[data-view="plugin-alpha"]');
+    assert.deepEqual(await shown(page), { views: [PAGE.key], on: PAGE.key, scrolled: false });
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: the window opens on the page last left`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());

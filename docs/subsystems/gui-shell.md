@@ -2143,6 +2143,11 @@ security model, the bridge and the reads are in
 [plugin-runtime.md](plugin-runtime.md#p4-community-plugins-at-every-point).
 [`plugin-page.test.cjs`](../../internal/gui/tests/plugin-page.test.cjs)
 covers it in both engines, every language and a narrow window.
+The list is requested while the window loads. If it arrives before
+`start.js`, `load` waits for `DOMContentLoaded` before registering tabs:
+`start.js` must first choose the initial view and remember the requested
+plugin page. [`last-page.test.cjs`](../../internal/gui/tests/last-page.test.cjs)
+holds back `start.js` to check that order in both engines.
 
 ### Shared UI rules
 

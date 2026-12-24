@@ -116,7 +116,20 @@ func newAccountsBackend(t *testing.T, used map[string]float64, cost func([]byte)
 	t.Cleanup(up.Close)
 	was := provider.CodexBase
 	provider.CodexBase = up.URL + "/backend-api/codex"
-	t.Cleanup(func() { provider.CodexBase = was })
+	t.Cleanup(func() {
+		// A refused turn may have queued a batch whose individual login
+		// reads aren't pending yet. Drain the batch before checking those.
+		if n := provider.ReadsOutEnded(time.Minute); n > 0 {
+			t.Errorf("%d usage reads still running after a minute", n)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		provider.LoginReadsDone(ctx)
+		if err := ctx.Err(); err != nil {
+			t.Errorf("waiting for login reads: %v", err)
+		}
+		provider.CodexBase = was
+	})
 	return b
 }
 
@@ -144,13 +157,6 @@ func capOverrunFailing(t *testing.T, failRead, sessions int, start float64, cost
 	b.mu.Lock()
 	b.failRead = failRead
 	b.mu.Unlock()
-	t.Cleanup(func() {
-		// a refused turn has the account read again, which outlives it:
-		// done before CodexBase is put back
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		provider.LoginReadsDone(ctx)
-	})
 	nearCapAccounts(t, capAt, start, spares...)
 	srv := New()
 	var wg sync.WaitGroup
@@ -252,11 +258,6 @@ func jumpedAccount(t *testing.T, capAt, start, jump float64) (*Server, *accounts
 	t.Helper()
 	codexSignedIn(t)
 	b := newAccountsBackend(t, map[string]float64{"acct-1": start}, func([]byte) float64 { return 0.01 }, 0)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		provider.LoginReadsDone(ctx)
-	})
 	nearCapAccounts(t, capAt, start)
 	srv := New()
 	if code, body := sendCodexTurn(srv); code != 200 {
@@ -423,11 +424,6 @@ func TestNearCapStaleAheadAt98(t *testing.T) {
 func TestCompactStaleAheadAt98(t *testing.T) {
 	codexSignedIn(t, "biz@example.com") // me@example.com is acct-1, paused; biz@example.com is acct-2
 	b := newAccountsBackend(t, map[string]float64{"acct-1": 10, "acct-2": 73}, func([]byte) float64 { return 0.01 }, 0)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		provider.LoginReadsDone(ctx)
-	})
 	old := allowances
 	allowances = provider.Allowances
 	t.Cleanup(func() { allowances = old })

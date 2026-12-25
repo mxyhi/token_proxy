@@ -134,11 +134,9 @@ app: build-release
 	@echo "  magpie.app"
 
 icons:
-	@go run build/icon/gen.go svg internal/gui/assets/index.html
-	@cp build/icon/tpx.svg internal/gui/assets/icons/favicon.svg
-	@cp build/icon/tpx.svg internal/gateway/chatpage/favicon.svg
-	@cp build/icon/tpx.svg internal/gui/assets/icons/magpie.svg
-	@cp build/icon/tpx.svg internal/signinpage/magpie.svg
+	@go run build/icon/gen.go svg internal/gui/assets
+	@cp internal/gui/assets/icons/favicon.svg internal/gateway/chatpage/favicon.svg
+	@cp internal/gui/assets/icons/magpie.svg internal/signinpage/magpie.svg
 	@go run build/icon/gen.go web 512 internal/gui/assets/icons/icon-512.png
 	@go run build/icon/gen.go web 180 internal/gui/assets/icons/apple-touch-icon.png
 	@go run build/icon/gen.go tray internal/gui/tray.png

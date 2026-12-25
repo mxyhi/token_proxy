@@ -59,8 +59,8 @@ func TestDockFlapIsTheLogos(t *testing.T) {
 	if !ok {
 		t.Fatal("index.html's bird or a clip path didn't parse")
 	}
-	if strings.Count(string(bird.ops), "M") != 2 || strings.Count(string(bird.ops), "Z") != 2 {
-		t.Errorf("expected two closed TPX arrows, got %s", bird.ops)
+	if len(bird.ops) < 100 || strings.Count(string(bird.ops), "M") != 4 || strings.Count(string(bird.ops), "Z") != 4 {
+		t.Errorf("expected the Magpie silhouette, two cutouts and the TPX x, got %s", bird.ops)
 	}
 	for i, c := range clips {
 		if len(c.ops) < 4 {

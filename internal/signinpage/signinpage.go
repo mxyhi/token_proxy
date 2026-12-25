@@ -13,7 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
-// logo is magpie's mark (build/icon/tpx.svg), signing the page.
+// logo is TPX's mark (build/icon/gen.go), signing the page.
 //
 //go:embed magpie.svg
 var logo string

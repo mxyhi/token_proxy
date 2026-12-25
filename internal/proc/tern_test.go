@@ -78,6 +78,7 @@ func TestTernOmpFoundOffPath(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
+	testenv.LoginShell(t, home, nil, nil)
 	Forget()
 	t.Cleanup(Forget)
 	if got := FindTool("omp"); got != "" {

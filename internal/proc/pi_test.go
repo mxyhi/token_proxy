@@ -21,6 +21,7 @@ func piHome(t *testing.T) (home, agent string) {
 	} {
 		t.Setenv(k, v)
 	}
+	testenv.LoginShell(t, home, nil, nil) // UserPath must not import the machine's profile.
 	Forget()
 	t.Cleanup(Forget)
 	return home, filepath.Join(home, ".pi", "agent")

@@ -671,6 +671,9 @@ function routingPage(part) {
     const hm = HM.format(d);
     return d.toDateString() === n.toDateString() ? hm : WD.format(d) + " " + hm;
   }
+  // when a place is free, to the next whole minute: cut to its own, it
+  // could stand before the very request it was not free for
+  const freeClock = (s) => clock(Math.ceil(at(s) / 60e3) * 60e3);
   // how long a reply took to begin, and how fast it wrote after (#196):
   // none for one whose window from its first content to its end is under
   // 100 ms or would have it write over 10,000 tok/s, as it came in one
@@ -1574,6 +1577,10 @@ function routingPage(part) {
     const f0 = r.order[0];
     // signed out as the request was planned, or found so as it waited
     for (const x of r.order.filter((x) => x.signedOut)) of(x, t("{who} is signed out: it is asked only when nothing else is left.", { who: who(x) }));
+    // as many conversations on it as Sessions at once lets it serve
+    for (const x of r.order.filter((x) => x.sessionsFull)) of(x, x.sessionsFree
+      ? t("{who} has no room for another session ({n} at once): a place is free at {time}.", { who: who(x), n: x.sessionsFull, time: freeClock(x.sessionsFree) })
+      : t("{who} has no room for another session ({n} at once): each has a request running.", { who: who(x), n: x.sessionsFull }));
     for (const x of r.order.slice(1).filter((x) => !x.signedOut)) {
       // behind the first by a group's weights or its order, which take
       // each member whole: not by what x has left (Creat.wu: a group in
@@ -4721,6 +4728,9 @@ function routingPage(part) {
       else if (resting) s = restSay(rest);
       else if (w.window) s = t("request longer than its {n} window · passed over", { n: ctxShort(w.window) });
       else if (!p && out) s = t("Sign-in required");
+      // passed over: as many conversations on it as Sessions at once lets
+      // it serve (saidSessionsFull), till one of them gives its place up
+      else if (!p && w.sessionsFull && !(at(w.sessionsFree) <= n)) s = w.sessionsFree ? t("sessions full · free at {time}", { time: freeClock(w.sessionsFree) }) : t("sessions full");
       // picked, it says its figure: what it tried before it answered is
       // the log's, the intent is on its line (p)
       else if (!p && gave.has(id)) s = t("{status} · {fail} · passed to {agent}", { status: gave.get(id).status, fail: failWord(gave.get(id).fail, gave.get(id).rest), agent: agentName(r.agent) });
@@ -8744,8 +8754,15 @@ function routingPage(part) {
     renderGroups();
     return true;
   }
+  // a press takes focus as it goes down (Safari's engine gives a button
+  // none): drawn at once, the button was gone before its click, and the
+  // press did nothing. Drawn as it is let go of
+  let gPressed = false;
+  const drawOwed = () => setTimeout(() => { if (gOwed && !gHeld()) drawGroupsFree(); });
+  addEventListener("pointerdown", () => { gPressed = true; }, true);
+  for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => { gPressed = false; if (gOwed) drawOwed(); }, true);
   gsec.addEventListener("focusout", (e) => {
-    if (gOwed && !gsec.contains(e.relatedTarget)) setTimeout(() => { if (gOwed && !gHeld()) drawGroupsFree(); });
+    if (gOwed && !gPressed && !gsec.contains(e.relatedTarget)) drawOwed();
   });
   const gHead = el("div", "row-head"), gList = el("div", "list rt-groups");
   const pHead = el("div", "row-head"), pList = el("div", "list rt-pools");
@@ -10989,6 +11006,8 @@ function routingPage(part) {
       let st;
       try { st = await api("groups/status", { id: g.id }); } catch { return; }
       if (confirmAsk !== ed) return; // closed meanwhile
+      const up = st.status.newer ? { id: mine.id, version: st.status.newer, own: true } : undefined;
+      if (up) gUpdates[g.id] = up; else delete gUpdates[g.id];
       if (st.status.gone) {
         groups = groupsFrom(st.groups);
         renderGroups();
@@ -10996,12 +11015,13 @@ function routingPage(part) {
         status(t("This group is no longer shared: its author stopped sharing it, or it was taken down"), "err");
         return shareSheet(g, { meta: meta() });
       }
-      newer.hidden = !st.status.newer;
+      drawGroupsFree(); // the group's row says it too
+      newer.hidden = !up;
       go.disabled = !newer.hidden;
       if (newer.hidden) return;
       const says = el("span");
       says.append(el("i", "dot"), t("A newer version was shared from another computer"));
-      const review = el("button", "text rt-gshare-review", t("Review"));
+      const review = el("button", "text rt-gshare-review", t("Take a look"));
       review.type = "button";
       review.onclick = (e) => { e.stopPropagation(); closeConfirmAsk(); openImport({ source: mine.id, into: g.id }); };
       const over = el("button", "text rt-gshare-over", t("Replace with mine"));
@@ -11016,6 +11036,7 @@ function routingPage(part) {
       go.classList.add("busy");
       try {
         const st = await api("groups/publish", { id: g.id, meta: meta(), ...(over ? { over } : {}) });
+        delete gUpdates[g.id];
         groups = groupsFrom(st);
         renderGroups();
         galAgain();
@@ -11044,6 +11065,7 @@ function routingPage(part) {
         stop.disabled = true;
         try {
           groups = groupsFrom(await api("groups/unpublish", { id: g.id }));
+          delete gUpdates[g.id];
           renderGroups();
           galAgain();
           status(t("{name} is no longer shared", { name: g.name }), "ok");
@@ -12247,7 +12269,7 @@ function routingPage(part) {
       else { body.text = pv.text; if (plan.replaces) body.replace = true; }
       if (at.into) body.into = at.into;
       groups = groupsFrom(await api("groups/import", body));
-      if (gUpdates && at.into) delete gUpdates[at.into];
+      if (at.into) delete gUpdates[at.into];
       gImport = { res: groups.imported };
       status(t(groups.imported.replaced ? "Replaced {name}" : "Added {name}", { name: groups.imported.name }), "ok");
     }));
@@ -12286,7 +12308,7 @@ function routingPage(part) {
   async function manageShare(at) {
     groups = groupsFrom(await api("groups/manage", { text: at.text, into: at.to, use: at.use || {} }));
     const added = groups.imported;
-    if (gUpdates && at.to) delete gUpdates[at.to];
+    if (at.to) delete gUpdates[at.to];
     gImport = added ? { res: added } : null;
     const name = added?.name || groups.groups.find((g) => g.id === at.to)?.name || at.to;
     status(t("{name} is shared", { name }), "ok");
@@ -12683,19 +12705,28 @@ function routingPage(part) {
   // a member as the group shared it: its model, the provider's id quiet
   const sharedModel = (m) => m.split("/").slice(1).join("/") || m;
   // galFacts: who shared it and how many use it, one quiet line
-  function galFacts(c) {
+  // galHas: whether a member or a pattern of the plan is here now: its dot
+  // on the group's page, and what the count there is of, so the two never
+  // tell different things
+  const galHas = (x) => !!(x.served || x.models);
+  function galFacts(c, plan) {
     const line = el("div", "rt-gal-facts");
-    const n = c.members?.length || 0;
-    const here = el("span", "here" + (c.here ? c.here === n ? " all" : " some" : ""));
-    here.append(el("i", "dot"), t("{here} of {n} models in your magpie", { here: c.here || 0, n }));
-    line.append(here);
+    const own = plan && [...plan.members, ...(plan.patterns || [])];
+    const has = own ? own.filter(galHas).length : c.here || 0, of = c.of && own ? own.length : c.of;
+    // none counted when nothing here is of it and it names no model, only
+    // whose ("custom/*")
+    if (of) {
+      const here = el("span", "here" + (has ? has === of ? " all" : " some" : ""));
+      here.append(el("i", "dot"), t("{here} of {n} models in your magpie", { here: has, n: of }));
+      line.append(here);
+    }
     if (c.uses) line.append(el("span", "", t(c.uses === 1 ? "used by 1" : "used by {n}", { n: c.uses })));
     if (c.mine) line.append(el("span", "tag", t("Yours")));
     else if (c.imported) line.append(el("span", "tag", t("Imported")));
     return line;
   }
   function galleryCard(c) {
-    const card = el("div", "rt-gal-card" + (c.here ? "" : " none"));
+    const card = el("div", "rt-gal-card" + (c.of && !c.here ? " none" : ""));
     card.dataset.id = c.id;
     card.tabIndex = 0;
     card.setAttribute("role", "button");
@@ -12704,7 +12735,7 @@ function routingPage(part) {
     card.append(hd);
     if (c.author) card.append(el("div", "by", t("by {name}", { name: c.author })));
     if (c.description) card.append(el("div", "about", c.description));
-    card.append(el("div", "mem", (c.members || []).map(sharedModel).join(memberJoin(c))));
+    card.append(el("div", "mem", [...(c.members || []).map(sharedModel), ...(c.match || [])].join(memberJoin(c))));
     card.append(galFacts(c));
     card.onclick = () => openShared(c, card);
     card.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openShared(c, card); } };
@@ -13241,7 +13272,8 @@ function routingPage(part) {
     if (c.updated) who.push(t("Updated {when}", { when: ago(c.updated) }));
     if (who.length) card.append(el("div", "by", who.join(" · ")));
     if (c.description) card.append(el("div", "about", c.description));
-    card.append(galFacts(c));
+    const plan = galPlan?.members ? galPlan : null;
+    card.append(galFacts(c, plan));
     // how it routes, and its rules, which aren't brought along
     const how = el("dl", "rt-gal-how");
     const route = GROUP_ROUTE_OPTS.find(([id]) => id === (c.routing || ""));
@@ -13249,7 +13281,6 @@ function routingPage(part) {
     // its rules counted; once the group is read, each is played below
     // (ApocalypseYun on X: seen only on its page before)
     if (c.rules) how.append(el("dt", "", t("Rules")), el("dd", "", t(c.rules === 1 ? "1 rule" : "{n} rules", { n: c.rules })));
-    const plan = galPlan?.members ? galPlan : null;
     // the model that tells a turn's intent, as importing makes it here,
     // picked again before Import takes it along
     if (plan?.asks) {
@@ -13278,10 +13309,17 @@ function routingPage(part) {
     // stage, which shows them, folded
     const list = el("div", "rt-gimp-list rt-gal-models");
     for (const m of plan ? plan.members : (c.members || []).map((shared) => ({ shared, wait: true }))) {
-      const row = el("div", "rt-gimp-m" + (m.wait ? " wait" : m.here ? "" : " out"));
+      const row = el("div", "rt-gimp-m" + (m.wait ? " wait" : galHas(m) ? "" : " out"));
       row.append(el("i", "dot"), el("code", "from", m.shared));
       if (!m.wait) row.append(el("span", "to-arrow", "→"), el("span", "to" + (m.here ? "" : " none"), m.here ? memberLabel(planGroup, m.here) : t("Not in your magpie")));
       if (!m.wait && m.near && m.here === m.near) row.append(el("span", "note", t("picked by magpie")));
+      else if (!m.wait && m.here && !galHas(m)) row.append(el("span", "note", t("Unavailable")));
+      list.append(row);
+    }
+    for (const p of plan ? plan.patterns || [] : (c.match || []).map((shared) => ({ shared, wait: true }))) {
+      const row = el("div", "rt-gimp-m" + (p.wait ? " wait" : galHas(p) ? "" : " out"));
+      row.append(el("i", "dot"), el("code", "from", p.shared));
+      if (!p.wait) row.append(el("span", "to-arrow", "→"), el("span", "to" + (p.models ? "" : " none"), patternWords(p.models)));
       list.append(row);
     }
     if (flow || waitingFlow) {
@@ -13324,25 +13362,33 @@ function routingPage(part) {
   });
   // the window opened on it: shown before this script ran
   if (galView() && !galView().hidden) window.routingGalleryOpen();
-  // askUpdates: once a page load, which groups imported from usemagpie.ai
-  // have a newer version there (groupshare.Updates, kept an hour)
-  let gUpdates = null, gUpdatesAsked = false;
+  // askUpdates: which groups here have a newer version on usemagpie.ai,
+  // those imported from there and those shared from here that another
+  // computer of the user's updated (NG_shiyu on X). Asked as the groups
+  // are drawn, and again a minute past the hour magpie keeps the answer
+  // (groupshare.Updates): this page can stay open for days. The tray
+  // panel draws no cards, so never asks
+  let gUpdates = {}, gUpdatesAt = 0;
   async function askUpdates() {
-    if (gUpdatesAsked || !groups || !Object.keys(groups.from || {}).length) return;
-    gUpdatesAsked = true;
-    try { gUpdates = (await api("groups/updates", {})).updates || {}; } catch { return; }
-    if (Object.keys(gUpdates).length) renderGroups();
+    if (document.body.classList.contains("panel") || Date.now() - gUpdatesAt < 3660e3 || !Object.keys({ ...groups?.from, ...groups?.links }).length) return;
+    gUpdatesAt = Date.now();
+    let got;
+    try { got = (await api("groups/updates", {})).updates || {}; } catch { return; }
+    if (JSON.stringify(got) === JSON.stringify(gUpdates)) return;
+    gUpdates = got;
+    drawGroupsFree();
   }
-  // updateLine: under a group imported from usemagpie.ai whose author
-  // shared a newer version: Review previews it over this group, Not now
-  // leaves this version be
+  // updateLine: under a group with a newer version on usemagpie.ai:
+  // Take a look previews it over this group. One its author shared can be left
+  // with Not now; the user's own from another computer (up.own) stays
+  // told of until it is taken or replaced
   function updateLine(g, up) {
     const line = el("div", "mem rt-gupdate");
     // the dot rides in the words, so a line they wrap onto never starts bare
     const says = el("span");
-    says.append(el("i", "dot"), t("Its author shared a newer version"));
+    says.append(el("i", "dot"), t(up.own ? "A newer version was shared from another computer" : "Its author shared a newer version"));
     line.append(says);
-    const review = el("button", "text rt-gupdate-review", t("Review"));
+    const review = el("button", "text rt-gupdate-review", t("Take a look"));
     review.type = "button";
     review.onclick = (e) => { e.stopPropagation(); openImport({ source: up.id, into: g.id }); };
     const later = el("button", "text rt-gupdate-later", t("Not now"));
@@ -13357,7 +13403,8 @@ function routingPage(part) {
       } catch (err) { later.disabled = false; status(err.message, "err"); }
     };
     const acts = el("span", "acts");
-    acts.append(review, later);
+    acts.append(review);
+    if (!up.own) acts.append(later);
     line.append(acts);
     return line;
   }
@@ -13744,7 +13791,7 @@ function routingPage(part) {
       note.title = g.note;
       main.append(note);
     }
-    const up = gUpdates?.[g.id];
+    const up = gUpdates[g.id];
     if (up) main.append(updateLine(g, up));
     const manual = g.routing === "manual";
     const bars = g.decides ? [] : groupQuota(g);

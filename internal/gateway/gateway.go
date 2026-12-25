@@ -5685,7 +5685,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if convo == "" {
 				convo = capSession(who.agent, r.Header, body)
 			}
-			leave, full, _ := s.acctSessions.enter([]sessionCap{{c.who(), n}}, convo)
+			leave, full, freeAt := s.acctSessions.enter([]sessionCap{{c.who(), n}}, convo)
 			if full != nil {
 				// a conversation new to it, past the conversations its
 				// provider lets each key or account serve at once: the
@@ -5693,6 +5693,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// held against this one (gakiclin1 on X)
 				msg := acctSessionsSaid(c.label(), n)
 				skipped = append(skipped, c.label()+": "+msg)
+				s.trace.update(tr, func(t *Route) { t.Order = saidSessionsFull(t.Order, c, n, freeAt) })
 				if i < len(cands)-1 {
 					if spent == nil {
 						spent = &Try{Status: http.StatusTooManyRequests, Error: msg, errType: "account_sessions"}
@@ -7257,6 +7258,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			i--
 			continue
 		}
+		if !hw.passing && !hw.refused && hw.failed() && wbQueued(c.p, hw.code(), hw.errBody()) {
+			// WorkBuddy has a queue for the model (#11492): the accounts
+			// that wait in the same one aren't sent this request, now or
+			// in a later round of it, and nobody rests (restAfterMarked).
+			// Another member is asked; with none left this account is
+			// asked again at the patience's rounds (replan), and then the
+			// agent is told
+			alike := func(x candidate) bool { return sameQueue(c, x) }
+			next, _ := dropCands(cands[i+1:], nil, alike)
+			cands = append(cands[:i+1:i+1], next...)
+			busyNow = slices.DeleteFunc(busyNow, func(b busyTry) bool { return alike(b.c) })
+			strictLeft, _ = dropCands(strictLeft, nil, alike)
+			briefLeft, _ = dropCands(briefLeft, nil, alike)
+			unlisted, unlistedW = dropCands(unlisted, unlistedW, alike)
+			small, smallW = dropCands(small, smallW, alike)
+			last = i == len(cands)-1
+		}
 		if last && !held && len(briefLeft) > 0 && hw.failed() && !hw.refused && !hw.turnedAway && hw.mayAskAgain() &&
 			!routedThere(hw.header) {
 			// the last one asked failed for something of its own, not
@@ -8669,14 +8687,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				clientResponseID = call.Usage.ResponseID
 			}
 		}
-		if call.Status < 400 && call.Error != "" && r.Context().Err() == nil {
+		if call.Status < 400 && call.Error != "" && (r.Context().Err() == nil || hw.errored && hw.ended) {
 			// the reply had begun, its 200 sent, and broke off (#733:
 			// Cursor's "Unable to reach the model provider" after some of
 			// the text): not an answer. What the agent got stays as it is,
 			// but the conversation isn't kept here for the agent's retry,
 			// and a vendor that failed (not a reply too long, nor one its
 			// filter refused) rests, so the retry goes to another member. A
-			// reply the agent stopped itself is booked as before
+			// reply the agent stopped itself is booked as before; one that
+			// hung up on the error it was given stopped nothing (toldError)
 			xaiRefused := hw.xai
 			if !xaiRefused.refused() {
 				// a stream relayed as it came: its code is beside its words

@@ -1352,6 +1352,25 @@ with them (`Parts.AgentFiles`). Back up by itself doesn't carry them.
   nothing on one without (`TestArchiveNeverOnDiskUnasked`,
   `TestRequestArchiveLocalIsThisComputers`).
 
+Calls are saved one after another, each masked first, so a burst (refusals
+tried again, requests an agent gives up on) waits its turn: up to
+`archiveQueue` (512) calls and `archiveQueueBytes` (1 GiB) of bodies, each
+body's file closed while it waits (`spool.park`). Those files, and the others
+the gateway makes in the temporary folder, hold bodies not masked yet. A
+magpie quit or killed leaves them there, so the next one removes those a day
+old as it starts and each hour (`gatewayTemps` in
+[`temp_sweep.go`](../../internal/gateway/temp_sweep.go), which
+`TestEveryGatewayTempIsSwept` holds to every such file). It was 16 calls, and the
+rest of a burst was dropped with only a line in the log while their rows
+named an archive (cxzlw on Discord). `ArchiveMissing` says of a name whether
+it is waiting, was dropped or failed to save (the last 512 lost are
+remembered, until magpie restarts), and a row's archive that can't be opened
+says that (`archiveMissing` in
+[`internal/gui/archive.go`](../../internal/gui/archive.go)). A failed or
+canceled call is archived as one that went well (`TestArchiveKeepsABurst`,
+`TestArchiveSaysWhyACallIsMissing`,
+`TestArchiveKeepsFailedAndCanceledCalls`).
+
 A library skill turned off on one computer (`OffHere`, see
 [library](library.md)) stays off there alone: the library part never carries
 it, and putting another computer's library keeps it, so the others keep the

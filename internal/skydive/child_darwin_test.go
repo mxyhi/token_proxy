@@ -86,7 +86,7 @@ func TestOwnEngineTakesMagpiesOrdersAlone(t *testing.T) {
 		if (asked != "") != c.asked {
 			t.Errorf("%s: asked for %q", c.name, asked)
 		}
-		if want := `anchor apple generic and identifier "com.yetone.magpie" and certificate leaf[subject.OU] = "AB12CD34EF"`; c.asked && asked != want {
+		if want := `anchor apple generic and identifier "com.mxyhi.token-proxy.magpie" and certificate leaf[subject.OU] = "AB12CD34EF"`; c.asked && asked != want {
 			t.Errorf("%s: asked for %q, want %q", c.name, asked, want)
 		}
 	}

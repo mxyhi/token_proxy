@@ -133,6 +133,9 @@ func TestEntitlementsKnown(t *testing.T) {
 // runtime the microphone alone, and is where magpie looks for it.
 func TestSkydiveApp(t *testing.T) {
 	info, app := plistDict(t, "skydive/Info.plist"), plistDict(t, "Info.plist")
+	if id := app["CFBundleIdentifier"]; id != skydive.AppID {
+		t.Errorf("Skydive expects parent %q, got %q", skydive.AppID, id)
+	}
 	if id := info["CFBundleIdentifier"]; id != app["CFBundleIdentifier"]+".skydive" {
 		t.Errorf("skydive/Info.plist: CFBundleIdentifier = %q", id)
 	}

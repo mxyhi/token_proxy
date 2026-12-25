@@ -45,10 +45,10 @@ hand is started from a terminal or by the app, not through `open`.
 
 The engine's app is the other way round. magpie starts it to answer for
 itself (`proc.StartOwn`), so macOS gives the screen and the keys to
-`com.yetone.magpie.skydive`, not to magpie and what magpie starts. Anybody can
+`com.mxyhi.token-proxy.magpie.skydive`, not to TPX and what TPX starts. Anybody can
 start it, so it asks who gives the orders before it takes any
 (`magpieOrders`, `farend.Check`): its stdin has to be one end of a socketpair
-whose other end was made and is held by a running `com.yetone.magpie` of the
+whose other end was made and is held by a running `com.mxyhi.token-proxy.magpie` of the
 same signing team, under the hardened runtime and with no debugger. A pipe, a
 file, a listening address, an end that another program was given and a magpie
 that others can put code into are refused

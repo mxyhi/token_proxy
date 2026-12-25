@@ -23,8 +23,8 @@ const EngineCommand = "skydive-engine"
 // (./app, make app).
 const OwnApp = "Helpers/magpie Skydive.app/Contents/MacOS/magpie-skydive"
 
-// AppID is magpie.app's bundle identifier.
-const AppID = "com.yetone.magpie"
+// AppID is TPX's bundle identifier in build/darwin/Info.plist.
+const AppID = "com.mxyhi.token-proxy.magpie"
 
 // Reply is what the gateway answered a session's offer.
 type Reply struct {

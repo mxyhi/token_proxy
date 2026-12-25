@@ -185,7 +185,7 @@ func TestGiveBack(t *testing.T) {
 	if err := giveBack(); err != nil || old.is || !old.back {
 		t.Errorf("done: %v, old %v, back %v", err, old.is, old.back)
 	}
-	if got := strings.Join(ran, "; "); got != "reset ScreenCapture com.yetone.magpie; reset Accessibility com.yetone.magpie" {
+	if got := strings.Join(ran, "; "); got != "reset ScreenCapture com.mxyhi.token-proxy.magpie; reset Accessibility com.mxyhi.token-proxy.magpie" {
 		t.Errorf("ran %s", got)
 	}
 }

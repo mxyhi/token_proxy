@@ -7,7 +7,7 @@
 	     own, so what macOS allows it is not magpie's too. -->
 	<key>CFBundleName</key><string>magpie Skydive</string>
 	<key>CFBundleDisplayName</key><string>magpie Skydive</string>
-	<key>CFBundleIdentifier</key><string>com.yetone.magpie.skydive</string>
+	<key>CFBundleIdentifier</key><string>com.mxyhi.token-proxy.magpie.skydive</string>
 	<key>CFBundleExecutable</key><string>magpie-skydive</string>
 	<key>CFBundleIconFile</key><string>magpie</string>
 	<key>CFBundlePackageType</key><string>APPL</string>

@@ -145,9 +145,14 @@ func TestDisplayNameNotToldClaudeCode(t *testing.T) {
 	fakeClaude(t)
 	dir := t.TempDir()
 	was, told := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0], filepath.Join(dir, "told")
+	// tee can send the line down the pipe before writing the file. Record
+	// each line before the fake can answer it and the test reads the file.
 	testenv.Program(t, filepath.Join(dir, "claude"), `#!/bin/sh
 { printf '%s\n' "$@"; env; } > '`+told+`'
-tee -a '`+told+`.in' | '`+filepath.Join(was, "claude")+`'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '`+told+`.in' || exit 1
+  printf '%s\n' "$line"
+done | '`+filepath.Join(was, "claude")+`'
 `)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	runsEndWithTest(t, dir)

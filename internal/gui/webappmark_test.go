@@ -94,21 +94,13 @@ func TestWebAppIconsTakeTheAccent(t *testing.T) {
 		t.Errorf("boot.js changes the icons with no accent: %s", boot)
 	}
 
-	// Both arrows must take the accent while the background stays white.
+	// Sample the wing, the centre of the x and the unfilled belly.
 	base := decode("icon-512.png", own("icons/icon-512.png"))
-	var inkAt, coralAt, whiteAt image.Point
-	for y := 0; y < 512; y++ {
-		for x := 0; x < 512; x++ {
-			r, g, b, _ := base.At(x, y).RGBA()
-			if r>>8 == 0 && inkAt == (image.Point{}) {
-				inkAt = image.Pt(x, y)
-			}
-			if r>>8 == 0xf3 && g>>8 == 0x65 && b>>8 == 0x43 && coralAt == (image.Point{}) {
-				coralAt = image.Pt(x, y)
-			}
-			if r>>8 == 255 && x > 200 && y > 300 && whiteAt == (image.Point{}) {
-				whiteAt = image.Pt(x, y)
-			}
+	inkPoints := []image.Point{image.Pt(247, 303), image.Pt(423, 414)}
+	whiteAt := image.Pt(311, 358)
+	for _, at := range inkPoints {
+		if !near(base.At(at.X, at.Y), rgb{}) {
+			t.Errorf("default icon: missing ink at %v", at)
 		}
 	}
 
@@ -164,9 +156,9 @@ func TestWebAppIconsTakeTheAccent(t *testing.T) {
 			if ic.Sizes != "512x512" {
 				continue
 			}
-			for _, at := range []image.Point{inkAt, coralAt} {
+			for _, at := range inkPoints {
 				if got := img.At(at.X, at.Y); !near(got, ink) {
-					t.Errorf("%s: arrow at %v is %v, want %s", a, at, got, ink.hex())
+					t.Errorf("%s: mark at %v is %v, want %s", a, at, got, ink.hex())
 				}
 			}
 			if got := img.At(whiteAt.X, whiteAt.Y); !near(got, white) {

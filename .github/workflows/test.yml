@@ -155,9 +155,13 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
+          test_exec=
+          if [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == X64 ]]; then
+            test_exec="sh $PWD/build/darwin/signed-test.sh"
+          fi
           go list -tags "${{ steps.tags.outputs.tags }}" ./... | grep -v '/internal/gateway$' |
             if [ -n "$PART" ]; then build/pkg-shards.sh "${PART%/*}" "${PART#*/}"; else cat; fi |
-            xargs go test -timeout 30m -tags "${{ steps.tags.outputs.tags }}"
+            xargs go test -exec="$test_exec" -timeout 30m -tags "${{ steps.tags.outputs.tags }}"
 
       # internal/gateway's tests run one at a time (t.Setenv rules out
       # t.Parallel): 892s on mote for 4286 tests on 11-15, none over 20s,

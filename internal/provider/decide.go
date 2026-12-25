@@ -828,9 +828,27 @@ const (
 	CloudflareClefFlash = "@cf/cloudflare/clef-flash"
 )
 
-// CloudflareClef reports whether model is one of Cloudflare's Clef models.
+// CloudflareClefOmni is the Clef that hears: it takes "audio" beside
+// "images", as data: URLs.
+// https://developers.cloudflare.com/ai/models/@cf/cloudflare/clef-omni/
+const CloudflareClefOmni = "@cf/cloudflare/clef-omni"
+
+// CloudflareClef reports whether model is one of Cloudflare's Clef models,
+// each asked alike: Clef, Clef Flash, Clef 2, Clef Omni, and one its list
+// names after them.
 func CloudflareClef(model string) bool {
-	return model == CloudflareClefModel || model == CloudflareClefFlash
+	return model == CloudflareClefModel || cloudflareNamed(model, CloudflareClefModel+"-")
+}
+
+// cloudflareClefName is how a Clef is called: "Clef 2", "Clef Omni".
+func cloudflareClefName(model string) string {
+	name := "Clef"
+	for _, w := range strings.Split(strings.TrimPrefix(model, CloudflareClefModel), "-") {
+		if w != "" {
+			name += " " + strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return name
 }
 
 // cloudflareDecideModels are the decision models Workers AI serves.
@@ -977,7 +995,8 @@ func (p Provider) decideModels() []catalog.Model {
 // docs give them where its list doesn't (ARNO on Discord: decision models
 // showed neither on the Gateway list): Jev holds 32k tokens of state and
 // reads text alone (TypeSafe's docs; OpenRouter's and Vercel's lists say
-// 32000 too), Cloudflare's Clef and Clef Flash 65,536 and up to 4 images,
+// 32000 too), Cloudflare's Clef and Clef 2 65,536, Clef Flash 24,576 and
+// Clef Omni 64,000, all with images (their model pages),
 // Bailian's decision model 268,288.
 type decideFact struct {
 	context int
@@ -990,8 +1009,12 @@ func decideFactOf(id string) (decideFact, bool) {
 	switch {
 	case jevID(id):
 		return decideFact{context: 32_000}, true
-	case last == "clef" || last == "clef-flash":
+	case last == "clef" || last == "clef-2":
 		return decideFact{context: 65_536, images: true}, true
+	case last == "clef-flash":
+		return decideFact{context: 24_576, images: true}, true
+	case last == "clef-omni":
+		return decideFact{context: 64_000, images: true}, true
 	case last == BailianDecision || last == bailianDecisionPreview:
 		// "上下文长度 268,288" (its model page, decision-model-stable);
 		// it reads images at the top of a request (image, images), which
@@ -1207,17 +1230,31 @@ func (p Provider) DecideModelURL(ctx context.Context, model string) (string, err
 // for Workers AI alone may not list /accounts, so a base with an account
 // in it, /ai/run after it or not, is asked there as it is. A placeholder
 // left in ($CLOUDFLARE_ACCOUNT_ID, {account_id}, <id>, :id) names none.
+//
+// The account may be named in the chat address instead (cloudflare_ai.go).
 func (p Provider) cloudflareBase() (api, account string) {
-	base := strings.TrimRight(p.Decide, "/")
-	i := strings.Index(base, "/accounts")
-	if i < 0 {
-		return base, ""
+	split := func(base string) (string, string) {
+		base = strings.TrimRight(base, "/")
+		i := strings.Index(base, "/accounts")
+		if i < 0 {
+			return base, ""
+		}
+		rest := strings.TrimPrefix(strings.TrimPrefix(base[i:], "/accounts"), "/")
+		account, _, _ := strings.Cut(rest, "/")
+		if noAccountNamed(account) {
+			account = ""
+		}
+		return base[:i], account
 	}
-	api = base[:i]
-	rest := strings.TrimPrefix(strings.TrimPrefix(base[i:], "/accounts"), "/")
-	account, _, _ = strings.Cut(rest, "/")
-	if account == "" || strings.ContainsAny(account[:1], "$:{<") {
-		return api, ""
+	api, account = split(p.Decide)
+	if p.IsCloudflareAI() && p.Chat != "" && (api == "" || account == "") {
+		chatAPI, named := split(p.Chat)
+		if api == "" {
+			api = chatAPI
+		}
+		if api == chatAPI {
+			account = cmp.Or(account, named)
+		}
 	}
 	return api, account
 }
@@ -1234,15 +1271,15 @@ const cfNoAccount = "put your account ID in the endpoint: https://api.cloudflare
 // cloudflareAccount is the account p's API token works in: the first it
 // can see, which for a token made for one account is that one.
 func (p Provider) cloudflareAccount(ctx context.Context) (string, error) {
+	api, _ := p.cloudflareBase()
 	cfAccounts.Lock()
-	id, ok := cfAccounts.m[p.Decide+"\x00"+p.Key]
+	id, ok := cfAccounts.m[api+"\x00"+p.Key]
 	cfAccounts.Unlock()
 	if ok {
 		return id, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	api, _ := p.cloudflareBase()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/accounts", nil)
 	if err != nil {
 		return "", err
@@ -1273,7 +1310,7 @@ func (p Provider) cloudflareAccount(ctx context.Context) (string, error) {
 	}
 	id = out.Result[0].ID
 	cfAccounts.Lock()
-	cfAccounts.m[p.Decide+"\x00"+p.Key] = id
+	cfAccounts.m[api+"\x00"+p.Key] = id
 	cfAccounts.Unlock()
 	return id, nil
 }
@@ -1573,7 +1610,8 @@ func (p Provider) fetchDecide(ctx context.Context) ([]catalog.Model, error) {
 	// of its /models, which the provider's test took for the key's fault
 	// (decide ✗ under a key that answers there). The models its list marks
 	// are the ones, the first asked the smallest question, as a plugin's is
-	if !p.DecideOnly() && !p.listsDecisions() && p.liveMarksDecisions() {
+	// (Workers AI's key is checked at no cost, below)
+	if !p.DecideOnly() && !p.listsDecisions() && !p.IsCloudflareAI() && p.liveMarksDecisions() {
 		if ms := p.decideModels(); len(ms) > 0 {
 			if err := p.AskSystemOne(ctx, ms[0].ID); err != nil {
 				return nil, err
@@ -1722,13 +1760,13 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 	if ModelProxy(p.ID, model) != "" {
 		ctx = p.Via(ctx)
 	}
-	if pat, off := ModelDisabled(p.ID, model); off { // never asked (#1867)
+	if pat, off := ModelDisabled(p, model); off { // never asked (#1867)
 		return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, model, pat)
 	}
 	// Bailian's preview id, saved before 12-15, goes as decision-model,
 	// and is held to the disabled list under that id too
 	if sent := p.DecideModelSent(model); sent != model {
-		if pat, off := ModelDisabled(p.ID, sent); off {
+		if pat, off := ModelDisabled(p, sent); off {
 			return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, sent, pat)
 		}
 		model = sent

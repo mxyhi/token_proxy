@@ -95,7 +95,7 @@ func sameOption(a, b Option) bool {
 		a.Context == b.Context && a.Whole == b.Whole && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
 		a.Same == b.Same && a.Served == b.Served && a.Alias == b.Alias && a.FastFor == b.FastFor &&
 		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.FastExtra == b.FastExtra && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra && a.Opens == b.Opens &&
-		a.own == b.own && a.sub == b.sub && a.described == b.described
+		a.own == b.own && a.sub == b.sub && a.described == b.described && a.vendor == b.vendor
 }
 
 // builtOptions is what viaMagpie built last, per agent and prefix. Each
@@ -163,12 +163,12 @@ func buildVia(agent, prefix string) []Option {
 				Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID, described: e.Note})
 			continue
 		}
-		note := e.Provider.Name + " · via magpie"
+		note := e.Provider.Shown() + " · via magpie"
 		if a := e.Provider.Account; a != nil {
 			note = e.Provider.AccountShown(firstUser(*e.Provider)) + " · via magpie"
 		}
 		o := Option{Value: prefix + e.ID, Label: e.Name, Note: note,
-			Icon: e.Provider.Icon, Group: e.Provider.Name, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, Whole: wholeOf(e.ID, e.Context), own: own[e.Provider.ID],
+			Icon: e.Provider.Icon, Group: e.Provider.Shown(), vendor: e.Provider.Name, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, Whole: wholeOf(e.ID, e.Context), own: own[e.Provider.ID],
 			sub: e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")}
 		if !e.Free {
 			o.Zero = e.Provider.PricedFree(set, e.Model)
@@ -217,7 +217,7 @@ func pickerNote(o Option, label string, alike bool) string {
 	if alike && by != o.Group {
 		acct = by
 	}
-	return provider.ViaNoteOf(label, id, o.Group, acct)
+	return provider.ViaNoteOf(label, id, cmp.Or(o.vendor, o.Group), acct)
 }
 
 // listLabels are the names the agent's own list calls the catalog's models
@@ -233,7 +233,12 @@ func listLabels(agent string) map[string]string {
 	return out
 }
 
-// isMagpie reports whether a model value is a catalog reference.
+// isMagpie reports whether a model value is a catalog reference: a model
+// or group the user has in magpie, one whose provider is away for the
+// moment among them (provider.Has). An agent on one of those is on magpie
+// still, and what is asked with this (Wired, Drift, setting it again at
+// another port, Disconnect) goes on taking it so; served says whether a
+// request would be taken now.
 func isMagpie(v string) bool {
 	if pid, _, ok := strings.Cut(v, "/"); ok && dryProviders[pid] {
 		return true
@@ -242,8 +247,7 @@ func isMagpie(v string) bool {
 		return false
 	}
 	return magpieRefs.get(v, func() bool {
-		_, _, ok := provider.Resolve(v)
-		return ok
+		return provider.Has(v)
 	})
 }
 
@@ -401,8 +405,10 @@ func unlisted(agent, ref string) []catalog.Model {
 		}
 		// named beside the rest of the list, as it was on it
 		_, shown := catalogShown(agent)
-		labels := provider.LabelsFor(agent, append(slices.Clip(shown), e))
-		ms := modelsOfEntries(agent, []provider.Entry{e}, labels[len(shown):])
+		all, at := append(slices.Clip(shown), e), len(shown)
+		labels := provider.LabelsFor(agent, all)
+		vendors := provider.VendorLabels(agent, all, labels)
+		ms := modelsOfEntries(agent, []provider.Entry{e}, labels[at:], vendors[at:])
 		for i := range ms {
 			ms[i].ID = ref
 		}
@@ -413,8 +419,7 @@ func unlisted(agent, ref string) []catalog.Model {
 // refused reports whether the gateway is known to refuse agent the model
 // ref: never while magpie can't tell (provider.Refuses). isMagpie doesn't
 // say: it takes a model the user turned off or left unticked in its
-// provider's list, which the gateway refuses, and none of a provider that
-// isn't there right now.
+// provider's list, which the gateway refuses.
 func refused(agent, ref string) bool {
 	if pid, _, ok := strings.Cut(ref, "/"); ok && dryProviders[pid] {
 		return false
@@ -518,12 +523,15 @@ func buildModels(agent string) []catalog.Model {
 	// dsh's round at every start built them for each of hundreds
 	defer provider.Hold()()
 	agent, shown := catalogShown(agent)
-	return modelsOfEntries(agent, shown, provider.LabelsFor(agent, shown))
+	labels := provider.LabelsFor(agent, shown)
+	return modelsOfEntries(agent, shown, labels, provider.VendorLabels(agent, shown, labels))
 }
 
 // modelsOfEntries are the entries of agent's list, named by labels, as
-// catalog.Models.
-func modelsOfEntries(agent string, shown []provider.Entry, labels []string) []catalog.Model {
+// catalog.Models. vendors are the labels with each subscription's vendor in
+// them (provider.VendorLabels), which Codex's catalog has as a model's Name:
+// its description goes into the prompt.
+func modelsOfEntries(agent string, shown []provider.Entry, labels, vendors []string) []catalog.Model {
 	var out []catalog.Model
 	// a Codex here is handed its list from a file magpie writes
 	// (magpie-models.json, T3 Code's magpie-codex-models.json), not from
@@ -571,12 +579,17 @@ func modelsOfEntries(agent string, shown []provider.Entry, labels []string) []ca
 		if codexCatalog {
 			m.Apart = apart[i]
 			m.AgentsV1 = e.AgentsV1
+			if m.Name = vendors[i]; labels[i] != vendors[i] {
+				m.Shown = labels[i]
+			}
 		}
 		if headed {
 			m.Heading = dshGroupsHeading
 			if e.Group == "" && e.Provider != nil {
-				m.Heading = cmp.Or(e.Provider.Name, e.Provider.ID)
-				name := strings.ToLower(strings.TrimSpace(m.Heading))
+				m.Heading = cmp.Or(e.Provider.Shown(), e.Provider.ID)
+				// by its own name, so giving it another moves no model
+				// to another route: dsh keeps a pick by its route
+				name := strings.ToLower(strings.TrimSpace(cmp.Or(e.Provider.Name, e.Provider.ID)))
 				if _, ok := headingKey[name]; !ok {
 					headingKey[name] = e.Provider.ID
 				}

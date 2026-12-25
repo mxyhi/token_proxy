@@ -23,6 +23,10 @@ type GroupPlan struct {
 	// request, and isn't asked for a preview — the rows are in their
 	// listed order.
 	Depends string `json:"depends,omitempty"`
+	// Media: no chat goes to the group, whose members make images or
+	// videos or serve speech, transcriptions, embeddings or rerank. Its
+	// rows are weighed as such a request is (candidate.media).
+	Media bool `json:"media,omitempty"`
 	// Rows are the keys and accounts in the order a request would try
 	// them, the first first; Out those it leaves out now (paused, at a
 	// cap, without the model).
@@ -66,10 +70,13 @@ func PlanGroup(g provider.Group) GroupPlan {
 		out.Depends = "plugin"
 	}
 	ms := provider.MembersOf(g)
+	pl := planned{dry: true, decides: g.Decides()}
 	if len(ms) == 0 {
-		// no chat goes to it: where its embedding, speech, transcription
-		// or rerank requests would go
-		ms = provider.ServingMembersOf(g)
+		// no chat goes to it: where a request for what its members make
+		// or serve would go
+		ms = provider.NoChatMembersOf(g)
+		out.Media = len(ms) > 0
+		pl.media = out.Media
 	}
 	live, paused := provider.PausedOut(g, ms, "", "", time.Now(), amountUsed)
 	// the member a row is of: the one reached through the row's own
@@ -90,7 +97,7 @@ func PlanGroup(g provider.Group) GroupPlan {
 		return first
 	}
 	if len(live) > 0 {
-		cs, pl := planGroupAs(g, live, planFrom, true)
+		cs, pl := planGroupFor(g, live, planFrom, pl)
 		for i, c := range cs {
 			if i >= len(pl.order) {
 				break
@@ -124,11 +131,11 @@ func PlanGroup(g provider.Group) GroupPlan {
 
 // shareOut sets each row's Share: its member's weight over those of the
 // members with a row awake, as the group's round shares requests among
-// those not resting.
+// those not resting nor signed out.
 func shareOut(g provider.Group, rows []PlanRow) {
 	seen, total := map[string]bool{}, 0.0
 	for _, r := range rows {
-		if r.Rest == nil && !seen[r.Member] {
+		if r.Rest == nil && !r.SignedOut && !seen[r.Member] {
 			seen[r.Member] = true
 			total += g.MemberWeight(r.Member)
 		}

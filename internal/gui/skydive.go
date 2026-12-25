@@ -22,6 +22,8 @@ import (
 	"github.com/yetone/magpie/internal/skydive"
 	"github.com/yetone/magpie/internal/skydive/live"
 	"github.com/yetone/magpie/internal/skydive/memory"
+	"github.com/yetone/magpie/internal/skydive/turn"
+	"github.com/yetone/magpie/internal/uilang"
 )
 
 // Skydive in the app: a small window over everything, opened by a shortcut,
@@ -87,6 +89,10 @@ type skydiveDesk struct {
 	most      func(skydive.View, bool) time.Duration // skydiveIdle
 	saves     func() string                          // downloads
 
+	own  func() bool  // live.Own
+	old  func() bool  // live.OldGrants
+	back func() error // live.GiveBack
+
 	mu     sync.Mutex
 	client *skydive.Client
 	closed bool
@@ -102,7 +108,8 @@ type skydiveDesk struct {
 }
 
 func newSkydiveDesk(available bool, make func() *skydive.Client) *skydiveDesk {
-	return &skydiveDesk{available: available, make: make, most: skydiveIdle, saves: downloads}
+	return &skydiveDesk{available: available, make: make, most: skydiveIdle, saves: downloads,
+		own: live.Own, old: live.OldGrants, back: live.GiveBack}
 }
 
 // theSkydive is the app's.
@@ -233,7 +240,7 @@ func (d *skydiveDesk) ahead(s settings.Settings) {
 	d.asked = time.Now() // the engine stays for as long as it waits
 	d.mu.Unlock()
 	c := d.session()
-	conf, _ := d.config(s.SkydivePrefs, false)
+	conf, _ := d.config(s, false)
 	_ = c.Do(skydive.Order{Do: "ahead", Config: conf})
 }
 
@@ -250,12 +257,13 @@ func (d *skydiveDesk) unasked() {
 
 // config is a session as the user's choices have it, and whether the
 // keyboard is in the window now.
-func (d *skydiveDesk) config(p settings.SkydivePrefs, voice bool) (*skydive.Config, bool) {
+func (d *skydiveDesk) config(s settings.Settings, voice bool) (*skydive.Config, bool) {
+	p := s.SkydivePrefs
 	c := &skydive.Config{Model: skydive.ModelDefault, Speed: skydiveSpeed(p), Display: p.Display, Voice: voice,
 		Instructions: p.Instructions, Folder: p.Folder, SeeComposer: p.SeeComposer}
 	switch {
 	case p.By != "":
-		c.Model = p.By
+		c.Model, c.Speech = p.By, skydiveSpeech(s)
 	case p.Model == "fastest":
 		c.Model = skydive.ModelFastest
 	}
@@ -263,6 +271,22 @@ func (d *skydiveDesk) config(p settings.SkydivePrefs, voice bool) (*skydive.Conf
 	defer d.mu.Unlock()
 	c.Composer, c.Shades = slices.Clone(d.ids), slices.Clone(d.shades)
 	return c, d.typing
+}
+
+// systemLangs are the languages the user has the system in (uilang.Systems).
+var systemLangs = uilang.Systems
+
+// skydiveSpeech is the language the user chose to be heard in, else the ones
+// they use: magpie's, if they picked it, and the system's.
+func skydiveSpeech(s settings.Settings) (l turn.Speech) {
+	if l.Language = s.SkydivePrefs.Language; l.Language != "" {
+		return l
+	}
+	if s.Lang != "" && s.Lang != "system" {
+		l.Known = append(l.Known, s.Lang)
+	}
+	l.Known = append(l.Known, systemLangs()...)
+	return l
 }
 
 func skydiveSpeed(p settings.SkydivePrefs) skydive.Speed {
@@ -303,6 +327,8 @@ func (d *skydiveDesk) do(host skydiver, a skydiveAsk) error {
 			return errors.New("no such permission")
 		}
 		return host.OpenURL(skydivePanes[a.Which])
+	case "giveback": // what macOS allowed magpie itself, before the engine was its own app
+		return d.back()
 	case "status", "ask":
 		// the displays and the system's permissions, which the page shows
 		// before Skydive is turned on
@@ -341,7 +367,7 @@ func (d *skydiveDesk) do(host skydiver, a skydiveAsk) error {
 		if a.Do != "text" && (a.Do != "voice" || !a.On) {
 			return nil // about a session that is over
 		}
-		conf, typing := d.config(s.SkydivePrefs, a.Do == "voice")
+		conf, typing := d.config(s, a.Do == "voice")
 		if err := c.Do(skydive.Order{Do: "start", Config: conf}); err != nil {
 			return err
 		}
@@ -519,6 +545,10 @@ type skydiveJSON struct {
 	// Look is how the user has magpie look, which the window follows while
 	// it is up.
 	Look *skydiveLook `json:"look,omitempty"`
+	// Own: macOS allows the engine by a name of its own, "magpie Skydive".
+	// Old: magpie itself still has the permissions from before that.
+	Own bool `json:"own,omitempty"`
+	Old bool `json:"old,omitempty"`
 }
 
 // skydiveLook is what the Skydive window takes of Settings › Appearance. Key
@@ -617,9 +647,10 @@ func (d *skydiveDesk) state(v skydive.View) skydiveJSON {
 	s, accounts := settings.Load(), skydiveAccounts()
 	name := d.named(s.SkydivePrefs.By)
 	reads := name != "" && !s.RedactImagesOff && readerNow() != ""
+	own, old := d.own(), d.old()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return skydiveJSON{Available: true, On: s.Skydive, Shown: d.shown, Shortcut: d.bound, Taken: d.taken, Prefs: &s.SkydivePrefs, ByName: name, ReadsPictures: reads, View: &v, Accounts: accounts, Kept: memory.Kept(), WordsOff: gateway.HidesRequestText(), Look: lookOf(s)}
+	return skydiveJSON{Available: true, On: s.Skydive, Shown: d.shown, Shortcut: d.bound, Taken: d.taken, Prefs: &s.SkydivePrefs, ByName: name, ReadsPictures: reads, View: &v, Accounts: accounts, Kept: memory.Kept(), WordsOff: gateway.HidesRequestText(), Look: lookOf(s), Own: own, Old: old}
 }
 
 // here is the app behind the page's windows, or nil where Skydive doesn't

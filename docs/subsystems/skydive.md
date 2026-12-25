@@ -19,7 +19,8 @@ turns it on.
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Engine | [`internal/skydive`](../../internal/skydive): `engine.go`, `exec.go`, `drawing.go`, `peer.go`, `native_darwin.*` | A process of its own, magpie's binary run as `skydive-engine` (`EngineCommand`). Captures the screen and the microphone, holds the WebRTC connection, does the commands, watches the user's own input. |
+| Engine | [`internal/skydive`](../../internal/skydive): `engine.go`, `exec.go`, `drawing.go`, `peer.go`, `native_darwin.*` | A process of its own: magpie's binary run as `skydive-engine` (`EngineCommand`), or [`app`](../../internal/skydive/app) where magpie.app holds that. Captures the screen and the microphone, holds the WebRTC connection, does the commands, watches the user's own input. |
+| Engine's app | [`app`](../../internal/skydive/app), `child_darwin.go` (`Own`), [`build/darwin/skydive`](../../build/darwin/skydive), [`internal/farend`](../../internal/farend) | "magpie Skydive", a program with the engine alone, signed as an app of its own in `magpie.app/Contents/Helpers`. `make app SKYDIVE_APP=1` puts it there; releases don't yet (#11191). |
 | Client | `client.go`, [`live`](../../internal/skydive/live) | In the app. Starts the engine, posts its offer to the gateway, keeps the `View` that the window shows, reads the allowance. |
 | Bridge | [`bridge`](../../internal/skydive/bridge) | In the gateway. Ends the engine's connection and has its own to OpenAI: passes the picture and the sound on, and gives each data channel message to the gateway first. |
 | Driver | [`driver`](../../internal/skydive/driver) | In the gateway, for a session another model works. Has the model do the task a picture at a time. |
@@ -41,6 +42,31 @@ grants and no more. Opened through macOS (`open magpie.app --args
 skydive-engine`) or started to answer for itself, it would have magpie's
 grants, and it ends at once (`TestEngineTakesNoOrdersOnItsOwn`). A trial by
 hand is started from a terminal or by the app, not through `open`.
+
+The engine's app is the other way round. magpie starts it to answer for
+itself (`proc.StartOwn`), so macOS gives the screen and the keys to
+`com.mxyhi.token-proxy.magpie.skydive`, not to TPX and what TPX starts. Anybody can
+start it, so it asks who gives the orders before it takes any
+(`magpieOrders`, `farend.Check`): its stdin has to be one end of a socketpair
+whose other end was made and is held by a running `com.mxyhi.token-proxy.magpie` of the
+same signing team, under the hardened runtime and with no debugger. A pipe, a
+file, a listening address, an end that another program was given and a magpie
+that others can put code into are refused
+(`TestOwnEngineTakesMagpiesOrdersAlone`, `TestAnEndHandedOver`,
+`TestAConnectionToAnAddress`, `TestAnotherProgram`).
+
+`live.spawn` starts it when it is beside a signed magpie (`ownApp`), and then
+nothing else: refused, it doesn't fall back to the engine in magpie. It starts
+in `/`, as macOS starts an app: a program that answers for itself is asked
+about before it may read a removable volume or the user's Documents, a folder
+it was started in included, and waits until the user answers. So it does once
+where magpie.app itself is on an external drive. A magpie
+with another home folder than the user's own (a trial, a test) doesn't start
+it (`TestOwnEngineNotForAnotherHome`). None of this is a wall against a
+program that runs as the user and writes magpie's settings: it can choose the
+model, and a session still waits for the user's own words. An unsigned build
+has no team to ask for and keeps the engine in its own binary
+(`TestOwnAppNeedsASignedMagpie`).
 
 `/api/skydive…` answers only the app's own windows (`skydiveDesk.from`,
 `appPageOnly`): not a browser's page, `magpie web` or another computer
@@ -251,6 +277,18 @@ help it: one that writes down what is said, and the Mac's own voice.
   the gateway's own `/v1/audio/transcriptions`, as a request of the same client
   (`skydive_voice.go`). So **what is said goes to that model's provider**, and
   is counted and limited there. Silence is sent to nobody.
+- **It is written down in the user's language** (`skydive_speech.go`). A
+  transcription model takes a few words of Chinese for Korean or Japanese
+  (#11427), and one that is told a language writes that one whatever is
+  spoken. So the offer says which languages the user has magpie and the Mac in
+  (`session.speech.known`, never told to ChatGPT), a piece is first asked for
+  with none, and only what comes back in Chinese, Japanese or Korean when
+  theirs is another of the three is asked for once more, in theirs. A second
+  answer that is no better leaves the first
+  (`TestSkydiveHeardInTheirLanguage`). Someone whose Mac says nothing of the
+  language they speak chooses it under Advanced (`session.speech.language`):
+  it is then sent with every piece, unless the model refuses it
+  (`TestSkydiveLanguageRefused`).
 - **The words go the way typed ones go**, masked as those are. They stop the
   ask the model is at, so what is said while it works is heeded at once
   (`driver.Hear`). The client is told them (`input.audio.transcribed`) and
@@ -540,6 +578,13 @@ and a change in Settings ends the wait of that read (`skydiveDesk.looked`,
   (`TestSkydiveDark`).
 - With less transparency asked of macOS the ground is solid, with more contrast
   there is also a line round it.
+- An input method draws its candidates over the window typed into when the text
+  system has that window's level (`kTSMDocumentWindowLevelPropertyTag`). AppKit
+  gets it from the view's `windowLevel`, which `NSTextView` has and `WKWebView`
+  doesn't, so they were drawn under this window and the quick panel, both at a
+  menu bar extra's level. `sayInputLevel` gives every page of magpie's that
+  answer before either is made (#11305, `TestSkydiveWindowGround`,
+  `TestPanelJoinsFullScreenSpaces`).
 
 It is one row with a field, and at the row's end only what can be done now:
 Send for words, Stop at work, and to go on after a stop. A state of a few words
@@ -548,6 +593,17 @@ answer, a question and what went wrong have a line of their own, for the field
 has no room for them, and can be read while the user types. The line is read
 out in either case (`line` in `window.js`). Six languages have to fit the
 field beside its widest row (`skydive-window.test.cjs`).
+
+An answer is another model's last words (the label of `computer.turn.finished`).
+ChatGPT's own model sends no words with a task's end, so there is none to show
+for it. An answer keeps its line breaks, can be marked and copied, and takes
+ten lines and a half at most: past that it scrolls, by the keyboard too, and
+the half line shows that there is more. A screen less than 768 points high has
+six lines and a half of it, so that six lines being typed over it fit too, at
+the largest text size. No timer takes it away. It stays while the user types,
+for it can end with a question, and when the session ends by itself for want of
+work. It goes when the next words are sent or said, or the next task starts
+(`reply` in `window.js`).
 
 While the user speaks, rings go out from the microphone's button, the farther
 and the clearer the louder they are; with less motion its ground answers
@@ -610,11 +666,17 @@ happened with a fixed text and numbers. Anything else in it goes through
 
 ## macOS's permissions
 
-Screen Recording and Accessibility are needed, the microphone for voice. macOS
-gives them to magpie, not to the engine alone, so what magpie starts, an agent
-included, can use them too (#11191). The page says so under the list. The microphone
-is asked for on the first use of voice, and the question may stand while the
-session goes on (`TestMicrophoneQuestionStands`).
+Screen Recording and Accessibility are needed, the microphone for voice. With
+the engine in magpie's binary macOS gives them to magpie, not to the engine
+alone, so what magpie starts, an agent included, can use them too (#11191).
+The page says so under the list. The engine's app has its own, and the page
+says its name in System Settings (`live.Own`). magpie keeps what it was
+allowed before that until the user presses Take it back, which has `tccutil`
+forget magpie's Screen Recording and Accessibility and nothing else
+(`live.GiveBack`, `TestGiveBack`): the page offers it once the engine has its
+own, or while Skydive is off (`live.OldGrants`). The microphone is asked for
+on the first use of voice, and the question may stand while the session goes
+on (`TestMicrophoneQuestionStands`).
 
 ## Lock order
 

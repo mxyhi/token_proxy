@@ -265,6 +265,8 @@ var turnRules = struct {
 	// compacted is each conversation (ruleConv) magpie saw compact, until
 	// its next request: the key its turn was decided under then
 	compacted map[string]compaction
+	// when m and compacted are trimmed (trimMap)
+	bound, compactedBound mapBound
 }{m: map[string]turnRule{}, compacted: map[string]compaction{}}
 
 // compaction is a conversation's compaction as ruleFor saw it: the rule
@@ -376,7 +378,7 @@ func carryCompacted(key string, req *Request, tr turnRule, had bool, turn int, w
 	conv := ruleConv(key)
 	if compacting(req) {
 		if had {
-			turnRules.compacted[conv] = compaction{from: key, at: now}
+			keepCompaction(conv, compaction{from: key, at: now}, now)
 		}
 		return turnRule{}, false
 	}
@@ -421,7 +423,7 @@ func carryCompacted(key string, req *Request, tr turnRule, had bool, turn int, w
 		return turnRule{}, false
 	}
 	was.turn = turn
-	turnRules.m[key] = was
+	keepRule(key, was, now)
 	return was, true
 }
 
@@ -457,7 +459,7 @@ func carryRewritten(key string, req *Request, had bool, turn int, said string, n
 		return turnRule{}, false
 	}
 	was.turn = turn
-	turnRules.m[key] = was
+	keepRule(key, was, now)
 	return was, true
 }
 
@@ -678,7 +680,7 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 		}
 		if grown, ok := outgrown(g, ctx, hit, q); ok {
 			hit = grown
-			turnRules.m[key] = turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: tr.down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.downAt}
+			keepRule(key, turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, down: tr.down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.downAt}, now)
 			return hit
 		}
 		if up, ok := stepUp(g, ctx, tr, hit, q, steps); ok {
@@ -687,7 +689,7 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 			// before keeps that it was, and moves down no more
 			hit = up
 			hit.Down = tr.down
-			turnRules.m[key] = turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentHard, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, step: hit.Step, down: tr.down, reqs: tr.reqs + 1, upAt: cmp.Or(tr.upAt, tr.reqs+1), downAt: tr.downAt}
+			keepRule(key, turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentHard, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, step: hit.Step, down: tr.down, reqs: tr.reqs + 1, upAt: cmp.Or(tr.upAt, tr.reqs+1), downAt: tr.downAt}, now)
 			return hit
 		} else if dn, ok := stepDown(g, ctx, tr, hit, q, steps, down, downCost); ok {
 			// held on the easy rule from here, which a stuck round can
@@ -697,7 +699,7 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 			// requests, instead of spending the strong model's price on
 			// the rest of it; the trace names the latest move, this one
 			hit = dn
-			turnRules.m[key] = turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentEasy, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, step: tr.step, down: hit.Down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.reqs + 1}
+			keepRule(key, turnRule{turn: turn, said: tr.said, nth: tr.nth, use: hit.Use, n: hit.N, at: now, input: tr.input, intent: q.Intent, ruleIntent: provider.IntentEasy, by: tr.by, effort: tr.effort, wanted: tr.wanted, answered: tr.answered, size: size, hour: tr.hour, cold: tr.cold, step: tr.step, down: hit.Down, reqs: tr.reqs + 1, upAt: tr.upAt, downAt: tr.reqs + 1}, now)
 			return hit
 		} else if hit.Held && tr.step != nil && (tr.down == nil || tr.ruleIntent == provider.IntentHard) {
 			hit.Step, hit.Down = tr.step, tr.down // moved up earlier in the turn, and held there
@@ -710,7 +712,7 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 				if cur.reqs > 0 {
 					cur.reqs++
 				}
-				turnRules.m[key] = cur
+				keepRule(key, cur, now)
 			}
 		}
 		return hit
@@ -869,19 +871,7 @@ func ruleIn(key string, g provider.Group, ms []provider.Member, req *Request, ag
 		// answered while the classifier was asked
 		input, answered, hour, cold, by = cur.input, cur.answered, cur.hour, cur.cold, cur.by
 	}
-	turnRules.m[key] = turnRule{turn: turn, said: said, nth: nth, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold, reqs: 1}
-	if len(turnRules.m) > 4096 {
-		for k, tr := range turnRules.m {
-			if now.Sub(tr.at) > stickKeep {
-				delete(turnRules.m, k)
-			}
-		}
-		for k, c := range turnRules.compacted {
-			if now.Sub(c.at) > stickKeep {
-				delete(turnRules.compacted, k)
-			}
-		}
-	}
+	keepRule(key, turnRule{turn: turn, said: said, nth: nth, use: hit.Use, n: hit.N, at: now, input: input, intent: q.Intent, ruleIntent: ruleIntent, by: by, effort: hit.Pick, wanted: hit.Wanted, answered: answered, size: size, hour: hour, cold: cold, reqs: 1}, now)
 	return hit
 }
 
@@ -1253,7 +1243,7 @@ func ruleAnswered(key string, u Usage, cold time.Duration, c candidate) {
 			by.before = &priorAnswer{by: was, at: tr.answered, input: tr.input, cold: tr.cold, hour: tr.hour}
 		}
 		tr.input, tr.answered, tr.hour, tr.cold, tr.by = n, now, tr.hour.after(u, now), cold, by
-		turnRules.m[key] = tr
+		keepRule(key, tr, now)
 	}
 }
 
@@ -1525,7 +1515,7 @@ func (s *Server) nestedRules(at string, req *Request, agent string, ask classifi
 		if h == nil || h.Use == "" {
 			continue
 		}
-		cands, pl = ruleOver(h, subMs, cands, pl, aff, lead.Groups()[:depth+1])
+		cands, pl = ruleOver(h, subMs, cands, pl, aff, lead.Via[:depth+1])
 		if led := ruleLed(h, subMs, cands); strings.HasPrefix(led, provider.GroupPrefix) {
 			// further down, the way the group it chose has its models
 			ms = homed(ms, append(slices.Clone(lead.Path[:depth+1]), led))
@@ -1656,13 +1646,14 @@ func ruleOrder(hit *RuleHit, ms []provider.Member) []provider.Member {
 }
 
 // ruleFirst puts first the keys or accounts of the members in ms that
-// aren't resting, a member's before the next's and each's in the order
-// they had; everyone else follows as they were, to fail over to. own is
-// how many of ms are the rule's own members, ahead of the rules after
-// it's. lead is the one in ms whose goes first, -1 when none is ready.
+// aren't resting nor signed out (signed_out.go), a member's before the
+// next's and each's in the order they had; everyone else follows as they
+// were, to fail over to. own is how many of ms are the rule's own members,
+// ahead of the rules after it's. lead is the one in ms whose goes first, -1
+// when none is ready.
 func ruleFirst(ms []provider.Member, cs []candidate, pl planned, own int, home map[int]bool) (out []candidate, _ planned, lead int) {
 	rank := func(i int) int {
-		if pl.order[i].Rest != nil {
+		if pl.order[i].Rest != nil || pl.order[i].SignedOut {
 			return -1
 		}
 		at := slices.IndexFunc(ms, func(m provider.Member) bool { return ofMember(cs[i], m) })
@@ -1721,8 +1712,8 @@ func ruleFirst(ms []provider.Member, cs []candidate, pl planned, own int, home m
 // going outside it. One kept outside it, which took over when it failed,
 // isn't held there: the turn goes back to the rule's member once one of it
 // is ready again, its rest over.
-func ruleOver(hit *RuleHit, ms []provider.Member, cs []candidate, pl planned, aff *Affinity, via []string) (out []candidate, plan planned) {
-	defer func() { homeCands(out, ruleMembers(hit, ms), plan.order, via) }()
+func ruleOver(hit *RuleHit, ms []provider.Member, cs []candidate, pl planned, aff *Affinity, above []provider.Group) (out []candidate, plan planned) {
+	defer func() { homeCands(out, ruleMembers(hit, ms), plan.order, above) }()
 	if hit.UseEffort != "" {
 		hit.members = ruleMembers(hit, ms)
 	}
@@ -1745,7 +1736,7 @@ func ruleOver(hit *RuleHit, ms []provider.Member, cs []candidate, pl planned, af
 		}
 		best := -1
 		for i := range cs {
-			if p := place(i); p >= 0 && pl.order[i].Rest == nil && (best < 0 || p < best) {
+			if p := place(i); p >= 0 && pl.order[i].Rest == nil && !pl.order[i].SignedOut && (best < 0 || p < best) {
 				best = p
 			}
 		}
@@ -1824,17 +1815,24 @@ func ruleEffort(c candidate, hit *RuleHit, nested []NestedRule, ms []provider.Me
 }
 
 // homeCands sends the keys or accounts of the rule's members as the
-// member the rule names has them: fast, and its first token's wait, where
-// a group ahead of it has the same model too (#2361), with the trace
-// following that place and the full parent path for a nested group's rule.
+// member the rule names has them: fast, its first token's wait and how long
+// it is waited out, where a group ahead of it has the same model too
+// (#2361), with the trace following that place. above are the groups the
+// rule's own group is reached through, itself last, none for the group
+// asked for: a nested group's rule has its members from that group down
+// (Member.Below), so what they set of the two waits is above's when no
+// group further in sets its own (Pluviophile on Discord).
 // A trace row is written only where order has one for the candidate: a
 // plan shorter than cs (none made) leaves the candidates homed, untraced.
-func homeCands(cs []candidate, ms []provider.Member, order []Weighed, via []string) {
+func homeCands(cs []candidate, ms []provider.Member, order []Weighed, above []provider.Group) {
 	for i := range cs {
 		if j := slices.IndexFunc(ms, func(m provider.Member) bool { return ofMember(cs[i], m) }); j >= 0 {
-			cs[i].fast, cs[i].ultra, cs[i].firstToken = ms[j].Fast, ms[j].Ultra, innerFirstToken(ms[j])
+			m := ms[j]
+			m.Via = slices.Concat(above, m.Via)
+			cs[i].fast, cs[i].ultra = m.Fast, m.Ultra
+			cs[i].firstToken, cs[i].patience = innerFirstToken(m), innerPatience(m)
 			if i < len(order) {
-				order[i].Via = append(slices.Clone(via), ms[j].Groups()...)
+				order[i].Via = m.Groups()
 			}
 		}
 	}

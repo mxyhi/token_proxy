@@ -132,8 +132,8 @@ func TestPlanImportThenUse(t *testing.T) {
 	if plan.Members[0].Here != "" {
 		t.Errorf("a pick this magpie hasn't is %q, want left out", plan.Members[0].Here)
 	}
-	if MembersHere([]string{"a/x", "custom/y", "zz/none"}) != 2 {
-		t.Errorf("MembersHere = %d, want 2", MembersHere([]string{"a/x", "custom/y", "zz/none"}))
+	if here, of := SharedHere([]string{"a/x", "custom/y", "zz/none"}, nil); here != 2 || of != 3 {
+		t.Errorf("SharedHere = %d of %d, want 2 of 3", here, of)
 	}
 }
 
@@ -161,5 +161,118 @@ func TestImportSharedOverReplaces(t *testing.T) {
 	}
 	if g := sharedAt(t, res.ID); !slices.Equal(g.Members, []string{"a/x", "a/y"}) {
 		t.Errorf("members %v", g.Members)
+	}
+}
+
+// So does a group whose models a pattern finds: each thing it says of one,
+// not its members and rules alone (NG_shiyu on X, whose public group said
+// custom/* and weighed the models as qoder-team/…).
+func TestPublicGroupNamesPatternModelsCustom(t *testing.T) {
+	shareHome(t, Provider{ID: "myrelay", Name: "My Relay", Key: "sk-relay", Chat: "http://127.0.0.1:1/v1", Models: []string{"a", "b", "c"}})
+	if err := SaveGroup(Group{Name: "All", Match: []string{"myrelay/*"}, Routing: Weighted, Placed: []string{"myrelay/c", "myrelay/a", "myrelay/b"},
+		Weights: map[string]int{"myrelay/a": 3, "myrelay/b": 2}, WeightTenths: map[string]int{"myrelay/b": 25}, Caps: map[string]int{"myrelay/a": 2},
+		EffortMaps: map[string]map[string]string{"myrelay/a": {"low": "high"}}, Off: []string{"myrelay/c"}, Review: "myrelay/a", Pick: "myrelay/b",
+		Rules: []Rule{{Use: "myrelay/a", More: []string{"myrelay/b"}, Tokens: 9}}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := PublicGroup("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(s)
+	if strings.Contains(string(raw), "myrelay") {
+		t.Errorf("the public group names the relay: %s", raw)
+	}
+	g := s.Group
+	if g.MemberWeight("custom/a") != 3 || g.MemberWeight("custom/b") != 2.5 || g.Caps["custom/a"] != 2 || g.EffortMaps["custom/a"]["low"] != "high" ||
+		!slices.Equal(g.Off, []string{"custom/c"}) || g.Review != "custom/a" || g.Rules[0].Use != "custom/a" {
+		t.Errorf("not all it says of its models is there: %s", raw)
+	}
+	if here := sharedAt(t, "all"); here.MemberWeight("myrelay/a") != 3 || here.Review != "myrelay/a" {
+		t.Errorf("sharing changed the group here: %+v", here)
+	}
+}
+
+// On a computer a provider short (Group.away), the group shared again from
+// there says no more of that provider than the one it came from: its
+// user's own name for it is "custom", a built-in's id stays.
+func TestPublicGroupNamesAwayProvidersCustom(t *testing.T) {
+	shareHome(t, Provider{ID: "near", Name: "Near", Preset: "deepseek", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"a"}})
+	if err := SaveGroup(Group{Name: "All", Members: []string{"near/a", "theirs/named"}, Match: []string{"myrelay/*", "claude/*", "openrouter/*", "*/glm-*"}, Routing: Weighted,
+		Weights: map[string]int{"myrelay/a": 3, "claude/x": 4}, Rules: []Rule{{Use: "myrelay/a", Tokens: 9}, {Use: "openrouter/b", Images: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := PublicGroup("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := s.Group
+	if !slices.Equal(g.Members, []string{"deepseek/a", "custom/named"}) || !slices.Equal(g.Match, []string{"custom/*", "claude/*", "openrouter/*", "*/glm-*"}) ||
+		g.MemberWeight("custom/a") != 3 || g.MemberWeight("claude/x") != 4 || g.Rules[0].Use != "custom/a" || g.Rules[1].Use != "openrouter/b" {
+		t.Errorf("shared from a computer without them: %+v", g)
+	}
+}
+
+// The gallery counts what this magpie can serve: a member of a provider
+// that is off, or lists no such model, isn't here unless another serves
+// it; a pattern is here when a model is one it takes, whoever's it is; and
+// one that says only whose models counts as none (NG_shiyu on X: 0/0).
+func TestSharedHereCountsWhatIsServed(t *testing.T) {
+	shareHome(t,
+		Provider{ID: "a", Name: "A", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"x", "glm-5"}},
+		Provider{ID: "off", Name: "Off", Key: "k", Chat: "http://127.0.0.1:1/v1", Models: []string{"x", "z"}, Off: true},
+	)
+	for _, c := range []struct {
+		members, match []string
+		here, of       int
+	}{
+		{nil, nil, 0, 0},
+		{[]string{"a/x", "theirs/x", "off/x"}, nil, 3, 3},
+		{[]string{"a/gone", "off/z", "theirs/none"}, nil, 0, 3},
+		{[]string{"a/x"}, []string{"a/*", "free:custom/*"}, 2, 3}, // one pattern matches, one doesn't
+		{nil, []string{"custom/*"}, 0, 0},
+		{nil, []string{"re:custom/.*", "free:custom/*", "re:("}, 0, 0},
+		{nil, []string{"off/*"}, 0, 1}, // a provider here that serves none now
+		{nil, []string{"a/*"}, 1, 1},
+		{nil, []string{"custom/glm-*", "re:custom/glm.*", "custom/gpt-*", "*/glm-*", "*/gpt-*"}, 1, 5}, // the user's own provider isn't here
+		{nil, []string{"free:custom/glm-*"}, 0, 1},                                                     // none here is marked free
+		{[]string{"theirs/x", "*/glm-*"}, []string{"custom/*", "custom/*"}, 2, 3},                      // each pattern once
+	} {
+		if here, of := SharedHere(c.members, c.match); here != c.here || of != c.of {
+			t.Errorf("%v %v: %d of %d, want %d of %d", c.members, c.match, here, of, c.here, c.of)
+		}
+		// the group's page dots each row and counts them: the same count
+		plan := PlanImport(SharedGroup{Magpie: ShareMark, Version: ShareVersion, Group: Group{Name: "Shared", Members: c.members, Match: c.match}}, nil, false)
+		here, of := 0, len(plan.Members)+len(plan.Patterns)
+		for _, m := range plan.Members {
+			if m.Served {
+				here++
+			}
+		}
+		for _, p := range plan.Patterns {
+			if p.Models > 0 {
+				here++
+			}
+		}
+		if here != c.here || c.of > 0 && of != c.of {
+			t.Errorf("%v %v: its page has %d of %d, want %d of %d", c.members, c.match, here, of, c.here, c.of)
+		}
+	}
+}
+
+// A pattern over free models, and an expression that begins with its
+// provider, name the provider as any other member does: a built-in's
+// stays, the user's own is "custom", and "free:" and "re:" stay on.
+func TestPublicMemberNamesPatterns(t *testing.T) {
+	shareHome(t, Provider{ID: "myrelay", Name: "My Relay", Key: "sk-relay", Chat: "http://127.0.0.1:1/v1", Models: []string{"a"}})
+	for ref, want := range map[string]string{
+		"myrelay/*": "custom/*", "gone/*": "custom/*", "openrouter/*": "openrouter/*", "*/glm-*": "*/glm-*", "group/x": "group/x",
+		"free:myrelay/*": "free:custom/*", "free:gone/*": "free:custom/*", "free:openrouter/*": "free:openrouter/*", "free:*": "free:*",
+		"re:^myrelay/a": "re:^custom/a", "free:re:^myrelay/": "free:re:^custom/", "re:^openrouter/.*free$": "re:^openrouter/.*free$",
+		"re:glm-(4|5)": "re:glm-(4|5)", "re:^(a|b)/c": "re:^(a|b)/c",
+	} {
+		if got := publicMember(ref); got != want {
+			t.Errorf("%s is shared as %s, want %s", ref, got, want)
+		}
 	}
 }

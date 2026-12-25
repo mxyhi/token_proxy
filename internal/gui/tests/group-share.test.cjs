@@ -52,27 +52,32 @@ const KEYS = ["Share…", "Shared…", "Share {name}", "{name} is shared", "Titl
   "used by 1", "used by {n}", "Yours", "Imported", "No shared group matches", "No group is shared yet",
   "This group is no longer shared: its author stopped sharing it, or it was taken down", "Sharing isn't available in this magpie",
   "Couldn't reach usemagpie.ai: {error}", "None of its models is in your magpie: add a provider that serves one first",
-  "Its author shared a newer version", "Review", "Not now", "Found by magpie: change it first to make it yours"];
+  "Its author shared a newer version", "Take a look", "Not now", "Found by magpie: change it first to make it yours"];
 const SHARED = '{"magpie":"routing-group","version":1,"group":{"name":"One","members":["a/x","a/m"]}}';
-const CARD = { id: "g9", url: "https://usemagpie.ai/g/g9", title: "Cheap first", description: "deepseek, then x", author: "ann", version: 1, members: ["deepseek/deepseek-v4", "a/x"], routing: "order", rules: 2, uses: 3, likes: 2, here: 1, updated: Date.now() - 2 * 86400e3 };
+// a share's management token, as groups/token answers it: no one's
+const TOKEN = "mgs_abcdefghijkl_" + "page-canary-".repeat(4).slice(0, 43);
+const CARD = { id: "g9", url: "https://usemagpie.ai/g/g9", title: "Cheap first", description: "deepseek, then x", author: "ann", version: 1, members: ["deepseek/deepseek-v4", "a/x"], routing: "order", rules: 2, uses: 3, likes: 2, here: 1, of: 2, updated: Date.now() - 2 * 86400e3 };
 // a card with less to say beside it: its foot level with CARD's all the same
-const BARE = { id: "g8", url: "https://usemagpie.ai/g/g8", title: "Bare", version: 1, members: ["a/x"], likes: 0, here: 1 };
+const BARE = { id: "g8", url: "https://usemagpie.ai/g/g8", title: "Bare", version: 1, members: ["a/x"], likes: 0, here: 1, of: 1 };
 
 // plan is the preview of a shared group here: a/x is here, with b/x the
 // same model; custom/y isn't; a pick in use goes with it
 function plan(use) {
-  const m = [{ shared: "a/x", here: "a/x", same: ["b/x"] }, { shared: "custom/y", here: "" }];
+  const m = [{ shared: "a/x", here: "a/x", served: true, same: ["b/x"] }, { shared: "custom/y", here: "" }];
   if (use && "a/x" in use) m[0].here = use["a/x"];
   return { name: "One", routing: "order", members: m, rules: 1, dropped: 1, empty: !m[0].here };
 }
 
-function serve(lang, posts) {
+function serve(lang, posts, start = {}) {
   let list = [
     group("one", "One", ["a/x", "a/m"], { routing: "order" }),
     group("two", "Two", ["a/m"]),
     group("auto-x", "x", ["a/x", "b/x"], { auto: true }),
   ];
-  let links = {};
+  let links = start.links || {};
+  // what another computer did to the share (groups/status), and what
+  // stands in the way here: a test sets them
+  const look = posts.look = { status: {}, updates: start.updates || { two: { id: "g7", version: 2, title: "Two" } } };
   let from = { two: { id: "g7", version: 1, title: "Two", at: "2026-11-20T00:00:00Z" } };
   const groups = () => ({ models, pools: [], deciders: [], found: true, groups: list, links, from });
   const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
@@ -94,26 +99,42 @@ function serve(lang, posts) {
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
     if (url.pathname === "/api/groups/savings") return json({});
+    if (url.pathname === "/api/copy" && look.nocopy) return json({ error: "no clipboard" }, 500);
     if (url.pathname === "/api/copy") { posts.push(["copy", body().text]); return json({}); }
     if (url.pathname === "/api/open") { posts.push(["open", body().url]); return json({}); }
     if (act) {
       const b = body();
       // what the page reads on its own (the gallery, updates, a card's
       // savings, what the groups saved over them) isn't a step taken
-      if (act !== "community" && act !== "updates" && act !== "savings" && act !== "saved") posts.push([act, b]);
+      if (act !== "community" && act !== "updates" && act !== "savings" && act !== "saved" && act !== "status") posts.push([act, b]);
       switch (act) {
         case "share": return json({ ...groups(), shared: SHARED });
         case "public": return json({ shared: { magpie: "routing-group", version: 1, group: { name: "One", members: ["custom/x", "deepseek/deepseek-v4"] } } });
+        case "token": return json({ token: TOKEN });
+        case "status": {
+          if (!look.status.gone) return json({ status: look.status });
+          const { [b.id]: _, ...rest } = links;
+          links = rest;
+          return json({ status: look.status, groups: groups() });
+        }
+        case "manage": {
+          if (b.into) links = { ...links, [b.into]: { id: "abc", url: "https://usemagpie.ai/g/abc", version: 1, title: "Cheap first" } };
+          else list = [...list, group("one-2", "One 2", ["b/x"])];
+          return json({ ...groups(), published: { id: "abc" }, ...(b.into ? {} : { imported: { id: "one-2", name: "One 2" } }) });
+        }
         case "publish": {
+          if (look.status.newer && b.over !== look.status.newer) return json({ error: "newer", code: "share_newer", said: "A newer version was shared from another computer" }, 409);
+          look.status = {};
           links = { ...links, [b.id]: { ...b.meta, id: "abc", url: "https://usemagpie.ai/g/abc", version: (links[b.id]?.version || 0) + 1 } };
           return json({ ...groups(), published: links[b.id] });
         }
         case "unpublish": { const { [b.id]: _, ...rest } = links; links = rest; return json(groups()); }
         case "community": return json({ groups: [CARD, BARE], more: false });
         case "like": return json({ likes: b.on ? 3 : 2 });
-        case "updates": return json({ updates: { two: { id: "g7", version: 2, title: "Two" } } });
+        case "updates": posts.asked = (posts.asked || 0) + 1; await start.held; return json({ updates: look.updates });
         case "passover": { from = { ...from, two: { ...from.two, seen: b.version } }; return json(groups()); }
         case "preview": case "import": {
+          if (act === "preview" && String(b.text).startsWith("mgs_")) return json({ text: "", manage: true, source: { ...CARD, id: "abc" }, plan: plan(b.use), into: "two" });
           // a pasted link is its group's source, as the server reads it
           const source = b.source || String(b.text || "").match(/usemagpie\.ai\/g\/(\w+)/)?.[1];
           if (source === "gone") return json({ error: "gone", code: "group_gone", said: "This group is no longer shared: its author stopped sharing it, or it was taken down" }, 404);
@@ -133,7 +154,7 @@ function serve(lang, posts) {
   };
 }
 
-async function open(t, engine, lang, at, width = 420) {
+async function open(t, engine, lang, at, width = 420, start) {
   const errors = [], posts = [];
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   const page = await (await browser.newContext({ viewport: { width, height: 1800 }, reducedMotion: "reduce" })).newPage();
@@ -151,7 +172,7 @@ async function open(t, engine, lang, at, width = 420) {
   // WebKit reports a ResizeObserver round left to the next frame as a
   // page error; see group-duplicate.test.cjs
   page.on("pageerror", (e) => { if (!/^ResizeObserver loop completed with undelivered notifications/.test(e.message)) errors.push(e.stack || e.message); });
-  await page.route("**/*", serve(lang, posts));
+  await page.route("**/*", serve(lang, posts, start));
   // a web link opens in the browser (api's open): kept here, never fetched
   await page.addInitScript(() => { window.open = (u) => { window.opened = u; return null; }; });
   // the found groups shown, not folded below the user's (group-pin-found.test.cjs)
@@ -183,9 +204,9 @@ async function open(t, engine, lang, at, width = 420) {
   return { page, errors, posts, say, status, scrolled, snap };
 }
 
-async function within(loc, what) {
+async function within(loc, what, width = 420) {
   const b = await loc.boundingBox();
-  assert(b && b.x >= 0 && b.x + b.width <= 420, `${what} off the window: ${JSON.stringify(b)}`);
+  assert(b && b.x >= 0 && b.x + b.width <= width, `${what} off the window: ${JSON.stringify(b)}`);
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -350,6 +371,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await det.locator("h2").textContent(), "Cheap first");
       assert.deepEqual(posts.splice(0), [["preview", { source: "g9", into: "", use: {} }]]);
       assert.equal(await det.locator(".rt-gimp-m .to").nth(1).textContent(), await say("Not in your magpie"));
+      assert((await det.locator(".rt-gal-facts").textContent()).includes(await say("{here} of {n} models in your magpie", { here: 1, n: 2 })), "its page counts as its card");
       assert.deepEqual(await det.locator(".rt-gal-how dd").allTextContents(), [await say("In order"), await say("{n} rules", { n: 2 })]);
       await within(det, "the group");
       await snap("gallery-group", "#view-gallery .rt-gal");
@@ -433,6 +455,269 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.keyboard.press("Escape");
       await page.locator("#view-gallery").waitFor({ state: "hidden" });
       assert(await page.locator("#view-groups").isVisible(), "Escape didn't go back to the groups");
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+// A share managed from two of the user's computers (NG_shiyu on X). Its
+// sheet's Advanced copies the management token, saying what it is once it
+// is copied and showing it nowhere, not when the copy fails either.
+// Another computer's newer version is told of in the sheet, over Update,
+// with Review and Replace with mine, and its stop makes the sheet Share
+// again. In Import the token previews its share with the group here it
+// goes to, or one added from it. 420 and 980 wide.
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  // an answer that lands while Import's box has the keyboard waits for it;
+  // the press that leaves the box still does what it is for, held as long
+  // as a finger does
+  test(`${engine}: a press on Cancel closes Import with the groups waiting to be drawn`, async (t) => {
+    let answer;
+    const { page, errors } = await open(t, engine, "en", "", 980, { held: new Promise((r) => { answer = r; }) });
+    const box = page.locator(".rt-gimport"), up = page.locator(".rt-gupdate");
+    await page.locator(".rt-gimportbtn").click();
+    await page.waitForFunction(() => document.activeElement?.matches(".rt-gimport-text"));
+    const answered = page.waitForResponse(/groups\/updates/);
+    answer();
+    await answered;
+    await page.waitForTimeout(300);
+    assert.equal(await up.count(), 0, "drawn under the reader's hands");
+    await box.getByRole("button", { name: "Cancel", exact: true }).click({ delay: 150 });
+    await box.waitFor({ state: "detached" });
+    await up.waitFor();
+    assert.deepEqual(errors, []);
+  });
+
+  for (const [lang, width] of [...LANGS.map((l) => [l, 420]), ["zh", 980]]) {
+    test(`${engine} ${lang} ${width}: the management token is copied, and another computer's changes told`, async (t) => {
+      const { page, errors, posts, say, status, scrolled, snap } = await open(t, engine, lang, "", width);
+      const before = await scrolled(), look = posts.look;
+      const sheet = page.locator("#modal .rt-gshare");
+      const shareIt = async (item) => {
+        await page.locator(".rt-group[data-id=one] .main").click({ button: "right" });
+        await page.locator(".row-menu").getByRole("menuitem", { name: await say(item), exact: true }).click();
+        await sheet.waitFor();
+      };
+      const shown = () => page.evaluate(() => document.body.innerText + [...document.querySelectorAll("input, textarea, [title]")].map((e) => (e.value || "") + e.title).join());
+      await shareIt("Share…");
+      const adv = sheet.locator("details.advanced summary");
+      await adv.click();
+      assert.equal(await sheet.locator(".rt-gshare-token").count(), 0, "a group not shared has a token to copy");
+      await sheet.locator(".rt-gshare-go").click();
+      await status("{name} is shared: its link is copied", { name: "One" });
+      await sheet.locator(".rt-gshare-stop").waitFor();
+      assert.equal(await sheet.locator(".rt-gshare-token").isVisible(), false, "the token's button isn't under Advanced");
+      await adv.click();
+      await page.waitForFunction(() => document.querySelector(".rt-gshare-json")?.textContent.includes("custom/x"));
+      const says = sheet.locator(".rt-gshare-carried"), copy = sheet.locator(".rt-gshare-token");
+      assert.equal(await copy.textContent(), await say("Copy management token"));
+      assert(await says.isHidden(), "words about the token before it is copied");
+      posts.length = 0;
+      await copy.click();
+      await says.waitFor();
+      assert.equal(await says.textContent(), await say("Copied. Paste it into Import on another computer to manage this share there. Anyone who has it can change or take down the share."));
+      assert.deepEqual(posts.splice(0), [["token", { id: "one" }], ["copy", TOKEN]]);
+      await within(sheet, "share sheet", width);
+      await within(says, "the copy's words", width);
+      // what goes out has the sheet's whole width, not a column beside its hint
+      const [wide, json] = await Promise.all([sheet.locator("details.advanced .inner"), sheet.locator(".rt-gshare-json")].map(async (l) => (await l.boundingBox()).width));
+      assert(json > wide * 0.9, `the JSON is ${json}px of ${wide}px`);
+      await snap(`token-${width}`);
+      look.nocopy = true;
+      await page.evaluate(() => { document.execCommand = () => false; });
+      await copy.click();
+      await status("Couldn't copy the management token");
+      look.nocopy = false;
+      assert(!(await shown()).includes("mgs_"), "the token is shown");
+
+      // refused: another computer shared a newer version meanwhile
+      const line = sheet.locator(".rt-gshare-newer"), go = sheet.locator(".rt-gshare-go");
+      assert(await line.isHidden(), "a newer version with none shared");
+      look.status = { newer: 3 };
+      posts.length = 0;
+      await go.click();
+      await line.waitFor();
+      await status("A newer version was shared from another computer");
+      assert((await line.textContent()).includes(await say("A newer version was shared from another computer")));
+      assert(await go.isDisabled(), "Update beside a newer version");
+      await within(line, "the newer version's line", width);
+      await snap(`newer-${width}`);
+      await sheet.locator("textarea").fill("mine");
+      await line.locator(".rt-gshare-over").click();
+      await status("{name} updated at {url}", { name: "One", url: "https://usemagpie.ai/g/abc" });
+      const meta = { title: "One", description: "", author: "", public: true };
+      assert.deepEqual(posts.splice(0), [["publish", { id: "one", meta }], ["publish", { id: "one", meta: { ...meta, description: "mine" }, over: 3 }]]);
+      await line.waitFor({ state: "hidden" });
+      assert(await go.isEnabled());
+
+      // told as the sheet opens: Review previews it over this group
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      look.status = { newer: 5 };
+      await shareIt("Shared…");
+      await line.waitFor();
+      await line.locator(".rt-gshare-review").click();
+      await page.locator(".rt-gimp-hd").waitFor();
+      assert.deepEqual(posts.splice(0), [["preview", { use: {}, source: "abc", into: "one" }]]);
+      await sheet.waitFor({ state: "detached" }); // not over the preview
+      await page.locator(".rt-gimport").getByRole("button", { name: await say("Cancel"), exact: true }).click();
+
+      // stopped there: Share again, with what it said here
+      look.status = { gone: true };
+      await shareIt("Shared…");
+      await page.waitForFunction((h) => document.querySelector("#modal .rt-gshare .ehead b")?.textContent === h, await say("Share {name}", { name: "One" }));
+      await status("This group is no longer shared: its author stopped sharing it, or it was taken down");
+      assert.equal(await sheet.locator("textarea").inputValue(), "mine");
+      assert.equal(await sheet.locator(".rt-gshare-stop").count(), 0);
+      assert.deepEqual(posts.splice(0), []);
+      assert.equal(await scrolled(), before, "a click moved the page");
+      assert.deepEqual(errors, []);
+    });
+
+    // the same is told on the group's own row, no sheet opened: a dot, the
+    // words and Take a look, which previews it over this group. It has no Not
+    // now, and goes once the version is replaced or the sheet finds none
+    test(`${engine} ${lang} ${width}: another computer's newer version on the group's row`, async (t) => {
+      const mine = { id: "abc", url: "https://usemagpie.ai/g/abc", version: 1, title: "One" };
+      const { page, errors, posts, say, status, scrolled, snap } = await open(t, engine, lang, "", width, {
+        links: { one: mine }, updates: { one: { id: "abc", version: 5, title: "One", own: true } },
+      });
+      const before = await scrolled(), look = posts.look;
+      const row = page.locator(".rt-group[data-id=one]"), up = row.locator(".rt-gupdate"), sheet = page.locator("#modal .rt-gshare");
+      await up.waitFor();
+      assert.equal(await page.locator(".rt-gupdate").count(), 1, "a mark on a group with nothing newer");
+      assert.equal((await up.locator("span").first().textContent()).trim(), await say("A newer version was shared from another computer"));
+      assert.deepEqual(await up.locator("button").allTextContents(), [await say("Take a look")], "the row's buttons");
+      await within(up, "the row's line", width);
+      await within(up.locator("button"), "Take a look", width);
+      // over nothing: under the row's own words, inside its card
+      const [card, line, name] = await Promise.all([row, up, row.locator(".nm").first()].map((l) => l.boundingBox()));
+      assert(line.y >= name.y + name.height && line.y + line.height <= card.y + card.height, "the line isn't under the group's name, in its card");
+      assert.equal(await up.evaluate((e) => getComputedStyle(e).backgroundImage + getComputedStyle(e).borderLeftWidth), "none0px");
+      await snap(`row-newer-${width}`, ".rt-group[data-id=one]");
+      await snap(`row-newer-page-${width}`);
+      assert.equal(posts.asked, 1, "asked again as the groups were drawn again");
+      posts.length = 0;
+      await up.locator("button").click();
+      await page.locator(".rt-gimp-hd").waitFor();
+      assert.deepEqual(posts.splice(0), [["preview", { use: {}, source: "abc", into: "one" }]]);
+      await page.locator(".rt-gimport").getByRole("button", { name: await say("Cancel"), exact: true }).click();
+      await up.waitFor(); // not taken: still told
+
+      // its sheet: Replace with mine, and the row says nothing more
+      const shareIt = async () => {
+        await row.locator(".main").click({ button: "right" });
+        await page.locator(".row-menu").getByRole("menuitem", { name: await say("Shared…"), exact: true }).click();
+        await sheet.waitFor();
+      };
+      look.status = { newer: 5 };
+      await shareIt();
+      await sheet.locator(".rt-gshare-over").click();
+      await status("{name} updated at {url}", { name: "One", url: mine.url });
+      await up.waitFor({ state: "detached" });
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      // what the sheet is told, the row says at once; and takes back
+      look.status = { newer: 9 };
+      await shareIt();
+      await sheet.locator(".rt-gshare-newer").waitFor();
+      await up.waitFor();
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      look.status = {};
+      await shareIt();
+      await up.waitFor({ state: "detached" });
+      await sheet.locator(".rt-gshare-stop").click();
+      await sheet.waitFor({ state: "detached" });
+      assert.equal(await up.count(), 0);
+      assert.equal(await scrolled(), before, "a click moved the page");
+      assert.deepEqual(errors, []);
+    });
+
+    // the page stays open for days: asked again once magpie's own answer
+    // is an hour old, as the groups are drawn, and no sooner
+    if (lang === "en") test(`${engine} ${lang}: newer versions are asked about again after an hour`, async (t) => {
+      const { page, errors, posts, say } = await open(t, engine, lang, "", width, {
+        links: { one: { id: "abc", url: "https://usemagpie.ai/g/abc", version: 1, title: "One" } }, updates: {},
+      });
+      const up = page.locator(".rt-group[data-id=one] .rt-gupdate");
+      assert.equal(await up.count(), 0);
+      posts.look.updates = { one: { id: "abc", version: 2, title: "One", own: true } };
+      const later = (min) => page.evaluate((ms) => { const at = Date.now() + ms; Date.now = () => at; }, min * 60e3);
+      // Import opened and put away draws the groups again
+      const redraw = async () => {
+        await page.locator(".rt-gimportbtn").click();
+        await page.locator(".rt-gimport").getByRole("button", { name: await say("Cancel"), exact: true }).click();
+        await page.locator(".rt-gimport").waitFor({ state: "detached" });
+        await page.waitForTimeout(200);
+      };
+      await later(50);
+      await redraw();
+      assert.equal(posts.asked, 1, "asked again within the hour");
+      await later(20);
+      await redraw();
+      await up.waitFor();
+      assert.equal(posts.asked, 2);
+      assert.deepEqual(errors, []);
+    });
+
+    test(`${engine} ${lang} ${width}: a management token pasted into Import`, async (t) => {
+      const { page, errors, posts, say, status, scrolled, snap } = await open(t, engine, lang, "", width);
+      const before = await scrolled();
+      const box = page.locator(".rt-gimport"), pick = box.locator(".rt-gimp-into .rt-gimp-pick"), menu = page.locator(".row-menu"), go = box.locator(".rt-gimport-go");
+      const paste = async () => {
+        await page.locator(".rt-gimportbtn").click();
+        await page.locator(".rt-gimport-text").fill(TOKEN);
+        await go.click();
+        await pick.waitFor();
+      };
+      await paste();
+      assert.deepEqual(posts.splice(0), [["preview", { use: {}, text: TOKEN }]]);
+      // the group it came from first: that stays as it is, so no models
+      assert.equal(await pick.textContent(), "Two");
+      assert.equal((await box.locator(".rt-gimp-into .note").textContent()).trim(), await say("Routing group"));
+      assert.equal(await box.locator(".rt-gimp-list").count(), 0, "models planned for a group that stays as it is");
+      assert.equal(await go.textContent(), await say("Manage here"));
+      await within(box, "import box", width);
+      await snap(`manage-${width}`, ".rt-gimport");
+      await pick.click();
+      await menu.waitFor();
+      assert.deepEqual(await menu.locator(".rm-name").allTextContents(), ["One", "Two", await say("Add it from the share")], "only the user's own groups");
+      await within(menu, "the groups", width);
+      await snap(`manage-menu-${width}`);
+      await menu.getByRole("menuitem", { name: await say("Add it from the share"), exact: true }).click();
+      // added: each model as it would be here, a pick kept with it
+      await box.locator(".rt-gimp-list .rt-gimp-pick").first().click();
+      await menu.getByRole("menuitem", { name: "B · x", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector(".rt-gimp-list .rt-gimp-pick")?.textContent.startsWith("B"));
+      assert.equal(await pick.textContent(), await say("Add it from the share"));
+      await snap(`manage-add-${width}`, ".rt-gimport");
+      assert.deepEqual(posts.splice(0), [["preview", { use: { "a/x": "b/x" }, text: TOKEN }]]);
+      await go.click();
+      await status("{name} is shared", { name: "One 2" });
+      assert.deepEqual(posts.splice(0), [["manage", { text: TOKEN, into: "", use: { "a/x": "b/x" } }]]);
+      assert.equal(await box.locator(".rt-gimport-done").textContent(), await say("Added {name}", { name: "One 2" }));
+      await box.getByRole("button", { name: await say("Done"), exact: true }).click();
+
+      // with a group here: it is shared, and the box is done
+      await paste();
+      assert.equal(await page.evaluate(() => document.querySelector(".rt-gimport-text")?.value || ""), "", "the token stays in the box");
+      posts.length = 0;
+      await go.click();
+      await status("{name} is shared", { name: "Two" });
+      assert.deepEqual(posts.splice(0), [["manage", { text: TOKEN, into: "two", use: {} }]]);
+      assert.equal(await box.count(), 0);
+      // one shared at a link already takes no other share
+      await paste();
+      await pick.click();
+      await menu.waitFor();
+      assert(!(await menu.locator(".rm-name").allTextContents()).includes("Two"), "a shared group is offered");
+      await page.keyboard.press("Escape");
+      assert.equal(await scrolled(), before, "a click moved the page");
+      if (lang !== "en") {
+        const words = ["Copy management token", "Couldn't copy the management token", "Replace with mine", "Routing group", "Add it from the share", "Manage here", "A newer version was shared from another computer"];
+        assert.deepEqual(await page.evaluate(([l, ks]) => ks.filter((k) => !I18N[l][k]), [lang, words]), [], `every string has its ${lang}`);
+      }
       assert.deepEqual(errors, []);
     });
   }

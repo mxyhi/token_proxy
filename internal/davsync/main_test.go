@@ -11,5 +11,9 @@ func TestMain(m *testing.M) {
 	testenv.NoTestLog() // #8401
 	// the agents' records are tested in agents_test.go, which shares them
 	agentsSkipped = true
+	// and the plugins added by their path in locals_test.go
+	localsSkipped = true
+	// and the Artifacts pages in pages_test.go
+	pagesSkipped = true
 	testenv.Main(m)
 }

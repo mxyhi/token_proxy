@@ -23,11 +23,13 @@ import (
 	"net/http"
 	"net/url"
 	pathpkg "path"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/backup"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -45,7 +47,8 @@ var usageEvery = 15 * time.Minute
 // usageState is what was shared and brought in, kept with the sync's state.
 type usageState struct {
 	At time.Time `json:"at,omitzero"`
-	// Sent are this computer's days put on the server, each hashed as sent
+	// Sent are this computer's days put on the server, each hashed as sent,
+	// and namedOn
 	Sent map[string]string `json:"sent,omitempty"`
 	// Got are the other computers' files brought in, each at the version listed
 	Got map[string]string `json:"got,omitempty"`
@@ -61,7 +64,41 @@ type usageState struct {
 	// plugin that lists its account's calls (usage.ServedDays), hashed: a
 	// day's that changed is made again, before yesterday too
 	Served map[string]string `json:"served,omitempty"`
+	// Repos is how far the days put before their calls named a repository
+	// are (shareRepos); nil until a magpie that names them has shared once
+	Repos *repoState `json:"repos,omitempty"`
 }
+
+// namedOn is where Sent has the day the naming of the repositories was last
+// begun, among the days it holds: an older magpie sharing from this computer
+// too writes off what it doesn't know, Repos with it, and leaves this.
+const namedOn = "repos"
+
+// repoState is what is left of naming the repositories in days shared
+// already. An older magpie's sync writes it off: it is begun again then, at
+// most once a day (namedOn), and finds most days done.
+type repoState struct {
+	// From is the oldest day whose calls name theirs; those before it are
+	// put again, a few a round
+	From string `json:"from"`
+	// Unsure are, by day, folders whose repository wasn't known when the
+	// day was put and may be yet (one that macOS asks the user about, a
+	// drive not plugged in): the day is put again when it is. They stay on
+	// this computer
+	Unsure map[string][]string `json:"unsure,omitempty"`
+	// Unread are the agents whose sessions magpie was not allowed to read
+	// when the days were put (sessions.Unread), so whose calls name none:
+	// once it is, the days are gone through again
+	Unread []string `json:"unread,omitempty"`
+	// Again are the other computers' files an older magpie kept here
+	// without the repositories in them, to be brought in once more
+	Again []string `json:"again,omitempty"`
+}
+
+// repoDays is how many days a round names the repositories of, and how many
+// of the others' files it brings in again: an update doesn't make one long
+// round of 90 days on every computer.
+const repoDays = 10
 
 // files are a remote's usage files: listed with a version each, read,
 // written and deleted by name.
@@ -71,6 +108,35 @@ type files interface {
 	write(ctx context.Context, name string, data []byte) error
 	remove(ctx context.Context, name string) error
 }
+
+// sub is which of magpie's folders on the server a remote's files are in:
+// the usage's unless said (in), "artifacts/a" and the like for the Artifacts pages.
+type sub string
+
+func (s sub) dir() string {
+	if s == "" {
+		return usageFolder
+	}
+	return string(s)
+}
+
+// has is whether name is a file magpie puts there: a WebDAV server or a
+// repository can hold others.
+func (s sub) has(name string) bool {
+	if s != "" {
+		return pageFile(name)
+	}
+	return strings.HasSuffix(name, usageExt) || strings.HasSuffix(name, quotasExt) || strings.HasSuffix(name, agentsExt) || pluginFile(name)
+}
+
+// foldered is a remote whose files can be those of another folder.
+type foldered interface{ in(sub) files }
+
+func (d *dav) in(s sub) files    { c := *d; c.sub = s; return &c }
+func (s *s3) in(f sub) files     { c := *s; c.sub = f; return &c }
+func (a *azure) in(s sub) files  { c := *a; c.sub = s; return &c }
+func (g *github) in(s sub) files { c := *g; c.sub = s; return &c }
+func (g *gdrive) in(s sub) files { c := *g; c.sub, c.usage = s, nil; return &c }
 
 // shareUsage puts this computer's days on the server and brings the others'
 // in. Its failure is kept apart from the sync's: the setup synced all the same.
@@ -137,7 +203,13 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 			since = at
 		}
 	}
-	days := usage.OwnDays(since)
+	whole, unread := u.Whole, sessions.Unread()
+	// an older magpie that shares from this computer too puts its days
+	// without the repositories. They are named again the next day, not at
+	// every share: the two would write over each other's files for good
+	day0 := today.Format(time.DateOnly)
+	waits := whole && u.Repos == nil && u.Sent[namedOn] == day0
+	days, unsure := usage.OwnDays(since)
 	for day := range served {
 		if _, ok := days[day]; !ok && day >= since.Format(time.DateOnly) {
 			days[day] = []usage.SharedCall{}
@@ -147,7 +219,8 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 		if day < from {
 			continue
 		}
-		plain, err := json.Marshal(usage.SharedDay{Computer: id, Name: name, Host: host, Day: day, Calls: calls, Served: served[day]})
+		d := usage.SharedDay{Computer: id, Name: name, Host: host, Day: day, Calls: calls, Served: served[day]}
+		plain, err := json.Marshal(d)
 		if err != nil {
 			return err
 		}
@@ -155,15 +228,20 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 		if u.Sent[day] == h {
 			continue
 		}
-		var z bytes.Buffer
-		w := gzip.NewWriter(&z)
-		w.Write(plain)
-		w.Close()
-		sealed, err := backup.SealData(z.Bytes(), c.Passphrase)
-		if err != nil {
-			return err
+		if waits {
+			d.Calls = slices.Clone(calls)
+			for i := range d.Calls {
+				d.Calls[i].Repo = ""
+			}
+			unnamed, err := json.Marshal(d)
+			if err != nil {
+				return err
+			}
+			if u.Sent[day] == sum(unnamed) {
+				continue
+			}
 		}
-		if err := fs.write(ctx, id+"-"+day+usageExt, sealed); err != nil {
+		if err := writeSealed(ctx, fs, id+"-"+day+usageExt, plain, c.Passphrase); err != nil {
 			return err
 		}
 		u.Sent[day] = h
@@ -174,10 +252,22 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 		}
 	}
 	u.Whole = true
+	if !waits {
+		if u.Repos == nil {
+			u.Sent[namedOn] = day0
+		}
+		u.shared(days, unsure, unread, since, whole)
+	}
 
 	listed, err := fs.list(ctx)
 	if err != nil {
 		return err
+	}
+	if r := u.Repos; r != nil {
+		for range min(repoDays, len(r.Again)) {
+			delete(u.Got, r.Again[0])
+			r.Again = r.Again[1:]
+		}
 	}
 	there := map[string]bool{}
 	for f, ver := range listed {
@@ -239,7 +329,133 @@ func shareWith(ctx context.Context, c Config, u *usageState, fs files) error {
 	}
 	// a reported call read on several computers counts once (plugins#1835)
 	usage.SettleShared()
-	return shareQuotas(ctx, c, u, fs, listed, id)
+	if err := shareQuotas(ctx, c, u, fs, listed, id); err != nil {
+		return err
+	}
+	if waits {
+		return nil
+	}
+	return shareRepos(ctx, c, u, fs, listed, id, from)
+}
+
+// shared notes that days, all from since on, were put with their
+// repositories but those of unread's sessions, whole being that the window
+// had been put before.
+func (u *usageState) shared(days map[string][]usage.SharedCall, unsure map[string][]string, unread []string, since time.Time, whole bool) {
+	from := since.Format(time.DateOnly)
+	if u.Repos == nil {
+		u.Repos = &repoState{From: from}
+		if whole {
+			for f := range u.Got {
+				u.Repos.Again = append(u.Repos.Again, f)
+			}
+			slices.Sort(u.Repos.Again)
+			// the latest are looked at first
+			slices.SortStableFunc(u.Repos.Again, func(a, b string) int { return strings.Compare(dayOf(b), dayOf(a)) })
+		}
+	}
+	r := u.Repos
+	still := slices.DeleteFunc(slices.Clone(r.Unread), sessions.Reads)
+	if len(still) < len(r.Unread) {
+		r.From = from // allowed since
+	}
+	r.From = min(r.From, from)
+	for _, a := range unread {
+		if !slices.Contains(still, a) {
+			still = append(still, a)
+		}
+	}
+	r.Unread = still
+	if r.Unsure == nil {
+		r.Unsure = map[string][]string{}
+	}
+	for day := range days {
+		delete(r.Unsure, day)
+		if len(unsure[day]) > 0 {
+			r.Unsure[day] = unsure[day]
+		}
+	}
+}
+
+func dayOf(f string) string {
+	_, day, _ := usageName(f)
+	return day
+}
+
+// shareRepos names the repositories in days put without them, a few each
+// round: those with a folder whose repository is known since, then the days
+// before the oldest done, back to from. A day's file is read back, the
+// repositories written into it, and put again when that changed it; nothing
+// else in it is made again, as the sessions of a day long gone can be gone
+// too. It comes last in a round, so a failure holds nothing else back, and
+// the next round goes on from the day it stopped at.
+func shareRepos(ctx context.Context, c Config, u *usageState, fs files, listed map[string]string, id, from string) error {
+	r := u.Repos
+	for day := range r.Unsure {
+		if day < from {
+			delete(r.Unsure, day)
+		}
+	}
+	todo := usage.ReposKnown(r.Unsure)
+	slices.Reverse(todo) // the latest first
+	todo = todo[:min(repoDays, len(todo))]
+	at, err := time.Parse(time.DateOnly, r.From)
+	if err != nil {
+		return err
+	}
+	for day := ""; len(todo) < repoDays && at.Format(time.DateOnly) > from; {
+		at = at.AddDate(0, 0, -1)
+		if day = at.Format(time.DateOnly); !slices.Contains(todo, day) {
+			todo = append(todo, day)
+		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	read, days := map[string]usage.SharedDay{}, map[string][]usage.SharedCall{}
+	oldest := todo[0]
+	for _, day := range todo {
+		f := id + "-" + day + usageExt
+		if _, there := listed[f]; !there {
+			continue // nothing was used that day
+		}
+		oldest = min(oldest, day)
+		sealed, err := fs.read(ctx, f)
+		if err != nil {
+			return err
+		}
+		plain, err := openSealed(sealed, f, c.Passphrase)
+		var d usage.SharedDay
+		if err != nil || json.Unmarshal(plain, &d) != nil || d.Computer != id || d.Day != day {
+			continue // not as this magpie wrote it: left alone
+		}
+		read[day], days[day] = d, d.Calls
+	}
+	since, err := time.ParseInLocation(time.DateOnly, oldest, time.Local)
+	if err != nil {
+		return err
+	}
+	unsure := usage.FillRepos(days, since)
+	for _, day := range todo {
+		if d, ok := read[day]; ok {
+			plain, err := json.Marshal(d)
+			if err != nil {
+				return err
+			}
+			if h := sum(plain); u.Sent[day] != h {
+				if err := writeSealed(ctx, fs, id+"-"+day+usageExt, plain, c.Passphrase); err != nil {
+					return err
+				}
+				u.Sent[day] = h
+			}
+		}
+		delete(r.Unsure, day)
+		if len(unsure[day]) > 0 {
+			r.Unsure[day] = unsure[day]
+		}
+		r.From = min(r.From, day)
+	}
+	return nil
 }
 
 // shareQuotas merges the other computers' quota histories into this one's,
@@ -280,15 +496,7 @@ func shareQuotas(ctx context.Context, c Config, u *usageState, fs files, listed 
 	if u.QuotasSent == h {
 		return nil
 	}
-	var z bytes.Buffer
-	w := gzip.NewWriter(&z)
-	w.Write(plain)
-	w.Close()
-	sealed, err := backup.SealData(z.Bytes(), c.Passphrase)
-	if err != nil {
-		return err
-	}
-	if err := fs.write(ctx, id+quotasExt, sealed); err != nil {
+	if err := writeSealed(ctx, fs, id+quotasExt, plain, c.Passphrase); err != nil {
 		return err
 	}
 	u.QuotasSent = h
@@ -335,10 +543,32 @@ func readSealed(ctx context.Context, fs files, f, pass string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	z, err := backup.OpenData(sealed, pass)
+	return openSealed(sealed, f, pass)
+}
+
+// writeSealed puts plain as a usage folder's file, zipped and sealed.
+func writeSealed(ctx context.Context, fs files, f string, plain []byte, pass string) error {
+	var z bytes.Buffer
+	w := gzip.NewWriter(&z)
+	w.Write(plain)
+	w.Close()
+	sealed, err := backup.SealData(z.Bytes(), pass)
+	if err != nil {
+		return err
+	}
+	return fs.write(ctx, f, sealed)
+}
+
+func openSealed(sealed []byte, f, pass string) ([]byte, error) {
+	b, err := unseal(sealed, pass)
 	if errors.Is(err, backup.ErrPassphrase) {
 		return nil, fmt.Errorf("the passphrase doesn't open %s: another computer shares its usage sealed with another one", f)
 	}
+	return b, err
+}
+
+func unseal(sealed []byte, pass string) ([]byte, error) {
+	z, err := backup.OpenData(sealed, pass)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +581,7 @@ func readSealed(ctx context.Context, fs files, f, pass string) ([]byte, error) {
 
 // WebDAV
 
-func (d *dav) usageURL(name string) string { return d.url(folder, usageFolder, name) }
+func (d *dav) usageURL(name string) string { return d.url(folder, d.sub.dir(), name) }
 
 func (d *dav) list(ctx context.Context) (map[string]string, error) {
 	res, err := d.do(ctx, "PROPFIND", d.usageURL(""), nil, map[string]string{"Depth": "1"})
@@ -363,7 +593,7 @@ func (d *dav) list(ctx context.Context) (map[string]string, error) {
 		return map[string]string{}, nil
 	}
 	if res.StatusCode != http.StatusMultiStatus {
-		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: HTTP %d", folder, usageFolder, res.StatusCode)
+		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: HTTP %d", folder, d.sub.dir(), res.StatusCode)
 	}
 	var ms struct {
 		Responses []struct {
@@ -375,7 +605,7 @@ func (d *dav) list(ctx context.Context) (map[string]string, error) {
 		} `xml:"response"`
 	}
 	if err := xml.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&ms); err != nil {
-		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: %w", folder, usageFolder, err)
+		return nil, fmt.Errorf("listing %s/%s on the WebDAV server: %w", folder, d.sub.dir(), err)
 	}
 	out := map[string]string{}
 	for _, r := range ms.Responses {
@@ -384,7 +614,7 @@ func (d *dav) list(ctx context.Context) (map[string]string, error) {
 			h = u.Path
 		}
 		name := pathpkg.Base(strings.TrimRight(h, "/"))
-		if r.Collected != nil || !strings.HasSuffix(name, usageExt) && !strings.HasSuffix(name, quotasExt) && !strings.HasSuffix(name, agentsExt) {
+		if r.Collected != nil || !d.sub.has(name) {
 			continue
 		}
 		v := r.ETag
@@ -426,15 +656,19 @@ func (d *dav) write(ctx context.Context, name string, data []byte) error {
 			}
 			return nil
 		case try == 0 && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusForbidden):
-			// the folder isn't there yet: magpie's, then usage in it
+			// the folder isn't there yet: magpie's, then the one in it
 			if err := d.mkcol(ctx); err != nil {
 				return err
 			}
-			mk, err := d.do(ctx, "MKCOL", d.url(folder, usageFolder)+"/", nil, nil)
-			if err != nil {
-				return err
+			at := folder
+			for _, part := range strings.Split(d.sub.dir(), "/") {
+				at += "/" + part
+				mk, err := d.do(ctx, "MKCOL", d.url(at)+"/", nil, nil)
+				if err != nil {
+					return err
+				}
+				mk.Body.Close()
 			}
-			mk.Body.Close()
 			continue
 		}
 		return fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)
@@ -453,7 +687,7 @@ func (d *dav) remove(ctx context.Context, name string) error {
 // S3
 
 func (s *s3) usageKey(name string) string {
-	return strings.TrimSuffix(s.key, file) + usageFolder + "/" + name
+	return strings.TrimSuffix(s.key, file) + s.sub.dir() + "/" + name
 }
 
 func (s *s3) list(ctx context.Context) (map[string]string, error) {

@@ -41,6 +41,12 @@ type groupsJSON struct {
 	// among Models, which a group may hold to draw with at the images API
 	// (jzw690 on X); agents are never offered them for a conversation
 	Drawers []modelRef `json:"drawers"`
+	// Media: the providers' video, embedding, rerank, speech and
+	// transcription models (gateway.MediaModels) not among Models or
+	// Drawers, each with what it is for in Makes or Serves. A group may
+	// hold them, each asked at its own API; agents are never offered them
+	// (cheez_ai on X)
+	Media []modelRef `json:"media"`
 	// Found: magpie finds groups on its own (provider.AutoGroupsOn)
 	Found bool `json:"found"`
 	// OfOne: a model one provider alone serves is a found group too
@@ -376,6 +382,10 @@ type modelRef struct {
 	// Makes: "image" or "video" for a model that makes those and no chat
 	// (provider.MakesOnly), which a group's chats never reach
 	Makes string `json:"makes,omitempty"`
+	// Serves: the API that is no chat the model is made for, one of Media
+	// or one listed to chat with that the user marked so
+	// (provider.ServesOnly), as memberJSON.Serves says it of a member
+	Serves string `json:"serves,omitempty"`
 }
 
 // shownRefs names each of rs as magpie's own pickers name it
@@ -392,7 +402,7 @@ func shownRefs(s settings.Settings, rs []modelRef) {
 
 // servedRef is a served model as the Routing page lists it
 func servedRef(e provider.Entry, s settings.Settings) modelRef {
-	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
+	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 }
 
 type poolJSON struct {
@@ -419,7 +429,7 @@ func sightRef(e provider.Entry) (modelRef, bool) {
 	if !seesImages(e) || e.Group == "" && !e.Provider.Ready() {
 		return modelRef{}, false
 	}
-	m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
+	m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon}
 	if e.Group != "" {
 		m.Provider, m.PName = "", e.Group
 	}
@@ -513,12 +523,12 @@ func groupAccounts(gs []provider.Group) map[string][]keyModelJSON {
 // User as its plan card names it, which the Routing page ties the card to
 // it by (abcd___1 on Discord)
 func groupAccount(p provider.Provider, a provider.AccountRef) keyModelJSON {
-	return keyModelJSON{ID: p.ID + "/" + a.ID, Name: a.Shown(p), Provider: p.ID, ProviderName: cmp.Or(p.Name, p.ID), Account: !a.Key, Key: a.Key, Plan: a.Plan, User: a.User}
+	return keyModelJSON{ID: p.ID + "/" + a.ID, Name: a.Shown(p), Provider: p.ID, ProviderName: cmp.Or(p.Shown(), p.ID), Account: !a.Key, Key: a.Key, Plan: a.Plan, User: a.User}
 }
 
 func groupsState() groupsJSON {
 	_, offset := time.Now().Zone()
-	out := groupsJSON{Groups: []groupJSON{}, Models: []modelRef{}, Pools: []poolJSON{}, Deciders: []modelRef{}, Decisions: []modelRef{}, Drawers: []modelRef{}, Found: provider.AutoGroupsOn(), OfOne: provider.AutoGroupsOfOneOn(), Templates: provider.Templates(),
+	out := groupsJSON{Groups: []groupJSON{}, Models: []modelRef{}, Pools: []poolJSON{}, Deciders: []modelRef{}, Decisions: []modelRef{}, Drawers: []modelRef{}, Media: []modelRef{}, Found: provider.AutoGroupsOn(), OfOne: provider.AutoGroupsOfOneOn(), Templates: provider.Templates(),
 		Clock: clockJSON{Zone: provider.LocalZone(), Offset: offset}}
 	out.JSRoutings = middleware.Routings()
 	out.Names = provider.NamesListed("")
@@ -601,38 +611,55 @@ func groupsState() groupsJSON {
 			if outs == nil {
 				outs = []string{} // a chat entry: its fetched row isn't read again
 			}
-			ref.Makes = provider.MakesOnly(*e.Provider, e.Model, outs)
+			if ref.Makes = provider.MakesOnly(*e.Provider, e.Model, outs); ref.Makes == "" {
+				ref.Serves = provider.ServesOnly(*e.Provider, e.Model, true)
+			}
 			out.Models = append(out.Models, ref)
 		}
 	}
-	// the image models, as Settings › Models › Images lists them: each provider's
-	// Drawers less those disabled in Settings › Models, which no route
-	// serves, and those unticked in its editor, but one a group names
-	// already, so its card still reads it. draws: every one, an unticked
-	// one included, which draws all the same
-	// draws holds each provider by address: held by value, a provider was
-	// copied to the heap for each of its image models, 5 MB of what 16 GUI
-	// polls allocated in a sandbox
-	draws, disabled := map[string]*provider.Provider{}, provider.DisabledPattern()
+	// the models of the APIs that are no chat: those that draw, make
+	// videos, embed, rank, speak or transcribe, as those APIs read them
+	// (gateway.MediaModels), less those disabled in Settings › Models,
+	// which every route refuses, and those unticked in their provider's
+	// editor, but one a group names already, so its card still reads it.
+	// draws: every image model, an unticked one included, which draws all
+	// the same. It holds each provider by address: held by value, a
+	// provider was copied to the heap for each of its image models, 5 MB
+	// of what 16 GUI polls allocated in a sandbox
+	draws, byID := map[string]*provider.Provider{}, map[string]*provider.Provider{}
 	ps := provider.All()
 	for i := range ps {
-		p := ps[i]
-		if !p.On() || p.DecideOnly() {
+		byID[ps[i].ID] = &ps[i]
+	}
+	for _, m := range gateway.MediaModels() {
+		p := byID[m.Provider]
+		if p == nil {
+			continue // removed since the list was kept
+		}
+		if m.Kind == provider.KindImage {
+			draws[m.ID] = p
+		}
+		if chat[m.ID] || m.Disabled || m.Unticked && !named[m.ID] {
 			continue
 		}
-		for _, m := range gateway.Drawers(p) {
-			ref := p.ID + "/" + m.ID
-			draws[ref] = &ps[i]
-			if chat[ref] || disabled(p.ID, m.ID) != "" || p.DrawerHidden(m.ID) && !named[ref] {
-				continue
-			}
-			out.Drawers = append(out.Drawers, modelRef{ID: ref, Name: cmp.Or(m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon, VendorPicks: gateway.VendorPicksDrawer(p), ModelTest: testWhy(p), Released: cmp.Or(m.Released, catalog.ReleasedOf(m.ID))})
+		ref := modelRef{ID: m.ID, Name: m.Name, Provider: p.ID, PName: p.Shown(), Icon: p.Icon, ModelTest: testWhy(*p), Released: m.Released}
+		switch m.Kind {
+		case provider.KindImage:
+			ref.VendorPicks = gateway.VendorPicksDrawer(*p)
+			out.Drawers = append(out.Drawers, ref)
+			continue
+		case provider.KindVideo:
+			ref.Makes = m.Kind
+		default:
+			ref.Serves = m.Kind
 		}
+		out.Media = append(out.Media, ref)
 	}
 	shownRefs(set, out.Models)
 	shownRefs(set, out.Deciders)
 	shownRefs(set, out.Decisions)
 	shownRefs(set, out.Drawers)
+	shownRefs(set, out.Media)
 	// every provider's models read once for the groups, not once a group
 	// (#1762)
 	find := provider.GroupFinder()
@@ -723,7 +750,7 @@ func groupsState() groupsJSON {
 			}
 			if p, model, ok := provider.ResolveRoute(of); ok {
 				_, who := onOf(p)
-				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
+				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Shown(), p.Icon, model, max(len(who), 1)
 				if m.Account != "" {
 					m.On = 1 // its own account alone
 				}
@@ -769,7 +796,7 @@ func groupsState() groupsJSON {
 				// draws on it (gateway.drawingMembers)
 				_, who := onOf(p)
 				_, model, _ := strings.Cut(of, "/")
-				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
+				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Shown(), p.Icon, model, max(len(who), 1)
 				m.ModelTest = testWhy(p)
 				// no chat reaches it: it isn't one of p's (unpicked)
 				m.Makes = cmp.Or(provider.MakesOnly(p, model, nil), provider.KindImage)
@@ -778,7 +805,7 @@ func groupsState() groupsJSON {
 				// a model made for another API, in no chat list: that
 				// API's route asks it (gateway.mediaMembers)
 				_, who := onOf(p)
-				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Name, p.Icon, model, max(len(who), 1)
+				m.Ready, m.Provider, m.Name, m.Icon, m.Model, m.On = true, p.ID, p.Shown(), p.Icon, model, max(len(who), 1)
 				if m.Account != "" {
 					m.On = 1 // its own account alone
 				}
@@ -793,7 +820,7 @@ func groupsState() groupsJSON {
 				if p, err := provider.Find(pid); err == nil {
 					m.Decides = effort == "" && p.DecidesModel(model) && (gj.Decides || !p.ChatsToo(model))
 					if !p.On() {
-						m.ProviderOff, m.Provider, m.Name, m.Icon, m.Model = true, p.ID, p.Name, p.Icon, model
+						m.ProviderOff, m.Provider, m.Name, m.Icon, m.Model = true, p.ID, p.Shown(), p.Icon, model
 						m.OffWhy, m.KeptTo = offWhy(*p)
 						m.ModelTest = testWhyOf(*p, model)
 					}
@@ -819,7 +846,7 @@ func groupsState() groupsJSON {
 	out.Skippable = []skippableJSON{}
 	for _, p := range provider.All() {
 		if p.Ready() || slices.Contains(out.Skip, p.ID) {
-			out.Skippable = append(out.Skippable, skippableJSON{ID: p.ID, Name: p.Name, Icon: p.Icon})
+			out.Skippable = append(out.Skippable, skippableJSON{ID: p.ID, Name: p.Shown(), Icon: p.Icon})
 		}
 	}
 	for _, id := range out.Skip {
@@ -832,7 +859,7 @@ func groupsState() groupsJSON {
 			continue
 		}
 		if kind, who := onOf(p); kind == "account" && len(who) > 1 {
-			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Name, Icon: p.Icon, Kind: kind, Who: who, Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
+			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Shown(), Icon: p.Icon, Kind: kind, Who: who, Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
 			continue
 		}
 		pools := keyPools(p)
@@ -840,7 +867,7 @@ func groupsState() groupsJSON {
 			// Keys made for different protocols are separate pools, so a
 			// provider with two enabled keys can have one key in each pool
 			if len(kp.Who) > 1 || len(pools) > 1 {
-				kp.Provider, kp.Name, kp.Icon, kp.Kind, kp.Routing, kp.Affinity, kp.Sink = p.ID, p.Name, p.Icon, "key", p.Routing, p.Affinity, p.Sink
+				kp.Provider, kp.Name, kp.Icon, kp.Kind, kp.Routing, kp.Affinity, kp.Sink = p.ID, p.Shown(), p.Icon, "key", p.Routing, p.Affinity, p.Sink
 				if len(pools) == 1 {
 					kp.Protocol = ""
 				}
@@ -865,7 +892,10 @@ func groupRoutes(mux *http.ServeMux) {
 		var body struct {
 			provider.Group
 			From string `json:"from"` // the id the group had: another is a rename
-			On   bool   `json:"on"`   // found: magpie finds groups on its own; ofone: of one provider too; pin: held at the top
+			// save: the group was pinned (Group.First) after the order it
+			// is saved with was made, in its open editor
+			PinnedSince bool `json:"pinnedSince"`
+			On          bool `json:"on"` // found: magpie finds groups on its own; ofone: of one provider too; pin: held at the top
 			// skip: the providers kept out of found groups
 			// (provider.SetAutoGroupSkip)
 			Skip []string `json:"skip"`
@@ -882,10 +912,9 @@ func groupRoutes(mux *http.ServeMux) {
 			// Replace: the text's id, when it is a group of the user's,
 			// replaces that group (provider.ImportGroupOver)
 			Replace bool `json:"replace"`
-			// restore: the version of the group's history it goes back to
-			// (provider.RestoreGroup)
-			Version int `json:"version"`
-			// sharing on usemagpie.ai (groups_share.go)
+			// sharing on usemagpie.ai (groups_share.go), and Version, which
+			// restore reads too: a field of that name here would leave the
+			// sharing actions' own at 0
 			groupShareBody
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -925,10 +954,14 @@ func groupRoutes(mux *http.ServeMux) {
 			moved, err = agent.Reseat(func() error { return provider.SetAutoGroupSkip(body.Skip) })
 		case "save":
 			to := strings.ToLower(strings.TrimSpace(in.ID))
+			save := agent.SaveGroup
+			if body.PinnedSince {
+				save = agent.SaveGroupPinnedSince
+			}
 			// the agents on it follow a change to the id it is listed by
 			// (agent.SaveGroup), as they do a new id
 			if body.From == "" || body.From == to {
-				_, err = agent.SaveGroup(in)
+				_, err = save(in)
 				break
 			}
 			if to == "" || to != provider.GroupSlug(to) {
@@ -936,7 +969,7 @@ func groupRoutes(mux *http.ServeMux) {
 				break
 			}
 			in.ID = body.From
-			if _, err = agent.SaveGroup(in); err == nil {
+			if _, err = save(in); err == nil {
 				// the agents on group/<from> move to group/<to>
 				_, err = agent.RenameGroup(body.From, to)
 			}
@@ -1014,7 +1047,7 @@ func decisionRefs() []modelRef {
 		if ms := catalog.LiveByIDShared(p.ID, d.Model); len(ms) > 0 && ms[0].Name != "" {
 			name = ms[0].Name
 		}
-		out = append(out, modelRef{ID: p.ID + "/" + d.Model, Name: name, Provider: p.ID, PName: p.Name, Icon: p.Icon, Released: catalog.ReleasedOf(d.Model)})
+		out = append(out, modelRef{ID: p.ID + "/" + d.Model, Name: name, Provider: p.ID, PName: p.Shown(), Icon: p.Icon, Released: catalog.ReleasedOf(d.Model)})
 	}
 	return out
 }
@@ -1028,7 +1061,7 @@ func decisionRefs() []modelRef {
 func deciderRefs(testWhy func(p provider.Provider, model string) string) []modelRef {
 	out := []modelRef{}
 	for _, e := range provider.PickerDeciders() {
-		r := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
+		r := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 		if testWhy != nil {
 			r.ModelTest = testWhy(*e.Provider, e.Model)
 		}

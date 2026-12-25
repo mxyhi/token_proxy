@@ -155,9 +155,13 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
+          test_exec=
+          if [[ "$RUNNER_OS" == macOS && "$RUNNER_ARCH" == X64 ]]; then
+            test_exec="sh $PWD/build/darwin/signed-test.sh"
+          fi
           go list -tags "${{ steps.tags.outputs.tags }}" ./... | grep -v '/internal/gateway$' |
             if [ -n "$PART" ]; then build/pkg-shards.sh "${PART%/*}" "${PART#*/}"; else cat; fi |
-            xargs go test -timeout 30m -tags "${{ steps.tags.outputs.tags }}"
+            xargs go test -exec="$test_exec" -timeout 30m -tags "${{ steps.tags.outputs.tags }}"
 
       # internal/gateway's tests run one at a time (t.Setenv rules out
       # t.Parallel): 892s on mote for 4286 tests on 11-15, none over 20s,
@@ -165,13 +169,19 @@ jobs:
       # hung (#2191). It grew from 450-600s on 10-28, so a longer timeout
       # would only be met again. Its plain run goes in chunks, one process
       # per core, as the Race step's does.
+      # The package's one compile took 5 to 13 of macOS's 30 minutes: it held
+      # 6.1 GB on a 7 GB runner, for 54s of work. Without debug info, which
+      # no test and no stack needs, and with a tighter GC it holds 4.0 GB.
+      # The slowest chunk takes 146s, so 8m names a hung test well before
+      # the cap (20m was past it, #11449), and exec hands the script the
+      # runner's signal at the cap.
       - name: Gateway
         if: runner.os != 'Windows' && (matrix.part == '' || matrix.part == 'gateway')
         timeout-minutes: 30
         shell: bash
         run: |
-          go test -c -o "$RUNNER_TEMP/gateway.test" -tags "${{ steps.tags.outputs.tags }}" ./internal/gateway/
-          build/race-shards.sh internal/gateway "$RUNNER_TEMP/gateway.test" "$(getconf _NPROCESSORS_ONLN)" -test.timeout=20m
+          GOGC=50 go test -c -gcflags=-dwarf=false -ldflags=-w -o "$RUNNER_TEMP/gateway.test" -tags "${{ steps.tags.outputs.tags }}" ./internal/gateway/
+          exec build/race-shards.sh internal/gateway "$RUNNER_TEMP/gateway.test" "$(getconf _NPROCESSORS_ONLN)" -test.timeout=8m
 
       # Windows skips the Test step above, so the two plugin stderr tests run
       # here. The end-to-end one needs bun on PATH; without it it skips.
@@ -207,7 +217,7 @@ jobs:
         shell: bash
         run: |
           go test -race -c -o "$RUNNER_TEMP/gateway.race" -tags "${{ steps.tags.outputs.tags }}" ./internal/gateway/
-          build/race-shards.sh internal/gateway "$RUNNER_TEMP/gateway.race" "$(getconf _NPROCESSORS_ONLN)" -test.timeout=20m
+          build/race-shards.sh internal/gateway "$RUNNER_TEMP/gateway.race" "$(getconf _NPROCESSORS_ONLN)" -test.timeout=8m
           go test -race -tags "${{ steps.tags.outputs.tags }}" ./internal/redact/
 
       # Account usage mixes cached results with concurrent fetches.
@@ -232,7 +242,7 @@ jobs:
       # ChangeTime checks rather than only cross-compiling the Windows API.
       - name: Windows usage cache
         if: runner.os == 'Windows'
-        run: go test -v -count=1 ./internal/usage -run '^(TestWindows|TestLogChange|TestLogFileInfoPreservesIdentity$|TestUsageSameSizeAndMtimeRewrite$|TestLogGrowingRewriteThenAppend$|TestUsagePageCacheAfterUncachedQuery$)'
+        run: go test -v -count=1 ./internal/usage -run '^(TestWindows|TestLogChange|TestLogFileInfoPreservesIdentity$|TestUsageSameSizeAndMtimeRewrite$|TestLogGrowingRewriteThenAppend$|TestUsagePageCacheAfterUncachedQuery$|TestLogDisk|TestRename)'
 
       # Install tests keep their files in t.TempDir; exercise real Windows
       # executable and held-handle rename/rollback behavior, and the trial
@@ -270,6 +280,13 @@ jobs:
       - name: Windows Oh My Pi
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/proc ./internal/agent -run '^Test(Tern|Omp(Decides|Ran|Tern))'
+
+      # Pi's install.ps1 puts pi.cmd in Pi's own folder, laid out in temporary
+      # homes: it is found there, and updated by pi update only (huoxin on X).
+      # OpenCode's, MiMo Code's, Kimi Code's and Ante's are found in theirs.
+      - name: Windows Pi
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 ./internal/proc ./internal/agent -run '^Test(Pi(Installers(Found|Folder|Update|Models)|OffPath|Managed)|InstallersOwnFolders)'
 
       # The Installed apps entry is written in HKCU under test-only keys,
       # and the shortcut in a temporary folder. Run them on Windows: the

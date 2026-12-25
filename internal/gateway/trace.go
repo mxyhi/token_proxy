@@ -132,8 +132,15 @@ type Route struct {
 	Affinity *Affinity    `json:"affinity,omitempty"` // its conversation, and whether it stayed put
 	Pinned   string       `json:"pinned,omitempty"`   // the account AccountHeader named: only it was tried
 	Order    []Weighed    `json:"order"`              // who was to try it, first first
-	Left     []Weighed    `json:"left,omitempty"`
-	Tries    []Try        `json:"tries"`
+	// Media: an image, a video, an embedding, a rerank or a recording,
+	// weighed as those are (candidate.media): by the requests answered,
+	// not the tokens, and by no speed, as nothing times them
+	Media bool `json:"media,omitempty"`
+	// Skydive: a session's offer, its accounts asked by their plans first
+	// (skydiveOrder), whatever routing Order's rows say
+	Skydive bool      `json:"skydive,omitempty"`
+	Left    []Weighed `json:"left,omitempty"`
+	Tries   []Try     `json:"tries"`
 	// Masked: what masking swapped in the request before it went, nil
 	// for nothing (noteMasked)
 	Masked *Masked `json:"masked,omitempty"`
@@ -360,6 +367,13 @@ type SeatPrice struct {
 	Output    float64 `json:"output"`
 	CacheRead float64 `json:"cacheRead,omitempty"`
 	Peak      bool    `json:"peak,omitempty"`
+	// a media request's: Each is a Unit's price ("image", "megapixel",
+	// "second", "minute", or a million "character"s or "token"s) when it
+	// isn't priced by the token of text, Free when its model is said to
+	// cost nothing there
+	Unit string  `json:"unit,omitempty"`
+	Each float64 `json:"each,omitempty"`
+	Free bool    `json:"free,omitempty"`
 }
 
 // Weighed is one account or key as routing weighed it.
@@ -408,6 +422,7 @@ type Weighed struct {
 	Pace     float64           `json:"pace,omitempty"`     // remaining allowance per hour until its window resets
 	Due      *time.Time        `json:"due,omitempty"`      // when the allowance window used for pace resets
 	Tokens   float64           `json:"tokens,omitempty"`   // least used: tokens it served lately
+	Calls    *float64          `json:"calls,omitempty"`    // least used, of a media request: those it answered lately, none being a 0 told
 	Free     bool              `json:"free,omitempty"`     // its model costs nothing there (free first)
 	Expires  *time.Time        `json:"expires,omitempty"`  // free quota by expiry: when a free one's quota is first lost (free, then cheapest: a paid one's too)
 	LateTTFT float64           `json:"lateTtft,omitempty"` // speed first: its ms to the first token lately, 0 if not measured (speed.go)
@@ -551,6 +566,12 @@ type Weighed struct {
 	// SignedOut: an account its own code marks signed out
 	// (provider.SignedOut), tried after every other candidate (restLast)
 	SignedOut bool `json:"signedOut,omitempty"`
+	// SessionsFull: its provider's Sessions at once, when this request, new
+	// to it, was passed over as it served that many already; SessionsFree is
+	// when the first of them will have been idle long enough to give its
+	// place up, nil while each has a request out (saidSessionsFull)
+	SessionsFull int        `json:"sessionsFull,omitempty"`
+	SessionsFree *time.Time `json:"sessionsFree,omitempty"`
 	// Busy: the load its plugin reported for the model, a percent over
 	// the user's settings.BusyLoad, so it was tried after every ready
 	// candidate that isn't (restLast)
@@ -771,6 +792,8 @@ type planned struct {
 	// dry: planned for a preview (PlanGroup), every pool's state left as
 	// it was
 	dry bool
+	// media, decides: what the request is, as each candidate has it
+	media, decides bool
 }
 
 // shown is the account or key w is of as a message names it: an account
@@ -845,6 +868,10 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 	if wg.tokens != nil {
 		w.Tokens = wg.tokens[c.rest]
 	}
+	if wg.calls != nil {
+		n := wg.calls[c.rest]
+		w.Calls = &n
+	}
 	if wg.free != nil {
 		w.Free = wg.free[c.rest]
 	}
@@ -855,7 +882,7 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 		w.LateTTFT, w.LateTPS = math.Round(sp[0]), math.Round(sp[1]*10)/10
 	}
 	if pr, ok := wg.price[c.restID()]; ok {
-		w.Price = &SeatPrice{Input: pr.in, Output: pr.out, CacheRead: pr.cache, Peak: pr.peak}
+		w.Price = pr.tell()
 	}
 	if n, ok := wg.window[c.restID()]; ok {
 		w.Context = n

@@ -117,6 +117,17 @@ var schema = map[string]any{
 	},
 }
 
+// instructions is what the server says of itself. An agent that defers a
+// server's tools (Codex 0.180) lists only its name and the first line of
+// this, cut at 250 characters, until the model looks the tool up: with
+// none, "- mcp__magpie_image" was all a model was told, beside Codex's own
+// imagegen skill, which has it say images can't be made when Codex offers
+// no image tool of its own, as on a Free ChatGPT account (xiaoxiaofeihh on
+// X). It leaves an agent's own image tool first: a picture made here costs
+// what the model set in magpie charges.
+const instructions = "Generate and edit images with " + tool + ", and make short videos with " + videoTool + ". " +
+	"Call it when the user asks for an image, photo, illustration, icon or video and you have no built-in tool for it, or when they ask for this one."
+
 type rpc struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -382,6 +393,7 @@ func (s *server) handle(req rpc) {
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "magpie-image", "version": "1"},
+			"instructions":    instructions,
 		}
 	case "ping":
 		result = map[string]any{}
@@ -607,6 +619,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 	// that can't be had is answered by where the vendor keeps it, beside
 	// those saved (#1576)
 	var saved, revised, lost, pixels []string
+	var fetched gateway.AnswerImages
 	for i, d := range out.Data {
 		img, mt := []byte(nil), d.Mime
 		switch {
@@ -617,7 +630,7 @@ func (s *server) generate(raw json.RawMessage, used *string, c caller) (string, 
 			}
 			out.Data[i].B64 = ""
 		case d.URL != "":
-			if img, mt, err = gateway.FetchImage(context.Background(), gateway.PublicClient(), d.URL); err != nil {
+			if img, mt, err = fetched.Fetch(context.Background(), gateway.PublicClient(), d.URL); err != nil {
 				lost = append(lost, fmt.Sprintf("image %d was drawn but couldn't be downloaded (%v); the vendor keeps it at %s for a while: download it from there", i+1, err, d.URL))
 				continue
 			}

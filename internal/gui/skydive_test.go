@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/skydive"
 	"github.com/yetone/magpie/internal/skydive/memory"
+	"github.com/yetone/magpie/internal/skydive/turn"
 )
 
 // skyHost is an app with a Skydive window, which keeps what was asked of it.
@@ -162,6 +164,7 @@ func newSky(t *testing.T) *sky {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := &sky{T: t, host: &skyHost{}, eng: &skyEngine{}}
 	s.desk = newSkydiveDesk(true, s.eng.client)
+	s.desk.back = func() error { t.Error("the permissions magpie has were taken back"); return nil }
 	mux := http.NewServeMux()
 	s.desk.routes(mux, s.host)
 	s.srv = ownWindow(mux)
@@ -252,7 +255,7 @@ func TestSkydiveOnlyInItsWindow(t *testing.T) {
 		"a header naming the window's": {bare, with("Origin", "wails://wails.localhost")},
 	} {
 		s.host.take()
-		for _, req := range [][3]string{{"POST", "/api/skydive/do", `{"do":"text","text":"hi"}`}, {"POST", "/api/skydive/on", `{"on":false}`},
+		for _, req := range [][3]string{{"POST", "/api/skydive/do", `{"do":"text","text":"hi"}`}, {"POST", "/api/skydive/do", `{"do":"giveback"}`}, {"POST", "/api/skydive/on", `{"on":false}`},
 			{"POST", "/api/skydive/prefs", `{"speed":"fast"}`}, {"POST", "/api/skydive/forget", `{}`}, {"POST", "/api/skydive/diagnostics", `{}`}, {"GET", "/api/skydive", ""},
 			{"GET", "/api/skydive/models", ""}, {"GET", "/api/skydive/typed", ""}} {
 			r := skyRequest(req[0], req[1], req[2])
@@ -545,6 +548,33 @@ func TestSkydiveByModel(t *testing.T) {
 	s.orders("start composer")
 	if c := s.eng.config(); c.Model != "plan/m1" || !c.Voice {
 		t.Errorf("spoken to, started with %+v", c)
+	}
+	skydiveSpeaks(t)
+}
+
+// skydiveSpeaks: a session is told the languages the user has magpie and the
+// Mac in, or the one they chose; ChatGPT's own is told of none.
+func skydiveSpeaks(t *testing.T) {
+	t.Helper()
+	was := systemLangs
+	t.Cleanup(func() { systemLangs = was })
+	systemLangs = func() []string { return []string{"en-US", "zh-Hans-US"} }
+	d := &skydiveDesk{}
+	for _, c := range []struct {
+		lang string
+		p    settings.SkydivePrefs
+		want turn.Speech
+	}{
+		{"", settings.SkydivePrefs{By: "plan/m1"}, turn.Speech{Known: []string{"en-US", "zh-Hans-US"}}},
+		{"system", settings.SkydivePrefs{By: "plan/m1"}, turn.Speech{Known: []string{"en-US", "zh-Hans-US"}}},
+		{"ja", settings.SkydivePrefs{By: "plan/m1"}, turn.Speech{Known: []string{"ja", "en-US", "zh-Hans-US"}}},
+		{"ja", settings.SkydivePrefs{By: "plan/m1", Language: "ko"}, turn.Speech{Language: "ko"}},
+		{"ja", settings.SkydivePrefs{Language: "ko"}, turn.Speech{}},
+	} {
+		conf, _ := d.config(settings.Settings{Lang: c.lang, SkydivePrefs: c.p}, true)
+		if !reflect.DeepEqual(conf.Speech, c.want) {
+			t.Errorf("magpie in %q, with %+v: told %+v, want %+v", c.lang, c.p, conf.Speech, c.want)
+		}
 	}
 }
 
@@ -856,6 +886,31 @@ func TestSkydiveAllowed(t *testing.T) {
 	look(skydive.Granted, skydive.Denied, 2)
 	look(skydive.Granted, skydive.Granted, 3)
 	look(skydive.Granted, skydive.Granted, 3)
+}
+
+// The page is told what the engine is called in System Settings and that
+// magpie still has the permissions from before, and has them taken back.
+func TestSkydiveGivesBack(t *testing.T) {
+	s := newSky(t)
+	if st := s.ok("/api/skydive", ""); st.Own || st.Old {
+		t.Errorf("with the engine in magpie itself: own %v, old %v", st.Own, st.Old)
+	}
+	old, back := true, errors.New("tccutil: no")
+	s.desk.own, s.desk.old = func() bool { return true }, func() bool { return old }
+	s.desk.back = func() error { old = back != nil; return back }
+	if st := s.ok("/api/skydive", ""); !st.Own || !st.Old {
+		t.Errorf("own %v, old %v", st.Own, st.Old)
+	}
+	if _, err := s.ask("/api/skydive/do", `{"do":"giveback"}`); err != "tccutil: no" {
+		t.Errorf("refused, it said %q", err)
+	}
+	back = nil
+	if st := s.ok("/api/skydive/do", `{"do":"giveback"}`); !st.Own || st.Old {
+		t.Errorf("after: own %v, old %v", st.Own, st.Old)
+	}
+	if n := s.eng.done(); n != "" {
+		t.Errorf("the engine was told %s", n)
+	}
 }
 
 // boot.js says there is a Skydive page to the app's own window alone, and

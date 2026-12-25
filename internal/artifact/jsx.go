@@ -12,6 +12,7 @@ import (
 	"html"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,17 @@ var offlineImportGlobals = map[string]string{
 	"katex":            "katex",
 	"marked":           "marked",
 	"mermaid":          "mermaid",
+	"pele":             "pele",
+}
+
+// offlineImportWord is what declares an offline library's global under the
+// name local. pele.js declares its own with a top-level var, which a const
+// of the same name in another script can't follow ("already declared").
+func offlineImportWord(local, glob string) string {
+	if local == glob && glob == "pele" {
+		return "var "
+	}
+	return "const "
 }
 
 // IsTranspilableScript reports whether path is a .jsx, .tsx, or .ts script
@@ -147,7 +159,7 @@ func rewriteOfflineModuleImports(code string) string {
 		if strings.HasPrefix(clause, "*") {
 			parts := strings.Fields(clause)
 			if len(parts) == 3 && parts[1] == "as" {
-				return "const " + parts[2] + " = " + expr + ";"
+				return offlineImportWord(parts[2], glob) + parts[2] + " = " + expr + ";"
 			}
 		}
 		if brace := strings.IndexByte(clause, '{'); brace >= 0 {
@@ -157,7 +169,7 @@ func rewriteOfflineModuleImports(code string) string {
 				inside := strings.TrimSpace(clause[brace+1 : endBrace])
 				var out []string
 				if before != "" {
-					out = append(out, "const "+before+" = "+expr+";")
+					out = append(out, offlineImportWord(before, glob)+before+" = "+expr+";")
 				}
 				if inside != "" {
 					mapped := jsxAsAliasRe.ReplaceAllString(inside, "$1: $2")
@@ -166,7 +178,7 @@ func rewriteOfflineModuleImports(code string) string {
 				return strings.Join(out, " ")
 			}
 		}
-		return "const " + clause + " = " + expr + ";"
+		return offlineImportWord(clause, glob) + clause + " = " + expr + ";"
 	})
 }
 
@@ -273,10 +285,18 @@ func compileJSX(ctx context.Context, filename, src string, transforms []string) 
 	return compiled, false, nil
 }
 
+// loadsThree170 reports whether page has three.js r170, by a tag or by an
+// import: a component's page has the shim in its import map with no three.js.
+func loadsThree170(page []byte) bool {
+	return bytes.Contains(page, []byte("/a/_libs/"+three170)) || slices.Contains(sharedShimScripts([][]byte{page}), three170)
+}
+
 // WrapStandaloneJSX compiles a standalone React .jsx or .tsx component into a
 // complete offline HTML5 artifact page wired with React 18, ReactDOM, Twind
 // (Tailwind CSS), Lucide icons, and any additional offline libs imported by src.
-func WrapStandaloneJSX(ctx context.Context, filename, src, title string) ([]byte, error) {
+// before is the page it takes the place of, nil for a new artifact: one that
+// loads three.js r170 keeps it.
+func WrapStandaloneJSX(ctx context.Context, filename, src, title string, before []byte) ([]byte, error) {
 	// Capture default export into globalThis.__MagpieApp and strip remaining named exports
 	// so the compiled component runs cleanly inside a classic <script> with zero CDN.
 	adapted := jsxExportDefaultRe.ReplaceAllString(src, "globalThis.__MagpieApp = ")
@@ -298,13 +318,20 @@ func WrapStandaloneJSX(ctx context.Context, filename, src, title string) ([]byte
 		title = "React Artifact"
 	}
 
+	// the address in the component is its author's word; without one, the
+	// page's stays
+	three := three188
+	if !strings.Contains(src, "/a/_libs/"+three188) && (strings.Contains(src, "/a/_libs/"+three170) || loadsThree170(before)) {
+		three = three170
+	}
+
 	var extraHead strings.Builder
 	low := strings.ToLower(src)
 	if strings.Contains(low, `"d3"`) || strings.Contains(low, `'d3'`) || strings.Contains(src, "d3.") {
 		extraHead.WriteString(`  <script src="/a/_libs/d3.js"></script>` + "\n")
 	}
 	if strings.Contains(low, `"three"`) || strings.Contains(low, `'three'`) || strings.Contains(src, "THREE.") {
-		extraHead.WriteString(`  <script src="/a/_libs/three.js"></script>` + "\n")
+		extraHead.WriteString(`  <script src="/a/_libs/` + three + `"></script>` + "\n")
 	}
 	if strings.Contains(low, `"chart.js`) || strings.Contains(low, `'chart.js`) || strings.Contains(src, "new Chart(") {
 		extraHead.WriteString(`  <script src="/a/_libs/chart.js"></script>` + "\n")
@@ -318,6 +345,9 @@ func WrapStandaloneJSX(ctx context.Context, filename, src, title string) ([]byte
 	}
 	if strings.Contains(low, `"mermaid"`) || strings.Contains(low, `'mermaid'`) {
 		extraHead.WriteString(`  <script src="/a/_libs/mermaid.js"></script>` + "\n")
+	}
+	if strings.Contains(low, `"pele"`) || strings.Contains(low, `'pele'`) {
+		extraHead.WriteString(`  <script src="/a/_libs/pele.js"></script>` + "\n")
 	}
 	if strings.Contains(low, `"recharts"`) || strings.Contains(low, `'recharts'`) || strings.Contains(src, "Recharts.") {
 		extraHead.WriteString(`  <script src="/a/_libs/recharts.js"></script>` + "\n")
@@ -380,7 +410,7 @@ func WrapStandaloneJSX(ctx context.Context, filename, src, title string) ([]byte
   </script>
 </body>
 </html>
-`, html.EscapeString(title), ImportMapJSON("/a/_libs/"), extraHead.String(), safeJS)
+`, html.EscapeString(title), importMapJSON("/a/_libs/", three), extraHead.String(), safeJS)
 
 	return []byte(page), nil
 }

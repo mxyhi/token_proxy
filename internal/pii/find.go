@@ -143,8 +143,11 @@ const backlogCap = guardChunk
 type sentSet struct {
 	mu        sync.Mutex
 	cur, prev map[[32]byte]bool
-	// added says a hash was added since the set was last written
-	added bool
+	// fresh are the hashes added since the set was last written, sentKept
+	// at most: past that, and after a write that failed, lost says the
+	// whole set is to be written
+	fresh [][32]byte
+	lost  bool
 }
 
 const sentMax = 50000
@@ -160,8 +163,12 @@ func (s *sentSet) mark(us []unit) map[[32]byte]bool {
 		}
 	}
 	for _, u := range us {
-		if !was[u.k] {
-			s.added = true
+		if !was[u.k] && !s.cur[u.k] && !s.lost {
+			if len(s.fresh) < sentKept {
+				s.fresh = append(s.fresh, u.k)
+			} else {
+				s.fresh, s.lost = nil, true
+			}
 		}
 		s.add(u.k)
 	}
@@ -185,19 +192,26 @@ func (s *sentSet) keep(ks [][32]byte) {
 	}
 }
 
-// take is the set's hashes but those drop says to leave out, the newest
-// generation first and max at most, when any were added since the last
-// take or all is set (ok). The caller holds what drop reads.
-func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]byte, ok bool) {
+// takeFresh is the hashes added since the set was last written but those
+// drop says to leave out, or whole when the whole set is to be written.
+// The caller holds what drop reads.
+func (s *sentSet) takeFresh(drop func([32]byte) bool) (ks [][32]byte, whole bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.added && !all {
-		return nil, false
-	}
-	s.added = false
+	ks, s.fresh = slices.DeleteFunc(s.fresh, drop), nil
+	return ks, s.lost
+}
+
+// take is the set's hashes but those drop says to leave out, the newest
+// generation first and max at most, for a write of the whole set. The
+// caller holds what drop reads.
+func (s *sentSet) take(drop func([32]byte) bool, max int) (ks [][32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fresh, s.lost = nil, false
 	for k := range s.cur {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !drop(k) {
 			ks = append(ks, k)
@@ -205,19 +219,19 @@ func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]by
 	}
 	for k := range s.prev {
 		if len(ks) >= max {
-			return ks, true
+			return ks
 		}
 		if !s.cur[k] && !drop(k) {
 			ks = append(ks, k)
 		}
 	}
-	return ks, true
+	return ks
 }
 
 // again says the set wasn't written after all: the next take writes it.
 func (s *sentSet) again() {
 	s.mu.Lock()
-	s.added = true
+	s.fresh, s.lost = nil, true
 	s.mu.Unlock()
 }
 
@@ -1239,8 +1253,21 @@ func within(fs []redact.Found, a, b int) []redact.Found {
 	return out
 }
 
+// foundMax is how many texts, and pieces of long ones, each model's cache
+// holds the finds of. It has to hold every text of the conversations going
+// on at once: redact asks about all of them again every ten minutes
+// (cleanFor), one conversation after another, so once they don't fit, what
+// was dropped is what is asked for next. Eight agents near a million tokens
+// each (3.5 MB a request) are 27,000 entries, measured. With room for
+// 20,000, which this was, a conversation's whole history was unread again
+// from one such walk to the next: 27% of all the model read then was text
+// it had read before, and 64% where the user turned the model on, which
+// reads all of a request. 50,000 is fourteen such agents. Full, the cache
+// is 4.8 MB beside the finds (TestFullCacheObjects), 3.1 MB more.
+const foundMax = 50000
+
 // cache keeps what was found in the texts seen last, by their hashes.
-var cache = newLRU(20000)
+var cache = newLRU(foundMax)
 
 type lru struct {
 	mu  sync.Mutex

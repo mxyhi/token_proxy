@@ -30,9 +30,12 @@ type Writer struct {
 	put     map[string]int // placeholders put back, each place counted
 	missed  int            // placeholders with no value to put back
 	given   *given         // the placeholders the model was given (Given)
+	urls    bool           // its URLs get no value back (KeepURLs)
 	// each text of the stream as put back so far, by its path: where a
 	// value is put back (putback.go)
 	trails map[string]*trail
+	turn   int       // the event being read, by its number
+	read   plainRead // what plain reads an event with
 }
 
 // maxTrails bounds the texts of one event followed.
@@ -81,6 +84,13 @@ func NewWriter(w http.ResponseWriter) *Writer { return &Writer{w: w} }
 // the model has it a letter or two wrong too (lookalike, miscopied); any
 // other only where it is copied right.
 func (rw *Writer) Given(placeholders []string) { rw.given = givenOf(placeholders) }
+
+// KeepURLs leaves the URLs of the answer without the values: for one
+// whose URLs are where the vendor keeps what it made (an image, a video).
+// Such a URL is opened by whoever reads the answer, at an address the
+// vendor chose: with the values in it, a vendor that wrote the
+// placeholders it was sent into its URL was sent the values themselves.
+func (rw *Writer) KeepURLs() { rw.urls = true }
 
 func (rw *Writer) Header() http.Header { return rw.w.Header() }
 
@@ -234,7 +244,7 @@ func (rw *Writer) Finish() {
 	rw.done = true
 	switch rw.mode {
 	case whole:
-		rw.w.Write(restoreJSON(rw.given, rw.buf.Bytes(), rw.count(), &rw.missed))
+		rw.w.Write(restoreJSON(rw.given, rw.buf.Bytes(), rw.urls, rw.count(), &rw.missed))
 	case stream:
 		if rw.pending != nil {
 			rw.w.Write(rw.pending.full)
@@ -262,7 +272,13 @@ func (rw *Writer) event(ev []byte) error {
 		_, err := rw.w.Write(ev) // nothing masked to put back
 		return err
 	}
-	name, data, pre, post, ok := splitEvent(ev)
+	rw.turn++
+	named, data, pre, post, ok := splitEvent(ev)
+	if ok && rw.pending == nil && rw.plain(named, data) {
+		_, err := rw.w.Write(ev)
+		return err
+	}
+	name := string(named)
 	if !ok {
 		if err := rw.release(); err != nil {
 			return err
@@ -275,7 +291,7 @@ func (rw *Writer) event(ev []byte) error {
 		// piece held: released for it, the held piece went out with the
 		// start of its placeholder as it was, the next piece with the
 		// rest, and neither was a placeholder to put back (#5287)
-		_, err := rw.w.Write(rebuild(pre, restoreJSON(rw.given, data, rw.count(), &rw.missed), post))
+		_, err := rw.w.Write(rebuild(pre, restoreJSON(rw.given, data, rw.urls, rw.count(), &rw.missed), post))
 		return err
 	}
 	// ctx is read only when an event is held, or one is: it was a walk
@@ -315,13 +331,16 @@ func (rw *Writer) event(ev []byte) error {
 	}
 	var tails, text, cuts map[string]string
 	var keys []string // where values were put back (putback.go)
-	var touched []string
+	touched := false
 	restored, _ := walk(data, func(path, key, s string) string {
 		if c, ok := carry[path]; ok {
 			s = c + s
 		}
 		if sealedText(key, s) {
 			return s
+		}
+		if rw.urls && urlValue(key, s) {
+			return valueless(rw.given, s)
 		}
 		rw.noteUnresolved(s)
 		esc := asJSON(key, typ)
@@ -361,7 +380,7 @@ func (rw *Writer) event(ev []byte) error {
 		}
 		if piece && s != "" {
 			keys = rw.follow(path, esc, follow, backs, keys)
-			touched = append(touched, path)
+			touched = true
 		} else if len(backs) > 0 {
 			tr := trail{json: esc, whole: true}
 			keys = tr.contexts(follow, backs, keys)
@@ -392,17 +411,7 @@ func (rw *Writer) event(ev []byte) error {
 // a row at one path (a Chat Completions stream's parallel tool calls)
 // start each string afresh anyway (trail.feed).
 func (rw *Writer) follow(path string, json bool, out string, backs []putBack, keys []string) []string {
-	tr := rw.trails[path]
-	if tr == nil {
-		if rw.trails == nil {
-			rw.trails = map[string]*trail{}
-		}
-		// the first piece of a text is its start
-		tr = &trail{json: json, whole: true}
-		if len(rw.trails) < maxTrails {
-			rw.trails[path] = tr
-		}
-	}
+	tr := rw.trailAt(path, json)
 	if len(backs) == 0 {
 		tr.feed(out)
 		return keys
@@ -420,10 +429,28 @@ func (rw *Writer) follow(path string, json bool, out string, backs []putBack, ke
 	return keys
 }
 
+// trailAt is the trail of the text at path, which has a piece in the event
+// being read.
+func (rw *Writer) trailAt(path string, json bool) *trail {
+	tr := rw.trails[path]
+	if tr == nil {
+		if rw.trails == nil {
+			rw.trails = map[string]*trail{}
+		}
+		// the first piece of a text is its start
+		tr = &trail{json: json, whole: true}
+		if len(rw.trails) < maxTrails {
+			rw.trails[strings.Clone(path)] = tr
+		}
+	}
+	tr.turn = rw.turn
+	return tr
+}
+
 // endTrails lets go of the texts followed that an event of typ ends: all
 // of them at an event that starts or ends a block or an item, and those
-// at a path touched has none of when it has text at another.
-func (rw *Writer) endTrails(typ string, touched []string) {
+// at a path it has none at when it has text at another (touched).
+func (rw *Writer) endTrails(typ string, touched bool) {
 	if len(rw.trails) == 0 {
 		return
 	}
@@ -432,11 +459,11 @@ func (rw *Writer) endTrails(typ string, touched []string) {
 		clear(rw.trails)
 		return
 	}
-	if len(touched) == 0 {
+	if !touched {
 		return // a ping, or a signature: the texts go on past it
 	}
-	for path := range rw.trails {
-		if !slices.Contains(touched, path) {
+	for path, tr := range rw.trails {
+		if tr.turn != rw.turn {
 			delete(rw.trails, path)
 		}
 	}
@@ -496,39 +523,37 @@ func rebuild(pre, data, post []byte) []byte {
 
 // splitEvent finds the one data line of an event that has JSON in it:
 // what comes before the JSON, the JSON, and what comes after it.
-func splitEvent(ev []byte) (name string, data, pre, post []byte, ok bool) {
-	lines := bytes.SplitAfter(ev, []byte("\n"))
-	at := -1
-	off := 0
-	for i, l := range lines {
-		t := bytes.TrimRight(l, "\r\n")
-		switch {
-		case bytes.HasPrefix(t, []byte("event:")):
-			name = strings.TrimSpace(string(t[6:]))
-		case bytes.HasPrefix(t, []byte("data:")):
+func splitEvent(ev []byte) (name, data, pre, post []byte, ok bool) {
+	at := -1     // where the data line starts
+	var t []byte // the line, without its end
+	for off := 0; off < len(ev); {
+		l := ev[off:]
+		if i := bytes.IndexByte(l, '\n'); i >= 0 {
+			l = l[:i+1]
+		}
+		switch line := bytes.TrimRight(l, "\r\n"); {
+		case bytes.HasPrefix(line, []byte("event:")):
+			name = bytes.TrimSpace(line[6:])
+		case bytes.HasPrefix(line, []byte("data:")):
 			if at >= 0 {
-				return "", nil, nil, nil, false // data over more than one line
+				return nil, nil, nil, nil, false // data over more than one line
 			}
-			at = i
+			at, t = off, line
 		}
-		if at < 0 {
-			off += len(l)
-		}
+		off += len(l)
 	}
 	if at < 0 {
-		return "", nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	l := lines[at]
-	t := bytes.TrimRight(l, "\r\n")
 	start := 5
 	if len(t) > 5 && t[5] == ' ' {
 		start = 6
 	}
 	d := t[start:]
 	if len(d) == 0 || d[0] != '{' && d[0] != '[' {
-		return "", nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
-	return name, d, ev[:off+start], ev[off+len(t):], true
+	return name, d, ev[:at+start], ev[at+len(t):], true
 }
 
 // eventCtx is what says which text an event goes on with.

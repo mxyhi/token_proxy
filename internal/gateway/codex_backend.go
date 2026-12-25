@@ -215,7 +215,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// The namespace owns the route even if a model is not in the catalog.
 		// Unknown providers/groups must fail locally, never fall through to OpenAI.
 		if strings.Contains(model, "/") {
-			w.Header().Set("X-Models-Etag", codexcat.WithTag(codexCachedListEtag(r), codexListTag()))
+			w.Header().Set("X-Models-Etag", codexcat.WithTag(codexCachedListEtag(r), levelsTag(r.Context(), codexListTag())))
 			r = r.WithContext(context.WithValue(r.Context(), codexCatalogReply{}, true))
 			most := s.bodyLimitOf()
 			native := s.nativeCompactionFor(model)
@@ -1294,6 +1294,14 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// matching provider.codexBody on /v1/responses
 		body = codexTierTakenOut(body)
 	}
+	// at a level the calling key may use (key_levels.go); the row says the
+	// one Codex asked beside the one that goes. The fallbacks are held as
+	// each is asked (serve)
+	effortAsked := ""
+	if r.Method == http.MethodPost && (rest == "/responses" || rest == "/responses/compact") && !access.Caller(r.Context()).Efforts.Open() {
+		effortAsked = requestEffort(provider.Responses, body)
+		body = s.codexWithinKeyLevels(r.Context(), on, body)
+	}
 	// a turn Codex asked on another model, a routing group's name say, and
 	// magpie put on this one: its metadata names the model that goes, as
 	// on an account's. One on the model Codex asked for goes as it came.
@@ -1395,7 +1403,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	kind := requestCallKind(r.Header, metadata)
 	var titleReply capturedBody // bounded; ordinary streams incur no copy
 	captureTitle := false
-	effort := "" // the reasoning Codex asked for, which goes on as it is
+	effort := "" // the reasoning Codex asked for, which goes on as it is but for a key's levels
 	var res *http.Response
 	var refusal []byte // what OpenAI said, of a request it turned away
 	// Non-turn endpoints have no live route or token sniffer, but a failure
@@ -1443,7 +1451,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		model := modelOf(body)
 		kept.model = model // only a turn is kept alive (overload)
 		effort = requestEffort(provider.Responses, body)
-		keepAsked(r.Context(), effort, streams)
+		keepAsked(r.Context(), cmp.Or(effortAsked, effort), streams)
 		// the service tier the body goes out at, on the route and on each
 		// of its tries as the accounts loop's tries say it, so the Routing
 		// page's row tells a /fast turn (priority) apart (Anotiaww on X)
@@ -1946,7 +1954,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				out.Header().Set("X-Accel-Buffering", "no")
 			}
 		}
-		modelsEtag(out.Header())
+		modelsEtag(r.Context(), out.Header())
 		out.WriteHeader(res.StatusCode)
 		stopWatch := func() {}
 		if hw != nil {
@@ -3076,8 +3084,10 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 	// audio said only to a Codex that knows the word, by the version it
 	// asks as (codexcat.TakesAudio)
 	all := codexMerged(own, cached, codexcat.TakesAudio(r.URL.Query().Get("client_version")))
+	// and to a gateway key, the levels it may use alone
+	codexcat.Within(all, access.Caller(r.Context()).Efforts)
 	// the list is the backend's and magpie's, and so is its ETag
-	w.Header().Set("ETag", codexcat.WithTag(etag, codexListTag()))
+	w.Header().Set("ETag", codexcat.WithTag(etag, levelsTag(r.Context(), codexListTag())))
 	writeJSON(w, 200, map[string]any{"models": all})
 }
 
@@ -3278,9 +3288,9 @@ func codexVisibility(cached bool) func(slug, was string) string {
 // modelsEtag is the X-Models-Etag of a backend reply as Codex should read
 // it: with magpie's models in it, as the list's own ETag has them, so a
 // change to either has Codex ask for the list again.
-func modelsEtag(h http.Header) {
+func modelsEtag(ctx context.Context, h http.Header) {
 	if v := h.Get("X-Models-Etag"); v != "" {
-		h.Set("X-Models-Etag", codexcat.WithTag(v, codexListTag()))
+		h.Set("X-Models-Etag", codexcat.WithTag(v, levelsTag(ctx, codexListTag())))
 	}
 }
 
@@ -4528,7 +4538,8 @@ var compactWithin = 4 * time.Minute
 // conversation turn by turn but not the summary of it, "Upstream request
 // failed" (#866) — or 405 or 501 (lacksEndpoint), or 400 for an item of it it doesn't have (#1008),
 // or a kind of item it doesn't take (inputKindRefused: Command Code's
-// "unsupported_input_item", #5181, #5259) is
+// "unsupported_input_item", #5181, #5259, or its refusal of the input
+// that names no item, inputUnnamedRefused) is
 // asked once more with the conversation as plain text, none of its items'
 // ids or sealed reasoning in it; when that fails too the summary is
 // magpie's own, the conversation's user messages and last reply,
@@ -4641,7 +4652,7 @@ func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byt
 		// The upstream has capped this session's turns. Changing the input
 		// format cannot let its compaction request through.
 		compactLocally()
-	} else if first := rec.status; lacksEndpoint(first) || itemNotFound(rec) || inputKindRefused(rec, err) || roleRefused(rec, err) || protectionRefused(first, rec.body.Bytes()) ||
+	} else if first := rec.status; lacksEndpoint(first) || itemNotFound(rec) || inputKindRefused(rec, err) || inputUnnamedRefused(body, rec, err) || roleRefused(rec, err) || protectionRefused(first, rec.body.Bytes()) ||
 		summaryTooLarge(rec) || summaryConnReset(body, rec, err) || err != nil && protectionWords.MatchString(err.Error()) {
 		who, msg := compactFailure(body, rec)
 		if err != nil {
@@ -4949,20 +4960,48 @@ func itemNotFound(rec *recorder) bool {
 // on X). It comes as that status, as
 // another magpie's message in front of it ("Remote magpie: Command Code:
 // {…}", a 400 or its 502), or as an error event in the summary's stream.
+// hy4-openai says the kinds it does take, 400 "input[261].type must be one
+// of: message, function_call, …", with another code and no param, for the
+// custom_tool_call items a compaction after apply_patch replays (#8008).
 // The conversation as text is messages alone, which it takes. A refusal
 // of the key or account (401, 403, 429) is no such answer.
 func inputKindRefused(rec *recorder, err error) bool {
-	switch rec.status {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusBadGateway:
-	default:
-		if err == nil || rec.status >= 400 {
-			return false
-		}
-	}
-	return inputKindWords.Match(rec.body.Bytes())
+	return inputRefusal(rec, err) && inputKindWords.Match(rec.body.Bytes())
 }
 
-var inputKindWords = lazyre.New(`(?i)unsupported[ _]input[ _]item|unknown item type|input items? of type\s+['"][^'"]+['"]\s+(?:is|are)\s+not supported|invalid value:\s*'[^']+'\.?\s*supported values are:\s*(?:'[^']+'\s*,\s*)*(?:and\s+)?'message'`)
+// inputRefusal is whether a summary request's failure came the ways a
+// refusal of its input does, whatever it said (inputKindRefused).
+func inputRefusal(rec *recorder, err error) bool {
+	switch rec.status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusBadGateway:
+		return true
+	}
+	return err != nil && rec.status < 400
+}
+
+// inputUnnamedRefused is Command Code turning a summary request's input
+// away without a word of which item it was (unnamedInput, #5181). It comes
+// the ways inputKindRefused does, and is asked again only where the
+// conversation as text is another request, one with an item in it that
+// isn't a message, and there is something in it to summarise.
+func inputUnnamedRefused(body []byte, rec *recorder, err error) bool {
+	if !inputRefusal(rec, err) || !unnamedInput(rec.body.Bytes()) {
+		return false
+	}
+	_, items := compactItems(body)
+	other, said := false, false
+	for _, it := range items {
+		if k, _ := it["type"].(string); k != "" && k != "message" {
+			other = true
+		}
+		if _, s := itemText(it); s != codexCompactPrompt && strings.TrimSpace(s) != "" {
+			said = true
+		}
+	}
+	return other && said
+}
+
+var inputKindWords = lazyre.New(`(?i)unsupported[ _]input[ _]item|unknown item type|input items? of type\s+['"][^'"]+['"]\s+(?:is|are)\s+not supported|invalid value:\s*'[^']+'\.?\s*supported values are:\s*(?:'[^']+'\s*,\s*)*(?:and\s+)?'message'|\binput\[\d+\]\.type must be one of\b`)
 
 // compactFailure names who answered a summary request with a failure — the
 // provider, the model and the provider's base URL — and what it said.

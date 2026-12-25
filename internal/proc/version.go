@@ -20,7 +20,8 @@ import (
 // a "contains malware" alert on each start, and a CLI asked its version
 // every few minutes put one up every time magpie's window opened. An npm
 // CLI isn't run at all: its package says the version its --version would.
-// Nor is an omp Tern installed, whose folder says it (ternVersion).
+// Nor is an omp Tern installed, or a Pi its own install script did, whose
+// folder says it (ternVersion, PiManagedVersion).
 func Version(bin string) string {
 	real, err := RealPath(bin)
 	if err != nil {
@@ -37,6 +38,9 @@ func Version(bin string) string {
 		return v
 	}
 	if v := ternVersion(real); v != "" {
+		return v
+	}
+	if v := PiManagedVersion(real); v != "" {
 		return v
 	}
 	stamp := fmt.Sprint(real, st.Size(), st.ModTime().UnixNano())
@@ -76,7 +80,7 @@ var runVersion = func(bin string) (string, error) {
 	// spawns a detached npm install -g cline@latest the user never asked
 	// for (新v学员 on Discord); asking its version mustn't update it.
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", "CLINE_NO_AUTO_UPDATE=1")
-	out, err := cmd.CombinedOutput()
+	out, err := CombinedOutputOf(cmd)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

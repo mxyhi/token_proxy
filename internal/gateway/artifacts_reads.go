@@ -41,7 +41,7 @@ func resolveReadsTarget(a *artifact.Artifact, n int, alias string) (string, int,
 	if targetID == "" {
 		return "", http.StatusForbidden, "not_granted", fmt.Sprintf("reads alias %q is not declared or does not resolve to an artifact", alias)
 	}
-	target, err := artifact.Get(targetID)
+	target, err := artifact.Get(artifact.OwnTarget(a, n, targetID))
 	if err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
 			return "", http.StatusNotFound, "unavailable", "the target artifact does not exist"
@@ -142,31 +142,20 @@ func (s *Server) artifactReadsEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	changes, stop := artifact.Watch(targetID)
 	defer stop()
-	rc := http.NewResponseController(w)
-	defer rc.SetWriteDeadline(time.Time{})
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	send := func(line string) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, err := io.WriteString(w, line); err != nil {
-			return false
-		}
-		return rc.Flush() == nil
-	}
-	if !send("retry: 2000\n: reads\n\n") {
+	seen := artifact.DataVersion(targetID)
+	p, ok := openPageStream(w, r, false)
+	if !ok {
 		return
 	}
+	defer p.close()
 	poll := time.NewTicker(artifactPollEvery)
 	defer poll.Stop()
 	beat := time.NewTicker(artifactBeat)
 	defer beat.Stop()
-	seen := artifact.DataVersion(targetID)
 	for {
-		var line string
+		var tell []any
 		select {
-		case <-r.Context().Done():
+		case <-p.ctx.Done():
 			return
 		case <-s.streamsEnding():
 			return
@@ -178,23 +167,25 @@ func (s *Server) artifactReadsEvents(w http.ResponseWriter, r *http.Request) {
 			if c.Paths != nil {
 				payload["paths"] = c.Paths
 			}
-			b, _ := json.Marshal(payload)
-			line = "data: " + string(b) + "\n\n"
+			tell = append(tell, payload)
 		case <-poll.C:
+			if now, _, _, _ := resolveReadsTarget(a, n, alias); now != "" && now != targetID {
+				return // the target moved (artifact.MovePage): the page asks again
+			}
 			if _, err := artifact.Get(targetID); errors.Is(err, artifact.ErrNotFound) {
-				b, _ := json.Marshal(map[string]any{"alias": alias, "error": map[string]string{"code": "unavailable", "message": "the target artifact was deleted"}})
-				send("data: " + string(b) + "\n\n")
+				p.send(map[string]any{"alias": alias, "error": map[string]string{"code": "unavailable", "message": "the target artifact was deleted"}})
 				return
 			}
 			if v := artifact.DataVersion(targetID); v != seen {
 				seen = v
-				b, _ := json.Marshal(map[string]any{"alias": alias})
-				line = "data: " + string(b) + "\n\n"
+				tell = append(tell, map[string]any{"alias": alias})
 			}
 		case <-beat.C:
-			line = ": beat\n\n"
+			if !p.beat() {
+				return
+			}
 		}
-		if line != "" && !send(line) {
+		if !p.send(tell...) {
 			return
 		}
 	}

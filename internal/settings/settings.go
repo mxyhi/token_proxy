@@ -153,8 +153,8 @@ type Settings struct {
 	// in percent (mirror960896 on X): 0 is magpie's own, else
 	// WallpaperShowMin to WallpaperShowMax. Set on the picture's route.
 	WallpaperShow int `json:"wallpaperShow,omitempty"`
-	// WallpaperDir is a local folder whose pictures magpie picks from at
-	// random each time it opens (chen on Discord). This computer's own
+	// WallpaperDir is a local folder whose pictures magpie picks from each
+	// time it opens, at random or in WallpaperOrder (chen on Discord). This computer's own
 	// (KeepOwn): another computer has its own folders. Set and cleared on
 	// appearance/wallpaper.
 	WallpaperDir string `json:"wallpaperDir,omitempty"`
@@ -162,6 +162,11 @@ type Settings struct {
 	// WallpaperDir, so the next open picks another when the folder has more
 	// than one picture. This computer's own (KeepOwn).
 	WallpaperFile string `json:"wallpaperFile,omitempty"`
+	// WallpaperOrder is how the next picture of WallpaperDir is picked:
+	// "" at random, WallpaperByName the one after the last by file name
+	// (chen on Discord). It goes with the folder (KeepOwn), set on
+	// appearance/folder.
+	WallpaperOrder string `json:"wallpaperOrder,omitempty"`
 	// WallpaperOff hides the saved background image without removing the
 	// picture or its folder source, so clicking the thumbnail toggles it
 	// back on and persists across updates (chen on Discord). This
@@ -227,8 +232,15 @@ type Settings struct {
 	// is shown (the Usage page, the tray panel, Providers' account meters,
 	// the TUI) and changes nothing magpie does: Auto-use resets is still set
 	// in the provider's editor, and the expiry notice (ResetReminder) still
-	// comes. The reset time always stays. Empty, every one is shown.
+	// comes. "credits" is a ChatGPT account's Use credits line on its cards
+	// (Yi_timeL again): the switch stays under the account's ⋯ in the
+	// provider's editor, and credits are spent as set. The reset time always
+	// stays. Empty, every one is shown.
 	CardHide []string `json:"cardHide,omitempty"`
+	// CardColumns is how many of the Usage page's allowance cards stand side
+	// by side (VIDDsys39 on X), 1 to 4 in every width of the window; 0, the
+	// default, as many as fit at their full width.
+	CardColumns int `json:"cardColumns,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
 	// 6 count the small hours before it with the day before (ssharpcc on X,
 	// who codes past 1am). The Usage page, its daily cards and the gateway
@@ -1249,6 +1261,14 @@ type Settings struct {
 	// This computer's own (KeepOwn): magpie at login comes up before the
 	// proxy app, and its reads went out direct.
 	QuotaReads string `json:"quotaReads,omitempty"`
+	// ClaudeReads is QuotaReads for Claude's allowance alone, while the
+	// others are read whenever magpie needs them (WhiCCX on X): "" as they
+	// are, "asked" only when the user asks. Claude Code's /usage is then
+	// never run for the pages' timers, the menu bar, alerts, routing, the
+	// switch to an account with room or a window just started; each goes by
+	// the last reading, or by what Claude Code told as it answered. This
+	// computer's own (KeepOwn), as QuotaReads is.
+	ClaudeReads string `json:"claudeReads,omitempty"`
 	// QuotaEvery is how often, in minutes, magpie reads the allowances in
 	// the background (Axel Burks on Discord), one of QuotaEveries; 0 is
 	// off. The menu bar's number and the alerts share its reading: a read
@@ -2027,6 +2047,10 @@ type SkydivePrefs struct {
 	// out since stays chosen: its sessions are refused, not opened on
 	// another's allowance.
 	Account string `json:"account,omitempty"`
+	// Language is the one the user speaks, by its ISO 639-1 code, told to
+	// the speech-to-text model when another model than ChatGPT's works the
+	// screen. "" leaves it to be heard.
+	Language string `json:"language,omitempty"`
 	// Speed is how the pointer and keys go: "" (balanced), "deliberate"
 	// or "fast".
 	Speed string `json:"speed,omitempty"`
@@ -2070,6 +2094,8 @@ func (p SkydivePrefs) Check() error {
 		return fmt.Errorf("%q isn't a Skydive model", p.Model)
 	case p.Speed != "" && p.Speed != "deliberate" && p.Speed != "fast":
 		return fmt.Errorf("%q isn't a Skydive speed", p.Speed)
+	case p.Language != "" && (len(p.Language) != 2 || strings.Trim(p.Language, "abcdefghijklmnopqrstuvwxyz") != ""):
+		return fmt.Errorf("%.40q isn't a language's code", p.Language)
 	case len(p.Account) > 200 || strings.ContainsFunc(p.Account, func(r rune) bool { return r <= ' ' || r > '~' }):
 		return fmt.Errorf("%.40q isn't an account's id", p.Account)
 	case len(p.Instructions) > SkydiveInstructionsMost:
@@ -2546,6 +2572,9 @@ const (
 	WallpaperShowSelf = 16
 )
 
+// WallpaperByName is WallpaperOrder's file name order; "" is random.
+const WallpaperByName = "name"
+
 // WallpaperPath is the picture behind the window's pages, as it was
 // chosen, in magpie's folder.
 func WallpaperPath() string { return appdir.Join(Dir(), "wallpaper") }
@@ -2830,7 +2859,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.TrayNoActivity = cur.TrayNoActivity
 	s.GatewayMode = cur.GatewayMode
 	s.NoWSLAgents = cur.NoWSLAgents
-	s.QuotaReads, s.QuotaEvery = cur.QuotaReads, cur.QuotaEvery
+	s.QuotaReads, s.ClaudeReads, s.QuotaEvery = cur.QuotaReads, cur.ClaudeReads, cur.QuotaEvery
 	s.NoAccountDiscovery = cur.NoAccountDiscovery
 	s.LAN, s.AllowIPs, s.MTLS, s.HTTPS = cur.LAN, cur.AllowIPs, cur.MTLS, cur.HTTPS
 	s.RequireLocalKey, s.LocalKeyID = cur.RequireLocalKey, cur.LocalKeyID
@@ -2861,6 +2890,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	// this computer's switch
 	s.AgentTelemetryOff = cur.AgentTelemetryOff
 	s.WallpaperDir, s.WallpaperFile, s.WallpaperOff = cur.WallpaperDir, cur.WallpaperFile, cur.WallpaperOff
+	s.WallpaperOrder = cur.WallpaperOrder
 }
 
 // Wires is ModelWires with the provider's own id of each model the user
@@ -3995,6 +4025,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.BusyLoad < 0 || s.BusyLoad >= BusyLoadMost {
 		return fmt.Errorf("busy models go last over a load from 1 to %d%%, or 0 for off, not %d", BusyLoadMost-1, s.BusyLoad)
 	}
+	if s.CardColumns < 0 || s.CardColumns > MaxCardColumns {
+		return fmt.Errorf("the allowance cards stand in 1 to %d columns, or 0 for as many as fit, not %d", MaxCardColumns, s.CardColumns)
+	}
 	if s.DayStart < 0 || s.DayStart > 6 {
 		return fmt.Errorf("a day starts at an hour from 0 to 6, not %d", s.DayStart)
 	}
@@ -4045,6 +4078,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	if s.QuotaReads != "" && s.QuotaReads != "asked" {
 		return fmt.Errorf(`allowances are read "" (whenever magpie needs them) or "asked" (only when asked), not %q`, s.QuotaReads)
+	}
+	if s.ClaudeReads != "" && s.ClaudeReads != "asked" {
+		return fmt.Errorf(`Claude's allowance is read "" (as the others are) or "asked" (only when asked), not %q`, s.ClaudeReads)
 	}
 	if err := CheckPort(s.Port); err != nil {
 		return err
@@ -4545,9 +4581,12 @@ func ids(in []string) []string {
 	return out
 }
 
+// MaxCardColumns is the most CardColumns can be.
+const MaxCardColumns = 4
+
 // CardParts are what CardHide can leave off an allowance card, in the order
 // the card shows them.
-var CardParts = []string{"pace", "whole", "cost", "resets"}
+var CardParts = []string{"pace", "whole", "cost", "resets", "credits"}
 
 // cardHide is CardHide as kept: the parts it knows, once each, in the
 // card's order; nil when none, as every part is shown.

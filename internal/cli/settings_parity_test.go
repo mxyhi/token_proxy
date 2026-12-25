@@ -178,8 +178,8 @@ func TestPagesSourceIsMagpiesOwn(t *testing.T) {
 	if !strings.Contains(pages, "window.vendorRows = function rows(") {
 		t.Error("vendorrows.js, a page script of magpie's own, isn't read")
 	}
-	if strings.Contains(pages, "__esbuild_esm_mermaid_nm") {
-		t.Error("vendor/mermaid/mermaid.min.js, a library shipped as published, is read as a page")
+	if strings.Contains(pages, "var temml=function(){") {
+		t.Error("vendor/temml/temml.min.js, a library shipped as published, is read as a page")
 	}
 }
 
@@ -245,6 +245,7 @@ var cliForRoute = map[string]string{
 	"POST /api/artifacts/delete":           "magpie artifacts delete",
 	"POST /api/artifacts/share":            "magpie artifacts share",
 	"POST /api/artifacts/unshare":          "magpie artifacts unshare",
+	"POST /api/artifacts/lan":              "magpie artifacts share",
 	"POST /api/artifacts/owner-link":       "magpie artifacts open-shared",
 	"POST /api/artifacts/new":              "magpie artifacts new",
 	"POST /api/artifacts/import":           "magpie artifacts import",
@@ -253,6 +254,7 @@ var cliForRoute = map[string]string{
 	"GET /api/davsync":                     "magpie webdav",
 	"POST /api/backup/export":              "magpie backup",
 	"POST /api/backup/import":              "magpie restore",
+	"POST /api/backup/look":                "magpie restore",
 	"GET /api/datafolder":                  "magpie data",
 	"POST /api/datafolder/{action}":        "magpie data move",
 	"POST /api/davsync/{action}":           "magpie webdav",
@@ -336,6 +338,9 @@ var notYet = map[string]string{
 	"GET /api/appearance/css":                    W,  // appearance.go: the stylesheet of the accent and the picture behind the pages; the accent is `magpie settings set accent`
 	"GET /api/appearance/wallpaper":              W,  // appearance.go
 	"POST /api/appearance/wallpaper":             W,  // appearance.go: the picture comes from the window's file picker
+	"GET /api/appearance/folder":                 W,  // wallpaperdir.go: the pictures of the background image folder
+	"POST /api/appearance/folder":                W,  // wallpaperdir.go
+	"GET /api/appearance/folder/thumb":           W,  // wallpaperdir.go
 	"GET /api/quit":                              W,  // api.go: the window's Quit question
 	"POST /api/quit/disconnect":                  W,  // api.go: the Quit question's Disconnect and quit, which quits the app
 	"POST /api/restart":                          W,  // restart.go: the app starting itself again, as the tray's Restart magpie does
@@ -392,6 +397,7 @@ var notYet = map[string]string{
 	"POST /api/settings/plugin-wallet":           S2, // api.go
 	"POST /api/settings/codex-daybreak":          S2, // api.go
 	"POST /api/settings/codex-descriptions":      S2, // api.go
+	"POST /api/settings/codex-draw":              L,  // codex_draw.go: Magpie Image given to Codex from its sheet, added to the library first when it has none; `magpie library mcp agents` gives it only once the library has it
 	"POST /api/settings/codex-images":            S2, // api.go
 	"POST /api/settings/codex-open":              S2, // api.go
 	"POST /api/settings/codex-predictions":       S2, // api.go
@@ -697,6 +703,7 @@ var notYet = map[string]string{
 	"POST /api/sessions/recording":               U,  // sessions_manage.go
 	"POST /api/sessions/relocate-claude":         U,  // sessions_manage.go
 	"POST /api/sessions/restore":                 U,  // sessions_manage.go
+	"GET /api/sessions/work":                     U,  // sessions_manage.go
 	"GET /api/sessions/markdown":                 U,  // sessions.go
 	"GET /api/sessions/one":                      U,  // sessions.go
 	"GET /api/sessions/overview":                 U,  // sessions.go

@@ -177,6 +177,9 @@ body #view-plugins.pm-hold { scroll-padding-top: calc(var(--pm-pt, 0px) + var(--
 }
 .pm-card:hover { border-color: color-mix(in srgb, var(--fg) 16%, var(--line)); box-shadow: 0 4px 14px rgba(20, 22, 30, .07); }
 .pm-card:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); border-color: var(--accent); }
+/* a row or a bar has the focus while its button can't be pressed (pluginfocus.js) */
+.pm-rest:focus-visible { outline: var(--ring-w) solid var(--accent); outline-offset: calc(-1 * var(--ring-w)); border-radius: 10px; }
+.pm-foot.pm-rest:focus-visible { outline-offset: 4px; } /* bare words: room round them */
 .pm-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pm-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 :is(#view-plugins, .pm-detail) .pm-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -187,13 +190,20 @@ body #view-plugins.pm-hold { scroll-padding-top: calc(var(--pm-pt, 0px) + var(--
 /* on a card it takes the first of the summary's two lines, so a card with
    one is as tall as those beside it (chen on Discord) */
 .pm-card > .pm-source { height: 17.4px; line-height: 17.4px; margin-bottom: -8px; flex: none; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
-.pm-card > .pm-source + .pm-sum { -webkit-line-clamp: 1; min-height: 1.45em; }
+.pm-card > .pm-source ~ .pm-sum { -webkit-line-clamp: 1; min-height: 1.45em; }
 .pm-verified { display: inline-flex; align-items: center; gap: 3px; color: var(--green); font-weight: calc(500 + var(--ui-shift, 0)); }
 .pm-verified svg, .pm-dl svg { flex: none; }
 .pm-sum {
   margin: 0; font-size: 12px; line-height: 1.45; color: var(--fg-2); min-height: 2.9em;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+/* whom its download waits for, in place of the line after it */
+.pm-hang + * { display: none; }
+.pm-by.pm-hang { display: block; }
+/* a plugin's page has the height for all of it, and a narrow one no room for
+   an empty half beside the name */
+.pm-dhead .pm-hang { white-space: normal; overflow-wrap: anywhere; }
+.pm-dhead > .grow { display: none; }
 .pm-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 18px; }
 .pm-dl { display: inline-flex; align-items: center; gap: 3px; }
 /* a ban risk's mark (riskmark.js) is never cut or wrapped; with no room
@@ -324,7 +334,7 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-manual::after { content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit; border: 1px dashed var(--line); }
 /* a card reached with Tab stops above the box, not under it */
 #view-plugins { scroll-padding-bottom: 76px; }
-.pm-mlabel { font-size: 12px; color: var(--muted); }
+.pm-mlabel { min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
 .pm-registry { display: flex; align-items: center; gap: 8px; padding: 4px 12px 0; flex-wrap: wrap; font-size: 12px; min-width: 0; }
 .pm-reg-url { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .pm-reg-from { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
@@ -511,13 +521,19 @@ body.window .pm-manual { --bleed-l: 16px; }
    strip at the top of Discover split evenly among them, however many
    there are (yetone: 这里的样式有点丑; design A), each its logo, its name
    with its site's host beside it, its tagline, and its one button. A
-   hairline parts them: each cell draws one on its left and top, and the
-   strip clips the ones on its own edge. */
+   hairline parts them: each cell draws one on its right and top, and the
+   strip clips the ones on its own edge. A last row they don't fill has no
+   cells to draw the rest of the line over it, so the last cell draws that
+   line whole (yetone: 这里的分割线怎么缺胳膊少腿的). */
 .pm-partners .pm-sechead { align-items: center; }
-.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
-.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); }
-.pm-prow:hover { background: color-mix(in srgb, var(--pill) 60%, transparent); }
-.pm-prow:focus-visible { box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); position: relative; isolation: isolate; border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: 1px 0 0 var(--line), 0 -1px 0 var(--line); }
+/* as wide as the strip, which it is placed in; as high as the cell's top,
+   where it would stand in the cell (its padding and the line up) */
+.pm-prow:last-child::before { content: ""; position: absolute; left: 0; right: 0; height: 1px; align-self: flex-start; margin-top: -15px; background: var(--line); pointer-events: none; }
+/* under the line the cell before it draws on it */
+.pm-prow:hover { z-index: -1; background: color-mix(in srgb, var(--pill) 60%, transparent); }
+.pm-prow:focus-visible { box-shadow: 1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
 .pm-prow .pm-logo { width: 36px; height: 36px; border-radius: 10px; }
 .pm-prow .pm-logo .ic { width: 20px; height: 20px; }
 .pm-prow .pm-rwho { gap: 2px; }

@@ -1326,6 +1326,10 @@ input.lib-setname.lib-routername { width: min(220px, 100%); }
 .lib-pldetail p { font-size: 12.5px; line-height: 1.5; }
 .lib-pldetail .lib-plgroup > summary { cursor: pointer; font-size: 12.5px; color: var(--fg-2); }
 .lib-pldetail .lib-plgroup .lib-plnames { margin-top: 4px; font-size: 12px; }
+.lib-plpick .lib-plclaude { font-size: 12px; color: var(--fg-2); margin-top: 2px; }
+.lib-plpick .lib-plclaude > summary { cursor: pointer; }
+.lib-plown { margin-top: 6px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lib-plown > .mono { color: var(--fg-2); }
 .lib-pldetail .lib-plnames, .lib-pldetail .lib-plsource { white-space: normal; overflow-wrap: anywhere; }
 .lib-subagentedit .lib-menu { max-width: 100%; height: 28px; color: var(--fg); }
 .lib-subagentedit .lib-menu > span:first-child { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
@@ -1617,7 +1621,7 @@ input.lib-memq:focus, input.lib-memtags:focus, input.lib-memwhy:focus { border-c
 .art-foot[hidden] { display: none; }
 .art-guidebtn { font-size: 12px; color: var(--muted); }
 .art-empty.art-guide { padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); width: 100%; }
-.art-dialog { border: 1px solid var(--line); border-radius: 12px; padding: 0; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); width: min(380px, calc(100vw - 24px)); max-width: 100%; }
+.art-dialog { margin: auto; border: 1px solid var(--line); border-radius: 12px; padding: 0; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); width: min(380px, calc(100vw - 24px)); max-width: 100%; }
 .art-dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .art-dbox { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
 .art-dbox h3 { margin: 0; font-size: 14px; font-weight: calc(600 + var(--ui-shift, 0)); }
@@ -1625,6 +1629,16 @@ input.lib-memq:focus, input.lib-memtags:focus, input.lib-memwhy:focus { border-c
 .art-din:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .art-dhint { margin: -4px 0 0; font-size: 11.5px; color: var(--muted); }
 .art-dacts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.art-shrow { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.art-shtop { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.art-shtop b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
+.art-shlink { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--fg-2); }
+.art-shlink span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.art-shrow .art-dhint { margin: 0; line-height: 1.45; }
+.art-shrow > .art-qbtn { align-self: flex-start; }
+.art-share-dlg .art-dbox { gap: 0; }
+.art-share-dlg h3 { margin-bottom: 12px; overflow-wrap: anywhere; }
+.art-share-dlg .art-dacts { margin-top: 0; padding-top: 10px; border-top: 1px solid var(--line); }
 .art-srows { display: flex; flex-direction: column; gap: 8px; }
 .art-srow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--card-2); }
 .art-sinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1653,6 +1667,30 @@ input.lib-memq:focus, input.lib-memtags:focus, input.lib-memwhy:focus { border-c
 @media (max-width: 560px) {
   .lib-calls .lib-spark, .lib-mcpcallsrow > .lib-spark { display: none; }
   .lib-list .row.lib-server > .lib-calls { order: 0; }
+}
+/* On a narrow window a server's switch ends its first line on every row
+   and its address is cut for it: a long address took the line whole, and
+   Test and the switch wrapped under it, at another place on each row. The
+   name isn't cut, it goes onto a second line. Test, the calls and the
+   agents are the line under it on every row, Test from the name's start
+   and the agents at the row's end, so a count moves neither. The row is
+   padded in as far as its name, the picture out in that room, so whatever
+   wraps starts there. Not while picking: a box stands before the picture
+   then, and no switch is there. */
+@media (max-width: 560px) {
+  /* 14px: a window's row (app.css); the panel has no Library */
+  .lib-list > .lib-server:has(> .lib-switch) { padding-left: calc(14px + var(--lib-indent)); row-gap: 5px; }
+  .lib-list > .lib-server:has(> .lib-switch) > :is(.lib-glyph, .lib-logo) { margin-left: calc(-1 * var(--lib-indent)); order: -3; }
+  /* the first line full: the name's column, the row's gap, the switch (32px) */
+  .lib-list > .lib-server:has(> .lib-switch) > .who { flex: 1 1 calc(100% - var(--lib-indent) - 6px); min-width: 0; max-width: none; order: -3; }
+  /* Korean's keep-all has WebKit pass over the hyphen and break a word */
+  .lib-list > .lib-server > .lib-srvwho > .name { white-space: normal; text-overflow: clip; word-break: normal; overflow-wrap: anywhere; }
+  .lib-list > .lib-server > .lib-switch { order: -2; margin-left: 0; }
+  /* closer by their own padding: a count kept Japanese's agents off the line */
+  .lib-list > .lib-server:has(> .lib-switch) > .lib-test { order: -1; margin: 0 -8px; }
+  .lib-list > .lib-server:has(> .lib-switch) > .lib-calls { margin-right: -8px; }
+  .lib-list > .lib-server:has(> .lib-switch) > .lib-agents { margin-left: auto; }
+  .lib-list > .lib-server:has(> .lib-switch) > :is(.lib-tools, .lib-browserask) { flex-basis: 100%; margin-left: 0; }
 }
 
 /* the view: as a System Settings pane, figures over a chart over inset
@@ -1865,6 +1903,7 @@ button.lib-scanat { cursor: pointer; transition: color .15s ease; }
 .art-quick[hidden] { display: none; }
 .art-qbtn { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg-2); font-size: 12px; cursor: pointer; }
 .art-qbtn:hover { color: var(--fg); border-color: var(--fg-3, var(--line)); }
+.art-qbtn:disabled { opacity: .45; cursor: default; }
 .art-tplgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 6px 0 12px; }
 .art-tpl { display: flex; flex-direction: column; gap: 3px; text-align: start; padding: 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--card-2); color: var(--fg); cursor: pointer; }
 .art-tpl:hover { border-color: var(--accent); }
@@ -1879,3 +1918,5 @@ button.lib-scanat { cursor: pointer; transition: color .15s ease; }
 .art-acc-empty { font-size: 12px; color: var(--muted); }
 .art-acc-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 7px; background: var(--card-2); font-size: 12px; }
 .art-acc-btns { display: flex; gap: 6px; align-items: center; }
+/* Earlier versions: a label or an agent's name with no space to break at stays in the menu */
+.art-versions :is(.pm-name, .pm-note) { overflow-wrap: anywhere; }

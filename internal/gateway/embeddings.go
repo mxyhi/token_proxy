@@ -191,10 +191,11 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	// fails: a member that serves no such API (404), one out of quota
 	// (429) or one whose vendor fails; a model is asked on its own
 	tries := []candidate{{p: p, model: model}}
+	var rows []Weighed // tries as the plan weighed them
 	if isGroup {
-		cs, pl := s.planGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Chat)
+		cs, pl := s.planMediaGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms)
 		if len(cs) > 0 {
-			tries = cs
+			tries, rows = cs, pl.order
 		} else if slices.ContainsFunc(pl.left, func(w Weighed) bool { return w.HeldBy != "" }) {
 			// every account a group in it may use is none it has
 			msg := groupsHeldError(asked, pl.left)
@@ -208,7 +209,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		// a model of one provider goes over its keys or accounts as a
 		// chat does, never on one whose own list of models leaves it
 		// out (#1657)
-		cs, code, msg := s.onKeys(r, p, model, asked)
+		cs, pl, code, msg := s.onKeysPlanned(r, p, model, asked, planned{media: true})
 		if code != 0 {
 			call.Status, call.Error = code, msg
 			writeError(w, provider.Chat, code, msg)
@@ -216,7 +217,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			s.record(call)
 			return
 		}
-		tries = cs
+		tries, rows = cs, pl.order
 	}
 	// a group's members the key may not go to through it are left out
 	// (groupKeeps): those a spent limit of the key's counts
@@ -256,6 +257,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		s.record(call)
 		return
 	}
+	seats := seatsOf(tries, rows)
 	tries = probeOne(tries) // of those resting, only the one back soonest (#1799)
 	skipped := passedOver(staysHere)
 	_, audio := audioWords[kind]
@@ -267,7 +269,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	if isGroup {
 		grp = groupRef(g, ms)
 	}
-	side := s.beginSide(r, start, asked, tries[0].p.ID, grp)
+	side := s.beginMedia(r, start, asked, tries[0].p.ID, grp)
+	side.seats(seats)
 	// unless every try is on this machine or the local network, set
 	// to go unmasked (provider.SkipsRedaction)
 	if slices.ContainsFunc(tries, func(c candidate) bool { return !c.unmasked() }) {
@@ -298,9 +301,19 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		side.masked(masked)
 		defer func() { noted(call.Provider, went) }()
 	}
+	asker := &backAsker{}
+	defer asker.let()
 	for i, c := range tries {
 		last := i == len(tries)-1
+		if asker.take(c) != nil && !last {
+			// another request is asking whether it is back (back_ask.go)
+			skipped = append(skipped, c.label()+": "+backAskedSaid)
+			continue
+		}
 		call.Provider, went = c.p.ID, c.model
+		// what the vendor is asked for, and its shape is told by: its own
+		// id of a model the user lists by another (cheez_ai on X)
+		own := c.p.OwnModelID(c.model)
 		base := strings.TrimRight(c.p.OpenAIBase(), "/")
 		if _, ok := req.(*decisionRequest); ok {
 			// the Decisions URL the user gave the key, else the same base (#5749)
@@ -312,7 +325,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		// (Gemini's speech, speech_gemini.go)
 		var nat *vendorAsk
 		if nr, ok := req.(nativeRetrieval); ok {
-			nat, msg = nr.nativeAt(c.p, c.model)
+			nat, msg = nr.nativeAt(c.p, own)
 		}
 		if msg == "" && nat == nil {
 			if base == "" {
@@ -347,10 +360,10 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			out, ctype = nat.body, cmp.Or(nat.ctype, "application/json")
 		} else {
 			if a, ok := req.(*audioForm); ok {
-				a.held = keyHeldAt(r, c.p)
+				a.held = judgedNames(r, c.p)
 			}
-			if out, ctype, err = req.forModel(c.model); err == nil && ctype == "application/json" {
-				out = heldBody(r, c.p, provider.Chat, c.model, out)
+			if out, ctype, err = req.forModel(own); err == nil && ctype == "application/json" {
+				out = heldBody(r, c.p, provider.Chat, own, out)
 			}
 		}
 		if err != nil {
@@ -364,8 +377,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		ctx, cancel := context.WithTimeout(r.Context(), retrieveTimeout)
 		// the headers the user gave the model
 		ctx = provider.WithModel(ctx, c.p.ID, c.model)
-		// asked by its id: a retrieval body never carries an upstream name
-		ctx = provider.WithSentName(ctx, c.p.ID, c.model)
+		// asked by its own id: a retrieval body never carries an upstream name
+		ctx = provider.WithSentName(ctx, c.p.ID, own)
 		// the headers of the vendor's reply passed on (#4145)
 		var heard heardHeaders
 		ctx = withReplySink(ctx, c.p.ID, heard.put)
@@ -405,12 +418,14 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		call.Millis = time.Since(start).Milliseconds()
 		if err == nil {
 			servedSideKey(c)
+			servedMedia(c)
+			asker.answered()
 			if audio {
 				provider.Unretire(c.p.ID, c.model)
 			}
 		} else if r.Context().Err() == nil {
 			s.restSuspendedSide(c, code, err.Error())
-			if audio && retiredItself(code, b, c.model) {
+			if audio && retiredItself(code, b, own) {
 				retired = true
 				provider.Retire(c.p.ID, c.model)
 			}

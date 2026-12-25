@@ -65,6 +65,12 @@ func fresh(t *testing.T) {
 	if !describedAll(describedWithin) {
 		t.Error("an image description an earlier test began was still being made 10s later")
 	}
+	// a page an earlier test left with something on the computer is looked
+	// at in this test's folders (#11444)
+	for _, st := range watchedDesktops() {
+		t.Errorf("an earlier test left its page %s with something going on the computer: end it with endDesktop", st.artID)
+		endDesktop(t, st.artID)
+	}
 	// testenv's folders name what is left in them, and the goroutine
 	// writing it, when one is written after the test (#9282)
 	home := testenv.TempDir(t) // no agent signed in
@@ -170,12 +176,12 @@ func describedAll(d time.Duration) bool {
 }
 
 // forgetRouting clears what routing keeps for the gateway's life — each
-// provider's turn, each candidate's failures and tokens, each weighted
-// round — so a test run again (-count) starts where it did the first time
-// rather than a turn on, or with a failure already counted.
+// provider's turn, each candidate's failures, tokens and media requests,
+// each weighted round — so a test run again (-count) starts where it did
+// the first time rather than a turn on, or with a failure already counted.
 func forgetRouting() {
 	routed.Lock()
-	routed.used, routed.failures, routed.slow, routed.overloads, routed.answered = map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]slowRun{}, map[string]time.Time{}
+	routed.used, routed.calls, routed.failures, routed.slow, routed.overloads, routed.answered = map[string]tokenUse{}, map[string]tokenUse{}, map[string]int{}, map[string]slowRun{}, map[string]slowRun{}, map[string]time.Time{}
 	routed.Unlock()
 	routes.Forget()
 }

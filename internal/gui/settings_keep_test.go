@@ -318,6 +318,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.WallpaperShow = 28                            // and how much of it shows, the same route
 	was.WallpaperDir = "/tmp/wallpapers"              // local folder for random wallpaper, the same route
 	was.WallpaperFile = "pic.png"                     // last picked file in that folder, the same route
+	was.WallpaperOrder = settings.WallpaperByName     // and the order its pictures come in, appearance/folder
 	was.WallpaperOff = true                           // muted wallpaper toggle, the same route
 	was.Contrast = settings.ContrastMore              // Settings > General's Increase contrast, sent by its own row alone
 	was.HTTPS = true                                  // Network and sharing's settings/https
@@ -336,6 +337,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.Tunnels = true                                // Network and sharing's Advanced › Answer tunnels on this computer, settings/tunnels
 	was.LocalKey = true                               // Network and sharing's Advanced › Require a key on this computer, settings/localkey
 	was.TimeZone = "Asia/Tokyo"                       // Settings > Usage's Advanced › Time zone, sent by its own row alone
+	was.ClaudeReads = "asked"                         // Settings > Usage's Advanced › Claude allowance, settings/quota-reads
 	was.QuotaEvery = 15                               // Settings > Usage's Advanced › Background refresh, settings/quota-every
 	// Privacy's Advanced › how long and how much recorded gateway
 	// conversations are kept, each sent by its own row alone (wangdepan on X)

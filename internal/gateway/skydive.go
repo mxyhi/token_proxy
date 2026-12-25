@@ -123,7 +123,7 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 		turnAway(st, msg)
 		return
 	}
-	tries, pl, code, msg := s.onKeysPlanned(r, p, model, asked)
+	tries, pl, code, msg := s.onKeysPlanned(r, p, model, asked, planned{})
 	seats := skydiveSeats(tries, pl.order, p.Routing)
 	keyWho, accHeld := accountHolds(r)
 	if pin := strings.TrimSpace(r.Header.Get(AccountHeader)); pin != "" {
@@ -141,9 +141,11 @@ func (s *Server) skydive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// of those resting, only the one back soonest (#1799)
-	tries = skydiveOrder(probeOne(tries), seats, skydiveTakesTurns(p.Routing))
+	tries, left := probeLeft(tries)
+	tries = skydiveOrder(tries, seats, skydiveTakesTurns(p.Routing))
 
-	side := s.beginSide(r, start, asked, tries[0].p.ID, nil)
+	side := s.sideFor(r, Route{Time: start, Model: asked, Provider: tries[0].p.ID, Skydive: true})
+	side.seats(seatsOf(slices.Concat(tries, left), pl.order))
 	call.Route = side.id()
 	var skipped []string
 	for i, c := range tries {
@@ -341,7 +343,7 @@ func skydiveTook(cs ...candidate) {
 		}
 	}
 	for i, c := range cs {
-		sticks.m[skydiveTurnKey(c)] = stick{rest: c.rest, who: c.who(), model: c.model, at: at.Add(time.Duration(i)), pin: pinOf(c.p)}
+		keepStick(skydiveTurnKey(c), stick{rest: c.rest, who: c.who(), model: c.model, at: at.Add(time.Duration(i)), pin: pinOf(c.p)}, at)
 	}
 }
 

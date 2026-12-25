@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -205,8 +207,8 @@ func (s *sessionSet) busyOn(owner, session string) bool {
 // provider has a MaxSessions, where its conversation has another request
 // out now (WhiCCX on X: one conversation an account, one request at a
 // time): here when on cands[i]'s key or account, else at the index of a
-// later candidate of the same provider, not resting nor a reserve, on
-// whose key or account it has one (-1 for none). Such a request goes
+// later candidate of the same provider, not resting, signed out nor a
+// reserve, on whose key or account it has one (-1 for none). Such a request goes
 // there and waits for its slot, never given way to a free account: the
 // conversation would hold that one too, and a new conversation be
 // turned away for it. One idle on an account isn't held there: routing
@@ -217,12 +219,13 @@ func (s *Server) convoBusy(cands []candidate, i int, convo string) (here bool, a
 	if s.acctSessions.busyOn(c.who(), convo) {
 		return true, -1
 	}
+	signedOut := provider.SignedOut()
 	for j := i + 1; j < len(cands); j++ {
 		m := cands[j]
 		if m.p.ID != c.p.ID || m.who() == c.who() || m.reserve > 0 || m.p.SessionLimit() <= 0 {
 			continue
 		}
-		if _, resting := restedUntil(m); resting {
+		if _, resting := restedUntil(m); resting || signedOut(m.p) {
 			continue
 		}
 		if s.acctSessions.busyOn(m.who(), convo) {
@@ -363,6 +366,25 @@ func waitSaid(d time.Duration) string {
 		return "a minute"
 	}
 	return fmt.Sprintf("%d minutes", m)
+}
+
+// saidSessionsFull is a route's order with c's rows marked passed over for
+// its max conversations at once, free at freeAt (zero: not told), for the
+// log and the Routing page: before, the account stood first in the order
+// with nothing to say why the next one answered (FarSignalX on X). A new
+// slice, as the plan's own is shared.
+func saidSessionsFull(order []Weighed, c candidate, max int, freeAt time.Time) []Weighed {
+	order = slices.Clone(order)
+	for i, w := range order {
+		if w.ID != c.rest || w.Model != c.model {
+			continue
+		}
+		order[i].SessionsFull = max
+		if !freeAt.IsZero() {
+			order[i].SessionsFree = &freeAt
+		}
+	}
+	return order
 }
 
 // acctSessionsSaid is why a conversation new to an account isn't sent

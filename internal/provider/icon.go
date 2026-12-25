@@ -14,9 +14,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/yetone/magpie/internal/clientapp"
 	"github.com/yetone/magpie/internal/iconproxy"
@@ -99,24 +103,32 @@ var iconClient = guardClient
 // Through a proxy the connection goes to the proxy, often on this computer
 // (Clash's 127.0.0.1:7890), so the proxy's own address is dialed as it is;
 // the site's name is judged before the proxy is asked for, since the proxy
-// resolves it where magpie can't see.
+// resolves it where magpie can't see. The transport asks which proxy to use
+// once a request, so a page's redirect and a picture it names elsewhere are
+// judged there as the first address is, by name (publicName) and, for the
+// proxy, by what the name resolves to here.
 func guardClient() *http.Client {
 	c := *http.DefaultClient
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	dial := netguard.Dial(t.DialContext)
 	var proxies sync.Map // host:port of the proxies this client was sent to
-	if proxy := t.Proxy; proxy != nil {
-		t.Proxy = func(req *http.Request) (*url.URL, error) {
-			u, err := proxy(req)
-			if err != nil || u == nil {
-				return u, err
-			}
-			if err := publicHost(req.Context(), req.URL.Hostname()); err != nil {
-				return nil, err
-			}
-			proxies.Store(proxyAddr(u), true)
-			return u, nil
+	proxy := t.Proxy
+	t.Proxy = func(req *http.Request) (*url.URL, error) {
+		if err := publicName(req.URL.Hostname()); err != nil {
+			return nil, err
 		}
+		if proxy == nil {
+			return nil, nil
+		}
+		u, err := proxy(req)
+		if err != nil || u == nil {
+			return u, err
+		}
+		if err := publicHost(req.Context(), req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+		proxies.Store(proxyAddr(u), true)
+		return u, nil
 	}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if _, ok := proxies.Load(addr); ok {
@@ -128,11 +140,36 @@ func guardClient() *http.Client {
 	return &c
 }
 
+// iconLookup resolves a site's name; tests answer in its place.
+var iconLookup = netguard.LookupIPAddr
+
+// publicName refuses a name the public DNS doesn't have, which can only be
+// a machine of the user's network: one word (nas), .local, .home.arpa, or
+// under a top-level domain nobody runs (nas.lan, x.internal). What it
+// resolves to doesn't tell: a fake-IP resolver answers every name alike,
+// and a proxy resolves it itself. An address is judged where it is dialed.
+func publicName(host string) error {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if _, err := netip.ParseAddr(h); err == nil {
+		return nil
+	}
+	if a, err := idna.Lookup.ToASCII(h); err == nil {
+		h = a
+	}
+	suffix, icann := publicsuffix.PublicSuffix(h)
+	// a suffix that isn't ICANN's is a platform's (vercel.app) or, with no
+	// dot in it, a top-level domain that isn't there
+	if local(h) || !strings.Contains(h, ".") || !icann && !strings.Contains(suffix, ".") || strings.HasSuffix(h, ".arpa") {
+		return errorf("the icon host %s is not a public one", host)
+	}
+	return nil
+}
+
 // publicHost checks a site's answers with the same rules as publicDial,
 // for a fetch the proxy will make. A name that doesn't resolve
 // here is left to the proxy, which may be the only way to reach it.
 func publicHost(ctx context.Context, host string) error {
-	ips, err := netguard.LookupIPAddr(ctx, host)
+	ips, err := iconLookup(ctx, host)
 	if err != nil {
 		return nil
 	}
@@ -186,7 +223,7 @@ func publicDial(ctx context.Context, dial func(context.Context, string, string) 
 	if err != nil {
 		return nil, err
 	}
-	ips, err := netguard.LookupIPAddr(ctx, host)
+	ips, err := iconLookup(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -313,10 +350,11 @@ func iconExt(b []byte) string {
 // pruneIcons removes pictures no provider points at any more, nor a plugin
 // gave its provider (PluginIcon), nor a partner listed now shows, nor a
 // client the user named shows (settings.ClientLooks), nor an app found
-// holding a caller's connection shows (clientapp.Found). One picked in the
-// editor is stored before its provider is saved, so a fresh one stays.
-// Settings or found apps that can't be read are unknown, not without
-// clients' icons: nothing is removed then.
+// holding a caller's connection shows (clientapp.Found), nor a site's kept
+// for an MCP server (site_icon.go). One picked in the editor is stored
+// before its provider is saved, so a fresh one stays. Settings, found apps
+// or sites' icons that can't be read are unknown, not without icons:
+// nothing is removed then.
 func pruneIcons(f file) {
 	s, err := settings.LoadChecked()
 	if err != nil {
@@ -342,10 +380,11 @@ func pruneIcons(f file) {
 			used[name] = true
 		}
 	}
-	for _, name := range keptPluginIcons() {
-		used[name] = true
+	sites, err := keptSiteIcons()
+	if err != nil {
+		return
 	}
-	for _, name := range keptPartnerIcons() {
+	for _, name := range slices.Concat(sites, keptPluginIcons(), keptPartnerIcons()) {
 		used[name] = true
 	}
 	ents, _ := os.ReadDir(IconDir())

@@ -36,6 +36,7 @@ import (
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
+	"github.com/yetone/magpie/internal/termsafe"
 )
 
 // Protocol is a wire API magpie can speak to an upstream.
@@ -55,6 +56,11 @@ var Protocols = []Protocol{Chat, Responses, Anthropic}
 type Provider struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// DisplayName is the user's own name for a subscription in the lists,
+	// where its vendor's Name would be (display_name.go); empty is the
+	// vendor's. ShownAs is it while it is shown, set in All: see Shown.
+	DisplayName string `json:"displayName,omitempty"`
+	ShownAs     string `json:"-"`
 	// Was are ids the provider had before it was renamed (see Rename):
 	// a model still picked by one of them reaches it.
 	Was []string `json:"was,omitempty"`
@@ -1540,6 +1546,7 @@ func allProviders() []Provider {
 		// once, before the next write keeps it so (key_off_until.go)
 		wakeKeysDue(out, offClock())
 	}
+	keyed := len(out)
 	for _, a := range Accounts() {
 		if _, taken := find(out, a.ID); taken || picks[a.ID].Hidden {
 			continue
@@ -1561,6 +1568,7 @@ func allProviders() []Provider {
 		// (provider_off_until.go)
 		wakeProvidersDue(out, offClock())
 	}
+	showDisplayNames(out, out[keyed:])
 	return ordered(out, own.order)
 }
 
@@ -1623,7 +1631,9 @@ func ownOf(f file) (own []Provider, picks map[string]Provider) {
 // the provider keeps the same settings (#1899: a second WorkBuddy AI
 // account queued 62s with the wait set to 1s).
 func withPicks(a, pk Provider) Provider {
-	return accountSettings(a, pk)
+	a = accountSettings(a, pk)
+	a.ShownAs = pk.ShownAs // set when pk is one of All
+	return a
 }
 
 // accountSettings is a with every setting a signed-in account keeps in
@@ -1635,6 +1645,7 @@ func withPicks(a, pk Provider) Provider {
 // back but never written, and its rests out of quota and after failures
 // written but never read back.
 func accountSettings(a, pk Provider) Provider {
+	a.DisplayName = pk.DisplayName
 	a.PickedFrom, a.Delisted, a.DelistedAt, a.ByHand = pk.PickedFrom, pk.Delisted, pk.DelistedAt, pk.ByHand
 	a.Models, a.Unlisted, a.Off, a.Fallback, a.Routing, a.Affinity, a.KeepLogin, a.KeepLoginAs, a.Contexts, a.Family = pk.Models, pk.Unlisted, pk.Off, pk.Fallback, pk.Routing, pk.Affinity, pk.KeepLogin, pk.KeepLoginAs, pk.Contexts, pk.Family
 	a.OffUntil = pk.OffUntil // a timed stop (provider_off_until.go)
@@ -1710,6 +1721,9 @@ func accountSettings(a, pk Provider) Provider {
 	a.ReplyHeaders = pk.ReplyHeaders
 	// and the headers of the agent's requests passed on
 	a.PassHeaders = pk.PassHeaders
+	// and whether sync keeps it on this computer: dropped here, Only on
+	// this device did nothing for a subscription and never said so (#7229)
+	a.ThisDevice = pk.ThisDevice
 	return a
 }
 
@@ -1965,8 +1979,14 @@ func save(p Provider, picked bool, stamps stampMode) error {
 		if p.ID == "kiro" {
 			key = p.Key
 		}
+		name, err := displayNameFor(p.ID, p.DisplayName)
+		if err != nil {
+			return err
+		}
+		p.DisplayName = name
 		p = accountSettings(Provider{ID: p.ID, Key: key, Hidden: hiddenAccount(p.ID), Quiet: quietAccount(p.ID), Tucked: tuckedAccount(p.ID)}, p)
 	} else {
+		p.DisplayName = ""               // its Name is the user's own
 		p.AccountProxies = keyProxies(p) // a provider of keys proxies each key apart
 		if subscriptionID(p.ID) && !stored(p.ID) {
 			// taken, it would hide that subscription once signed in
@@ -2038,9 +2058,13 @@ func save(p Provider, picked bool, stamps stampMode) error {
 	i := slices.IndexFunc(f.Providers, func(q Provider) bool { return q.ID == p.ID })
 	var was *Provider
 	var hadCards []string // its keys' cards, before f.Providers[i] is p
+	// its keys or accounts are routed another way now: from none chosen
+	// for a subscription not stored until this save
+	rerouted := p.Routing != ""
 	if i >= 0 {
 		was = &f.Providers[i]
 		hadCards = keyCardsSaved(*was)
+		rerouted = was.Routing != p.Routing
 	}
 	p.Models, p.Delisted = goneKeptAside(p, was)
 	p.PickedFrom = listedWith(p, was, picked)
@@ -2074,6 +2098,12 @@ func save(p Provider, picked bool, stamps stampMode) error {
 	f.stamps = stamps
 	if err := store(f); err != nil {
 		return err
+	}
+	if rerouted {
+		// a way the user just chose counts at a conversation's next turn,
+		// as an order of the accounts they chose does, instead of leaving
+		// it on the account the old way gave it (#6718)
+		NoteReordered(p.ID)
 	}
 	if was != nil && !slices.Equal(hadCards, keyCardsSaved(p)) {
 		// its keys' plan and balance cards are read again in full next
@@ -2764,7 +2794,7 @@ func hasHost(u string) bool {
 
 func normalize(p Provider) Provider {
 	p.ID = strings.ToLower(strings.TrimSpace(p.ID))
-	p.Name = strings.TrimSpace(p.Name)
+	p.Name = termsafe.Line(p.Name)
 	if p.Patience < 0 {
 		p.Patience = PatienceOff
 	}
@@ -2902,6 +2932,8 @@ func normalize(p Provider) Provider {
 			p.Decide = pr.Decide
 		}
 	}
+	// a Workers AI one saved while it had its decision models alone
+	p.cloudflareSaved()
 	// an oMLX, MLX-Serve, Ollama or llama.cpp provider saved before its preset had
 	// System One (#1641; Nanka on Discord) asks it where its chat
 	// completions are, at whatever address it was given

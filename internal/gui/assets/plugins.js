@@ -25,6 +25,12 @@
   let hits = null;       // npm's answer for query: { q, list } | { q, loading } | { q, error }
   let searchTimer = 0;
   const busy = new Map(); // package → "add" | "remove" | "upgrade" | "off"
+  // A download holds up its own plugin alone, and Update all the plugins it
+  // updates: another can be installed, updated or removed beside it (#11353).
+  // Anything else running holds them all.
+  const loading = (op) => op === "add" || op === "upgrade" || op === "update" || op === "move";
+  const held = (pkg, spec = pkg) => [...busy].some(([k, op]) => !loading(op) || k === pkg || k === spec
+    || (op === "update" && entryOf(pkg) && !entryOf(pkg).off));
   let editing = null;    // { pkg, text, error }: a middleware's options being edited in its row
   let asking = null;     // { pkg, op }: a remove or switch-off waiting on the user's yes
   let idleAsk = null;    // { op, pick }: batch disable/remove of 30d-idle plugins waiting on yes
@@ -349,6 +355,7 @@
     draw();
   };
 
+  let reads = 0, readShown = 0;
   async function refresh() {
     backAt = performance.now();
     // a plugin installed, switched on or off, or removed brings its
@@ -356,8 +363,13 @@
     window.loadPluginPages?.();
     // ...and an agent it adds or takes is read when Agents is opened next
     window.agentsStale?.();
+    const n = ++reads;
     try {
       const [m, p] = await Promise.all([api("plugins"), api("providers")]);
+      // two installs end side by side: the later one's read has both, so an
+      // earlier one answered after it changes nothing
+      if (n < readShown) return;
+      readShown = n;
       changed("m", mine = m);
       providers = p;
       // a routing the plugin serves is in every routing picker at once
@@ -402,27 +414,59 @@
     }, 1000);
   }
 
-  // Update all goes through the plugins one after another: asked how far
-  // it has gone each half second, the banner's bottom edge fills by the
-  // plugins done (chen on Discord)
-  async function watchUpdate() {
-    upProg = 0;
-    while (busy.get("*") === "update") {
+  // While plugins are downloaded: asked each half second how far Update
+  // all has gone, the banner's bottom edge fills by the plugins done (chen
+  // on Discord); and a plugin whose host has sent nothing for a while says
+  // that it waits for it (#11353), where it is, nothing drawn again
+  let watching = false, waits = {};
+  async function watchLoads() {
+    if (watching) return;
+    watching = true;
+    while ([...busy.values()].some(loading)) {
       const p = await api("plugins/progress").catch(() => null);
-      if (busy.get("*") !== "update") break;
-      if (p?.total > 0) {
+      if (p) waits = p.waiting || {};
+      if (busy.get("*") === "update" && p?.total > 0) {
         upProg = p.done / p.total;
         const f = $("#view-plugins .pm-prog i");
         if (f) f.style.transform = `scaleX(${upProg})`;
       }
+      sayWaits();
       await new Promise((r) => setTimeout(r, 500));
     }
+    watching = false;
+    waits = {};
+    sayWaits();
   }
+  const sayWaits = () => { for (const n of document.querySelectorAll("[data-load]")) n.say(); };
+  // makes n words of a plugin (names: those it goes by): what it waits for
+  // when it has waited a while, else other
+  const loadWord = (n, names, other) => {
+    n.dataset.load = "";
+    n.say = () => {
+      const host = names().map((x) => waits[x]).find(Boolean);
+      const s = host ? t("Waiting for {host}…", { host }) : other;
+      if (n.textContent !== s) n.textContent = s;
+      if (host) n.title = s; else n.removeAttribute("title");
+    };
+    n.say();
+    return n;
+  };
+  // where a button has no room for that (a card's is 260px wide), a line
+  // like the one after n (the summary, the author) says it in that one's
+  // place, there only while it has something to say
+  const waitLine = (n, pkg) => {
+    const w = loadWord((n.nextSibling || el("span")).cloneNode(), () => [pkg, entryOf(pkg)?.spec], ""), { say } = w;
+    w.classList.add("pm-hang");
+    n.dataset.load = "";
+    n.say = () => { say(); if (!w.textContent) w.remove(); else if (!w.parentNode) n.after(w); };
+    n.say();
+  };
   async function act(pkg, op, body, done) {
-    if (busy.size && op !== "off") return;
+    if (op !== "off" && held(pkg, body?.spec)) return;
     busy.set(pkg, op);
+    if (pkg === "*" && op === "update") upProg = 0;
     draw();
-    if (pkg === "*" && op === "update") watchUpdate();
+    if (loading(op)) watchLoads();
     try {
       // Install sends the warnings of the check the user saw (held below)
       if (op === "add") body.seen = window.skillCheck?.packages.seen(body.spec);
@@ -437,7 +481,8 @@
       if (done) done();
     } catch (e) {
       busy.delete(pkg);
-      if (op === "batch-off" || op === "batch-remove") await refresh().catch(() => {});
+      // those it did go through for show as they are now
+      if (op === "update" || op === "batch-off" || op === "batch-remove") await refresh().catch(() => {});
       draw();
       statusErr(e);
     }
@@ -486,10 +531,11 @@
   // move: a built-in's accounts onto its plugin, installing it if need be,
   // as its editor's Runs on does
   async function move(c) {
-    if (busy.size) return;
+    if (held(c.package)) return;
     busy.set(c.package, "move");
     asking = null;
     draw();
+    watchLoads();
     try {
       providers = await api("provider/move", { id: c.id });
       busy.delete(c.package);
@@ -519,7 +565,7 @@
     b.textContent = t("Move");
     b.title = (here ? t("Move {name} here", { name: c.name }) : t(c.accounts === 1 ? "Move my {n} {name} account" : "Move my {n} {name} accounts", { name: c.name, n: c.accounts }))
       + " — " + t("Runs {name} on this plugin in place of the built-in, with the same accounts; nothing changes if one doesn't work through it", { name: c.name });
-    b.disabled = busy.size > 0;
+    b.disabled = held(c.package);
     b.onclick = (ev) => { ev.stopPropagation(); move(c); };
     return b;
   };
@@ -555,8 +601,9 @@
 
   // A plugin's Update, wherever it is offered: npm has a newer version, or
   // a git one's repository a newer commit. Makes b that button and says
-  // whether there is one.
-  function updateButton(b, e) {
+  // whether there is one. word is what says it: a row's button says whom it
+  // waits for too.
+  function updateButton(b, e, word = (names, s) => loadWord(el("span"), names, s)) {
     if (!e || e.off) return false;
     const npm = e.latest && e.version && newer(e.latest, e.version);
     if (!npm && !gitBehind(e)) return false;
@@ -564,8 +611,8 @@
     const l = (listings || []).find((x) => x.package === pkg);
     b.classList.add("pm-act", "pm-up");
     b.type = "button";
-    b.textContent = busy.get(pkg) === "upgrade" || busy.get(e.spec) === "upgrade" ? t("Updating…") : t("Update");
-    b.disabled = busy.size > 0 || checking;
+    b.append(word(() => [pkg, e.spec], busy.get(pkg) === "upgrade" || busy.get(e.spec) === "upgrade" ? t("Updating…") : t("Update")));
+    b.disabled = held(pkg, e.spec) || checking;
     if (npm) {
       b.title = t("Update to {v}", { v: "v" + e.latest });
       // one magpie updates by itself would come within the hour: Update
@@ -632,7 +679,7 @@
       if (c) return moveButton(b, c);
       b.classList.add("get");
       b.append(dlGlyph(), t("Install"));
-      b.disabled = busy.size > 0;
+      b.disabled = held(pkg);
       b.onclick = (ev) => { ev.stopPropagation(); install(pkg, nm); };
       return b;
     }
@@ -661,7 +708,7 @@
     // Installed, the size of Install in a colour of its own, as an app
     // store's Update takes Open's place (#1587). Sign in, not done yet,
     // comes first; the Installed row offers its Update then
-    if (updateButton(b, e)) return b;
+    if (updateButton(b, e, (_, s) => s)) return b;
     if (on) {
       b.classList.add("done");
       b.append(glyph(CHECK, 11, 2), el("span", "", t("Signed in")));
@@ -724,6 +771,7 @@
     c.append(top);
     showSource(c, l);
     c.append(sum, meta);
+    waitLine(sum.previousSibling, l.package);
     c.onclick = () => detail(l);
     c.onkeydown = (ev) => { if (ev.target === c && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); detail(l); } };
     return c;
@@ -885,7 +933,7 @@
         for (let i = 0; i < 5; i++) g.append(el("div", "sk"));
         grid.append(g);
       }
-    } else weekDraw(grid, p, { opens, byline, showSource, logo, kindOf, usersOf, likesOf, freshOf, hotOf, count, SHORT, actionFor, detail, summary, sumIn });
+    } else weekDraw(grid, p, { opens, byline, showSource, logo, kindOf, usersOf, likesOf, freshOf, hotOf, count, SHORT, actionFor, waitLine, detail, summary, sumIn });
     sec.append(h, grid);
     return sec;
   }
@@ -1195,7 +1243,7 @@
     noteSameNames(catalog);
     const all = catalog.filter(match);
     const out = [];
-    const partners = window.pmPartners?.({ f, all: catalog, kindPick, srcPick, onlyNew, entryOf, kindOf, opens, npm, logo, actionFor, glyph, OUTL });
+    const partners = window.pmPartners?.({ f, all: catalog, kindPick, srcPick, onlyNew, entryOf, kindOf, opens, npm, logo, actionFor, waitLine, glyph, OUTL });
     if (partners) out.push(partners);
     if (!f) {
       const rec = recSection(all);
@@ -1287,14 +1335,14 @@
     const placeholder = t("npm package, GitHub repo (github:owner/repo) or a folder");
     // Market updates can arrive while the user is typing a package name
     if (field && field.disabled === busy.has("+") &&
-        previous.querySelector(".pm-act").disabled === (busy.size > 0) &&
+        previous.querySelector(".pm-act").disabled === held("+") &&
         field.placeholder === placeholder &&
         previous.dataset.picker === String(!!mine?.picker)) return previous;
     const box = el("form", "pm-manual");
     box.dataset.picker = String(!!mine?.picker);
-    box.append(el("span", "pm-mlabel", t("Have one in mind?")));
     const spec = el("input", "pm-minput");
     if (field) spec.value = field.value;
+    box.append(loadWord(el("span", "pm-mlabel"), () => busy.has("+") ? [spec.value.trim()] : [], t("Have one in mind?")));
     spec.placeholder = placeholder;
     spec.spellcheck = false;
     spec.autocomplete = "off";
@@ -1302,12 +1350,12 @@
     spec.onkeydown = (ev) => ev.stopPropagation();
     const go = el("button", "pm-act primary", t("Install"));
     go.type = "submit";
-    go.disabled = busy.size > 0;
+    go.disabled = held("+");
     if (busy.has("+")) { go.textContent = t("Installing…"); spec.disabled = true; }
     box.onsubmit = async (ev) => {
       ev.preventDefault();
       const s = spec.value.trim();
-      if (!s || busy.size || !await replaceOK(s, true)) return;
+      if (!s || held("+") || !await replaceOK(s, true)) return;
       act("+", "add", { spec: s }, () => {
         const current = body?.querySelector(".pm-manual .pm-minput");
         if (current?.value.trim() === s) current.value = "";
@@ -1333,7 +1381,7 @@
     b.append(glyph(FOLDER, 14, 1.5));
     b.title = t("Choose a folder on this computer");
     b.setAttribute("aria-label", t("Choose a folder"));
-    b.disabled = busy.size > 0 || spec.disabled;
+    b.disabled = held("+") || spec.disabled;
     b.onclick = async () => {
       b.disabled = true;
       try {
@@ -1345,7 +1393,7 @@
       } catch (e) {
         statusErr(e);
       } finally {
-        b.disabled = busy.size > 0 || spec.disabled;
+        b.disabled = held("+") || spec.disabled;
       }
     };
     return b;
@@ -1375,7 +1423,7 @@
 
   function drawInstalled() {
     if (!window.pmDrawInstalled) { iload(); body.replaceChildren(skeleton(2)); return; }
-    pmDrawInstalled({ body, mine, failed, busy, checking, checked, checkedAt, upProg, idleAsk, setIdleAsk: (v) => { idleAsk = v; drawBody(); }, inst, everything, entryOf, kindOf, srcOf, name, onNPM, isGit, newer, gitBehind, shownName, installedRow, ORDER, SOURCES, kindStrip, originButton, logo, act, checkUpdates, cload, drawBody, skeleton, lang, toDiscover: () => { tab = "discover"; draw(); } });
+    pmDrawInstalled({ body, mine, failed, busy, held, checking, checked, checkedAt, upProg, idleAsk, setIdleAsk: (v) => { idleAsk = v; drawBody(); }, inst, everything, entryOf, kindOf, srcOf, name, onNPM, isGit, newer, gitBehind, shownName, installedRow, ORDER, SOURCES, kindStrip, originButton, logo, act, checkUpdates, cload, drawBody, skeleton, lang, toDiscover: () => { tab = "discover"; draw(); } });
   }
 
 
@@ -1400,7 +1448,7 @@
   // then removes it the same way
   const removeIt = (e, n) => act(name(e.spec), "remove", { spec: e.spec }, () => status(t("{name} removed", { name: n }), "ok"));
   const askRemove = async (e, n, why) => { if (await confirmRemoval(n, why)) removeIt(e, n); };
-  window.pmRemove = { askName, busy, ask: askRemove };
+  window.pmRemove = { askName, held: (e) => held(name(e.spec), e.spec), ask: askRemove };
 
   function installedRow(e) {
     const pkg = name(e.spec);
@@ -1486,7 +1534,7 @@
     // take it over, rather than the provider just going missing
     const clashes = e.off || e.error ? [] : e.clashes || [];
     const nameOfSpec = (spec) => { const o = (mine?.plugins || []).find((x) => x.spec === spec); return o ? shownName(o) : label(spec); };
-    const ask = asking?.pkg === pkg && !busy.size && (asking.op === "move" ? cands.length : moved.length) ? asking.op : "";
+    const ask = asking?.pkg === pkg && !held(pkg, e.spec) && (asking.op === "move" ? cands.length : moved.length) ? asking.op : "";
     if (ask === "move") {
       sub.textContent = t("{names} can run on it again, with the same accounts.", { names: cands.map((c) => c.name).join(t(", ")) });
       sub.classList.add("ask");
@@ -1543,16 +1591,17 @@
     if (updateButton(up, e)) val.append(up);
     const here = !e.off && !e.error && !subs.some((x) => x.signedIn) && cands[0];
     if (here && !ask) {
-      const mv = el("button", "pm-act primary", b === "move" ? t("Moving…") : t("Move {name} here", { name: here.name }));
+      const mv = el("button", "pm-act primary");
+      mv.append(loadWord(el("span"), () => [pkg, e.spec], b === "move" ? t("Moving…") : t("Move {name} here", { name: here.name })));
       mv.title = t("Runs {name} on this plugin in place of the built-in, with the same accounts; nothing changes if one doesn't work through it", { name: here.name });
-      mv.disabled = busy.size > 0;
+      mv.disabled = held(pkg, e.spec);
       mv.onclick = () => move(here);
       val.append(mv);
     }
     for (const c of ask ? [] : clashes.filter((c) => c.by !== e.spec)) {
       const u = el("button", "text", b === "prefer" ? t("Switching…") : t("Use for {name}", { name: c.name }));
       u.title = t("{name} runs on this plugin instead of {other}; both stay installed", { name: c.name, other: nameOfSpec(c.by) });
-      u.disabled = busy.size > 0;
+      u.disabled = held(pkg, e.spec);
       u.onclick = () => act(pkg, "prefer", { spec: e.spec, provider: c.id }, () => status(t("{name} now runs on {plugin}", { name: c.name, plugin: shownName(e) }), "ok"));
       val.append(u);
     }
@@ -1601,7 +1650,7 @@
     onoff.onclick = () => { if (!e.off && moved.length) { asking = { pkg, op: "off" }; draw(); } else off(); };
     const rm = el("button", "text quiet", b === "remove" ? t("Removing…") : t("Remove"));
     rm.title = moved.length ? t("{names} runs on this plugin: removed, it stops working until the plugin is installed again", { names }) : t("Removes the plugin and what it installed; its sign-ins are kept until you sign out");
-    rm.disabled = busy.size > 0;
+    rm.disabled = held(pkg, e.spec);
     // in the dialog, as the sidebar's tab asks, Cancel focused: asked in
     // the row, its Remove came up where this one was, and a double click
     // removed the plugin (WebKit, chen on Discord)
@@ -1839,102 +1888,6 @@
     return d;
   }
 
-  // a README on its way: its lines are strings, and magpie's bird drops in
-  // and bounces down them, each bending under its feet and wobbling after
-  // it; leave() sends it off when the README comes. Its marks are data-*,
-  // not classes, so the dialog's observer doesn't place it again each hop
-  function bounceLoader() {
-    const box = el("div", "pm-bounce"), s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), b = el("div", "sk-bird");
-    s.innerHTML = "<path/><path/><path/><path/>";
-    b.innerHTML = BIRD;
-    // with Settings' Loading bird off, the strings stand still, birdless
-    const off = birdOff();
-    box.append(s);
-    if (!off) box.append(b);
-    const ps = [...s.children], ws = [1, .94, .6, .82], at = [.16, .44, .3, .58];
-    const L = ws.map((w, i) => ({ y: 31 + i * 22, d: 0, v: 0, bx: 0, hold: false }));
-    // the bird is placed by its feet: f faces it, r leans it, sx/sy squash it
-    let W = 0, x = 0, y = 0, f = 1, r = 0, sx = 1, sy = 1, gone = false;
-    const put = (o) => { ({ x = x, y = y, f = f, r = r, sx = sx, sy = sy } = o); b.style.transform = `translate(${x}px,${y}px) rotate(${r * f}deg) scale(${f * sx},${sy})`; };
-    const draw = () => L.forEach((l, i) => {
-      const h = l.y, d = l.d, x1 = W * ws[i] - 5, c = Math.min(x1 - 12, Math.max(17, l.bx));
-      ps[i].setAttribute("d", `M5 ${h}C${(5 + c) / 2} ${h} ${c - (c - 5) * .35} ${h + d} ${c} ${h + d}C${c + (x1 - c) * .35} ${h + d} ${(c + x1) / 2} ${h} ${x1} ${h}`);
-    });
-    // a step over frames; it stops when the box is gone, or the README came
-    const tween = (ms, fn, ease = (t) => t, exit) => new Promise((ok, no) => {
-      const t0 = performance.now();
-      const step = (now) => {
-        if (!box.isConnected || (gone && !exit)) return no();
-        const t = Math.min(1, (now - t0) / ms);
-        fn(ease(t), t);
-        t < 1 ? requestAnimationFrame(step) : ok();
-      };
-      requestAnimationFrame(step);
-    });
-    const easeIn = (t) => t * t * t, easeOut = (t) => 1 - (1 - t) ** 3;
-    // a README waits for three landings (the owner, 10-30), 3s at most
-    let ready;
-    box.ready = new Promise((ok) => { ready = ok; });
-    setTimeout(ready, 3000);
-    (async () => {
-      await new Promise(requestAnimationFrame);
-      if (!box.isConnected || gone) return;
-      W = box.clientWidth;
-      if (off) return draw();
-      if (calm()) return draw(), put({ x: at[0] * W, y: L[0].y - 5 });
-      // each string a damped spring, let go of when the bird leaves it
-      (async () => {
-        let last = performance.now();
-        for (;;) {
-          const now = await new Promise(requestAnimationFrame), dt = Math.min(.032, (now - last) / 1000);
-          if (!box.isConnected || gone) return;
-          last = now;
-          for (const l of L) if (!l.hold) { l.v += (-625 * l.d - 6 * l.v) * dt; l.d += l.v * dt; }
-          draw();
-        }
-      })();
-      for (;;) {
-        W = box.clientWidth;
-        ps.forEach((p) => delete p.dataset.lit);
-        const x0 = at[0] * W;
-        await tween(300, (e, t) => put({ x: x0 - 24 + 24 * t, y: -30 + (L[0].y + 25) * e, f: 1, r: 0, sx: 1 - .05 * t, sy: 1 + .08 * t }), easeIn);
-        for (let i = 0; i < L.length; i++) {
-          const l = L[i], top = l.y - 5, deep = i === L.length - 1 ? 16 : 10;
-          l.hold = true;
-          l.bx = x;
-          ps[i].dataset.lit = "";
-          await tween(140, (e) => { put({ y: top + deep * e, sx: 1 + .16 * e, sy: 1 - .2 * e }); l.d = y - top; }, easeOut);
-          await tween(90, (e) => { put({ y: top + deep * (1 - e), sx: 1.16 - .16 * e, sy: .8 + .3 * e }); l.d = y - top; }, easeIn);
-          l.hold = false;
-          l.v = -deep * 14;
-          if (i === 2) ready();
-          const xa = x, ya = y;
-          if (i + 1 < L.length) {
-            const xb = at[i + 1] * W, yb = L[i + 1].y - 5;
-            put({ f: xb > xa ? 1 : -1 });
-            await tween(340, (e, t) => put({ x: xa + (xb - xa) * t, y: ya + (yb - ya) * t - 72 * t * (1 - t), sx: 1 - .06 * Math.sin(Math.PI * t), sy: 1 + .12 * Math.sin(Math.PI * t), r: (t - .5) * 20 }));
-          } else {
-            // the last one throws it high, out of sight, and it drops in again
-            b.dataset.flap = "";
-            await tween(520, (e) => put({ x: xa + 70 * e, y: ya - (ya + 60) * e, f: 1, r: -12, sx: 1, sy: 1 }), easeOut);
-            delete b.dataset.flap;
-            await tween(260, () => {});
-          }
-        }
-      }
-    })().catch(() => {}).finally(ready);
-    box.leave = () => {
-      if (off) return box.remove();
-      gone = true;
-      box.dataset.gone = b.dataset.flap = "";
-      const xa = x, ya = y;
-      tween(420, (e) => put({ x: xa + (W + 60 - xa) * e, y: ya - (ya + 80) * e, f: 1, r: -14, sx: 1, sy: 1 }), easeIn, true)
-        // gone once the dialog has grown to the README, not while it does
-        .then(() => tween(200, () => {}, undefined, true)).then(() => box.remove(), () => {});
-    };
-    return box;
-  }
-
   // a README read once shows at once when its page opens again, birdless,
   // and is read again quietly (the owner, 10-30). The last 20 opened only,
   // a Map in the order they were: the oldest goes first
@@ -1946,7 +1899,7 @@
   function mdLoad() { return import("./pluginmd.js").catch(() => {}); }
   function markdown(src, o) { return window.pluginMarkdown ? window.pluginMarkdown(src, o) : el("div", "pm-md", src); }
   async function detail(l) {
-    const [pl] = await Promise.all([import("./pluginlink.js").catch(() => null), mdLoad()]);
+    const [pl, bird] = await Promise.all([import("./pluginlink.js").catch(() => null), import("./pluginbounce.js").catch(() => null), mdLoad()]);
     // a folder plugin: what it is comes from the folder, not from npm; a
     // git one's from the folder it was installed to
     const local = isPath(l.package) || isGit(l.package);
@@ -1960,6 +1913,7 @@
     const by = el("div", "pm-by"); // the words in a span of their own, or a flex row cuts them without the ellipsis
     by.append(el("span", "", l.community ? t("magpie community") + " · " + l.package : [l.npm?.publisher, l.package].filter(Boolean).join(" · ")));
     who.append(nm, by);
+    waitLine(nm, l.package);
     const actBox = el("div", "pm-dact");
     // redrawn only when what it would say changes: a button made afresh
     // loses the pointer's hover
@@ -2029,7 +1983,7 @@
       upd.textContent = at && !at.startsWith("0001") ? new Date(at).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) : "—";
     };
     if (had) day(had);
-    readme.append(had ? markdown(had.readme || t("No README")) : bounceLoader());
+    readme.append(had ? markdown(had.readme || t("No README")) : bird?.bounceLoader() || "");
     if (!local) { const h = el("div", "pm-hist"); main.append(h); cload().then(() => window.pmChanges?.history(l.package, h)); }
     main.append(readme);
     ed.append(main);

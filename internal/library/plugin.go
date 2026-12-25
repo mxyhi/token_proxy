@@ -134,6 +134,8 @@ type plLoaded struct {
 	extensions                 []string // a Pi package's, relative to its folder
 	commands                   []PluginCommand
 	left                       []PluginLeft
+	hookArgs                   []argHook    // the hooks with args (plugin_hook_args.go)
+	claude                     []ClaudePart // Claude Code's alone (plugin_claude.go)
 }
 
 func (p *plLoaded) parts() int {
@@ -278,8 +280,12 @@ func isPlugin(dir string) bool {
 func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error) {
 	man := map[string]any{}
 	claudeMan, codexMan := false, false
+	var claudeKeys map[string]any // Claude Code's manifest, as it reads it
 	if m, err := readJSONFile(filepath.Join(dir, ".claude-plugin", "plugin.json")); err == nil {
-		man, claudeMan = m, true
+		claudeMan = true
+		if m != nil { // "null" is one that says nothing
+			man, claudeKeys = m, maps.Clone(m)
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -298,17 +304,15 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 		return nil, err
 	}
 	// Antigravity's (#7507) too, with its hooks in the plugin's hooks.json
-	// (agyPluginHooks below)
-	agyPlugin := false
-	if ag, err := readJSONFile(filepath.Join(dir, ".antigravity-plugin", "plugin.json")); err == nil {
-		agyPlugin = true
-		for k, v := range ag {
-			if _, ok := man[k]; !ok && k != "hooks" {
-				man[k] = v
-			}
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	// (agyPluginHooks below) and its servers in its mcp_config.json
+	ag, _, err := agyManifest(dir)
+	if err != nil {
 		return nil, err
+	}
+	for k, v := range ag {
+		if _, ok := man[k]; !ok && k != "hooks" {
+			man[k] = v
+		}
 	}
 	for k, v := range over {
 		if _, ok := man[k]; !ok {
@@ -349,6 +353,15 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 		extensions: piPackageExtensions(dir)}
 	root, sub := pluginDir(name), pluginSub(name)
 	leave := func(what, why string) { p.left = append(p.left, PluginLeft{What: what, Why: why}) }
+	// whole is whether Claude Code is given it as its folder (nativeWhole):
+	// it then runs what no other agent does (plugin_claude.go)
+	whole := claudeMan && len(p.extensions) == 0
+	// a file that can't be read here is still Claude Code's to read
+	unread := func(kind, file string) {
+		if whole {
+			p.claude = append(p.claude, ClaudePart{Kind: kind, Name: file})
+		}
+	}
 
 	// skills
 	seen := map[string]bool{}
@@ -387,25 +400,10 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 	sort.Slice(p.skills, func(i, j int) bool { return p.skills[i].name < p.skills[j].name })
 
 	// subagents
-	var agentFiles []string
-	for _, rel := range append([]string{"agents"}, pathsOf(man["agents"])...) {
-		d, ok := inside(dir, rel)
-		if !ok {
-			leave("agents "+rel, "the path leaves the plugin's folder")
-			continue
-		}
-		if fi, err := os.Stat(d); err == nil && !fi.IsDir() {
-			agentFiles = append(agentFiles, d)
-		} else if es, err := os.ReadDir(d); err == nil {
-			for _, e := range es {
-				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
-					agentFiles = append(agentFiles, filepath.Join(d, e.Name()))
-				}
-			}
-		}
+	agentFiles, outside := pluginAgentFiles(dir, man)
+	for _, rel := range outside {
+		leave("agents "+rel, "the path leaves the plugin's folder")
 	}
-	slices.Sort(agentFiles)
-	agentFiles = slices.Compact(agentFiles)
 	for _, f := range agentFiles {
 		s, err := readSubagentFile(f, p)
 		if err != nil {
@@ -427,6 +425,9 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 	for _, v := range manifestList(man["mcpServers"]) {
 		switch x := v.(type) {
 		case string:
+			if whole && mcpBundle(x) {
+				continue // Claude Code's: claudeOwn names it
+			}
 			// a manifest naming ./.mcp.json names the file already read
 			if d, ok := inside(dir, x); ok && filepath.Clean(d) != mcpRead {
 				if m, err := readJSONFile(d); err == nil {
@@ -446,6 +447,23 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 		}
 		p.servers = append(p.servers, servers...)
 		p.left = append(p.left, left...)
+	}
+	// Antigravity reads a plugin's servers from its mcp_config.json. One that
+	// the plugin names for Claude Code too is that one.
+	if ag != nil {
+		if m, err := readJSONFile(filepath.Join(dir, "mcp_config.json")); err == nil {
+			servers, left := serversOf(map[string]any{"mcpServers": m["mcpServers"]}, sub)
+			for _, s := range servers {
+				if slices.ContainsFunc(p.servers, func(x *Server) bool { return x.Name == s.Name }) {
+					continue
+				}
+				pluginServerEnv(s, name)
+				p.servers = append(p.servers, s)
+			}
+			p.left = append(p.left, left...)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			leave("mcp_config.json", err.Error())
+		}
 	}
 	// subagents' tools name this plugin's servers as Claude Code does
 	for _, s := range p.agents {
@@ -473,6 +491,7 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 		hookDocs = append(hookDocs, m)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		leave("hooks/hooks.json", err.Error())
+		unread("hook", "hooks/hooks.json")
 	}
 	for _, v := range manifestList(man["hooks"]) {
 		switch x := v.(type) {
@@ -482,17 +501,30 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 					hookDocs = append(hookDocs, m)
 				} else if !errors.Is(err, fs.ErrNotExist) {
 					leave(x, err.Error())
+					unread("hook", x)
 				}
 			}
 		case map[string]any:
 			hookDocs = append(hookDocs, x)
 		}
 	}
-	n := 0
+	read := &hookRead{}
 	for _, doc := range hookDocs {
-		hooks, left := plHooksOf(doc, name, root, sub, &n)
+		hooks, left := plHooksOf(doc, name, root, sub, read)
 		p.hooks = append(p.hooks, hooks...)
 		p.left = append(p.left, left...)
+		if whole {
+			p.claude = append(p.claude, claudeMods(doc)...)
+		} else if doc["modules"] != nil {
+			leave("modules", noAgentReads)
+		}
+	}
+	for _, h := range read.own {
+		if whole {
+			p.claude = append(p.claude, h.part)
+		} else if h.left.What != "" {
+			p.left = append(p.left, h.left)
+		}
 	}
 	// the hooks Codex's manifest names (a path, a list of paths or the hooks
 	// themselves) are Codex's own, as written: its events and matchers, given
@@ -523,19 +555,20 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 		if doc == nil {
 			continue
 		}
-		hooks, left := plHooksOfAgent(doc, name, root, sub, &n, "codex")
+		hooks, left := plHooksOfAgent(doc, name, root, sub, read, "codex")
 		p.hooks = append(p.hooks, hooks...)
 		p.left = append(p.left, left...)
 	}
-	if agyPlugin {
+	if ag != nil || agyHooked(dir) {
 		if m, err := readJSONFile(filepath.Join(dir, "hooks.json")); err == nil {
-			hooks, left := agyPluginHooks(m, name, root, sub, &n)
+			hooks, left := agyPluginHooks(m, name, root, sub, read)
 			p.hooks = append(p.hooks, hooks...)
 			p.left = append(p.left, left...)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			leave("hooks.json", err.Error())
 		}
 	}
+	p.hookArgs = read.args
 
 	// slash commands, Claude Code's alone (plugin_commands.go), named
 	// under the manifest's name as Claude Code names them
@@ -545,13 +578,61 @@ func readPlugin(dir, hint, force string, over map[string]any) (*plLoaded, error)
 	}
 	p.commands = pluginCommands(dir, ns, man, leave)
 
-	// what no agent here takes
+	// what Claude Code alone takes, from the plugin whole, and what no agent
+	// here does
+	if whole {
+		p.claude = append(p.claude, claudeOwn(dir, claudeKeys, p.servers, sub, name)...)
+		said := map[ClaudePart]bool{} // a file read twice says it once
+		p.claude = slices.DeleteFunc(p.claude, func(x ClaudePart) bool {
+			twice := said[x]
+			said[x] = true
+			return twice
+		})
+	}
 	for _, k := range []string{"lspServers", "outputStyles", "themes", "monitors"} {
-		if man[k] != nil {
-			leave(k, "no agent magpie writes to reads it")
+		if man[k] != nil && (!whole || claudeKeys[k] == nil) {
+			leave(k, noAgentReads)
 		}
 	}
+	// and what Antigravity would run of it that magpie shows no switch for:
+	// the copy it is given has none of these (agyStage)
+	if agySidecars(dir) {
+		leave("sidecars", "programs Antigravity keeps running in the background: magpie gives it none")
+	}
+	if ag != nil {
+		for _, f := range []string{"agents.json", "rules.json", "skills.json", "auth.json", "remote_auth.json"} {
+			if isFile(filepath.Join(dir, f)) {
+				leave(f, "Antigravity's own file, which magpie doesn't read")
+			}
+		}
+	} else if isFile(filepath.Join(dir, "mcp_config.json")) {
+		leave("mcp_config.json", "read only of a plugin made for Antigravity, with a plugin.json beside it")
+	}
 	return p, nil
+}
+
+// pluginAgentFiles are the Markdown files a plugin at dir has its subagents
+// in: those of its agents folder and those its manifest names, a file or a
+// folder of them. outside are the paths that leave the plugin's folder.
+func pluginAgentFiles(dir string, man map[string]any) (files, outside []string) {
+	for _, rel := range append([]string{"agents"}, pathsOf(man["agents"])...) {
+		d, ok := inside(dir, rel)
+		if !ok {
+			outside = append(outside, rel)
+			continue
+		}
+		if fi, err := os.Stat(d); err == nil && !fi.IsDir() {
+			files = append(files, d)
+		} else if es, err := os.ReadDir(d); err == nil {
+			for _, e := range es {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+					files = append(files, filepath.Join(d, e.Name()))
+				}
+			}
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files), outside
 }
 
 // manifestList is a manifest value that is one thing or a list of them.
@@ -665,6 +746,9 @@ func serversOf(doc map[string]any, sub func(string) string) ([]*Server, []Plugin
 		if !ok {
 			continue
 		}
+		if plStr(e["url"]) == "" && plStr(e["serverUrl"]) != "" {
+			e["url"] = e["serverUrl"] // as Antigravity's mcp_config.json names it
+		}
 		s := &Server{Name: pluginSlug(k), Agents: []string{}}
 		switch typ := plStr(e["type"]); {
 		case typ == "sse":
@@ -743,15 +827,15 @@ func toolKind(m string) (string, bool) {
 // A hook whose event and matcher are another agent's the same moment too
 // is the portable one; any other is given to Claude Code alone, as
 // written.
-func plHooksOf(doc map[string]any, bundle, root string, sub func(string) string, n *int) ([]*Hook, []PluginLeft) {
-	return plHooksOfAgent(doc, bundle, root, sub, n, "")
+func plHooksOf(doc map[string]any, bundle, root string, sub func(string) string, r *hookRead) ([]*Hook, []PluginLeft) {
+	return plHooksOfAgent(doc, bundle, root, sub, r, "")
 }
 
 // plHooksOfAgent is plHooksOf for a hooks file one agent's own manifest
 // names: agent is that agent ("codex"), and each hook keeps its event and
 // matcher as the file wrote them, as that agent's own event, which no other
 // agent is given. "" is the portable reading.
-func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) string, n *int, agent string) ([]*Hook, []PluginLeft) {
+func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) string, r *hookRead, agent string) ([]*Hook, []PluginLeft) {
 	m, _ := doc["hooks"].(map[string]any)
 	if m == nil {
 		m = doc
@@ -778,7 +862,12 @@ func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) st
 					continue
 				}
 				if t := plStr(hm["type"]); t != "" && t != "command" {
-					left = append(left, PluginLeft{What: ev + " hook", Why: "a hook of type " + t + " isn't a command: agents take commands only"})
+					x := PluginLeft{What: ev + " hook", Why: "a hook of type " + t + " " + commandsOnly}
+					if agent == "" {
+						r.own = append(r.own, ownHook{claudeHook(ev, matcher, hm), x})
+					} else {
+						left = append(left, x)
+					}
 					continue
 				}
 				raw := plStr(hm["command"])
@@ -792,15 +881,15 @@ func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) st
 				if cmd == "" {
 					continue
 				}
-				*n++
-				x := &Hook{Name: hookName(bundle, *n), Description: "From plugin " + bundle, Command: cmd, Agents: []string{}}
+				r.n++
+				x := &Hook{Name: hookName(bundle, r.n), Description: "From plugin " + bundle, Command: cmd, Agents: []string{}}
 				if t, ok := hm["timeout"].(float64); ok && t > 0 && t <= 86400 {
 					x.Timeout = int(t)
 				}
 				if agent == "codex" {
 					if !slices.Contains(codexHookSpec("").native, ev) {
 						left = append(left, PluginLeft{What: ev + " hook", Why: "Codex has no event called " + ev})
-						*n--
+						r.n--
 						continue
 					}
 					x.Event, x.Matcher = "codex:"+ev, matcher
@@ -814,15 +903,28 @@ func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) st
 				}
 				if x.Event == "" && agent == "" {
 					if !slices.Contains(claudeHookEvents, ev) {
-						left = append(left, PluginLeft{What: ev + " hook", Why: "Claude Code has no event called " + ev})
-						*n--
+						// a newer Claude Code may
+						r.own = append(r.own, ownHook{claudeHook(ev, matcher, hm), PluginLeft{What: ev + " hook", Why: noClaudeEvent + ev}})
+						r.n--
 						continue
 					}
 					x.Event, x.Matcher = "claude:"+ev, matcher
 				}
 				if err := x.check(); err != nil {
 					left = append(left, PluginLeft{What: ev + " hook", Why: err.Error()})
-					*n--
+					if agent == "" {
+						r.own = append(r.own, ownHook{part: claudeHook(ev, matcher, hm)})
+					}
+					r.n--
+					continue
+				}
+				if why, ok := r.hookArgs(x, hm, raw, bundle, nil); !ok {
+					// its number stays its own: the hooks after it
+					// keep their names
+					left = append(left, PluginLeft{What: ev + " hook", Why: why})
+					if agent == "" {
+						r.own = append(r.own, ownHook{part: claudeHook(ev, matcher, hm)})
+					}
 					continue
 				}
 				out = append(out, x)
@@ -838,10 +940,11 @@ func plHooksOfAgent(doc map[string]any, bundle, root string, sub func(string) st
 // event's entries {"matcher", "hooks": [...]} and every other's the
 // handlers themselves, {"type": "command", "command", "timeout"}. Each
 // handler is a hook of Antigravity's own event, as written, which only a
-// project's .agents/hooks.json is given (agyHookSpec). Its command ran in
-// the plugin's folder, so it is run there: a workspace's hooks run in
-// .agents. A named hook turned off is left out.
-func agyPluginHooks(doc map[string]any, bundle, root string, sub func(string) string, n *int) ([]*Hook, []PluginLeft) {
+// project's .agents/hooks.json (agyHookSpec) and the plugin installed whole
+// (agyOwnHooks) are given. Its command ran in the plugin's folder, so it is
+// run there: a workspace's hooks run in .agents. A named hook turned off is
+// left out.
+func agyPluginHooks(doc map[string]any, bundle, root string, sub func(string) string, r *hookRead) ([]*Hook, []PluginLeft) {
 	native := agyHookSpec("").native
 	var out []*Hook
 	var left []PluginLeft
@@ -858,15 +961,20 @@ func agyPluginHooks(doc map[string]any, bundle, root string, sub func(string) st
 		if cmd == "" {
 			return
 		}
-		*n++
-		x := &Hook{Name: hookName(bundle, *n), Description: "From plugin " + bundle, Event: "agy:" + ev, Matcher: matcher,
-			Command: agyPluginCmd(cmd, root, pluginData(bundle)), Agents: []string{}}
+		run := func(cmd string) string { return agyPluginCmd(cmd, root, pluginData(bundle)) }
+		r.n++
+		x := &Hook{Name: hookName(bundle, r.n), Description: "From plugin " + bundle, Event: "agy:" + ev, Matcher: matcher,
+			Command: run(cmd), Agents: []string{}}
 		if t, ok := hm["timeout"].(float64); ok && t > 0 && t <= 86400 {
 			x.Timeout = int(t)
 		}
 		if err := x.check(); err != nil {
 			left = append(left, PluginLeft{What: ev + " hook", Why: err.Error()})
-			*n--
+			r.n--
+			return
+		}
+		if why, ok := r.hookArgs(x, hm, plStr(hm["command"]), bundle, run); !ok {
+			left = append(left, PluginLeft{What: ev + " hook", Why: why})
 			return
 		}
 		out = append(out, x)
@@ -964,6 +1072,8 @@ type PluginCandidate struct {
 	// Have: the library has it already
 	Have bool         `json:"have,omitempty"`
 	Left []PluginLeft `json:"left,omitempty"`
+	// ClaudeOnly is what Claude Code alone runs of it (plugin_claude.go)
+	ClaudeOnly []ClaudePart `json:"claudeOnly,omitempty"`
 	// Scan is the plugin check of its files (plugin_scan.go), when they
 	// are here to read
 	Scan *skillscan.Report `json:"scan,omitempty"`
@@ -1224,7 +1334,7 @@ func marketSource(s map[string]any) (Source, string) {
 func candidateOf(pl *plLoaded, dir string, over map[string]any) PluginCandidate {
 	return PluginCandidate{Name: pl.name, Description: pl.description, Version: pl.version,
 		Skills: len(pl.skills), MCP: len(pl.servers), Hooks: len(pl.hooks), Subagents: len(pl.agents), Extensions: len(pl.extensions),
-		Commands: len(pl.commands), Left: pl.left, dir: dir, over: over}
+		Commands: len(pl.commands), Left: pl.left, ClaudeOnly: pl.claude, dir: dir, over: over}
 }
 
 var pluginProbes = struct {
@@ -1876,6 +1986,8 @@ type PluginView struct {
 	// Native are the agents magpie installed it in as a plugin of their
 	// own, whole (plugin_native.go)
 	Native []string `json:"native,omitempty"`
+	// ClaudeOnly is what Claude Code alone runs of it (plugin_claude.go)
+	ClaudeOnly []ClaudePart `json:"claudeOnly,omitempty"`
 	// Check is what the last check for updates found of it
 	// (plugin_check.go)
 	Check *PluginCheck `json:"check,omitempty"`
@@ -1890,6 +2002,10 @@ func (l *Library) pluginsView() []PluginView {
 	given := nativeGiven()
 	for _, b := range l.Plugins {
 		v := PluginView{Plugin: b, Dir: pluginDir(b.Name), Check: lastPluginCheck(b.Name), Native: given[b.Name], whole: l.nativeWhole(b)}
+		// of Antigravity's two, only the one it is given to is named
+		v.Native = slices.DeleteFunc(v.Native, func(id string) bool {
+			return len(nativeIDs(id)) > 1 && !slices.Contains(b.Agents, id)
+		})
 		if id := natives[b.Name]; slices.Contains(b.Agents, "claude") && !strings.HasSuffix(id, "@"+nativeMarket) {
 			// magpie's own install of it is Native's
 			v.ClaudeNative = id
@@ -1929,6 +2045,7 @@ func (l *Library) pluginsView() []PluginView {
 			return gone
 		})
 		v.Plugin = &c
+		v.claudeView()
 		out = append(out, v)
 	}
 	return out

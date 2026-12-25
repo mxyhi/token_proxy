@@ -33,6 +33,23 @@ test("a plugin's words are said in every language", () => {
   }
 });
 
+test("a line about a routing begins with its name", () => {
+  // "Least used first: {who} goes first." was told by another name than the
+  // one picked in Routing, in zh, zh-TW, ja and de (#11426)
+  const { I18N, files } = strings();
+  const src = require("node:fs").readFileSync(require("node:path").resolve(__dirname, "../assets/plugins/routing/client.js"), "utf8");
+  const names = [...src.matchAll(/const (?:GROUP_)?ROUTE_OPTS = (\[.*\]);/g)].flatMap((l) => [...l[1].matchAll(/\["[\w-]*", "([^"]+)"\]/g)].map((m) => m[1]));
+  assert.ok(names.includes("Least used first") && names.includes("Cheapest first"), `the routings' names are read: ${names}`);
+  const other = [];
+  for (const { file, dict } of files)
+    for (const [lang, words] of Object.entries(dict))
+      for (const [key, says] of Object.entries(words)) {
+        const name = names.find((n) => key.startsWith(n + ": "));
+        if (name && !says.startsWith(I18N[lang][name] + ":") && !says.startsWith(I18N[lang][name] + "：")) other.push(`${file} ${lang}: ${says} (${I18N[lang][name]})`);
+      }
+  assert.deepEqual(other, []);
+});
+
 test("a plugin's words are its own", () => {
   // A word the core or another plugin says too belongs in i18n.js: in a
   // plugin's file, it is English wherever that plugin is off, and a
@@ -46,7 +63,7 @@ test("a plugin's words are its own", () => {
       const p = path.join(d, e.name);
       if (e.isDirectory()) {
         // third_party and assets/vendor are vendored code, which says
-        // nothing to the window (mermaid.min.js's YAML errors, b57882d10)
+        // nothing to the window (Mermaid's YAML errors, b57882d10)
         if (!["node_modules", ".git", "site", "tests", "testdata", "docs", "third_party", "vendor"].includes(e.name)) walk(p);
       } else if (/\.(go|js|html|css)$/.test(e.name) && e.name !== "i18n.js" && !e.name.endsWith("_test.go")) {
         // a Go test says nothing to the window: claude_image_budget_test.go's
@@ -67,7 +84,7 @@ test("a plugin's words are its own", () => {
   // a vendor folder is left out by its name, not a substring of the path:
   // vendorrows.js is magpie's own and says its words to the window
   const read = (f) => texts.some(([p]) => p === path.join(repo, f));
-  assert.ok(read("internal/gui/assets/app.js") && read("internal/gui/assets/vendorrows.js") && !read("internal/gui/assets/vendor/mermaid/mermaid.min.js"), "the walk reads magpie's own scripts and no vendored one");
+  assert.ok(read("internal/gui/assets/app.js") && read("internal/gui/assets/vendorrows.js") && !read("internal/gui/assets/vendor/temml/temml.min.js"), "the walk reads magpie's own scripts and no vendored one");
   // said as words, not inside longer ones: a comment's "fetchClaudeRuns
   // asks" doesn't say Library's "Runs as" (#3897)
   const letter = /[\p{L}\p{N}_]/u;
@@ -99,14 +116,14 @@ test("every word the window says has a key", () => {
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
-      // vendored code (mermaid.min.js) has its own t(), not the window's
+      // vendored code has its own words, not the window's
       if (e.isDirectory()) { if (e.name !== "vendor") walk(p); }
       else if (e.name.endsWith(".js") && e.name !== "i18n.js") files.push(p);
     }
   };
   walk(assets);
   const read = (f) => files.includes(path.join(assets, f));
-  assert.ok(read("app.js") && read("vendorrows.js") && read("plugins/routing/client.js") && !read("vendor/mermaid/mermaid.min.js"), "the walk reads magpie's own scripts and no vendored one");
+  assert.ok(read("app.js") && read("vendorrows.js") && read("plugins/routing/client.js") && !read("vendor/temml/temml.min.js"), "the walk reads magpie's own scripts and no vendored one");
   const english = new Set(["magpie", "ID"]), missing = [];
   for (const f of files) {
     const src = fs.readFileSync(f, "utf8"), re = /\bt\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g;

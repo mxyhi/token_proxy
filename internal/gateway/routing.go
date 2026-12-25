@@ -48,13 +48,14 @@ const usageHalfLife = time.Hour
 var routed = struct {
 	sync.Mutex
 	used     map[string]tokenUse // candidate restKey → tokens it served
+	calls    map[string]tokenUse // candidate restKey → media requests it answered (servedMedia)
 	failures map[string]int      // candidate restKey → failures since it last answered
 	slow     map[string]slowRun  // candidate restID → its slow starts since it last answered (restSlow)
 	// candidate restID → its overloads in a row since it last answered
 	// (restOverload)
 	overloads map[string]slowRun
 	answered  map[string]time.Time // provider ID → when one of its candidates last answered (answeringLately)
-}{used: map[string]tokenUse{}, failures: map[string]int{}, slow: map[string]slowRun{}, overloads: map[string]slowRun{}, answered: map[string]time.Time{}}
+}{used: map[string]tokenUse{}, calls: map[string]tokenUse{}, failures: map[string]int{}, slow: map[string]slowRun{}, overloads: map[string]slowRun{}, answered: map[string]time.Time{}}
 
 // slowRun is a model's slow starts in a row on one account or key, and
 // when the last of them was.
@@ -88,6 +89,21 @@ func served(rest, key string, tokens int) {
 	clearRest(key)
 	xaiServed(rest)
 	probeAnswered(key)
+}
+
+// servedMedia counts a media request (an image, a video, speech, a
+// transcription, an embedding, a rerank, a realtime call) c answered, for
+// Least used first to spread them by: they are charged by the picture,
+// the second or the character and tell no tokens, so a pool of them had
+// nothing to go by and its first took every request (cheez_ai on X). The
+// requests are kept apart from the tokens chats use (served): a key's
+// chats say nothing of how many pictures it drew. Only the order reads
+// it; limits, budgets and Usage read the usage log.
+func servedMedia(c candidate) {
+	now := time.Now()
+	routed.Lock()
+	routed.calls[c.restKey()] = tokenUse{routed.calls[c.restKey()].now(now) + 1, now}
+	routed.Unlock()
 }
 
 // servedCandidate records an answer and ends both the provider's rest and,
@@ -1536,7 +1552,9 @@ type Rest struct {
 	// answered before refused 401: a day, or until its probe answers),
 	// "overloaded" (its vendor too busy for the model: from 30s, twice as
 	// long each spell again up to 10 minutes, Failures the spells in a
-	// row; restOverload).
+	// row; restOverload), "plan" (the account's plan doesn't have the
+	// model: from half an hour up to a day, Failures how many times in a
+	// row, or until the plan is read as another; planLacks).
 	By       string `json:"by"`
 	Failures int    `json:"failures,omitempty"` // in a row, for a backoff
 	// Conversations: how many are held from it, By "conversation"
@@ -2863,6 +2881,12 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			d, r.By, r.Failures = restOverload(c, header, now)
 			break
 		}
+		if modelUnserved && planLacks(c, status, header, body, now) {
+			// until the user buys a plan: not asked every ten minutes
+			d, r.Failures = planRest(c, c.restID(), now)
+			r.By = byPlan
+			break
+		}
 		counted := c.restKey()
 		if unserved {
 			counted = c.restID()
@@ -3971,6 +3995,20 @@ func routedThere(header http.Header) bool {
 	return header.Get(answeredThereHeader) != ""
 }
 
+// askedInFull says a failure came of a try that asked all it could: another
+// magpie's after its own routing (routedThere), or a Claude account's after
+// both the interactive mode and claude -p, in the stream its client waits
+// on (askedTwiceHeader). Neither is asked again; other members still are.
+func askedInFull(header http.Header) bool {
+	return routedThere(header) || header.Get(askedTwiceHeader) != ""
+}
+
+// askedTwiceHeader carries, from the Claude bridge to the routing loop,
+// that a turn's message the interactive mode didn't take was told to claude
+// -p in the same stream already (relayFailing): its failure there, a 502
+// that passes by its words, had the account asked again all the same.
+const askedTwiceHeader = "X-Magpie-Asked-Twice"
+
 // answeredThereHeader carries, from keepRetry to restAfter, the provider
 // another magpie named on its refusal (providerHeader): the refusal is
 // that magpie's model's (remoteModelRest).
@@ -4147,6 +4185,7 @@ type weighing struct {
 	lefts map[allowanceKey]left // the allowance of each account and model
 
 	tokens map[string]float64 // least used: tokens each served lately
+	calls  map[string]float64 // least used, of a media request: those each answered lately (servedMedia)
 
 	// free is each seat's model costing nothing there, by rest key: filled
 	// only when the routing weighs by it (routes.Strategy.ByFree)
@@ -4185,9 +4224,34 @@ var priceClock = time.Now
 type seatPrice struct {
 	in, out, cache float64
 	peak           bool
+	// a media request's (provider.UnitPrice): by is what each is the price
+	// of when that isn't tokens of text, free when its model is said to
+	// cost nothing there
+	by   string
+	each float64
+	free bool
+}
+
+// tell is pr as the trace tells it.
+func (pr seatPrice) tell() *SeatPrice {
+	sp := &SeatPrice{Input: pr.in, Output: pr.out, CacheRead: pr.cache, Peak: pr.peak, Free: pr.free, Each: pr.each}
+	if pr.by != "" {
+		_, sp.Unit, _ = strings.Cut(pr.by, ":")
+		switch {
+		case sp.Unit == catalog.UnitToken:
+			sp.Unit = "token"
+		case sp.Unit == catalog.UnitSecond && strings.HasPrefix(pr.by, "audio."):
+			sp.Unit, sp.Each = "minute", pr.each*60 // as its vendors price it
+		}
+	}
+	return sp
 }
 
 func seatPriceOf(c candidate, set settings.Settings, at time.Time) (seatPrice, bool) {
+	if c.media {
+		u, ok := c.p.UnitPriceAt(set, c.model, at)
+		return seatPrice{in: u.In, out: u.Out, by: u.By, each: u.Price, free: u.Free}, ok
+	}
 	pr, ok := c.p.PriceAt(set, c.model, at)
 	if !ok {
 		return seatPrice{}, false
@@ -4195,6 +4259,28 @@ func seatPriceOf(c candidate, set settings.Settings, at time.Time) (seatPrice, b
 	peak := pr.Peak.At(at)
 	pr = pr.In(at)
 	return seatPrice{in: pr.Input, out: pr.Output, cache: pr.CacheRead, peak: peak}, true
+}
+
+// sameUnit is whether Cheapest can rank cs by their prices: always for a
+// chat, whose models are all priced by the token; for a media request only
+// when those that cost something are priced by the same thing
+// (seatPrice.by). One with no price known goes last either way.
+func sameUnit(cs []candidate, price map[string]seatPrice) bool {
+	by, some := "", false
+	for _, c := range cs {
+		if !c.media {
+			continue
+		}
+		pr, ok := price[c.restID()]
+		switch {
+		case !ok, pr.free:
+		case some && pr.by != by:
+			return false
+		default:
+			by, some = pr.by, true
+		}
+	}
+	return true
 }
 
 type allowanceKey struct {
@@ -4408,7 +4494,14 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		return cs, wg
 	}
 	seats := make([]routes.Seat, len(cs))
+	// a media request is weighed by those each answered lately, not by
+	// the tokens its chats used (servedMedia)
+	byCalls := cs[0].media && p.Routing == provider.LeastUsed
 	routed.Lock()
+	used := routed.used
+	if byCalls {
+		used = routed.calls
+	}
 	for i, c := range cs {
 		l, known := wg.lefts[c.allowanceKey()]
 		pace := l.pace
@@ -4416,15 +4509,20 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			pace = provider.FreshPace
 		}
 		seats[i] = routes.Seat{Key: c.rest, Account: c.p.Account != nil, Known: known, Learns: learns(c, wg.lefts),
-			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Lost: l.lost, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: routed.used[c.restKey()].now(now), Credits: l.credits, First: l.first,
+			Used: l.used, WeekLow: l.weekLow, Soon: l.soon, Lost: l.lost, Unreached: l.unreached, Lapse: l.lapse, Lapsing: l.lapsing, Pace: pace, Weight: keyWeight(c), Resting: resting(c), Tokens: used[c.restKey()].now(now), Credits: l.credits, First: l.first,
 			Trial: l.credits && c.p.Account != nil && strings.HasPrefix(c.p.Account.UsageAgent(), "plugin:"),
 			Left:  l.bal, LeftIn: l.balIn, Spent: spentRest(c), Lead: c.p.UseFirst}
 	}
 	routed.Unlock()
 	if st.ByUse {
-		wg.tokens = map[string]float64{}
+		by := map[string]float64{}
 		for i, c := range cs {
-			wg.tokens[c.rest] = seats[i].Tokens
+			by[c.rest] = seats[i].Tokens
+		}
+		if byCalls {
+			wg.calls = by
+		} else {
+			wg.tokens = by
 		}
 	}
 	if st.ByFree {
@@ -4432,7 +4530,12 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		// reads each candidate's provider list (provider.FreeModel)
 		wg.free = map[string]bool{}
 		for i, c := range cs {
-			free := c.p.FreeModel(c.model)
+			free := false
+			if c.media {
+				free = c.p.FreeSaid(settings.Shared(), c.model)
+			} else {
+				free = c.p.FreeModel(c.model)
+			}
 			seats[i].Free, wg.free[c.rest] = free, free
 		}
 	}
@@ -4463,6 +4566,15 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 		// ended, never the usage history
 		wg.speed = map[string][2]float64{}
 		for i, c := range cs {
+			if c.media || c.decides {
+				// no answer of these is timed, so no turn is spent on
+				// finding out: a chat's speed says nothing of a picture's,
+				// and a decision goes by what chats told of the model
+				seats[i].Untimed = true
+				if c.media {
+					continue
+				}
+			}
 			seats[i].TTFT, seats[i].TPS = speedOf(c, now)
 			wg.speed[c.restID()] = [2]float64{seats[i].TTFT, seats[i].TPS}
 		}
@@ -4478,7 +4590,20 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 				continue
 			}
 			seats[i].Priced, seats[i].Cost, seats[i].CacheCost = true, pr.in+pr.out, pr.cache
+			if pr.by != "" {
+				seats[i].Cost = pr.each * 1e6 // a million, so a second's price isn't within Cheapest's hair of another's
+			}
 			wg.price[c.restID()] = pr
+		}
+		if !sameUnit(cs, wg.price) {
+			// an image's price and a million tokens' rank nothing: those
+			// that cost something count alike, after the free ones and
+			// before one with no price known
+			for i, c := range cs {
+				if seats[i].Priced && !wg.price[c.restID()].free {
+					seats[i].Cost, seats[i].CacheCost = 1, 0
+				}
+			}
 		}
 	}
 	if st.ByWindow {

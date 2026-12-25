@@ -69,9 +69,9 @@ func subagentModels() []subagentModel {
 	out := []subagentModel{}
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.CodexSubagentModels() {
-		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Name, Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
+		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Shown(), Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
 		if e.Provider != nil && !m.Group {
-			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Name, e.Provider.Icon
+			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Shown(), e.Provider.Icon
 		}
 		if a := e.Provider.Account; a != nil && a.User != "" {
 			m.Note = e.Provider.AccountShown(a.User)
@@ -127,11 +127,18 @@ func libraryRead(res *library.Result, glance bool) (libraryJSON, error) {
 	v, err := read(p)
 	if v != nil {
 		libraryPluginIcons(v.Servers)
+		if !glance { // the whole page is asked for right after one
+			askServerIcons(v)
+		}
 	}
 	home, _ := os.UserHomeDir()
 	return libraryJSON{View: v, Result: res, Home: home, Problems: p,
 		SubagentModels: subagentModels(), CodexSubagentModel: provider.CodexSubagentModel()}, err
 }
+
+// askServerIcons has the MCP servers' websites asked for the icons they
+// lack, behind the answer, which says whether any is; tests stand in for it.
+var askServerIcons = (*library.View).AskIcons
 
 func libraryPluginIcons(servers []library.ServerView) {
 	for i := range servers {
@@ -173,6 +180,7 @@ func mcpView(res *library.Result) (mcpJSON, error) {
 	v, err := library.ReadMCP(p)
 	if v != nil {
 		libraryPluginIcons(v.Servers)
+		askServerIcons(v)
 	}
 	return mcpJSON{Part: "mcp", MCP: v, Result: res, Problems: p}, err
 }

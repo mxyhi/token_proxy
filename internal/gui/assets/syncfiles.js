@@ -217,6 +217,13 @@ window.davForm = function (v) {
   const afShow = () => { afSay.hidden = !af.checked; };
   afShow();
   af.onchange = afShow;
+  // the Artifacts pages, with what stays behind said beside them (cheez_ai,
+  // Sn0wl3r0ker on X)
+  const [pgL, pg] = tick(t("Artifacts"), !!v.artifacts);
+  const pgSay = el("div", "hint sync-artifacts-say", t("Every page and all its versions. A page deleted here goes from the other computers too. Data, comments, permissions and shared links stay on each computer."));
+  const pgShow = () => { pgSay.hidden = !pg.checked; };
+  pgShow();
+  pg.onchange = pgShow;
   // GitHub's: who the commits are by (IceCodeNew, #4579). GitHub Actions'
   // bot unless another is named, so no sync counts in the token owner's
   // contributions; a GitHub App's bot can go here. Sent only when it isn't
@@ -237,8 +244,8 @@ window.davForm = function (v) {
   asDefault.onclick = () => { gitName.value = def.name || ""; gitEmail.value = def.email || ""; defShow(); };
   const what = el("div", "stack");
   what.append(provL, keysL, setL, agentsL, libL, memL);
-  const [adv, advIn] = advFold({ cls: "advanced sync-advanced", editor: true, inner: "stack", open: v.profiles === false || v.skills === false || v.mcp === false || !!v.usage || !!v.signIns || !!v.agentFiles || !!v.providerSettingsHere || !!gh.gitName || !!az.accountKey || !!gdParts?.[2] || !!bk.userAgent || !!dav.userAgent });
-  advIn.append(commitL, commitSay, azKeyL, gdFolderL, bkAgentL, davAgentL, ownL, profL, skL, mcpL, useL, siL, exL, pkL, siSay, afL, afSay, el("div", "hint", t("Usage goes as a file a day: times, tokens, models and costs, never what was said. Turn it on on each computer that shares its own.")));
+  const [adv, advIn] = advFold({ cls: "advanced sync-advanced", editor: true, inner: "stack", open: v.profiles === false || v.skills === false || v.mcp === false || !!v.usage || !!v.signIns || !!v.agentFiles || !!v.artifacts || !!v.providerSettingsHere || !!gh.gitName || !!az.accountKey || !!gdParts?.[2] || !!bk.userAgent || !!dav.userAgent });
+  advIn.append(commitL, commitSay, azKeyL, gdFolderL, bkAgentL, davAgentL, ownL, profL, skL, mcpL, useL, siL, exL, pkL, siSay, pgL, pgSay, afL, afSay, el("div", "hint", t("Usage goes as a file a day: times, tokens, models, costs and the Git repository, never what was said. Turn it on on each computer that shares its own.")));
   const davFields = [...field(t("Address"), url, t("A folder named magpie is made in it.")),
     ...field(t("User"), user),
     ...field(t("Password"), pass)];
@@ -340,14 +347,15 @@ window.davForm = function (v) {
       url.value = s.url; user.value = s.user || ""; pass.value = s.password || ""; davAgent.value = s.userAgent || "";
       if (davAgent.value) adv.open = true;
     }
-    keys.checked = !!s.keys; agents.checked = !!s.agents; lib.checked = !!s.library; mem.checked = !!s.memory; use.checked = !!s.usage; si.checked = !!s.signIns; af.checked = !!s.agentFiles;
+    keys.checked = !!s.keys; agents.checked = !!s.agents; lib.checked = !!s.library; mem.checked = !!s.memory; use.checked = !!s.usage; si.checked = !!s.signIns; af.checked = !!s.agentFiles; pg.checked = !!s.artifacts;
     // left out only when the setup says so: one from before the choice syncs them
     prov.checked = s.providers !== false; sets.checked = s.settings !== false; prof.checked = s.profiles !== false;
     keysShow();
     libShow();
-    if (!prof.checked || use.checked || si.checked || af.checked) adv.open = true;
+    if (!prof.checked || use.checked || si.checked || af.checked || pg.checked) adv.open = true;
     siShow();
     afShow();
+    pgShow();
     // the kind picked as a click on it would, its thumb moved too
     to[1].querySelector(`.segs [data-seg="${kind}"]`)?.click();
     show();
@@ -411,7 +419,7 @@ window.davForm = function (v) {
     // so a setup from before the choice is saved as it was
     const outs = {};
     for (const [k, c] of [["providers", prov], ["settings", sets], ["profiles", prof]]) if (!c.checked || v[k] === false) outs[k] = c.checked;
-    return { ...where, passphrase: phrase.value, keys: keys.checked, agents: agents.checked, library: lib.checked, memory: mem.checked, ...outs, ...(!sk.checked || v.skills === false ? { skills: sk.checked } : {}), ...(!mcp.checked || v.mcp === false ? { mcp: mcp.checked } : {}), ...(use.checked || v.usage ? { usage: use.checked } : {}), ...(si.checked || v.signIns ? { signIns: si.checked } : {}), ...(af.checked || v.agentFiles ? { agentFiles: af.checked } : {}), ...(own.checked || v.providerSettingsHere ? { providerSettingsHere: own.checked } : {}), ...(except.length || v.signInsExcept?.length ? { signInsExcept: except } : {}), ...(pk.checked && si.checked || v.signInsPark ? { signInsPark: pk.checked && si.checked } : {}) };
+    return { ...where, passphrase: phrase.value, keys: keys.checked, agents: agents.checked, library: lib.checked, memory: mem.checked, ...outs, ...(!sk.checked || v.skills === false ? { skills: sk.checked } : {}), ...(!mcp.checked || v.mcp === false ? { mcp: mcp.checked } : {}), ...(use.checked || v.usage ? { usage: use.checked } : {}), ...(si.checked || v.signIns ? { signIns: si.checked } : {}), ...(af.checked || v.agentFiles ? { agentFiles: af.checked } : {}), ...(pg.checked || v.artifacts ? { artifacts: pg.checked } : {}), ...(own.checked || v.providerSettingsHere ? { providerSettingsHere: own.checked } : {}), ...(except.length || v.signInsExcept?.length ? { signInsExcept: except } : {}), ...(pk.checked && si.checked || v.signInsPark ? { signInsPark: pk.checked && si.checked } : {}) };
   };
   peek.onclick = async () => {
     if (!(await openPasted())) return;
@@ -465,6 +473,19 @@ function libraryParts(lib, more) {
   return [adv, sk, mcp];
 }
 
+// foldTo is taken at the click that puts a form in (e): it folds the form
+// to what came of it, a line each, brought into sight unless the reader
+// has scrolled since. The form is long: the first lines could be left
+// under the tabs held at the top.
+function foldTo(ed, e) {
+  const go = scrollOnPurpose(e, 3000), v = ed.closest(".view"), at = v?.scrollTop;
+  return (lines) => {
+    const stays = go && v && v.scrollTop === at;
+    ed.replaceChildren(...lines.map((l) => el("div", "done", l)));
+    if (stays) { ed.scrollIntoView({ block: "nearest" }); arrived(v); }
+  };
+}
+
 window.exportForm = function () {
   const ed = el("div", "editor sync-form");
   const p1 = input("", t("passphrase"), "password");
@@ -495,19 +516,22 @@ window.exportForm = function () {
   const cancel = el("button", "text", t("Cancel"));
   const say = syncBar(ed, "", el("span", "grow"), cancel, go);
   cancel.onclick = () => { syncOpen = ""; renderSync(); };
-  go.onclick = async () => {
+  go.onclick = async (e) => {
     if (!p1.value) return say(t("Pick a passphrase: the file is sealed with it"));
     if (p1.value !== p2.value) return say(t("The two passphrases differ"));
+    const fold = foldTo(ed, e);
     go.classList.add("busy");
     try {
       const r = await api("backup/export", { pass: p1.value, keys: keys.checked, library: lib.checked, skills: sk.checked, mcp: mcp.checked, memory: mem.checked, usage: use.checked, signIns: si.checked, moveSignIns: si.checked && mv.checked, agentFiles: af.checked });
-      ed.replaceChildren(el("div", "done", t("Saved to {path}", { path: r.path })));
-      if (r.signInsMoved?.length) ed.append(el("div", "done", t("Moved into the file: the sign-ins of {names}. This computer no longer uses them. Import the file on one computer only.", { names: r.signInsMoved.join(t(", ")) })));
+      const lines = [t("Saved to {path}", { path: r.path })];
+      if (r.signInsMoved?.length) lines.push(t("Moved into the file: the sign-ins of {names}. This computer no longer uses them. Import the file on one computer only.", { names: r.signInsMoved.join(t(", ")) }));
       // a sign-in its vendor lets one computer use stays here (#5583)
-      if (r.signInsStay?.length) ed.append(el("div", "done", t("Not in the file: the sign-ins of {names}. Each works on one computer at a time, so they stay signed in here. To take them along, export with Advanced › Move the sign-ins ticked.", { names: r.signInsStay.join(t(", ")) })));
+      if (r.signInsStay?.length) lines.push(t("Not in the file: the sign-ins of {names}. Each works on one computer at a time, so they stay signed in here. To take them along, export with Advanced › Move the sign-ins ticked.", { names: r.signInsStay.join(t(", ")) }));
+      if (r.pluginsLeft?.length) lines.push(t("Plugins added from a folder or file aren't in the backup: {names}. To use them on another computer, copy them there and add them in Plugins.", { names: r.pluginsLeft.join(t(", ")) }));
       // taken from the vendor's app here: renewed only from it, so never
       // moved (EKvan on Discord)
-      if (r.signInsLocal?.length) ed.append(el("div", "done", t("{names}: the sign-ins taken from the vendor's app on this computer renew only from that app, so they stay here. On the other computer, sign in to them in Providers › Add a provider, with the browser or with the app there.", { names: r.signInsLocal.join(t(", ")) })));
+      if (r.signInsLocal?.length) lines.push(t("{names}: the sign-ins taken from the vendor's app on this computer renew only from that app, so they stay here. On the other computer, sign in to them in Providers › Add a provider, with the browser or with the app there.", { names: r.signInsLocal.join(t(", ")) }));
+      fold(lines);
     } catch (e) {
       go.classList.remove("busy");
       say(e.message);
@@ -528,9 +552,19 @@ window.signInsSaid = function (r) {
   return lines;
 };
 
+// pluginsSaid: what putting a backup's plugins in did, as lines
+window.pluginsSaid = function (r) {
+  const lines = [], names = (list) => ({ names: list.join(t(", ")) });
+  if (r.Plugins?.length) lines.push(t("Plugins added: {names}", names(r.Plugins)));
+  for (const [spec, error] of Object.entries(r.PluginErrors || {})) lines.push(t("Couldn't add the plugin {spec}: {error}", { spec, error }));
+  if (r.PluginsSkipped?.length) lines.push(t("Plugins not installed: {names}", names(r.PluginsSkipped)));
+  if (r.PluginsLeft?.length) lines.push(t("Plugins added from a folder or file aren't in the backup: {names}. To use them here, copy them from the other computer and add them in Plugins.", names(r.PluginsLeft)));
+  return lines;
+};
+
 window.importForm = function () {
   const ed = el("div", "editor sync-form");
-  let data = "";
+  let chosen = null;
   const file = el("input");
   file.type = "file";
   file.accept = ".magpie-backup";
@@ -538,15 +572,18 @@ window.importForm = function () {
   const name = el("span", "fname", t("No file chosen"));
   const pick = el("button", "text", t("Choose…"));
   pick.onclick = () => file.click();
-  file.onchange = async () => {
-    const f = file.files[0];
-    if (!f) return;
-    // as base64 in JSON: the app's web view drops a File sent as the body
+  const choose = (f) => {
+    chosen = f;
+    name.textContent = f ? f.name : t("No file chosen");
+    unlook();
+  };
+  file.onchange = () => { if (file.files[0]) choose(file.files[0]); };
+  // as base64 in JSON: the app's web view drops a File sent as the body
+  const read = async (f) => {
     const bytes = new Uint8Array(await f.arrayBuffer());
     let bin = "";
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    data = btoa(bin);
-    name.textContent = f.name;
+    return btoa(bin);
   };
   const pf = el("div", "pair");
   pf.append(name, pick, file);
@@ -560,16 +597,53 @@ window.importForm = function () {
   const what = el("div", "stack");
   what.append(agentsL, libL, memL, useL, siL, afL);
   const [libAdv, sk, mcp] = libraryParts(lib);
-  ed.append(...field(t("File"), pf), ...field(t("Passphrase"), pass), ...field("", what, t("Providers with the same id are replaced; one that came without a key keeps the key it has here. The library replaces the one here, which is kept with its backups.")), libAdv);
+  // the plugins the file has that aren't here: the first Import names them
+  // and stops, the next one puts the file in with those. seen is what the
+  // list is of: another file or passphrase, or the file saved over since,
+  // is looked at anew.
+  const [plL, pl] = tick(t("Install these, not on this computer yet"), true);
+  const plList = el("div", "sync-plugins");
+  const plBox = el("div");
+  plBox.append(plL, plList);
+  const plRow = field(t("Plugins"), plBox, t("Press Import again to go on."));
+  let seen = null;
+  const unlook = (specs = []) => {
+    seen = null;
+    plList.replaceChildren(...specs.map((s) => el("div", "", s)));
+    for (const e of plRow) e.hidden = !specs.length;
+  };
+  unlook();
+  pass.addEventListener("input", () => unlook());
+  ed.append(...field(t("File"), pf), ...field(t("Passphrase"), pass), ...field("", what, t("Providers with the same id are replaced; one that came without a key keeps the key it has here. The library replaces the one here, which is kept with its backups.")), libAdv, ...plRow);
   const go = el("button", "text primary", t("Import"));
   const cancel = el("button", "text", t("Cancel"));
   const say = syncBar(ed, "", el("span", "grow"), cancel, go);
   cancel.onclick = () => { syncOpen = ""; renderSync(); };
-  go.onclick = async () => {
-    if (!data) return say(t("Choose a file first"));
+  go.onclick = async (e) => {
+    if (!chosen) return say(t("Choose a file first"));
+    const fold = foldTo(ed, e);
+    say("");
     go.classList.add("busy");
     try {
-      const r = await api("backup/import", { data, pass: pass.value, agents: agents.checked, library: lib.checked, skills: sk.checked, mcp: mcp.checked, memory: mem.checked, usage: use.checked, signIns: si.checked, agentFiles: af.checked });
+      const of = chosen, by = pass.value, changed = () => of !== chosen || by !== pass.value;
+      const data = await read(of).catch(() => "");
+      if (changed()) return;
+      if (!data) {
+        // empty, gone, or saved over since it was chosen, which Chromium
+        // won't read; chosen again it is
+        file.value = "";
+        choose(null);
+        return say(t("Choose a file first"));
+      }
+      if (seen?.data !== data || seen.pass !== by) {
+        unlook();
+        const plugins = (await api("backup/look", { data, pass: by })).plugins || [];
+        if (changed()) return;
+        unlook(plugins);
+        seen = { data, pass: by, plugins };
+        if (plugins.length) return;
+      }
+      const r = await api("backup/import", { plugins: pl.checked ? seen.plugins : [], data, pass: by, agents: agents.checked, library: lib.checked, skills: sk.checked, mcp: mcp.checked, memory: mem.checked, usage: use.checked, signIns: si.checked, agentFiles: af.checked });
       const lines = [t("Providers: {added} added, {replaced} replaced; {profiles} profiles; {agents} agent settings changed", { added: r.Added, replaced: r.Replaced, profiles: r.Profiles, agents: r.Agents })];
       if (r.NeedKey?.length) lines.push(t("Needs a key: {names}", { names: r.NeedKey.join(", ") }));
       if (r.SignIns) lines.push(...signInsSaid(r.SignIns));
@@ -578,8 +652,7 @@ window.importForm = function () {
       if (r.SignIn?.length) lines.push(r.SignIns
         ? t("This backup's settings use {names}, which isn't signed in on this computer, and the backup has no sign-in for it. To use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(r.SignIn) })
         : t("This backup's settings use {names}, which isn't signed in on this computer. A backup carries settings, not sign-ins: to use it here, sign in in Providers › Add a provider; if you don't, nothing needs doing.", { names: subNames(r.SignIn) }));
-      if (r.Plugins?.length) lines.push(t("Plugins added: {names}", { names: r.Plugins.join(", ") }));
-      for (const [spec, error] of Object.entries(r.PluginErrors || {})) lines.push(t("Couldn't add the plugin {spec}: {error}", { spec, error }));
+      lines.push(...pluginsSaid(r));
       if (r.Library) lines.push(t("Library brought in and written into the agents"));
       if (r.Usage != null) lines.push(t("Usage history: {n} calls added", { n: r.Usage }));
       for (const p of r.LibraryProblems || []) lines.push(t("{agent} couldn't get {what}: {error}", { agent: p.agent, what: p.what, error: p.error }));
@@ -588,11 +661,12 @@ window.importForm = function () {
       if (names) lines.push(ar.backup ? t("Agents' settings put in: {names}. The files as they were are in {path}", { names, path: ar.backup }) : t("Agents' settings put in: {names}", { names }));
       else if (ar) lines.push(t("Agents' settings: the same as here"));
       for (const p of ar?.problems || []) lines.push(t("{agent}'s settings couldn't be put in: {error}", { agent: agentName(p.agent), error: p.error }));
-      ed.replaceChildren(...lines.map((l) => el("div", "done", l)));
+      fold(lines);
       refreshAfterSync();
     } catch (e) {
-      go.classList.remove("busy");
       say(e.message);
+    } finally {
+      go.classList.remove("busy");
     }
   };
   return ed;
@@ -831,6 +905,25 @@ window.askPreviewRows = function (at, v, sub) {
   // the library's files too big to sync, and skills a sync couldn't fetch
   // from their source here: said, never a silent success (#5715)
   const lib = [v.libraryLeft?.length && t("Files too big to sync stay on this computer only, in: {names}", { names: v.libraryLeft.join(t(", ")) }), ...v.libraryProblems || []].filter(Boolean);
+  // plugins added from a folder (cheez_ai on X): what didn't go or come,
+  // and what goes without some of its files
+  const own = v.plugins || {}, say = [];
+  if (own.error) lib.push(t("Couldn't sync plugins: {error}", { error: own.error }));
+  for (const f of own.failed || []) lib.push(f.name ? t("Couldn't sync plugin {name}: {error}", { name: f.name, error: t(f.why) }) : t("Couldn't sync plugins: {error}", { error: t(f.why) }));
+  if (own.tooBig) say.push(t("Plugins too big to sync, on this computer only: {names}", { names: own.tooBig.join(t(", ")) }));
+  for (const f of own.stays || []) say.push(t("Files of plugin {name} that stay on this computer: {files}", { name: f.name, files: f.files.slice(0, 5).join(t(", ")) + (f.files.length > 5 ? "…" : "") }));
+  // the Artifacts pages that didn't go or come
+  const pages = v.artifactsSaid || {};
+  if (pages.error) lib.push(t("Couldn't sync Artifacts: {error}", { error: t(pages.error) }));
+  for (const f of pages.failed || []) lib.push(f.title ? t("Couldn't sync the page {name}: {error}", { name: f.title, error: t(f.why) }) : t("Couldn't sync Artifacts: {error}", { error: t(f.why) }));
+  if (pages.tooBig) say.push(t("Pages whose newest version is too big to sync: {names}", { names: pages.tooBig.join(t(", ")) }));
+  if (pages.left) say.push(t("Pages still to sync: {n}", { n: pages.left }));
+  if (own.off) say.push(t("Plugins switched off here, as this computer has another of the same name: {names}", { names: own.off.join(t(", ")) }));
+  if (!v.error && say.length) {
+    const d = el("div", "sub say wraps sync-plugins-say");
+    for (const l of say) d.append(el("div", "", l));
+    sub.after(d);
+  }
   if (!v.error && lib.length) {
     const d = el("div", "sub bad wraps sync-lib");
     for (const l of lib) d.append(el("div", "", l));
@@ -838,11 +931,20 @@ window.askPreviewRows = function (at, v, sub) {
   }
   const row = (name, sub, b, cls) => {
     const r = el("div", "row pref wraps " + cls), who = el("div", "who"), val = el("div", "val");
-    who.append(el("div", "name", name), el("div", "sub", sub));
+    who.append(el("div", "name", name), el("div", "sub" + (cls === "sync-plugin-row" ? " say" : ""), sub));
     val.append(b);
     r.append(who, val);
     at.append(r);
   };
+  for (const p of (!v.error && own.edited) || []) {
+    const take = el("button", "text", t("Update"));
+    take.onclick = async () => {
+      take.classList.add("busy");
+      renderSync(await api("davsync/update-plugin", { id: p.id }).catch((x) => ({ ...v, error: x.message })));
+      refreshAfterSync();
+    };
+    row(t("Newer version of plugin {name}", { name: p.name }), t("It was changed on this computer, so it wasn't updated. Update keeps the changed files in the sync folder."), take, "sync-plugin-row");
+  }
   const peek = el("button", "text", t("Preview…"));
   peek.onclick = async () => {
     peek.classList.add("busy");

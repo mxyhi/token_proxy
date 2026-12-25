@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -42,18 +41,33 @@ type Draft struct {
 // that the page has moved on from.
 var ErrDraftOld = errors.New("the page changed since the change was made")
 
+// visitorsNow is readVisitors with each run whose magpie is gone ended.
+func visitorsNow(id string) (visitorsFile, error) {
+	f, gone, err := sure(func() (visitorsFile, error) { return readVisitors(id) }, func(f visitorsFile) (gone map[string]string) {
+		for tid, r := range f.Runs {
+			if r != nil {
+				gone = r.left(gone, id, tid)
+			}
+		}
+		return gone
+	})
+	for tid := range gone {
+		f.Runs[tid].Run = *f.Runs[tid].quit()
+	}
+	return f, err
+}
+
 // listed puts f's run on thread t into the viewer's list.
-func (f *visitorsFile) listed(id string, t *Thread) (*Draft, bool) {
+func (f *visitorsFile) listed(t *Thread) *Draft {
 	r := f.Runs[t.ID]
 	if r == nil {
-		return nil, false
+		return nil
 	}
-	run, lost := r.Run.now(id, t.ID)
-	t.Run = run.shown()
+	t.Run = r.Run.shown()
 	if t.Run.State != "done" || r.Version > 0 {
-		return nil, lost
+		return nil
 	}
-	return &Draft{Said: r.Said, Changes: len(r.Edits) > 0}, false
+	return &Draft{Said: r.Said, Changes: len(r.Edits) > 0}
 }
 
 // changeVisitorRun has fn change the run on visitor's thread tid.
@@ -149,18 +163,17 @@ const draftMost = 32 << 20
 
 // DraftFiles are the files of the artifact's newest version, base, that an
 // agent given a visitor's thread reads and changes: its text, the page under
-// Page, by name. What an endpoint runs isn't among them: it is given the
-// artifact's secrets, and never came from a page either (pageMayWrite).
+// Page, by name. Its server code isn't among them: an endpoint's is given the
+// artifact's secrets, and it never came from a page either (pageMayWrite).
 func DraftFiles(id string) (a *Artifact, base int, files map[string]string, err error) {
 	if a, err = Get(id); err != nil {
 		return nil, 0, nil, err
 	}
 	v := a.Latest()
-	kept := endpointHandlers(v.Capabilities)
 	files = map[string]string{}
 	left := int64(draftMost)
 	for _, name := range append([]string{Page}, v.Files...) {
-		if slices.ContainsFunc(kept, func(h string) bool { return strings.EqualFold(h, name) }) {
+		if mayRun(v.Capabilities, name) {
 			continue
 		}
 		at := name

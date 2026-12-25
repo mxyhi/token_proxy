@@ -18,10 +18,10 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 function desk(boot = {}) {
   let wake = [];
   const d = {
-    seq: 1, asked: [], reads: 0, listed: 0, forgot: 0, saved: 0, models: [], byName: undefined, readsPictures: undefined, refuse: "", on: false, shortcut: "Ctrl+Space", prefs: {}, accounts: undefined, kept: false, wordsOff: undefined,
+    seq: 1, asked: [], reads: 0, listed: 0, forgot: 0, saved: 0, models: [], byName: undefined, readsPictures: undefined, own: undefined, old: undefined, refuse: "", on: false, shortcut: "Ctrl+Space", prefs: {}, accounts: undefined, kept: false, wordsOff: undefined,
     view: { state: "idle", used: -1, grants: [1, 1, 2], displays: [{ id: 1, name: "", main: true }] },
     set(v) { d.view = { ...d.view, ...v }; d.seq++; wake.splice(0).forEach((f) => f()); },
-    state: () => ({ available: true, on: d.on, shown: false, shortcut: d.shortcut, prefs: d.prefs, byName: d.prefs.by ? d.byName || d.models.find((m) => m.id === d.prefs.by)?.name : undefined, readsPictures: d.readsPictures, view: { ...d.view, seq: d.seq }, accounts: d.accounts, kept: d.kept, wordsOff: d.wordsOff }),
+    state: () => ({ available: true, own: d.own, old: d.old, on: d.on, shown: false, shortcut: d.shortcut, prefs: d.prefs, byName: d.prefs.by ? d.byName || d.models.find((m) => m.id === d.prefs.by)?.name : undefined, readsPictures: d.readsPictures, view: { ...d.view, seq: d.seq }, accounts: d.accounts, kept: d.kept, wordsOff: d.wordsOff }),
     did: () => d.asked.filter((a) => a.do !== "status").map((a) => JSON.stringify(a)),
     async route(route) {
       const req = route.request(), url = new URL(req.url());
@@ -41,6 +41,7 @@ function desk(boot = {}) {
         if (d.refuse && a.do !== "status") return route.fulfill({ status: 400, json: { error: d.refuse } });
         if (url.pathname.endsWith("/diagnostics")) { d.saved++; await d.saving; return json({ path: "~/Downloads/skydive-diagnostics-20270304-235958.txt" }); }
         if (url.pathname.endsWith("/on")) d.on = a.on;
+        if (a.do === "giveback") d.old = undefined;
         if (url.pathname.endsWith("/forget")) { d.kept = false; d.forgot++; }
         if (url.pathname.endsWith("/prefs")) {
           const { shortcut, chooseFolder, ...rest } = a;
@@ -156,6 +157,44 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       assert.equal(await notes.count(), 1);
       assert.deepEqual(page.errors, []);
       await page.context().close();
+    });
+
+    await t.test("an engine that is an app of its own, and what magpie was allowed before it", async () => {
+      const d = desk({ skydive: true });
+      Object.assign(d, { on: true, own: true, old: true });
+      d.view.grants = [0, 1, 2];
+      const page = await start(browser, d);
+      await openPage(page);
+      const notes = page.locator("#skyPage .usage-note"), old = page.locator("#skyPage .sky-old");
+      const said = (await notes.allTextContents()).join("|");
+      assert.match(said, /System Settings lists it as "magpie Skydive"/);
+      assert.doesNotMatch(said, /macOS gives this to magpie/, "it isn't magpie that is allowed");
+      assert.equal(await old.count(), 0, "not before Skydive has its own");
+      d.set({ grants: [1, 1, 0] });
+      await until("the old permission is said", async () => (await old.count()) === 1);
+      const above = (l) => l.evaluate((n) => n.getBoundingClientRect().top - n.previousElementSibling.getBoundingClientRect().bottom);
+      assert.ok(await above(old) >= 10, "a card apart from what is above it");
+      d.refuse = "tccutil: no";
+      const back = old.getByRole("button", { name: "Take it back" });
+      await back.click();
+      await until("a refusal is said", async () => (await page.locator("#status").textContent()) === "tccutil: no");
+      assert.equal(await back.isEnabled(), true, "and it can be tried again");
+      d.refuse = "";
+      await back.click();
+      await until("it is gone", async () => (await old.count()) === 0);
+      assert.deepEqual(d.did(), ['{"do":"giveback"}', '{"do":"giveback"}']);
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
+
+      // off, it is said as well: nothing there needs the permission
+      const off = desk({ skydive: true });
+      Object.assign(off, { own: true, old: true });
+      const p = await start(browser, off);
+      await openPage(p);
+      assert.deepEqual(await names(p), ["Let ChatGPT use this Mac", "magpie still has the old permission"]);
+      assert.ok(await above(p.locator("#skyPage .sky-old")) >= 10, "a card apart there too");
+      assert.deepEqual(p.errors, []);
+      await p.context().close();
     });
 
     await t.test("each choice is kept", async () => {
@@ -331,7 +370,7 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
         { id: "gemini/flash", name: "Gemini Flash", provider: "gemini", providerName: "Gemini", icon: "gemini" },
       ];
       d.accounts = [{ id: "a", user: "a@example.com", name: "a", plan: "pro" }, { id: "b", user: "b@example.com", name: "b", plan: "plus" }];
-      const page = await start(browser, d);
+      const page = await start(browser, d, { locale: "ja-JP" });
       await openPage(page);
       const pick = page.locator('#skyPage [data-at="by"]'), pop = page.locator("#pop.model-picker:not([hidden])");
       assert.equal((await pick.textContent()).trim(), "ChatGPT");
@@ -355,10 +394,27 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
       assert.deepEqual(logo.size, [14, 14]);
       assert.ok(logo.over >= 4 && logo.under >= 4, `clear of the button's edges: ${JSON.stringify(logo)}`);
       // what is ChatGPT's alone isn't offered with it
-      assert.deepEqual(await names(page), ["Let Claude Opus use this Mac", "Skydive's window", "Model", "Action speed", "What it should always know", "Where it saves files", "Let it see Skydive's window", "Remember earlier sessions", "Diagnostic file"]);
+      assert.deepEqual(await names(page), ["Let Claude Opus use this Mac", "Skydive's window", "Model", "Action speed", "What it should always know", "The language you speak", "Where it saves files", "Let it see Skydive's window", "Remember earlier sessions", "Diagnostic file"]);
       assert.match(await row(page, "Let Claude Opus use this Mac").locator(".sub").textContent(), /Each step sends it a picture of the screen/);
       assert.equal(await row(page, "Let Claude Opus use this Mac").getByRole("switch", { name: "Let Claude Opus use this Mac" }).getAttribute("aria-checked"), "true");
       assert.ok(!/ChatGPT/.test(await page.locator("#skyPage").textContent()), "nothing of the page speaks of ChatGPT");
+      // the language spoken to it: heard by itself, or one of a list that
+      // starts with the user's own
+      await page.locator("#skyPage details > summary").click();
+      const speaks = page.locator('#skyPage [data-at="language"]'), langs = page.locator(".proto-menu .pm-item");
+      assert.equal((await speaks.textContent()).trim(), "Automatic");
+      await speaks.click();
+      await langs.first().waitFor();
+      const all = (await langs.locator(".pm-name").allTextContents());
+      assert.deepEqual(all.slice(0, 4), ["Automatic", "English", "Japanese", "Arabic"]);
+      assert.equal(all.at(-1), "Vietnamese");
+      assert.equal(new Set(all).size, 29);
+      await langs.filter({ hasText: "Chinese" }).click();
+      await until("the language is kept", () => d.did().at(-1) === '{"language":"zh"}');
+      assert.equal((await speaks.textContent()).trim(), "Chinese");
+      await speaks.click();
+      await langs.filter({ hasText: "Automatic" }).click();
+      await until("automatic again", () => d.did().at(-1) === '{"language":""}');
       // the pictures it is given are masked as every image is, or aren't
       const note = () => page.locator("#skyPage .usage-note").last().textContent();
       assert.equal(await note(), "With masking on, what you type is masked. The pictures of the screen and your voice aren't.");
@@ -399,9 +455,10 @@ for (const engine of process.env.BROWSER ? [process.env.BROWSER] : ["chromium", 
         d.kept = true;
         d.wordsOff = width === 1920;
         d.on = true;
-        d.view.grants = [2, 0, 0];
+        d.view.grants = by ? [2, 0, 0] : [1, 1, 0];
+        d.own = d.old = !by || undefined;
         d.view.displays = [{ id: 1, name: "", main: true }, { id: 7, name: "" }];
-        d.prefs = { folder: "/Users/me/Documents/A rather long folder/and one more in it/Skydive", account: "gone", by };
+        d.prefs = { folder: "/Users/me/Documents/A rather long folder/and one more in it/Skydive", account: "gone", by, language: width === 420 ? "zh" : "" };
         d.accounts = [{ id: "a", user: "me@example.com", name: "me@example.com", plan: "pro" }];
         const page = await start(browser, d, { viewport: { width, height: 900 }, colorScheme: "light" });
         await openPage(page);

@@ -4,6 +4,8 @@ package gui
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +14,14 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yetone/magpie/internal/jsascii"
 	"github.com/yetone/magpie/internal/zipzstd"
 )
 
-// The packed UI must be the tree's: every file, byte for byte, and no other.
+// The packed UI must be the tree's: every file, byte for byte but for the
+// scripts written in ASCII (internal/jsascii), and no other.
 // Run after `go run ./build/assetpack internal/gui/assets internal/gui/assets.zip`.
 func TestPackedAssetsAreTheTree(t *testing.T) {
 	tree := os.DirFS("assets")
@@ -47,6 +52,9 @@ func TestPackedAssetsAreTheTree(t *testing.T) {
 			t.Fatalf("file %d: packed %q, tree %q", i, got[i], n)
 		}
 		a, _ := fs.ReadFile(tree, n)
+		if jsascii.Of(n) {
+			a = jsascii.Escape(a)
+		}
 		b, err := assets.ReadFile("assets/" + n)
 		if err != nil || !bytes.Equal(a, b) {
 			t.Fatalf("%s differs from the tree (err %v)", n, err)
@@ -125,6 +133,113 @@ func TestPackedAssetsKeepOnlySmall(t *testing.T) {
 	}
 }
 
+// The hash the zip says of a file is that of the bytes the file gives, which
+// the page names it by and a browser keeps it by for good.
+func TestPackedSumsAreTheFiles(t *testing.T) {
+	n := 0
+	err := fs.WalkDir(staticFS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		n++
+		b, err := fs.ReadFile(staticFS(), p)
+		if err != nil {
+			return err
+		}
+		if sum, ok := packedSum(p); !ok || sum != sha256.Sum256(b) {
+			t.Errorf("%s: the zip says %x (%v), its bytes are %x", p, sum, ok, sha256.Sum256(b))
+		}
+		return nil
+	})
+	if err != nil || n < 100 {
+		t.Fatalf("%d files, %v", n, err)
+	}
+	for _, name := range []string{"plugins", "no-such.js", "", "."} {
+		if sum, ok := packedSum(name); ok {
+			t.Errorf("packedSum(%q) = %x, and it isn't a file", name, sum)
+		}
+	}
+}
+
+// A page load names every script and style by its hash and unpacks none of
+// them for it: only the page itself, and the words files it cuts to the
+// reader's language. Hashing them unpacked 7.5 MB, most of which the browser
+// then asked for again.
+func TestPageLoadUnpacksNoScriptToNameIt(t *testing.T) {
+	words, scripts := 0, 0
+	fs.WalkDir(staticFS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && isWords(p) {
+			words++
+		} else if err == nil && strings.HasSuffix(p, ".js") {
+			scripts++
+		}
+		return nil
+	})
+	staticSums.Clear()
+	letGoAssets()
+	assets.mu.Lock()
+	before := assets.unpacked
+	assets.mu.Unlock()
+	w := packedGet(revalidated(http.FileServer(http.FS(staticFS()))), "/")
+	assets.mu.Lock()
+	n := assets.unpacked - before
+	assets.mu.Unlock()
+	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`src="app.js?v=`)) || scripts < 50 {
+		t.Fatalf("the page: %d, %d bytes; %d scripts", w.Code, w.Body.Len(), scripts)
+	}
+	if n > words+1 {
+		t.Fatalf("a page load unpacked %d files, want at most the page and its %d words files", n, words)
+	}
+}
+
+// An image is stored as it is, and read from the zip itself with no copy
+// kept; what a caller does to the bytes ReadFile gave it stays its own.
+func TestPackedImageIsTheZipsOwn(t *testing.T) {
+	const name = "icons/apple-touch-icon.png"
+	want, err := os.ReadFile("assets/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGoAssets()
+	b, err := assets.ReadFile("assets/" + name)
+	if err != nil || !bytes.Equal(b, want) {
+		t.Fatalf("%s: %d bytes, want %d; %v", name, len(b), len(want), err)
+	}
+	clear(b)
+	if b, err = assets.ReadFile("assets/" + name); err != nil || !bytes.Equal(b, want) {
+		t.Fatalf("%s isn't the tree's after a caller cleared its bytes; %v", name, err)
+	}
+	if w := packedGet(http.FileServer(http.FS(staticFS())), "/"+name); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), want) {
+		t.Fatalf("%s served: %d, %d bytes", name, w.Code, w.Body.Len())
+	}
+	assets.mu.Lock()
+	defer assets.mu.Unlock()
+	if _, ok := assets.files["assets/"+name]; ok {
+		t.Errorf("%s is kept beside the zip it is stored in", name)
+	}
+}
+
+// A folder reads as one, and what isn't there isn't.
+func TestPackedFoldersAndMissing(t *testing.T) {
+	if es, err := fs.ReadDir(assets, "assets/plugins"); err != nil || len(es) < 5 {
+		t.Errorf("assets/plugins: %d entries, %v", len(es), err)
+	}
+	if st, err := fs.Stat(assets, "assets/plugins"); err != nil || !st.IsDir() {
+		t.Errorf("assets/plugins isn't a folder: %v", err)
+	}
+	if b, err := assets.ReadFile("assets/plugins"); err == nil {
+		t.Errorf("a folder read as %d bytes", len(b))
+	}
+	for _, n := range []string{"assets/no-such.js", "assets/app.js/x", "assets/app.j", "zz"} {
+		if _, err := assets.ReadFile(n); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("ReadFile(%q): %v, want not found", n, err)
+		}
+		if _, err := assets.Open(n); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Open(%q): %v, want not found", n, err)
+		}
+	}
+}
+
 // Every script, style and svg is packed as Zstandard (build/assetpack),
 // which reader registers: a deflated one is the 0.7MB the release grew by
 // before, and a method nothing registers fails only when its page loads.
@@ -155,4 +270,34 @@ func packedGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	return w
+}
+
+// The app's page gone, the small files kept unpacked for it go too, and
+// each is unpacked again, the same, when it is next asked.
+func TestPackedAssetsLetGoWithThePage(t *testing.T) {
+	const small = "assets/icons/ai21.svg"
+	want, err := assets.ReadFile(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func() bool {
+		assets.mu.Lock()
+		defer assets.mu.Unlock()
+		return len(assets.files) > 0
+	}
+	if !kept() {
+		t.Fatal("no small file kept")
+	}
+	old := pageAwayFor
+	pageAwayFor = 20 * time.Millisecond
+	t.Cleanup(func() { pageAwayFor = old })
+	awayPage()
+	for deadline := time.Now().Add(10 * time.Second); kept(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("small files still kept after the page went away")
+		}
+	}
+	if got, err := assets.ReadFile(small); err != nil || !bytes.Equal(got, want) || !kept() {
+		t.Fatalf("read again: %d bytes, %v", len(got), err)
+	}
 }

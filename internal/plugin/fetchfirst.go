@@ -17,6 +17,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -46,6 +47,9 @@ type fetched struct {
 // wanted is what a bun run in plugins/ is to install from the cache.
 type wanted struct {
 	name string
+	// pkg is the package fetched, also when its version can't be told and
+	// name is ""
+	pkg string
 	// version is the one fetched, or commit for a git plugin; both ""
 	// when whatever the cache has will do
 	version, commit string
@@ -136,6 +140,17 @@ func fetchFirst(ctx context.Context, bun, spec string, vouched *distTarball, sta
 			f.ctx = own
 		}
 	}
+	if IsGit(spec) && KeepsHere(ctx) {
+		// which package it is has to be known before it is in plugins/, in
+		// place of the one there: one that couldn't be fetched isn't tried
+		// there again
+		if err == nil {
+			err = notHere(ctx, got.pkg)
+		}
+		if err != nil {
+			return f, err
+		}
+	}
 	if err == nil {
 		if !IsGit(spec) && got.name != "" && (!testing.Testing() || advisoryInTests) {
 			// asked here, so that afterInstall has the answer
@@ -220,11 +235,14 @@ func goneFrom(spec string) bool {
 // unanswered is whether a fetch failed with no answer to go by: a
 // connection cut or left silent (downloadCut), or git's failure to reach
 // a repository.
-func unanswered(err error) bool { return downloadCut(err) || bunSays(err, bunGitFailed) }
+func unanswered(err error) bool {
+	return downloadCut(err) || bunSays(err, bunGitFailed) || errors.As(err, new(*hostQuiet))
+}
 
 // wentSilent is whether Bun, or the git it runs, gave up on a server that
-// sent nothing for silentFor, at each try it made.
-func wentSilent(err error) bool { return bunSays(err, bunSilent) }
+// sent nothing for silentFor, at each try it made, or the server had sent
+// nothing for other plugins just before (hostQuiet).
+func wentSilent(err error) bool { return bunSays(err, bunSilent) || errors.As(err, new(*hostQuiet)) }
 
 var (
 	bunGitFailed = lazyre.New(`(?m)^\s*error: (?:"git [a-z]+" for ".*" failed|git failed with exit code|[A-Za-z]+ (?:cloning|fetching) repository for )`)
@@ -233,17 +251,17 @@ var (
 
 // bunSays is whether re is in err or in what any bun run in it said.
 func bunSays(err error, re *lazyre.RE) bool {
+	return slices.ContainsFunc(bunWords(err), re.MatchString)
+}
+
+// bunWords is err's own words and all that each bun run in it said.
+func bunWords(err error) []string {
 	if err == nil {
-		return false
+		return nil
 	}
-	if re.MatchString(ansi.ReplaceAllString(err.Error(), "")) {
-		return true
-	}
-	said := false
-	walkBunRuns(err, func(r *bunRunError) {
-		said = said || re.MatchString(ansi.ReplaceAllString(r.out, ""))
-	})
-	return said
+	out := []string{ansi.ReplaceAllString(err.Error(), "")}
+	walkBunRuns(err, func(r *bunRunError) { out = append(out, ansi.ReplaceAllString(r.out, "")) })
+	return out
 }
 
 // silentFor is how long, in seconds, a server may send nothing before Bun
@@ -312,7 +330,19 @@ func fetchAlone(ctx context.Context, bun, what string, t *distTarball) (*wanted,
 		return &wanted{}, nil
 	}
 	defer dropFetchDir(dir)
-	if err := bunAddIn(ctx, bun, dir, what); err != nil {
+	from := what
+	if t != nil {
+		from = t.name // what it depends on is the registry's
+	}
+	if err := askHost(ctx, from, Name(from), func() error {
+		host := downloadHost(ctx, from)
+		defer downloading(ctx, from, host)()
+		err := bunAddIn(ctx, bun, dir, what)
+		if wentSilent(err) {
+			return &silentAt{err, silentHost(ctx, host, err)}
+		}
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	var pj struct {
@@ -325,6 +355,7 @@ func fetchAlone(ctx context.Context, bun, what string, t *distTarball) (*wanted,
 	w := &wanted{}
 	for w.name = range pj.Dependencies {
 	}
+	w.pkg = w.name
 	at := filepath.Join(dir, "node_modules", filepath.FromSlash(w.name))
 	if IsGit(what) {
 		w.commit = tagCommit(at)
@@ -332,7 +363,7 @@ func fetchAlone(ctx context.Context, bun, what string, t *distTarball) (*wanted,
 		w.version, _ = versionAt(at)
 	}
 	if w.version == "" && w.commit == "" {
-		return &wanted{}, nil
+		return &wanted{pkg: w.pkg}, nil
 	}
 	return w, nil
 }
@@ -401,12 +432,101 @@ func fetchDir(t *distTarball) (dir string, err error) {
 	return dir, nil
 }
 
-// fetchLeft is how old a fetch's folder is taken for left behind at,
-// whoever made it.
+// cloneName is the name Bun has git clone a repository, or check one out,
+// under in the install cache, till it is whole. It is made afresh each
+// time, so nothing uses one that was left, or takes it out.
+var cloneName = lazyre.New(`\.[0-9a-fA-F]+-[0-9a-fA-F]+\.tmp`)
+
+// dropClone takes out the clone or checkout at d, with the lock git has
+// beside a checkout while it writes it, and says whether there was any of
+// it.
+func dropClone(d string) (was bool) {
+	for _, p := range []string{d, d + ".index.lock"} {
+		if _, err := os.Lstat(p); err == nil {
+			was = true
+			_ = os.RemoveAll(p)
+		}
+	}
+	return was
+}
+
+// dropClones takes out the unfinished clones named in args, the command
+// lines of what was ended with a bun run: no other install's. git takes its
+// own away when it is asked to end, but gets no time to on Linux, where Bun
+// has the kernel kill it once Bun is dead, nor on Windows (#11418).
+func dropClones(args []string) {
+	var dirs []string
+	for _, a := range args {
+		if name := cloneName.FindString(a); name != "" {
+			dirs = append(dirs, filepath.Join(installCacheDir(), name))
+		}
+	}
+	// looked at again till all are gone: git may be ending still
+	for until := time.Now().Add(5 * time.Second); len(dirs) > 0 && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		left := false
+		for _, d := range dirs {
+			left = dropClone(d) || left
+		}
+		if !left {
+			return
+		}
+	}
+}
+
+// sweepClones takes out the unfinished clones left with nobody to take
+// them out: magpie or Bun crashed, or was killed. The install cache is
+// magpie's own, and in it one is known by Bun's name for it and by what git
+// put there (gitMade), not by its age alone. One that a running process
+// names is in use, and all are when who runs can't be told.
+func sweepClones() {
+	root := installCacheDir()
+	es, _ := os.ReadDir(root)
+	var left []string
+	for _, e := range es {
+		if !e.IsDir() || cloneName.FindString(e.Name()) != e.Name() {
+			continue
+		}
+		d := filepath.Join(root, e.Name())
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > fetchLeft && gitMade(d) {
+			left = append(left, d)
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ps, err := proc.Family(ctx)
+	if err != nil {
+		return
+	}
+	for _, d := range left {
+		if !slices.ContainsFunc(ps, func(p proc.Kin) bool { return strings.Contains(p.Args, filepath.Base(d)) }) {
+			dropClone(d)
+		}
+	}
+}
+
+// gitMade says whether d is a clone (a bare repository), or a package
+// checked out (all of it, or git's lock is still beside it), or was to be
+// one and has nothing in it.
+func gitMade(d string) bool {
+	for _, p := range []string{filepath.Join(d, "objects"), filepath.Join(d, "package.json"), d + ".index.lock"} {
+		if _, err := os.Lstat(p); err == nil {
+			return true
+		}
+	}
+	es, err := os.ReadDir(d)
+	return err == nil && len(es) == 0
+}
+
+// fetchLeft is how old a fetch's folder, or a clone's, is taken for left
+// behind at, whoever made it.
 const fetchLeft = 24 * time.Hour
 
 // sweepFetches takes out the fetch folders a magpie that crashed, or was
-// killed, left: they can hold a registry's token.
+// killed, left: they can hold a registry's token. The clones it left go
+// too, unless an install is running.
 func sweepFetches() {
 	fetchDirsMu.Lock()
 	defer fetchDirsMu.Unlock()
@@ -415,6 +535,7 @@ func sweepFetches() {
 	if err != nil {
 		return
 	}
+	running := false
 	for _, e := range es {
 		rest, ok := strings.CutPrefix(e.Name(), fetchPrefix)
 		if !ok || !e.IsDir() {
@@ -432,5 +553,9 @@ func sweepFetches() {
 		if !used {
 			_ = os.RemoveAll(dir)
 		}
+		running = running || used
+	}
+	if !running {
+		sweepClones()
 	}
 }

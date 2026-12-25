@@ -253,7 +253,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
    .led-spd-check's 0 padding, and 检查… sat low in its 20px */
 .text { font-size: 12px; color: var(--ctl-fg); padding: calc(3px + var(--trim, 0px)) 7px; border-radius: 6px; transition: background .12s, color .12s; white-space: nowrap; }
 button:focus-visible, input:focus-visible { outline: var(--ring-w) solid var(--accent); outline-offset: var(--ring-off); }
-input { font: inherit; color: var(--fg); }
+input, textarea { font: inherit; color: var(--fg); }
 /* a text field no rule names still looks like the app's own (input.words),
    never the browser's white inset box; :where keeps every named rule ahead */
 :where(input:not([type=checkbox], [type=radio], [type=range], [type=hidden], [type=file], [type=color], [type=button], [type=submit]), textarea) { border: 1px solid var(--line); border-radius: 7px; background: var(--card); }
@@ -1421,6 +1421,26 @@ body.panel .row.pref.flash { border-radius: 10px; }
 /* a plan gives its room up before the account's name does (visamzh on X) */
 .subscription-account .plan, .subscription-head .plan { margin-left: auto; flex: 0 100 auto; min-width: 3em; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--muted); text-transform: capitalize; }
 .quota-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
+/* the page's cards in more columns than fit whole (packUsage, Settings'
+   Allowance card columns): a card's windows one under another, its name
+   the head's first line, what is beside it otherwise a line of its own, and
+   its ⋯ over the name's end on a hover */
+.subscription-usage.slim .quota-windows { grid-template-columns: minmax(0, 1fr); }
+.subscription-usage.slim .quota-reset > span { text-wrap: balance; }
+.subscription-usage.slim .quota-resets { flex-wrap: wrap; row-gap: 2px; }
+.subscription-usage.slim > .subscription-card { padding-inline: 9px; }
+.subscription-usage.slim .subscription-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 5px; }
+.subscription-usage.slim .subscription-head > * { grid-column: 1 / -1; justify-self: start; max-width: 100%; margin-left: 0; }
+.subscription-usage.slim .subscription-head > :is(.us-handle, .ic) { grid-area: 1 / 1; margin-left: -3px; }
+.subscription-usage.slim .subscription-head > b { grid-area: 1 / 2; }
+.subscription-usage.slim .subscription-head > .quota-acct-fold { grid-area: 1 / 3; }
+.subscription-usage.slim .subscription-account:has(> .quota-every) { flex-wrap: wrap; row-gap: 0; }
+.subscription-usage.slim .subscription-head > .quota-more { margin: -2px 0 -4px -7px; max-width: calc(100% + 7px); }
+.subscription-usage.slim .subscription-head > .us-more { position: absolute; grid-area: auto; top: 1px; right: 18px; margin: 0; }
+@media (hover: none) {
+  .subscription-usage.slim .subscription-head { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .subscription-usage.slim .subscription-head > .us-more { position: relative; grid-area: 1 / 4; top: 0; right: 0; }
+}
 /* when one window's names wrap, the bars beside it still line up: its
    names are as tall as the tallest beside them (fitQuota). The windows
    were a subgrid of three rows once, the way Safari 16 crashed sizing
@@ -2492,11 +2512,11 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-bar { display: grid; grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) 4.2em; align-items: center; gap: 10px; height: 26px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; color: var(--fg-2); font: inherit; font-size: 12px; text-align: left; cursor: default; }
 .sess-bars.tools > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto) 2.8em; }
 .sess-bars.fit > .sess-bar, .sess-skills.fit .line { width: max-content; }
-.sess-bar:hover { background: var(--pill); }
+.sess-bar:not(.away):hover { background: var(--pill); }
 .sess-bar.on { background: var(--pill); color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
 .sess-bar .n { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .sess-bar .track { height: var(--px6); border-radius: 3px; background: var(--pill); overflow: hidden; }
-.sess-bar.on .track, .sess-bar:hover .track { background: var(--card); }
+.sess-bar.on .track, .sess-bar:not(.away):hover .track { background: var(--card); }
 .sess-bar .track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); opacity: .75; }
 .sess-bar .v { font-variant-numeric: tabular-nums; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); }
 .sess-bar .c { font-variant-numeric: tabular-nums; color: var(--green); text-align: right; font-size: 11.5px; font-weight: calc(400 + var(--ui-shift, 0)); }
@@ -2586,6 +2606,9 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-line code { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font-family: var(--code-font, var(--code)); font-size: 11px; padding: 2px 6px; border-radius: 5px; background: var(--pill); }
 :where(html[data-fonts]) .sess-line code { font-style: var(--code-style, inherit); font-weight: var(--code-weight, inherit); font-stretch: var(--code-stretch, 100%); }
 .sess-line .copy { flex: none; }
+/* the tools a session called, on as many lines as they take */
+.sess-work { align-items: flex-start; }
+.sess-work .v { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .sess-models { display: grid; grid-template-columns: minmax(0, auto) 1fr auto; gap: 3px 12px; margin: 3px 0 2px 72px; font-variant-numeric: tabular-nums; }
 .sess-models .model { font-family: var(--code-font, var(--code)); font-size: 11px; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 :where(html[data-fonts]) .sess-models .model { font-style: var(--code-style, inherit); font-weight: var(--code-weight, inherit); font-stretch: var(--code-stretch, 100%); }
@@ -4198,6 +4221,8 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 #gatewayKeys .klf-renew { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 0.6fr) minmax(0, 0.8fr) minmax(0, 1.6fr); gap: 6px; min-width: 0; }
 #gatewayKeys .klf-renew[hidden] { display: none; }
 #gatewayKeys .klf .klf-pick > span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.editor .key-range { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.editor .key-range .sess-pick + span { margin-inline-start: 12px; }
 .editor .headers.aliases .pair .alias-pick { flex: 6; max-width: none; min-width: 0; height: 27px; }
 .editor .headers.aliases .pair .alias-pick > span { flex: 1; text-align: start; }
 .editor .headers.aliases .pair input:first-child { flex: 4; }
@@ -4220,11 +4245,41 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
    key squeezed by them on a narrow window slid its copy button under the
    pointer that came to drag the row */
 #gatewayKeys .acc > :is(.key-quotas, .key-conc, .key-tier, .key-routing, .key-redact):not(.set) { flex-shrink: 8; }
-/* On a narrow window they keep that room when not hovered, only faded
-   out: four of them (key-redact made four) took ~90px on hover, the key
-   gave it up and its copy button slid under the pointer that came to
-   drag the row, so the drag never started (#6268) */
-@media (min-width: 521px) { #gatewayKeys .acc:not(:hover) > :is(.key-quotas, .key-conc, .key-tier, .key-routing, .key-redact):not(.set, .open, :focus) { max-width: 0; padding: 0; margin-left: -9px; box-shadow: none; } }
+/* A setting that isn't set has its badge only while the row is pointed at,
+   and only when its whole word fits in what the row leaves free (.fits,
+   gatewayKeyFit); the row's ⋯ has the others. So a hover moves nothing:
+   badges that grew into the row left "Effort: up to m…" of a set one, and
+   slid the key's copy button under the pointer that came to drag the row
+   (#6268). One the keyboard is on, or whose menu is open, is whole */
+@media (min-width: 521px) {
+  #gatewayKeys [data-key] > .amodels:not(.set) { flex: none; min-width: 0; max-width: none; }
+  #gatewayKeys [data-key]:not(:hover) > .amodels:not(.set, .open, .asked, :focus-visible), #gatewayKeys [data-key] > .amodels:not(.set, .open, .asked, :focus-visible, .fits) { max-width: 0; padding: 0; margin-left: -9px; box-shadow: none; }
+  #gatewayKeys [data-key] > .amodels.asked { opacity: 1; }
+  /* they come before the set badges and the tags, which stay together and
+     where they are: among them, "3 sessions at once" slid 330px to the left */
+  body:not(.web) #gatewayKeys .acc:not(:has(> .key-limit, > .key-spend)) > .grow ~ :not(.amodels:not(.set)) { order: 1; }
+  /* a row with a limit or a spend line wraps: its ⋯ keeps the end of the
+     first line, and these badges the free end of that text's last line, on
+     a line of no height (the row's padding takes back the gap). On a line
+     of their own they left it empty at rest, or grew the row on hover */
+  #gatewayKeys .acc.with-limit { padding-right: 39px; }
+  #gatewayKeys .acc.with-limit > .gw-key-more { position: absolute; top: 5px; right: 8px; }
+  #gatewayKeys .acc:has(> .key-limit, > .key-spend) { padding-bottom: 2px; }
+  #gatewayKeys .acc > :is(.key-limit, .key-spend) { flex-basis: calc(100% + 31px); margin-right: -31px; }
+  #gatewayKeys .acc:has(> .key-limit, > .key-spend)::after { content: ""; flex: 1 0 0px; }
+  #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set) { order: 1; margin-block: -22px 2px; }
+  /* one there is no room for lies over the text while it has the keyboard
+     or its menu is open; the inner shadow is its ground */
+  #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set, .fits):is(.open, .asked, :focus-visible) { position: absolute; right: 39px; bottom: 4px; margin: 0; box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 20px var(--pop-bg); }
+  /* one or two set badges are whole while the masked key can give way, to
+     its first letters; more of them share with it */
+  #gatewayKeys .acc > .plan { min-width: 44px; }
+  #gatewayKeys .acc.with-limit > .plan { flex: 100000 0 44px; max-width: max-content; }
+  #gatewayKeys .acc:not(:has(> .amodels.set ~ .amodels.set ~ .amodels.set)) > .plan { flex-shrink: 100000; }
+}
+/* the key's name gives way last: "Work" was "W…" beside a whole masked key.
+   The phone page has the name on a line of its own */
+body:not(.web) #gatewayKeys .acc .rename { flex-shrink: .0001; max-width: max(30%, 100% - 480px); }
 /* the MCP servers a key held to some may use: cut, and gives way first */
 #gatewayKeys .amodels.key-mcp { display: inline-block; flex: 0 1 auto; min-width: 24px; max-width: 180px; line-height: 20px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 /* long limit, excluded-account, and session badges shrink and truncate on narrow cards (#10224) */
@@ -4281,12 +4336,11 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 #wallpaperRow .wall-dir { overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .wall-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
 /* how much of the picture shows (wallShow), at rest under Increase contrast */
-.wall-pick .wall-show { width: 138px; max-width: 100%; flex: none; }
+.wall-pick .wall-show { width: 138px; max-width: calc(100% - 42px); margin-left: 42px; flex: none; }
 .wall-pick .wall-show[aria-disabled] { opacity: .45; cursor: default; }
-/* percentage readout shown to the left of the slider only while dragging (chen on Discord) */
-.wall-pick .wall-show .wall-show-pct { display: none; position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1; color: var(--muted); white-space: nowrap; pointer-events: none; user-select: none; }
-.wall-pick .wall-show.drag .wall-show-pct { display: block; }
-.wall-pick .wall-show.drag.pct-above .wall-show-pct { right: auto; left: 0; top: auto; bottom: calc(100% + 4px); transform: none; }
+/* its percentage, always there, in the room kept left of the slider (chen on
+   Discord) */
+.wall-pick .wall-show .wall-show-pct { position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1; color: var(--muted); white-space: nowrap; pointer-events: none; user-select: none; }
 .wall-pick .wall-thumb-wrap { position: relative; display: inline-flex; width: 40px; height: 26px; border-radius: 5px; overflow: hidden; flex: none; cursor: default; box-shadow: inset 0 0 0 1px var(--line), 0 0 0 .5px var(--line); transition: transform .12s var(--ease-out), box-shadow .15s ease; }
 .wall-pick .wall-thumb-wrap:hover { box-shadow: 0 0 0 1.5px var(--accent); }
 .wall-pick .wall-thumb-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -4297,6 +4351,61 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 .wall-pick .wall-thumb-x path { fill: none; stroke-linecap: round; }
 .wall-pick .wall-thumb-x .halo { stroke: rgba(0, 0, 0, .55); stroke-width: 4; }
 .wall-pick .wall-thumb-x .mark { stroke: #facc15; stroke-width: 2.2; }
+/* the background image folder (wallfolder.js): its path, how the next one is
+   picked, and the pictures, in tiles all one size whatever their shape */
+/* a column, not .ebody's grid: WebKit gave the pictures' row a height they
+   don't have, an empty strip over them */
+.modal .editor.framed.wall-folder > .ebody { display: flex; flex-direction: column; }
+.modal .editor.wall-folder > .ebody > * { flex: none; align-self: stretch; min-width: 0; margin: 0; }
+/* the folder and the tools stay while the pictures scroll under them (chen on
+   Discord). In a browser the pictures' scrollbar takes room of its own: the
+   same is kept here, by a bar with nothing to scroll, so the right edges meet */
+.wall-folder > .wf-top { align-self: stretch; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--line-2); }
+.wall-folder > .wf-top > * { min-width: 0; margin: 0; }
+body.web .wall-folder > .wf-top { overflow-y: scroll; }
+@supports not selector(::-webkit-scrollbar) { body.web .wall-folder > .wf-top { scrollbar-color: transparent transparent; } }
+.wall-folder [hidden] { display: none !important; }
+.wall-folder .wf-where, .wall-folder .wf-tools, .wall-folder .wf-order { display: flex; align-items: center; gap: 8px; }
+.wall-folder .wf-where > input { flex: 1; min-width: 0; }
+.wall-folder .wf-tools { flex-wrap: wrap; row-gap: 8px; }
+.wall-folder .wf-count { margin-right: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wall-folder .wf-next { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.wall-folder .wf-none { padding: 40px 0; text-align: center; color: var(--muted); }
+.wall-folder .wf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr)); gap: 12px 10px; padding: 3px 3px 6px; }
+.wf-tile { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 5px; min-width: 0; }
+.wf-pic { display: block; width: 100%; aspect-ratio: 16 / 10; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--pill); box-shadow: 0 0 0 1px var(--line); transition: box-shadow .12s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.wf-pic img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .16s ease; }
+.wf-pic img.in { opacity: 1; }
+.wf-pic:active { transform: scale(.98); }
+.wf-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wf-tile.now .wf-pic { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
+.wf-tile.on .wf-pic img.in { opacity: .6; }
+.wf-pic.open { box-shadow: 0 0 0 1.5px var(--muted); }
+.wf-tile.now .wf-pic.open { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
+.wf-name { overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 11.5px; line-height: 22px; color: var(--muted); }
+.wf-tile.now .wf-name { color: var(--fg); }
+.wf-rename { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.wall-folder .wf-rename input { flex: 1; min-width: 0; width: 100%; height: 22px; padding: 0 5px; font-size: 11.5px; }
+.wf-ext { flex: none; font-size: 11px; color: var(--faint); }
+/* its tick, in the picture's corner: on a pointer's hover, or while some
+   are picked; always where nothing hovers */
+.wf-tick { position: absolute; top: 6px; left: 6px; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: transparent; background: rgba(0, 0, 0, .34); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .92); opacity: 0; transition: opacity .12s ease; }
+.wf-tile.on .wf-tick { color: #fff; background: var(--accent); }
+.wf-tile.on .wf-tick, .wf-grid.picking .wf-tick { opacity: 1; }
+.wf-tick:focus-visible { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .wf-tile:hover .wf-tick { opacity: 1; }
+  .wf-tile:not(.now):hover .wf-pic { box-shadow: 0 0 0 1.5px var(--muted); }
+}
+@media (hover: none) { .wf-tick { opacity: 1; } }
+/* the bar's first button starts where the pictures do */
+.wall-folder > .bar { flex-wrap: wrap; }
+.wall-folder > .bar > .text:not(.primary) { margin-left: -7px; margin-right: 7px; }
+@media (max-width: 560px) {
+  .wall-folder .wf-order { order: 1; flex: 1 0 100%; justify-content: space-between; }
+  .wall-folder > .bar > .text { padding-left: 7px; padding-right: 7px; }
+  .wall-folder > .bar > .text:not(.primary) { margin-right: 0; }
+}
 .pop.proto-menu { width: 262px; max-height: min(360px, 70vh); overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--line); display: grid; gap: 1px; }
 .proto-menu .pm-head { padding: 6px 8px 5px; font-size: 11px; color: var(--muted); }
 /* the test's account menu: its accounts shown from its head, where one
@@ -4908,11 +5017,11 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
   font-size: 12.5px; outline: none; width: 100%; min-width: 0;
   transition: border-color .12s, box-shadow .12s;
 }
-.editor input:focus, .editor .headers textarea.json:focus, .editor .extra-body textarea.json:focus, .acc input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
+.editor input:focus, .editor textarea:focus, .editor .headers textarea.json:focus, .editor .extra-body textarea.json:focus, .acc input:focus, .acc.adding .bulk-keys:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); outline: none; }
 /* a spend cap typed in place keeps its narrow field, so the currency button
    beside it stays on the row (the generic input rule above stretches it) */
 .acc input.aspend-in { width: 72px; }
-.editor input::placeholder, .acc input::placeholder { color: var(--faint); }
+.editor input::placeholder, .editor textarea::placeholder, .acc input::placeholder, .acc textarea::placeholder { color: var(--faint); }
 .editor .pair { display: flex; gap: 8px; align-items: center; }
 .editor .pair input:first-child { flex: 1; }
 .editor .pair.queue-row { flex-wrap: wrap; gap: 6px 14px; }
@@ -5088,7 +5197,7 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .editor .more .inner { display: grid; grid-template-columns: minmax(var(--ed-lab, 72px), max-content) minmax(0, 1fr); gap: 10px 14px; align-items: first baseline; padding-top: 8px; }
 /* an address or a rule a line: as wide as the fields around it, not a
    browser's 20 characters */
-.editor textarea.words { width: 100%; min-width: 0; }
+.editor textarea.words { width: 100%; }
 /* Field names keep their column; a tick's words wrap inside its control */
 .editor .more .inner label:not(.tick) { white-space: nowrap; }
 .editor .more .inner > .adv-head { grid-column: 1 / -1; font-size: 11px; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--muted); margin-top: 8px; }
@@ -5247,9 +5356,11 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 /* what tells a model from others of the same name (modelTells): quiet,
    after the name, never in the accent of a pick */
 .mchip .mtell { color: var(--muted); font-weight: calc(400 + var(--ui-shift, 0)); font-size: 10.5px; }
-/* a long raw id (#8645) is cut, its chip kept to the line */
+/* a long name or raw id (#8645) is cut, its chip kept to the line; the
+   tooltip has it whole (settingshints.js) */
 .mchips .mchip { max-width: 100%; }
-.mchip .mtell { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.mchip > * { flex: none; }
+.mchip > span:not([class]), .mchip .mtell { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .mchip.own.on::before { content: "＋"; }
 /* served with none picked: the vendor's list stands in for the picks. Drawn
    apart from a pick (no tick, no accent): a click picks it alone (#681) */
@@ -5688,12 +5799,14 @@ img.nav-ic { border-radius: 3px; object-fit: contain; }
 .proxy-segs { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-left: auto; min-width: 0; max-width: 100%; }
 .proxy-controls, .proxy-auth { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
 .proxy-auth[hidden] { display: none; }
-.proxy-segs input.proxy, .proxy-segs input.proxy-credential, input.words { width: 180px; max-width: 100%; min-width: 0; height: 27px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); font-size: 12.5px; outline: none; transition: border-color .12s, box-shadow .12s; }
+.proxy-segs input.proxy, .proxy-segs input.proxy-credential, input.words, textarea.words { width: 180px; max-width: 100%; min-width: 0; height: 27px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); font-size: 12.5px; outline: none; transition: border-color .12s, box-shadow .12s; }
 .proxy-segs input.proxy-credential { width: 140px; }
 .proxy-auth .text { flex: none; }
-.proxy-segs input:focus, input.words:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
-.proxy-segs input::placeholder, input.words::placeholder { color: var(--faint); }
+.proxy-segs input:focus, input.words:focus, textarea.words:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.proxy-segs input::placeholder, input.words::placeholder, textarea.words::placeholder { color: var(--faint); }
 input.words { width: 240px; max-width: 100%; }
+/* the same field, a few lines of it: its first line sits where a field's does */
+textarea.words { height: auto; padding: 4px 9px; line-height: 1.45; resize: vertical; }
 /* Settings → Long conversations: 272K or the size typed, beside it (#876) */
 .compact-at { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
 .row.pref .compact-at .segs { margin-left: 0; }
@@ -5752,7 +5865,7 @@ input.words.window-in { width: 96px; font-variant-numeric: tabular-nums; }
 .row.pref.cors-origin .name { white-space: normal; overflow-wrap: anywhere; }
 /* Advanced › Answer tunnels on this computer (gateway key required): read
    whole in a narrow window, its control under it */
-.row.pref.tunnels-row .name { white-space: normal; }
+.row.pref.tunnels-row .name, #claudeReadsRow .name { white-space: normal; }
 /* a kind of personal data, under Mask personal data */
 .row.pref.redact-kind .who { padding-left: 14px; min-width: 0; }
 .row.pref.redact-kind .sub { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
@@ -6089,6 +6202,9 @@ body.window.mac .modal-grip { top: calc(-1 * var(--grip-h)); }
 .modal .dialog { display: flex; flex-direction: column; }
 .modal .editor.framed { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0; min-height: 0; overflow: hidden; }
 .modal .editor.framed > .ebody {
+  /* full width though it starts with a field (.at-top, above, sets a
+     grid's row at its top; here it would narrow the body to its text) */
+  align-self: stretch;
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   display: grid; grid-template-columns: inherit; gap: 10px 14px; align-items: first baseline; padding: 14px 18px;
   /* each row at least as tall as what it holds, so a body taller than the
@@ -6269,6 +6385,15 @@ body.panel .modal { padding: 16px 12px; }
   body.web .row.pref > .who { flex-basis: 100%; }
   body.web .row.pref .sub { white-space: normal; }
   body.web .row.pref .segs { margin-left: 0; max-width: 100%; flex-wrap: wrap; }
+  /* a strip of choices may take the whole line under its row's words: held
+     to .prefs .val's 60% of it, four choices wrapped beside an empty half
+     (rigentei on X). One too long for that too fills each of its lines, so
+     none ends in a hole; on one line there is nothing to grow into. */
+  body.web .prefs .row.pref > .val:has(> .segs) { max-width: 100%; flex-wrap: wrap; row-gap: 6px; }
+  body.web .row.pref .segs > .opt { flex: 1 1 auto; }
+  /* what is typed beside a strip goes under it, not off the card */
+  body.web .prefs .row.pref .compact-at { flex-wrap: wrap; }
+  body.web .prefs .val.rule-add > .segs ~ .rule-match { flex-basis: 120px; }
   body.web .prefs .row.pref > .val.pm-val { margin-left: 0; justify-content: flex-start; }
   body.web .row.pref .warm-at.times { max-width: 100%; }
   body.web .proxy-segs { margin-left: 0; align-items: flex-start; }
@@ -6326,6 +6451,8 @@ body.panel .modal { padding: 16px 12px; }
   body.web .connect .val { height: auto; min-height: 44px; }
   body.web input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
   body.web textarea, body.web select { font-size: 16px; min-height: 44px; }
+  body.web textarea { font-size: 16px !important; } /* a box's own size out-ranks the line above */
+  body.web .rate-win .rate-models { width: 100%; } /* at that size its hint needs the row */
   /* the row makes room for its field, which was drawn over the address above */
   @supports selector(:has(> *)) {
     body.web .ep:has(input) { height: auto; }
@@ -6337,6 +6464,7 @@ body.panel .modal { padding: 16px 12px; }
   body.web .warm-at input.at[type] { min-height: 0; height: 32px; }
   body.web .modal { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   body.web .modal .editor.framed > .ebody, body.web .editor { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; align-items: start; }
+  body.web .wall-folder > .wf-top { gap: 6px; padding: 12px; }
   body.web .editor label { text-align: left; }
   /* Advanced's rows as the form's above them: beside a name on one line, a
      box or a button was wider than what was left and ran off the side */
@@ -6386,7 +6514,29 @@ body.panel .modal { padding: 16px 12px; }
   body.web .accts.keys .acc > .abal.abal-many { flex-shrink: 1 !important; padding-block: 2px !important; }
   body.web .accts.keys .key-acts > .text.quiet { margin-right: 0 !important; }
   body.web #gatewayKeys .acc > :is(.key-quotas, .key-conc, .key-tier, .key-routing, .key-redact) { max-width: none !important; padding: 0 7px !important; margin-left: 0 !important; flex-shrink: 0; }
-  body.web #gatewayKeys .acc > :is(.key-quotas, .key-conc, .key-tier, .key-routing, .key-redact):not(.set) { box-shadow: inset 0 0 0 1px var(--line) !important; }
+  body.web #gatewayKeys [data-key] > .amodels:not(.set) { position: static !important; flex: none !important; max-width: none !important; padding: 0 7px !important; margin: 0 !important; box-shadow: inset 0 0 0 1px var(--line) !important; }
+  body.web #gatewayKeys .acc > .grow + :is(.key-models, .limit) { margin-left: auto !important; }
+  body.web #gatewayKeys .acc.with-limit { padding: 5px 8px 5px 11px; }
+  body.web #gatewayKeys .acc.with-limit::after { content: none; }
+  body.web #gatewayKeys .acc.with-limit > .amodels { order: 0 !important; }
+  body.web #gatewayKeys .acc.with-limit > .gw-key-more { position: static; }
+  body.web #gatewayKeys .acc.with-limit > .plan { flex: 0 1 auto; }
+  body.web #gatewayKeys .acc > :is(.key-limit, .key-spend) { flex-basis: 100%; margin-right: 0; }
+}
+/* the longest strips on a phone's own width: the whole line, each choice
+   sitting closer to the next, which keeps most of them on one */
+@media (max-width: 440px) {
+  body.web .prefs :is(#textSizeSegs, #dayStartSegs, #resetReminderSegs, #busyLoadSegs), body.web .prefs .sync-auto-row > .val { flex: 1 1 100%; }
+  body.web .prefs :is(#textSizeSegs, #dayStartSegs, #resetReminderSegs, #busyLoadSegs) > .segs { display: flex; }
+  body.web .prefs .sync-auto-row > .val > .segs { flex: 1 1 100%; }
+  body.web .prefs :is(#textSizeSegs, #dayStartSegs, #resetReminderSegs, #busyLoadSegs, #imageTimeoutRow, #fullContextSegs, .sync-auto-row) .segs > .opt { padding: 0 7px; }
+  /* sizes and hours are all one length: even parts */
+  body.web .prefs .row.pref :is(#textSizeSegs, #dayStartSegs) > .segs > .opt { flex-basis: 0; min-width: 0; padding: 0; }
+  /* too long for one line in most languages: three and three, four and three */
+  body.web .prefs .row.pref #busyLoadSegs > .segs > .opt { flex-basis: 26%; }
+}
+@media (max-width: 420px) {
+  body.web .prefs .row.pref.sync-auto-row .segs > .opt { flex-basis: 21%; }
 }
 
 /* Import from other apps: a checklist per app */
@@ -7124,9 +7274,10 @@ input[type="checkbox"]:disabled { opacity: .45; }
    wrapped rather than cut */
 .modal .editor.agent-prefs > .ebody { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
 .agent-prefs .list.prefs { margin: 0; }
-:is(.ag-prefs, .agent-prefs) .row.pref .sub { white-space: normal; }
-/* the agent row's own .who rules reach the settings it holds */
-body .row.agent .ag-prefs .row.pref .who { display: block; }
+:is(.ag-prefs, .agent-prefs, .own-fields) .row.pref .sub { white-space: normal; }
+/* the agent row's own .who rules reach the settings it holds, those under
+   its Advanced too */
+body .row.agent :is(.ag-prefs, .own-fields) .row.pref .who { display: block; }
 .ag-v > .ag-prefs { margin: 0; font-size: 13px; color: var(--fg); }
 /* narrow, the controls go under the words, not the words down to a letter
    a line */
@@ -7232,6 +7383,8 @@ html:not(.omarchy) body.linux { --pop-bg: var(--card); }
 html:not(.omarchy) body.linux .lib-subbar { background: var(--card-2); }
 /* what syncs (#6428): the keys' tick under Providers; a preview's items */
 .editor.sync-form .sync-sub-tick { padding-left: 22px; }
+/* the plugins an import would install, one a line, under their tick */
+.sync-plugins { display: grid; gap: 3px; max-height: 168px; margin: 6px 0; padding-left: 22px; overflow-y: auto; font-size: 12.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .editor.sync-form .sync-except { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
 .editor.sync-form .sync-except[hidden] { display: none; }
 .sync-except .sync-except-pick { flex: 1 1 auto; max-width: 360px; }

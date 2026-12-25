@@ -123,6 +123,10 @@ type Option struct {
 	// description in place of "routing group" (pickerNote; asterwyx on
 	// X). magpie's picker keeps Note.
 	described string
+	// vendor: its provider's own name where Group is the one the user
+	// gave it (provider.Provider.Shown), which an agent's description of
+	// the model says (pickerNote): an agent may write it into the prompt.
+	vendor string
 }
 
 // Equal reports whether o and p are the same option, every field alike:
@@ -138,7 +142,7 @@ func (o *Option) Equal(p *Option) bool {
 		o.Context == p.Context && o.Whole == p.Whole && o.Takes == p.Takes && o.Direct == p.Direct &&
 		o.Via == p.Via && o.Same == p.Same && o.Served == p.Served && o.Alias == p.Alias &&
 		o.FastFor == p.FastFor && o.Fast == p.Fast && o.OwnFast == p.OwnFast && o.FastExtra == p.FastExtra && o.UltraOK == p.UltraOK &&
-		o.Ultra == p.Ultra && o.Opens == p.Opens && o.own == p.own && o.sub == p.sub && o.described == p.described
+		o.Ultra == p.Ultra && o.Opens == p.Opens && o.own == p.own && o.sub == p.sub && o.described == p.described && o.vendor == p.vendor
 }
 
 // Field is one tunable setting of an agent. Set with an empty value puts
@@ -252,6 +256,10 @@ type Agent struct {
 	// Notice, if set, is advice worth showing after a change: agents that
 	// read their config once at start-up need a restart to see it.
 	Notice func() string
+	// Limit, if set, is a notice of what the installed version can't do
+	// with magpie, "" when there is none: said on its row, connected or
+	// not (Cursor Private Inference from 3.35.4)
+	Limit func() string
 	// UA is what the agent's User-Agent begins with, lower-case: how the
 	// gateway tells its requests from others'
 	UA []string

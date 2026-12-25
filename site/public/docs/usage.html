@@ -200,6 +200,7 @@ magpie sessions --days 7          # what every session spent, day by day
 magpie sessions --model <m> --folder <f> --json
 magpie sessions read              # which agents' history magpie may read</pre></div>
     <p>An agent's own session files are read only once you allow that agent; none are read until then. Once allowed, calls that didn't go through magpie (Claude Code signed in to claude.ai directly, say) reach Usage from those files too.</p>
+    <p><span class="ui">Usage</span> → <span class="ui">Sessions</span> counts a Git repository as one project, whichever clone or worktree a session ran in; hover over it for the folders. With <a href="/docs/sync">usage shared by sync</a>, its Projects chart counts your other computers' part of each repository too.</p>
     <h2 id="search-sessions"><a class="anchor" href="#search-sessions">Search what was said</a></h2>
     <p>The <span class="ui">Sessions</span> page's search, <code>magpie sessions search</code> and the Magpie Sessions MCP server (Library → MCP) find the sessions of every agent whose prompts or replies say the words, newest first, each with a snippet. <code>magpie sessions show</code> prints one as text, from where the words were said, so an agent can look up an earlier conversation, decision or fix by itself:</p>
     <div class="code"><span class="lang">Terminal</span><button class="copy" data-copy="use-said">Copy</button><pre id="use-said">magpie sessions search login bug                 # every agent's sessions that said it
@@ -229,6 +230,7 @@ magpie model prices                                       # every model you pric
     <p><code>GET /v1/magpie/usage</code> is the gateway's summary: calls that went through magpie only. <code>GET /v1/magpie/usage/requests</code> is every call, those read from the agents' own session files too; its totals and splits count every match, and <code>limit=1</code> keeps only the list to one row. Both are read-only and carry no conversation text.</p>
     <div class="code"><span class="lang">Terminal</span><button class="copy" data-copy="use-api">Copy</button><pre id="use-api">GET /v1/magpie/usage
 GET /v1/magpie/usage/requests?period=today&amp;limit=1</pre></div>
+    <p>To find one request, read its reply’s headers: <code>X-Magpie-Provider</code> and <code>X-Magpie-Model</code> name the provider and the model that answered, a routing group’s member too, and <code>X-Magpie-Route</code> is its id. Once the reply is over, <code>GET /v1/magpie/usage/requests?period=last:24h&amp;route=&lt;id&gt;</code> has a row for each try, with its tokens and its <code>cost</code> in US dollars; <code>priced</code> is <code>false</code> when magpie knows no price for the model. A stream carries the same headers. A request with a gateway key, or from another computer, isn’t told them.</p>
     <p>From another computer they need a gateway key. A key held to a budget, models or accounts is refused the summary and gets only its own requests in the list.</p>
 
     <h2 id="faq"><a class="anchor" href="#faq">FAQ</a></h2>

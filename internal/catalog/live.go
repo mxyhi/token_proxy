@@ -19,10 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/termsafe"
 	"github.com/yetone/magpie/internal/urlmemo"
 )
 
@@ -1291,7 +1293,9 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 				id = r.Slug // Codex's catalog names a model by its slug alone
 			}
 		}
-		if id == "" {
+		// an id with a control character in it is no model's: a terminal's
+		// sequence, or a line of its own, for wherever the list is printed
+		if id == "" || strings.ContainsFunc(id, unicode.IsControl) {
 			continue
 		}
 		// one that goes from here and comes back (magpie_via.go)
@@ -1437,6 +1441,13 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		if name == "" {
 			name = id
 		}
+		by, shown, byShown := strings.TrimSpace(r.By), strings.TrimSpace(r.LabelShown), strings.TrimSpace(r.ByShown)
+		if r.Label == "" || shown == name {
+			shown = ""
+		}
+		if by == "" || byShown == by {
+			byShown = ""
+		}
 		input := imageInput(ins)
 		apis := EndpointAPIs(r.Endpoints)
 		if native := EndpointAPIs(r.Native); len(native) > 0 {
@@ -1445,7 +1456,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		if len(apis) == 0 {
 			apis = targetAPIs(r.TypeTarget)
 		}
-		m := Model{ID: id, Name: name, Plain: plain, By: strings.TrimSpace(r.By), ImageInput: input, APIs: apis, Draws: drawer, Films: films, Decides: decision, Serves: serves,
+		m := Model{ID: id, Name: name, Plain: plain, Shown: shown, By: by, ByShown: byShown, ImageInput: input, APIs: apis, Draws: drawer, Films: films, Decides: decision, Serves: serves,
 			InputModalities: ins, OutputModalities: outs}
 		if n, ok := positiveTokens(r.ContextLength); ok {
 			m.Context = n
@@ -1494,6 +1505,12 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 		if p := EndpointAPIs([]string{r.Prefers}); len(p) == 1 {
 			m.Prefers = p[0]
+		}
+		for _, s := range []*string{&m.Name, &m.Plain, &m.Shown, &m.By, &m.ByShown} {
+			*s = termsafe.Line(*s)
+		}
+		if m.Name == "" {
+			m.Name = id
 		}
 		out = append(out, m)
 	}
@@ -1611,6 +1628,10 @@ type liveModel struct {
 	// another magpie's name for the model with its provider there after
 	// it, and "image", "video" or "decision" for its other models
 	Label string `json:"magpie_label"`
+	// Label and By as that magpie's own lists say them, when the user
+	// gave the subscription a name there (Model.Shown, Model.ByShown)
+	LabelShown string `json:"magpie_label_shown"`
+	ByShown    string `json:"magpie_by_shown"`
 	// the provider serving the model there, the first in a chain of
 	// magpies (Model.By)
 	By string `json:"magpie_by"`

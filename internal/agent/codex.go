@@ -316,6 +316,18 @@ func codexIn(at place) *Agent {
 	return a
 }
 
+// what Check says
+var (
+	noticeCodexNoTable = newNotice("Codex's config names magpie as its model_provider but has no [model_providers.magpie], so Codex can't load its config (\"Model provider `magpie` not found\"): magpie writes it back when it next syncs, or connect Codex again.")
+	noticeCodexOwnKey  = newNotice("Codex's profile {profile} sets its own {key} ({value}), which Codex takes over magpie's.")
+	noticeCodexAway    = newNotice("Codex's {key} no longer points at magpie's gateway ({gateway}).")
+	noticeCodexCatalog = newNotice("Codex's model_catalog_json is no longer magpie's list.")
+	noticeCodexList    = newNotice("magpie's model list for Codex ({path}) is gone.")
+	noticeCodexDesk    = newNotice("Codex's config names no model list of magpie's for the Codex app (model_catalog_json, {path}), so the app shows ChatGPT's own models alone.")
+	noticeCodexDirect  = newNotice("Codex's config no longer sends its model through magpie (no openai_base_url or model_provider of magpie's), so Codex asks OpenAI for a model OpenAI doesn't have.")
+	noticeCodexThreads = newNotice("Codex's {key} sends to {url}, not magpie's gateway: a Codex thread started on it goes there when reopened, a magpie model picked in it too.")
+)
+
 // codexOn is Codex on its config at path, with magpie's list for it as its
 // provider at catalogPath and the one for the Codex app beside the ChatGPT
 // sign-in at deskPath: the files, or their text in memory while a change is
@@ -2689,7 +2701,7 @@ func codexOn(at place, path, catalogPath, deskPath string) (a *Agent, threads fu
 		},
 		Check: func() string {
 			if namesMagpie() && noProvider() {
-				return "Codex's config names magpie as its model_provider but has no [model_providers.magpie], so Codex can't load its config (\"Model provider `magpie` not found\"): magpie writes it back when it next syncs, or connect Codex again"
+				return noticeCodexNoTable.String()
 			}
 			if !wired() {
 				return ""
@@ -2702,7 +2714,7 @@ func codexOn(at place, path, catalogPath, deskPath string) (a *Agent, threads fu
 				}
 				for _, k := range []string{"model", "model_provider", "openai_base_url", "model_catalog_json"} {
 					if v, ok := t[k]; ok && v != get(k) {
-						return "Codex's profile " + p + " sets its own " + k + " (" + v + "), which Codex takes over magpie's"
+						return noticeCodexOwnKey.say("profile", p, "key", k, "value", v)
 					}
 				}
 			}
@@ -2713,17 +2725,17 @@ func codexOn(at place, path, catalogPath, deskPath string) (a *Agent, threads fu
 					return err.Error()
 				}
 				if t["base_url"] != at.v1() || !keyHolds(t["experimental_bearer_token"], at.gwKey()) || t["wire_api"] != "responses" {
-					return "Codex's [model_providers.magpie] no longer points at magpie's gateway (" + at.v1() + ")"
+					return noticeCodexAway.say("key", "[model_providers."+magpieID+"]", "gateway", at.v1())
 				}
 				if c := get("model_catalog_json"); !ownCatalog(c) {
-					return "Codex's model_catalog_json is no longer magpie's list"
+					return noticeCodexCatalog.String()
 				}
 				if _, err := os.Stat(catalogPath); err != nil {
-					return "magpie's model list for Codex (" + catalogPath + ") is gone"
+					return noticeCodexList.say("path", catalogPath)
 				}
 			case viaBase():
 				if u := get("openai_base_url"); strings.TrimSuffix(u, "/") != at.codexURL() {
-					return "Codex's openai_base_url is " + gateway.HideLocalKey(u) + ", not magpie's gateway at " + gateway.HideLocalKey(at.codexURL())
+					return whatsOff("Codex", path, "openai_base_url", u, at.codexURL())
 				}
 				// the base URL alone gives the CLI magpie's models; the
 				// Codex app shows them only from the list magpie names for
@@ -2731,14 +2743,14 @@ func codexOn(at place, path, catalogPath, deskPath string) (a *Agent, threads fu
 				// picker had ChatGPT's own models alone (hh0592821 on
 				// Discord)
 				if deskMissing() {
-					return "Codex's config names no model list of magpie's for the Codex app (model_catalog_json, " + deskPath + "), so the app shows ChatGPT's own models alone"
+					return noticeCodexDesk.say("path", deskPath)
 				}
 			default:
-				return "Codex's config no longer sends its model through magpie (no openai_base_url or model_provider of magpie's), so Codex asks OpenAI for a model OpenAI doesn't have"
+				return noticeCodexDirect.String()
 			}
 			for id, u := range ccSwitchTables() {
 				if u != at.v1() {
-					return "Codex's [model_providers." + id + "] sends to " + u + ", not magpie's gateway: a Codex thread started on it goes there when reopened, a magpie model picked in it too"
+					return noticeCodexThreads.say("key", "[model_providers."+id+"]", "url", u)
 				}
 			}
 			return ""
@@ -3279,12 +3291,12 @@ func codexSubOptions(opens bool) []Option {
 					Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID, described: e.Note})
 				continue
 			}
-			note := e.Provider.Name + " · via magpie"
+			note := e.Provider.Shown() + " · via magpie"
 			if a := e.Provider.Account; a != nil && a.User != "" {
 				note = e.Provider.AccountShown(a.User) + " · via magpie"
 			}
 			o := Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-				Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context),
+				Group: e.Provider.Shown(), vendor: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context),
 				Opens: opens && provider.CodexAccountEntry(e)}
 			if codexOwnSub(e) {
 				o.Icon, o.GroupIcon = ownSubIcons(e.Provider, e.Model)
@@ -3868,7 +3880,7 @@ func CodexSideSet(which string) bool {
 
 // codexChatGPT reports whether Codex is signed in to a ChatGPT account:
 // its built-in provider then runs and asks for the model list at
-// openai_base_url. Signed in with an API key alone, it asks for none.
+// openai_base_url. Signed in with an API key, it asks for none.
 func codexChatGPT(dir string) bool {
 	signedIn, _ := codexChatGPTKnown(dir)
 	return signedIn
@@ -3898,6 +3910,8 @@ func codexChatGPTKnown(dir string) (signedIn, known bool) {
 		return false, true
 	}
 	var a struct {
+		Mode   string  `json:"auth_mode"`
+		Key    *string `json:"OPENAI_API_KEY"`
 		Tokens *struct {
 			Access string `json:"access_token"`
 		} `json:"tokens"`
@@ -3913,6 +3927,14 @@ func codexChatGPTKnown(dir string) (signedIn, known bool) {
 		return false, false
 	}
 	if a.Tokens == nil || a.Tokens.Access == "" {
+		return false, true
+	}
+	// an API key beside a ChatGPT sign-in's tokens left in the file: Codex
+	// uses the key where auth_mode says so, or says nothing (codex-rs
+	// login/src/auth/manager.rs resolved_mode). Taken for a ChatGPT
+	// sign-in, requires_openai_auth had Codex leave its image tool out,
+	// and the base URL alone does with a key too (xiaoxiaofeihh on X).
+	if a.Mode == "apikey" || a.Mode == "" && a.Key != nil {
 		return false, true
 	}
 	// a sign-in OpenAI refused to refresh for good (revoked, or failed for

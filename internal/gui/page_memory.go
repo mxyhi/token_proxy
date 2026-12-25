@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/usage"
 )
 
@@ -111,7 +111,9 @@ func awayPage() {
 	pageAway.Lock()
 	defer pageAway.Unlock()
 	pageReads.Lock()
-	pageAway.completed = pageReads.completed
+	// a read still being answered is one of the page's own, not a page
+	// that asks after it
+	pageAway.completed = pageReads.completed + uint64(pageReads.n)
 	pageReads.Unlock()
 	if pageAway.t != nil {
 		pageAway.t.Reset(pageAwayFor)
@@ -127,15 +129,11 @@ func forgetAwayPage() {
 	completed := pageAway.completed
 	pageAway.t = nil
 	pageAway.Unlock()
-	pageReads.Lock()
-	asked := pageReads.n != 0 || pageReads.completed != completed
-	pageReads.Unlock()
-	if asked {
+	if pagesAsked(completed) {
 		return
 	}
-	stats := letGoStats()
-	parses := stats && sessions.ForgetParses()
-	if usage.ForgetPages() || stats || parses {
+	files, info := letGoAssets(), plugin.ForgetInfo()
+	if forgetHistory() || files || info {
 		usage.ReleaseScratch()
 		debug.FreeOSMemory()
 	}

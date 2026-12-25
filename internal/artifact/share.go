@@ -306,14 +306,29 @@ func ShareLatest(ctx context.Context, id string) (*Share, error) {
 
 // UpdateLink gives the artifact's link version n, the newest, as its viewer
 // asks in the page's viewer: the one way there for a version a visitor asked
-// for. A newer one than they saw is not shared (ErrConflict).
+// for. A newer one than they saw is not shared (ErrConflict). Its link on
+// the local network takes it too; with only that one, the Share is nil.
 func UpdateLink(ctx context.Context, id string, n int) (*Share, error) {
 	shareMu.Lock()
 	defer shareMu.Unlock()
-	if s, err := Shared(id); err != nil {
+	s, err := Shared(id)
+	if err != nil {
 		return nil, err
-	} else if s == nil {
+	}
+	l, err := LANShared(id)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil && l == nil {
 		return nil, errors.New("it isn't shared")
+	}
+	if l != nil {
+		if err := updateLAN(id, n); err != nil {
+			return nil, err
+		}
+	}
+	if s == nil {
+		return nil, nil
 	}
 	return shareNewest(ctx, id, false, n)
 }
@@ -622,6 +637,82 @@ func validShareID(id string) bool {
 
 var sharedLibRefRe = lazyre.New(`/a/_libs/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})`)
 
+// An esm-*.mjs shim fetches its library's script from beside itself, by a
+// name sharedLibRefRe can't see. A page's import map names many shims, often
+// every one, and few of them are imported.
+var (
+	sharedShimRefRe   = lazyre.New(`/a/_libs/(esm-[A-Za-z0-9_-]+\.mjs)`)
+	sharedShimMapRe   = lazyre.New(`["']([^"'\s]+)["']\s*:\s*["']/a/_libs/(esm-[A-Za-z0-9_-]+\.mjs)["']`)
+	sharedImportingRe = lazyre.New("\\b(?:from|import)\\s*\\(?\\s*[\"'`]([^\"'`\\s]+)[\"'`]")
+)
+
+// sharedShimScripts is the scripts that the shims texts really import load:
+// one named by its path, or by a name an import map gives it.
+func sharedShimScripts(texts [][]byte) []string {
+	s := shimScan{}
+	for _, b := range texts {
+		s.add(b)
+	}
+	return s.scripts()
+}
+
+// shimScan is sharedShimScripts for texts read one after another.
+type shimScan struct {
+	named    map[string]map[string]bool // a name imported -> the shims it may be
+	imported map[string]bool
+	shims    map[string]bool
+}
+
+func (s *shimScan) add(b []byte) {
+	if s.shims == nil {
+		s.named, s.imported, s.shims = map[string]map[string]bool{}, map[string]bool{}, map[string]bool{}
+	}
+	eachMatch(sharedShimMapRe, b, func(m []int) {
+		name := string(b[m[2]:m[3]])
+		if s.named[name] == nil {
+			s.named[name] = map[string]bool{}
+		}
+		s.named[name][string(b[m[4]:m[5]])] = true
+	})
+	bare := sharedShimMapRe.ReplaceAll(b, nil)
+	eachMatch(sharedShimRefRe, bare, func(m []int) { s.shims[string(bare[m[2]:m[3]])] = true })
+	eachMatch(sharedImportingRe, b, func(m []int) { s.imported[string(b[m[2]:m[3]])] = true })
+}
+
+// eachMatch gives fn each match of re in b, as FindAllSubmatchIndex has
+// them, without a list of them all.
+func eachMatch(re *lazyre.RE, b []byte, fn func(m []int)) {
+	for at := 0; ; {
+		m := re.FindSubmatchIndex(b[at:])
+		if m == nil {
+			return
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += at
+			}
+		}
+		fn(m)
+		at = m[1]
+	}
+}
+
+func (s *shimScan) scripts() []string {
+	shims := maps.Clone(s.shims)
+	for name := range s.imported {
+		for shim := range s.named[name] {
+			shims[shim] = true
+		}
+	}
+	var out []string
+	for _, spec := range offlineESMLibs {
+		if shims[spec.esmFile] {
+			out = append(append(out, spec.deps...), spec.umdFile)
+		}
+	}
+	return out
+}
+
 func isLibScannableText(name string) bool {
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
@@ -646,6 +737,7 @@ func relativeLibsPrefix(filePath string) string {
 // shareBody is version v of a as site/shares.js reads it: a meta part,
 // then part i holding files[i], the page first. invite asks for comments on
 // the link; without it the site leaves them as they are.
+// The page's server code isn't in it (serverCode).
 // Supporting .jsx/.tsx/.ts files are pre-transpiled to JS, and any bundled
 // /a/_libs/<name> offline libraries referenced by the page (plus transitive
 // font/CSS references) are packaged under _libs/<name> with rewritten relative
@@ -655,23 +747,36 @@ func shareBody(ctx context.Context, a *Artifact, v *Version, invite bool) ([]byt
 		return nil, "", fmt.Errorf("%s is %.1f MB with its files; a shared page holds %d MB at most", a.Title, float64(v.Size)/(1<<20), MaxShared>>20)
 	}
 	rt := SharedRuntime(v)
-	origNames := append([]string{Page}, v.Files...)
+	// what runs for the page on this computer stays on it
+	var left []string
+	origNames := []string{Page}
+	for _, name := range v.Files {
+		if serverCode(v.Capabilities, name) {
+			left = append(left, name)
+		} else {
+			origNames = append(origNames, name)
+		}
+	}
+	nameLeft(rt.Caps, left)
 	names := make([]string, 0, len(origNames))
 	bodies := make([][]byte, 0, len(origNames))
 	seenFiles := make(map[string]bool, len(origNames))
 	var queueLibs []string
 	queuedLib := map[string]bool{}
+	enqueueLib := func(libName string) {
+		if !queuedLib[libName] {
+			queuedLib[libName] = true
+			queueLibs = append(queueLibs, libName)
+		}
+	}
 	enqueueLibs := func(raw []byte) {
 		for _, m := range sharedLibRefRe.FindAllSubmatch(raw, -1) {
-			libName := string(m[1])
-			if !queuedLib[libName] {
-				queuedLib[libName] = true
-				queueLibs = append(queueLibs, libName)
-			}
+			enqueueLib(string(m[1]))
 		}
 	}
 
 	var totalBytes int64
+	var texts [][]byte
 	for _, name := range origNames {
 		b, err := os.ReadFile(filepath.Join(versionDir(a.ID, v.N), filepath.FromSlash(name)))
 		if err != nil {
@@ -686,11 +791,16 @@ func shareBody(ctx context.Context, a *Artifact, v *Version, invite bool) ([]byt
 		}
 		if isLibScannableText(name) {
 			enqueueLibs(b)
+			texts = append(texts, b)
 		}
 		names = append(names, name)
 		bodies = append(bodies, b)
 		seenFiles[name] = true
 		totalBytes += int64(len(b))
+	}
+
+	for _, libName := range sharedShimScripts(texts) {
+		enqueueLib(libName)
 	}
 
 	// Resolve referenced bundled offline libraries transitively (e.g. fonts.css -> *.woff2).
@@ -1081,6 +1191,7 @@ func RevokeShareInviteLink(ctx context.Context, id, linkID string) error {
 
 // ImportShared fetches a shared artifact bundle (from usemagpie.ai or a
 // self-hosted share URL) and imports it as a fresh local artifact (Remix).
+// Its server code isn't in the bundle: CodeStayed says whether it had some.
 func ImportShared(ctx context.Context, shareURL, inviteToken, agent string) (*Artifact, error) {
 	u, err := url.Parse(strings.TrimSpace(shareURL))
 	if err == nil && u.Scheme == "http" && u.Host != "" && !shareReachable(u) {

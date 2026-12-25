@@ -737,10 +737,23 @@ var (
 	upgradePlugin = plugin.Upgrade
 	dropLeftover  = plugin.RemoveLeftover
 	keepPlugins   = plugin.Keep
-	// how far Update all has gone, which GET /api/plugins/progress gives
+	// how far Update all has gone, and whom each download waits for, which
+	// GET /api/plugins/progress gives
 	updateProgress = plugin.UpdateProgress
+	pluginWaiting  = plugin.WaitingFor
 	pluginsNow     = time.Now
 )
+
+// pluginOpLasts is how long an op on plugins may take. One that downloads
+// has longer: a slow registry is waited for as long as it sends anything
+// (#11353), and the download holds no other plugin up.
+func pluginOpLasts(op string) time.Duration {
+	switch op {
+	case "add", "update", "upgrade":
+		return 30 * time.Minute
+	}
+	return 5 * time.Minute
+}
 
 // pluginIdleOf reports whether a provider-only plugin has gone at least 30 days
 // without sign-in or gateway calls. Non-provider plugins (middleware, gateway,
@@ -832,12 +845,19 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/plugins/updates", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, plugin.PendingUpdates())
 	})
-	// how far Update all has gone, in plugins: the page asks while its
-	// POST /api/plugins/update runs and fills the banner's bottom edge
-	// with done of total (0 of 0 when none runs)
+	// how far Update all has gone, in plugins: the page asks while it
+	// installs or updates any, and fills the banner's bottom edge with done
+	// of total (0 of 0 when none runs). waiting has the host each plugin
+	// has waited for a while, which its own button says (#11353)
 	mux.HandleFunc("GET /api/plugins/progress", func(rw http.ResponseWriter, r *http.Request) {
-		done, total := updateProgress()
-		writeJSON(rw, map[string]int{"done": done, "total": total})
+		var out struct {
+			Done    int               `json:"done"`
+			Total   int               `json:"total"`
+			Waiting map[string]string `json:"waiting,omitempty"`
+		}
+		out.Done, out.Total = updateProgress()
+		out.Waiting = pluginWaiting()
+		writeJSON(rw, out)
 	})
 	// the market in parts, as the page draws it (#488): the plugins
 	// suggested, at once, then what npm says of the packages named
@@ -1105,10 +1125,11 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		// though the page's connection goes: a proxy or tunnel in front of
 		// magpie web gives up first (Cloudflare after 100 seconds, #2032),
 		// and bun stopped halfway leaves plugins/ half-written
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Minute)
+		op := r.PathValue("op")
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), pluginOpLasts(op))
 		defer cancel()
 		var err error
-		switch r.PathValue("op") {
+		switch op {
 		case "add":
 			var held *skillscan.Report
 			_, err = addPlugin(pluginHold(ctx, in.Seen, &held), in.Spec)

@@ -817,12 +817,6 @@ body.panel .rt-found { border-radius: 10px; }
 .rt-act:not(.act) > .fix { height: 18px; align-items: center; }
 /* what the reader has to do has a line of its own, its words in full */
 .rt-act.act > .fix { grid-column: 1 / -1; grid-row: auto; flex-wrap: wrap; white-space: normal; }
-@media (max-width: 599px) {
-  /* on a phone the red words say why in full too, on the next line if
-     they must: they were cut at the column's edge */
-  .rt-act.act .tally { flex-wrap: wrap; white-space: normal; }
-  .rt-act.act .tally > span { flex: 0 1 auto; min-width: 0; }
-}
 .rt-act .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rt-act .nm b { font-weight: calc(560 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .rt-act .nm span { color: var(--muted); white-space: nowrap; }
@@ -869,9 +863,10 @@ body.panel .rt-found { border-radius: 10px; }
 /* rows too narrow for a bar beside what is used (slim, set by
    client.js): the figures alone */
 .rt-acts:where(.slim) .wq .b { display: none; }
-.rt-act .tally { display: flex; gap: 0 10px; min-width: 0; overflow: var(--line-clip, hidden); white-space: nowrap; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.rt-act .tally > span { flex: none; }
-.rt-act .tally > span:last-child { flex: 0 1 auto; min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+/* in full, on the next line if it must: why requests failed was cut at the
+   column's edge, with no way to read the rest (cxzlw on Discord) */
+.rt-act .tally { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.rt-act .tally > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; } /* 限流 stays one word */
 /* with a line of its own, how it fares is on hover; one to fix says it */
 .rt-act.said > .tally { display: none; }
 .rt-act.act .tally .bad { color: var(--red); }
@@ -1060,20 +1055,20 @@ body.panel .rt-found { border-radius: 10px; }
 .rt-gnames .txt, .rt-gdef .txt { flex-basis: 220px; }
 /* the found groups' routing has nine choices: they wrap, as an editor's do */
 .rt-gdef:is(.rt-gdef-route, .rt-gdef-stays) .segs { max-width: 100%; flex-wrap: wrap; }
-/* the groups magpie found, under the user's own: one line folds them
-   (foundFold), its chevron after its words as every fold's on the page
-   (.adv-fold) */
-.rt-gfoundfold > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 9px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: 18px; color: var(--fg-2); text-align: left; cursor: pointer; transition: color .12s ease; }
-.rt-gfoundfold > button .note { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.rt-gfoundfold > button::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s cubic-bezier(.23, 1, .32, 1), background-color .12s ease;
+/* the user's groups switched off, and the ones magpie found, under the ones
+   on: one line folds each (groupFold), its chevron after its words as every
+   fold's on the page (.adv-fold) */
+.rt-gfold > button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 12px 9px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; line-height: 18px; color: var(--fg-2); text-align: left; cursor: pointer; transition: color .12s ease; }
+.rt-gfold > button .note { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.rt-gfold > button::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s cubic-bezier(.23, 1, .32, 1), background-color .12s ease;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
-.rt-gfoundfold.open > button::after { transform: rotate(90deg); }
-.rt-gfoundfold > button:disabled { cursor: default; }
-.rt-gfoundfold > button:disabled::after { opacity: .5; }
-.rt-gfoundfold > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (hover: hover) and (pointer: fine) { .rt-gfoundfold > button:not(:disabled):hover { color: var(--fg); } .rt-gfoundfold > button:not(:disabled):hover::after { background: var(--fg-2); } }
-@media (prefers-reduced-motion: reduce) { .rt-gfoundfold > button, .rt-gfoundfold > button::after { transition: none; } }
+.rt-gfold.open > button::after { transform: rotate(90deg); }
+.rt-gfold > button:disabled { cursor: default; }
+.rt-gfold > button:disabled::after { opacity: .5; }
+.rt-gfold > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { .rt-gfold > button:not(:disabled):hover { color: var(--fg); } .rt-gfold > button:not(:disabled):hover::after { background: var(--fg-2); } }
+@media (prefers-reduced-motion: reduce) { .rt-gfold > button, .rt-gfold > button::after { transition: none; } }
 /* the pin by a pinned group's name */
 .rt-group .nm .rt-gpin { display: inline-flex; flex: none; margin-left: -3px; color: var(--muted); }
 /* the hollow pin after the name while Routing has one of the group pinned
@@ -1515,7 +1510,8 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
   /* a phone's page sets its boxes at 16px; a rule's fields keep the line's
      own size (iOS gets maximum-scale=1 from layout.js, so focus doesn't zoom) */
   body.web .rt-cond input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
-  body.web .rt-grow, body.web .rt-grow > textarea { font-size: inherit; }
+  body.web .rt-grow { font-size: inherit; }
+  body.web .rt-grow > textarea { font-size: inherit !important; } /* app.css's line for a textarea is so too */
   body.web .rt-cond.in { padding-top: 11px; padding-bottom: 11px; } /* the first line in the middle of the 44px pill */
   body.web .rt-grow > textarea { min-height: 0; }
 }
@@ -1782,6 +1778,8 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gplan-list li .dot.pinned { border-color: transparent; background: none; }
 .rt-gplan-list .dot.pinned > svg { width: 12px; height: 12px; }
 .rt-gplan-list .bar + em { margin-left: 0; }
+/* images, speech and the like: a long name is cut before what its row says */
+.rt-gplan-list.media em { flex: none; max-width: 75%; }
 .rt-gplan > .hint { margin-top: 6px; }
 @media (max-width: 520px) {
   .rt-gplan-list .bar { display: none; }
@@ -1973,6 +1971,9 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
    which would push its name off the node's centre */
 .rt-gf .rt-src b::before { content: none; }
 .rt-gf-rows { position: relative; z-index: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* its dashes move 15 times a second, as the page's own do (slowTick): each
+   step is a frame of the whole window */
+.rt-gf .rt-wires path.live { animation-timing-function: steps(11); }
 .rt-gf-rows li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; row-gap: 6px; padding: 7px 8px 7px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; transition: border-color .2s ease, background-color .2s ease, opacity .3s ease; }
 .rt-gf:not(.sim) .rt-gf-rows li { cursor: pointer; }
 .rt-gf-rows .no { width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: calc(560 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
@@ -2033,7 +2034,17 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-group .mem.rt-gupdate > .acts { flex: none; min-width: 0; display: flex; gap: 4px; }
 .rt-gupdate .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
 .rt-gupdate button { padding: 0 4px; font-size: 12px; white-space: nowrap; flex: none; }
-/* Share…: its link, and what goes out */
+/* Share…: its link, and what goes out; over its buttons, that another
+   computer shared a newer version */
+.rt-gshare-newer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 10px; font-size: 12px; }
+.rt-gshare-newer[hidden] { display: none; }
+.rt-gshare-newer > span:first-child { flex: 0 1 auto; min-width: min(12em, 100%); }
+.rt-gshare-newer > .acts { flex: none; display: flex; gap: 4px; }
+.rt-gshare-newer .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+.rt-gshare-newer button { padding: 0 4px; font-size: 12px; white-space: nowrap; }
+/* one under the other: beside the text over it the JSON was cut off */
+.rt-gshare details.advanced .inner > * { grid-column: 1 / -1; }
+.rt-gshare-copies { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .rt-gshare-link { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rt-gshare-link code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .rt-gshare-json { max-height: 220px; margin: 6px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: 11px; line-height: 1.4; white-space: pre; }

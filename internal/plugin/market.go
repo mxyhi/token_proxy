@@ -215,6 +215,19 @@ func dropNPM() {
 	}
 }
 
+// ForgetInfo lets what npm said go from memory, as dropNPM does once it has
+// gone unused for a while: the app's pages, which ask it, have gone. It says
+// whether there was anything to let go.
+func ForgetInfo() bool {
+	npmMu.Lock()
+	defer npmMu.Unlock()
+	if npmCache == nil || !npmSaved {
+		return false
+	}
+	npmCache = nil
+	return true
+}
+
 // ReloadInfo forgets what npm said, as kept in memory: the next ask reads
 // it from disk again, as a magpie just started does.
 func ReloadInfo() {
@@ -1602,13 +1615,13 @@ func Upgrade(ctx context.Context, name string) error {
 				settleWaiting()
 			}
 			RestartFor(e.Spec)
-			return err
+			return noAnswer(ctx, e.Spec, err)
 		}
 		if Name(e.Spec) == name && !IsPath(e.Spec) {
 			// the version npm has now, not bun's "latest" (installAt);
 			// npm not answering, bun's as before
 			_, err := add(ctx, name, newestOf(ctx, name))
-			return err
+			return noAnswer(ctx, name, err)
 		}
 	}
 	return fmt.Errorf("no plugin %q", name)

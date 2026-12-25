@@ -5,7 +5,9 @@ package provider
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/plugin"
@@ -89,12 +91,10 @@ func RestoreGroups(gs []Group) error {
 			// Keep this computer's manual stage pin when restoring a backup
 			// that does not carry one of its own.
 			if g.First == "" && !g.Hidden && !f.Groups[i].Hidden && f.Groups[i].First != "" {
-				g.First = f.Groups[i].First
-				if g.Routing == f.Groups[i].Routing {
-					g.RoutedAt = f.Groups[i].RoutedAt
-				} else {
-					g.RoutedAt = time.Now().UTC()
-				}
+				g.First = pinKept(providerEntries(), f.Groups, f.Groups[i], g, false)
+			}
+			if !g.Hidden && !f.Groups[i].Hidden {
+				g.savedOver(providerEntries(), f.Groups[i])
 			}
 			f.Groups[i] = g
 		} else {
@@ -189,16 +189,14 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 		}
 		// Group.First (an account or folded member pinned on the Routing
 		// stage) is this computer's own: keep what is pinned here across
-		// syncs and never take another computer's pin in.
+		// syncs, but for an edit that puts another member first (pinKept),
+		// and never take another computer's pin in.
 		if h, ok := hereGroups[g.ID]; ok {
-			g.First = h.First
-			if g.Routing == h.Routing {
-				g.RoutedAt = h.RoutedAt
-			} else {
-				g.RoutedAt = time.Now().UTC()
-			}
+			entries := providerEntries()
+			g.First = pinKept(entries, f.Groups, h, *g, false)
+			g.savedOver(entries, h)
 		} else {
-			g.First, g.RoutedAt = "", time.Time{}
+			g.First, g.RoutedAt, g.BehindAt = "", time.Time{}, nil
 		}
 	}
 	// each as edited on the computer it came from, not here now
@@ -235,12 +233,19 @@ func Carried(keys bool) ([]plugin.Entry, error) {
 		if plugin.IsPath(e.Spec) {
 			continue
 		}
-		if !keys {
-			e.Options = withoutSecretOptions(e.Options)
-		}
+		e.Options = CarriedOptions(e.Options, keys)
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// CarriedOptions is a plugin's options as another computer gets them:
+// without keys, those whose names look like one are left out.
+func CarriedOptions(opts map[string]any, keys bool) map[string]any {
+	if keys {
+		return opts
+	}
+	return withoutSecretOptions(opts)
 }
 
 // withoutSecretOptions is opts without the values whose names look like a
@@ -273,21 +278,56 @@ func withoutSecretOptions(opts map[string]any) map[string]any {
 	return out
 }
 
-// AddPlugins installs the plugins another computer has (Carried) that
-// aren't here, the way the Plugins page adds one, and hands each a
-// deprecated built-in it serves (HandOver). It never takes a plugin away
-// or changes one already here; a removal is davsync's, which tracks the
-// plugins both sides had at the last sync. It returns the specs added and why the others couldn't be.
-func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed map[string]error) {
+// PluginsNotHere is what of the plugins another computer has (Carried)
+// AddPlugins installs here: those of no package this computer has, each
+// package once. An import and magpie restore name them first.
+func PluginsNotHere(es []plugin.Entry) []plugin.Entry {
 	here := map[string]bool{}
 	for _, e := range plugin.Load().Plugins {
 		here[plugin.Name(e.Spec)] = true
 	}
+	var out []plugin.Entry
 	for _, e := range es {
+		// as an add takes it (plugin.AddExact)
+		e.Spec = plugin.WithoutUser(strings.TrimSpace(e.Spec))
 		if e.Spec == "" || plugin.IsPath(e.Spec) || here[plugin.Name(e.Spec)] {
 			continue
 		}
 		here[plugin.Name(e.Spec)] = true
+		out = append(out, e)
+	}
+	return out
+}
+
+// LocalPluginNames names the plugins added here from a folder or a file,
+// which a backup file doesn't carry: each by the name its package.json
+// gives, else its folder's or file's own, never its path.
+func LocalPluginNames() []string {
+	var out []string
+	for _, e := range plugin.Load().Plugins {
+		if !plugin.IsPath(e.Spec) {
+			continue
+		}
+		n := plugin.PackageName(e.Spec)
+		if n == e.Spec {
+			n = filepath.Base(plugin.Target(e.Spec))
+		}
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// AddPlugins installs the plugins another computer has (Carried) that
+// aren't here, the way the Plugins page adds one, and hands each a
+// deprecated built-in it serves (HandOver). It never takes a plugin away
+// or changes one already here; a removal is davsync's, which tracks the
+// plugins both sides had at the last sync. With plugin.KeepHere a Git one
+// whose package turns out to be here isn't put in its place either. It
+// returns the specs added and why the others couldn't be.
+func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed map[string]error) {
+	for _, e := range PluginsNotHere(es) {
 		// the package that computer installed, as it has it: never
 		// taken for a community plugin's name, or held while the
 		// community's list can't be read
@@ -306,7 +346,7 @@ func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed 
 			if failed == nil {
 				failed = map[string]error{}
 			}
-			failed[plugin.WithoutUser(e.Spec)] = err
+			failed[e.Spec] = err
 			continue
 		}
 		added = append(added, e.Spec)

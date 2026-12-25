@@ -58,7 +58,8 @@ func TestSkydiveGlass(t *testing.T) {
 
 type skydiveGrounds struct {
 	Dark, Light, Tall, Zoomed windowshape.Ground
-	Left                      int // windows of ours once it is let go
+	Told                      bool // an input method, where the window is (#11305)
+	Left                      int  // windows of ours once it is let go
 }
 
 // The window itself, measured: nothing is drawn under the page's own veil
@@ -108,6 +109,9 @@ func TestSkydiveWindowGround(t *testing.T) {
 	if want := [2]float64{skydiveWidth * 1.5, skydiveStart * 1.5}; g.Zoomed.Content != want || !g.Zoomed.Shade {
 		t.Errorf("zoomed window: %v, want %v with a shadow", g.Zoomed, want)
 	}
+	if !g.Told {
+		t.Error("an input method isn't told the window's level, so its candidates are drawn under it")
+	}
 	if g.Left != 0 {
 		t.Errorf("%d windows left once it is let go", g.Left)
 	}
@@ -150,6 +154,10 @@ func init() {
 			as("light", &g.Light)
 			h.FitSkydive(112)
 			application.InvokeSync(func() { g.Tall = windowshape.Behind(h.sky.win.NativeWindow()) })
+			application.InvokeSync(func() {
+				setPanelLevel(h.sky.win) // as showSkydive does
+				g.Told = inputLevelOK(h.sky.win)
+			})
 			application.InvokeSync(h.dropSkydive)
 			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 				if application.InvokeSync(func() { g.Left = windowshape.Windows() }); g.Left == 0 {

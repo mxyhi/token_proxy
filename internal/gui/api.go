@@ -309,6 +309,8 @@ type agentJSON struct {
 	// StaleCopies: those copies, each with what it is and when it
 	// started, for the opened row to say which is left to reopen and how
 	StaleCopies []agent.StaleCopy `json:"staleCopies,omitempty"`
+	// Limit: what the installed version can't do with magpie (agent.Limit)
+	Limit string `json:"limit,omitempty"`
 	// AppRestart: its desktop app (Claude Desktop, WorkBuddy) running on
 	// what it read before magpie's last change, for the row's Restart
 	// (agent.AppBehind)
@@ -533,7 +535,7 @@ func unlistedModels() []unlistedJSON {
 		if gs == nil {
 			gs = []string{}
 		}
-		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Name, Icon: e.Provider.Icon, Groups: gs})
+		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), Icon: e.Provider.Icon, Groups: gs})
 	}
 	return out
 }
@@ -554,7 +556,7 @@ func keptModels() []keptJSON {
 	var out []keptJSON
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.KeptToAgent() {
-		out = append(out, keptJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Name, ProviderID: e.Provider.ID, Icon: e.Provider.Icon, Agent: e.Provider.KeptAgentName()})
+		out = append(out, keptJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), ProviderID: e.Provider.ID, Icon: e.Provider.Icon, Agent: e.Provider.KeptAgentName()})
 	}
 	return out
 }
@@ -768,6 +770,11 @@ type settingsJSON struct {
 	// editor since (provider.HiddenDrawers): it still draws, and is
 	// listed, as picked, with the row saying it is hidden
 	ImageGenHidden bool `json:"imageGenHidden,omitempty"`
+	// CodexNoDraw is set while Codex is signed in to a Free ChatGPT
+	// account, where Codex has no image tool of its own and CodexImages
+	// says nothing (codex_draw.go): how Codex stands with Magpie Image,
+	// library.SelfDrawing's "add", "off" or "on"
+	CodexNoDraw string `json:"codexNoDraw,omitempty"`
 	// the model a video request that names none is made with when
 	// VideoGen names none (gateway.AutoVideomaker), the VideoGen picked
 	// when magpie can't find it any more, and those that can be picked:
@@ -1062,20 +1069,20 @@ func searchState(s *settingsJSON) {
 	s.SearchChoices = []searchChoiceJSON{}
 	for _, c := range gateway.Searchers() {
 		p := c.Provider
-		j := searchChoiceJSON{ID: p.ID, Name: p.Name, Icon: p.Icon, Small: c.Small, SmallName: names[p.ID+"/"+c.Small], Models: []modelRef{}, Service: c.Service, Own: c.Own, Search: c.Search}
+		j := searchChoiceJSON{ID: p.ID, Name: p.Shown(), Icon: p.Icon, Small: c.Small, SmallName: names[p.ID+"/"+c.Small], Models: []modelRef{}, Service: c.Service, Own: c.Own, Search: c.Search}
 		for _, m := range c.Models {
 			id := p.ID + "/" + m.ID
-			j.Models = append(j.Models, modelRef{ID: id, Name: cmp.Or(names[id], m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon})
+			j.Models = append(j.Models, modelRef{ID: id, Name: cmp.Or(names[id], m.Name, m.ID), Provider: p.ID, PName: p.Shown(), Icon: p.Icon})
 		}
 		shownRefs(s.Settings, j.Models)
 		s.SearchChoices = append(s.SearchChoices, j)
 	}
 	for _, p := range gateway.RelaysSaidToSearch() {
-		s.SearchRelays = append(s.SearchRelays, p.Name)
+		s.SearchRelays = append(s.SearchRelays, p.Shown())
 	}
 	for _, p := range provider.All() {
-		if p.On() && !apiSearches[p.ID] && !slices.ContainsFunc(s.SearchChoices, func(c searchChoiceJSON) bool { return c.ID == p.ID }) && !slices.Contains(s.SearchRelays, p.Name) {
-			s.SearchLeftOut = append(s.SearchLeftOut, p.Name)
+		if p.On() && !apiSearches[p.ID] && !slices.ContainsFunc(s.SearchChoices, func(c searchChoiceJSON) bool { return c.ID == p.ID }) && !slices.Contains(s.SearchRelays, p.Shown()) {
+			s.SearchLeftOut = append(s.SearchLeftOut, p.Shown())
 		}
 	}
 }
@@ -1243,10 +1250,10 @@ func settingsState() settingsJSON {
 		if m, ok := sightRef(e); ok {
 			s.VisionModels = append(s.VisionModels, m)
 		} else if e.Group == "" && !e.Images && e.ImageInput == nil && e.Provider.AddedByAddress() && e.Provider.Ready() &&
-			!slices.Contains(s.VisionNotMarked, cmp.Or(e.Provider.Name, e.Provider.ID)) {
+			!slices.Contains(s.VisionNotMarked, cmp.Or(e.Provider.Shown(), e.Provider.ID)) {
 			// unknown, not answered: one its list or the user said no to
 			// (ModelImages) isn't counted
-			s.VisionNotMarked = append(s.VisionNotMarked, cmp.Or(e.Provider.Name, e.Provider.ID))
+			s.VisionNotMarked = append(s.VisionNotMarked, cmp.Or(e.Provider.Shown(), e.Provider.ID))
 		}
 	}
 	s.MaskingSet, s.MaskingPrint = masking.ExportText(s.Settings), masking.Fingerprint(s.Settings)
@@ -1257,7 +1264,7 @@ func settingsState() settingsJSON {
 	s.UnmaskedProviders = []modelRef{}
 	for _, p := range provider.All() {
 		if p.SkipsRedaction() {
-			s.UnmaskedProviders = append(s.UnmaskedProviders, modelRef{ID: p.ID, Name: p.Name, Provider: p.ID, PName: p.Name, Icon: p.Icon})
+			s.UnmaskedProviders = append(s.UnmaskedProviders, modelRef{ID: p.ID, Name: p.Shown(), Provider: p.ID, PName: p.Shown(), Icon: p.Icon})
 		}
 	}
 	for _, pat := range s.DisabledModels {
@@ -1268,7 +1275,7 @@ func settingsState() settingsJSON {
 	}
 	for _, e := range newest {
 		if e.Group != "" || e.Provider.Ready() && !e.Provider.DecideOnly() {
-			m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
+			m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon}
 			if e.Group != "" {
 				m.Provider, m.PName = "", e.Group
 			}
@@ -1312,7 +1319,7 @@ func settingsState() settingsJSON {
 			if name == "" {
 				name = m.ID
 			}
-			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: p.ID + "/" + m.ID, Name: name, Provider: p.ID, PName: p.Name, Icon: p.Icon, VendorPicks: gateway.VendorPicksDrawer(p)})
+			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: p.ID + "/" + m.ID, Name: name, Provider: p.ID, PName: p.Shown(), Icon: p.Icon, VendorPicks: gateway.VendorPicksDrawer(p)})
 		}
 	}
 	// the routing groups with a member that draws (7up6666 on X): a
@@ -1342,6 +1349,7 @@ func settingsState() settingsJSON {
 		s.ImageGenShown = v
 	}
 	s.ImageGenHidden = gateway.DrawerHidden(s.ImageGen)
+	s.CodexNoDraw = codexNoDraw()
 	s.ImageGenEnds = gateway.PickEnding(s.ImageGen)
 	s.VideoGenAuto, s.VideoGenModels, s.VideoGenMissing = gateway.AutoVideomaker(), []modelRef{}, gateway.VideomakerMissing()
 	for _, p := range provider.All() {
@@ -1354,7 +1362,7 @@ func settingsState() settingsJSON {
 			if (p.VideomakerHidden(m.ID) || disabled(p.ID, m.ID) != "") && s.VideoGen != p.ID+"/"+m.ID {
 				continue
 			}
-			s.VideoGenModels = append(s.VideoGenModels, modelRef{ID: p.ID + "/" + m.ID, Name: cmp.Or(m.Name, m.ID), Provider: p.ID, PName: p.Name, Icon: p.Icon})
+			s.VideoGenModels = append(s.VideoGenModels, modelRef{ID: p.ID + "/" + m.ID, Name: cmp.Or(m.Name, m.ID), Provider: p.ID, PName: p.Shown(), Icon: p.Icon})
 		}
 	}
 	shownRefs(s.Settings, s.VideoGenModels)
@@ -1438,7 +1446,16 @@ func revalidated(next http.Handler) http.Handler {
 			name = "index.html"
 		}
 		servedAs(rw, name)
-		sum, page, ok := staticSum(name, r.URL.Path == "/")
+		if serveWords(rw, r, name) {
+			return
+		}
+		lang := ""
+		if r.URL.Path == "/" {
+			// the page names its words by the language it will read in
+			lang = readsIn(r)
+			rw.Header().Add("Vary", "Accept-Language")
+		}
+		sum, page, ok := staticSum(name, lang)
 		if !ok {
 			next.ServeHTTP(rw, r)
 			return
@@ -1473,16 +1490,17 @@ var pageFile = lazyre.New(`(src|href)="([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?
 // browser may answer that reload from its memory cache with the boot.js of
 // the version before, whose pageVersion then never matches and reloads for
 // ever. The version in its address makes the reload ask for a new one.
-// staticSum is the sha256 of a static file, or with root of the page as
-// versionedPage names its files, and that page: made once in a build,
+// staticSum is the sha256 of a static file, or with lang of the page as
+// servedPage names its files, its words in lang alone (spokenPage), and
+// that page: made once in a build,
 // whose files never change (staticFixed). Each load read every file
 // whole and hashed it again, the page's scripts twice, ~17 MB of a page
 // load with app.js alone over a megabyte (#2278). ok is false for a file
 // that can't be read, which isn't kept.
-func staticSum(name string, root bool) (sum [32]byte, page []byte, ok bool) {
+func staticSum(name, lang string) (sum [32]byte, page []byte, ok bool) {
 	key := name
-	if root {
-		key = "/"
+	if lang != "" {
+		key = "/" + lang
 	}
 	if staticFixed {
 		if v, hit := staticSums.Load(key); hit {
@@ -1490,13 +1508,17 @@ func staticSum(name string, root bool) (sum [32]byte, page []byte, ok bool) {
 			return a.sum, a.page, true
 		}
 	}
-	if root {
+	if lang != "" {
 		b, err := fs.ReadFile(staticFS(), name)
 		if err != nil {
 			return sum, nil, false
 		}
-		page = servedPage(b)
+		page = servedPage(spokenPage(b, lang))
 		sum = sha256.Sum256(page)
+	} else if at, known := packedSum(name); known && staticFixed {
+		// a release's zip says it: the first page load unpacked all of
+		// the UI's scripts to hash them, ~70 MB of allocations (#2278)
+		return at, nil, true
 	} else {
 		// hashed as it is read: ReadFile copied each file whole, ~10 MB
 		// of the UI's files on a launch's first page load
@@ -1518,7 +1540,7 @@ func staticSum(name string, root bool) (sum [32]byte, page []byte, ok bool) {
 	return sum, page, true
 }
 
-// staticSums are staticSum's answers by name ("/" for the page).
+// staticSums are staticSum's answers by name ("/ja" for the page in ja).
 var staticSums sync.Map
 
 type staticFile struct {
@@ -1553,7 +1575,7 @@ func moduleMap() []byte {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
 			return nil
 		}
-		if sum, _, ok := staticSum(p, false); ok {
+		if sum, _, ok := staticSum(p, ""); ok {
 			imports["./"+p] = "./" + p + "?v=" + hex.EncodeToString(sum[:6])
 		}
 		return nil
@@ -1574,7 +1596,7 @@ func versionedPage(page []byte) []byte {
 		if string(g[2]) == "boot.js" {
 			return []byte(fmt.Sprintf(`%s="boot.js?v=%s"`, g[1], url.QueryEscape(Version)))
 		}
-		sum, _, ok := staticSum(string(g[2]), false)
+		sum, _, ok := staticSum(string(g[2]), "")
 		if !ok {
 			return m
 		}
@@ -1597,6 +1619,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	mux := http.NewServeMux()
 	page := devPage(revalidated(http.FileServer(http.FS(staticFS()))))
 	markRoutes(mux, page)
+	mux.HandleFunc("GET /vendor/mermaid/mermaid.min.js", readmeMermaid)
 	mux.Handle("/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if warmsSessions(r) {
 			warmSessions()
@@ -2414,17 +2437,24 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, settingsState())
 	})
 	// when allowances are read: whenever magpie needs them, or only when
-	// the user asks (#1518)
+	// the user asks (#1518); claude is Claude's alone (WhiCCX on X). One
+	// left out stays as it is.
 	mux.HandleFunc("POST /api/settings/quota-reads", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Reads string `json:"reads"`
+			Reads  *string `json:"reads"`
+			Claude *string `json:"claude"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
 		s := settings.Load()
-		s.QuotaReads = in.Reads
+		if in.Reads != nil {
+			s.QuotaReads = *in.Reads
+		}
+		if in.Claude != nil {
+			s.ClaudeReads = *in.Claude
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -3226,6 +3256,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
+	mux.HandleFunc("POST /api/settings/codex-draw", giveCodexDrawing)
 	// the service tier every request of Codex's goes at (JackyFill on X):
 	// "" as Codex asks it, "default" with none, "priority" or "ultrafast"
 	mux.HandleFunc("POST /api/settings/codex-service-tier", func(rw http.ResponseWriter, r *http.Request) {
@@ -4608,6 +4639,9 @@ func held(h http.Handler) http.Handler {
 			defer filememo.Hold()()
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/sessions") || strings.HasPrefix(r.URL.Path, "/api/usage") {
+			if strings.HasPrefix(r.URL.Path, "/api/sessions") {
+				historyAsked.Store(true)
+			}
 			// a page waits on the session files: the warm-up reading
 			// them reads at full speed meanwhile
 			defer sessions.Ask()()
@@ -4739,6 +4773,9 @@ func state() stateJSON {
 		aj.NoNames = a.NoNames
 		aj.Drift = a.Drift()
 		aj.Wired = a.Wired()
+		if a.Limit != nil {
+			aj.Limit = a.Limit()
+		}
 		if aj.Wired {
 			aj.StaleCopies = a.StaleCopies()
 			aj.Stale = len(aj.StaleCopies)
@@ -5222,6 +5259,13 @@ func fail(rw http.ResponseWriter, err error) {
 		out["detail"] = redactProxyErr(newest.Err.Error())
 		out["error"] = redactProxyErr(out["error"])
 	}
+	// plugins whose registry or repository sent nothing: which ones, and
+	// what to try, in the reader's language (#11353)
+	if ls := noAnswerLines(err); ls != nil {
+		b, _ := json.Marshal(ls)
+		out["code"], out["lines"] = "no_answer", string(b)
+		out["error"] = redactProxyErr(out["error"])
+	}
 	var unavailable *agent.RuntimeUnavailableError
 	if errors.As(err, &unavailable) {
 		out["code"] = "runtime_unavailable"
@@ -5317,8 +5361,11 @@ func fail(rw http.ResponseWriter, err error) {
 	}
 	// a shared group usemagpie.ai took down, or no site to share on: an
 	// i18n.js key (said)
-	if code, said := groupGone(err); code != "" {
+	if code, said, group := groupGone(err); code != "" {
 		out["code"], out["said"] = code, said
+		if group != "" {
+			out["group"] = group
+		}
 	}
 	if code, said := libGone(err); code != "" {
 		out["code"], out["said"] = code, said
@@ -5557,6 +5604,39 @@ const (
 // because npm didn't answer: an i18n.js key, a failed move's too
 // (provider.installFailed)
 const npmUnreachedSaid = "magpie couldn't reach npm to install the plugin. Check the network or proxy, then try again."
+
+// noAnswerSaid is what the page says for plugins not installed or updated
+// because the host they come from sent nothing, by whether that is a git
+// repository's (plugin.NoAnswerError; i18n.js keys).
+var noAnswerSaid = map[bool]string{
+	false: "{names} couldn't be downloaded: {host} didn't answer. Check the network or proxy, or change the npm registry under Discover, then try again.",
+	true:  "{names} couldn't be downloaded: {host} didn't answer. Check the network or proxy, then try again.",
+}
+
+// noAnswerLines is err as the lines the page says one under another: a
+// sentence of noAnswerSaid with its names and host, or an error's own
+// words. nil when no host was silent.
+func noAnswerLines(err error) []map[string]string {
+	errs := []error{err}
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = many.Unwrap()
+	}
+	var out []map[string]string
+	silent := false
+	for _, e := range errs {
+		var na *plugin.NoAnswerError
+		if !errors.As(e, &na) {
+			out = append(out, map[string]string{"error": redactProxyErr(e.Error())})
+			continue
+		}
+		silent = true
+		out = append(out, map[string]string{"said": noAnswerSaid[na.Git], "names": strings.Join(na.Plugins, ", "), "host": na.Host})
+	}
+	if !silent {
+		return nil
+	}
+	return out
+}
 
 // sizeName is n bytes as a limit is said: 64 KiB, 1 MiB.
 func sizeName(n int64) string {

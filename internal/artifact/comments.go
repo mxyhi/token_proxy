@@ -99,16 +99,6 @@ func (r *Run) unended() bool {
 	return r != nil && (r.State == "waiting" || r.State == "working")
 }
 
-// now also reports whether the failure was inferred, not read. A worker
-// can save its answer and leave the queue between the read and RunHere.
-// In that case read the file once more before reporting a lost run.
-func (r *Run) now(id, tid string) (*Run, bool) {
-	if !r.lost(id, tid) {
-		return r, false
-	}
-	return &Run{Agent: r.Agent, State: "failed", Error: QuitEarly, At: r.At}, true
-}
-
 // shown is r as a reader gets it: which process has it is the store's own.
 func (r *Run) shown() *Run {
 	if r == nil || r.By == "" {
@@ -318,8 +308,12 @@ func ShellToken(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	at, err := addressOf(id)
+	if err != nil {
+		return "", err
+	}
 	m := hmac.New(sha256.New, k)
-	m.Write([]byte("artifact-shell\x00" + id))
+	m.Write([]byte("artifact-shell\x00" + at))
 	return hex.EncodeToString(m.Sum(nil)), nil
 }
 
@@ -331,12 +325,25 @@ func ShellTokenOK(id, t string) bool {
 
 func commentsPath(id string) string { return filepath.Join(folder(id), commentsName) }
 
-// readThreads is the artifact's threads; none when it has no file yet.
+// readThreads is the artifact's threads, a run whose magpie is gone ended;
+// none when it has no file yet.
 func readThreads(id string) ([]Thread, error) {
-	return readThreadsWithRetry(id, true)
+	ts, gone, err := sure(func() ([]Thread, error) { return savedThreads(id) }, func(ts []Thread) (gone map[string]string) {
+		for _, t := range ts {
+			gone = t.Run.left(gone, id, t.ID)
+		}
+		return gone
+	})
+	for i, t := range ts {
+		if _, ok := gone[t.ID]; ok {
+			ts[i].Run = t.Run.quit()
+		}
+	}
+	return ts, err
 }
 
-func readThreadsWithRetry(id string, retry bool) ([]Thread, error) {
+// savedThreads is the threads as their file has them.
+func savedThreads(id string) ([]Thread, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
 	}
@@ -356,13 +363,6 @@ func readThreadsWithRetry(id string, retry bool) ([]Thread, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		// unknown, not empty: a write over it would lose every thread
 		return nil, fmt.Errorf("%s: %w", commentsPath(id), err)
-	}
-	for i, t := range f.Threads {
-		run, lost := t.Run.now(id, t.ID)
-		if lost && retry {
-			return readThreadsWithRetry(id, false)
-		}
-		f.Threads[i].Run = run
 	}
 	return f.Threads, nil
 }
@@ -409,8 +409,7 @@ func changeThreads(id string, fn func([]Thread) ([]Thread, error)) error {
 	if _, err := readMeta(id); err != nil {
 		return err
 	}
-	// The store lock keeps the file from changing during this read.
-	ts, err := readThreadsWithRetry(id, false)
+	ts, err := readThreads(id)
 	if err != nil {
 		return err
 	}

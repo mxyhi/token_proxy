@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/labels"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -26,6 +27,7 @@ type listRows struct {
 	effort map[string][]sessions.ModelEffort
 	vias   usage.ViaIndex
 	agents map[string]agent.Look
+	labels labels.View
 
 	row    sessionJSON
 	models []sessions.Model
@@ -34,8 +36,8 @@ type listRows struct {
 }
 
 // newListRows are the newest n rows of list and the gateway's sessions it
-// doesn't hold.
-func newListRows(list []sessions.Session, n int, agents map[string]agent.Look) *listRows {
+// doesn't hold, the Codex ones with their effort when wantsEffort.
+func newListRows(list []sessions.Session, n int, agents map[string]agent.Look, wantsEffort bool) *listRows {
 	l := &listRows{list: list, beside: usage.GatewayBeside(list, n), agents: agents, models: []sessions.Model{}, sum: make([]byte, 0, 6<<10)}
 	l.names = sessions.ExternalNames(l.beside.Len(), l.beside.Who)
 	l.order = sessions.MergedOrder(list, l.beside.Len(), l.beside.Last, n)
@@ -54,7 +56,7 @@ func newListRows(list []sessions.Session, n int, agents map[string]agent.Look) *
 			since = start
 		}
 	}
-	if codex {
+	if codex && wantsEffort {
 		l.effort = codexEffortNow(usage.All)
 	}
 	l.vias = usage.Vias(since.Add(-time.Minute))
@@ -86,6 +88,7 @@ func (l *listRows) at(i int) *sessionJSON {
 		j.Name, j.Icon = a.Shared, a.Icon
 	}
 	j.Name = wslName(j.Name, *s)
+	j.Labels = labelsOf(l.labels, s)
 	return j
 }
 
@@ -199,6 +202,10 @@ func (d *rowSum) session(j *sessionJSON) {
 	for _, v := range [...]string{j.Name, j.Icon, s.Agent, s.ID, s.Cwd, s.Title, s.Nickname, s.Role,
 		s.ParentSession, s.RootSession, s.Resume, s.Path, s.App, s.WSL} {
 		d.str(v)
+	}
+	d.list(j.Labels == nil, len(j.Labels))
+	for _, l := range j.Labels {
+		d.str(l)
 	}
 	d.time(s.Start)
 	d.time(s.Last)

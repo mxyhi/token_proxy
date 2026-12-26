@@ -954,11 +954,13 @@ body.window .row .ic { width: 22px; height: 22px; }
    and held at the top it sat 4.4px over the row's middle (selenoskia on
    X, 11-30: 「设置中选项文本有的垂直居中，有的是歪的」;
    settings-name-centre.test.cjs). */
-/* Safari 15.0 cannot select a row by its contents; settleRows marks it. */
-:is(.row.stat, .row.with-lines) > :is(.ic, .pm-logo) { align-self: flex-start; }
-:is(.row.stat, .row.with-lines).with-icon > .who { align-self: flex-start; }
-.row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
-:is(.row.stat, .row.with-lines) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo) { align-self: flex-start; }
+/* its two :has() side by side, never one on an :is() that holds the other:
+   WebKit then took 1.8 s to put a list of 5,000 rows on the page, any list,
+   and 0.4 s this way (has-in-has.test.cjs) */
+:is(.row.stat:has(> :is(.ic, .pm-logo, .ag-handle)), .row:has(> .who > .sub:not(:empty), > .who.with-models):has(> :is(.ic, .pm-logo, .ag-handle))) > .who { align-self: flex-start; }
+.row:not(.stat):has(> .who > .sub:not(:empty), > .who.with-models) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--muted); }
 .empty-state b { display: block; color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); margin-bottom: 4px; }
 
@@ -1877,6 +1879,7 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
 #quotaOff .wb-checkin { margin-top: 3px; }
 #quotaOff .ci-acct { flex: none; margin-right: -4px; }
 .quota-head .us-ciall { font-variant-numeric: tabular-nums; }
+.us-fold-all { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; padding: 0; }
 .quota-head .us-ciall:disabled { color: var(--muted); }
 .row.stat.hid > :not(.us-unhide) { opacity: .55; }
 /* a Usage list's bars start at one place and are one width, as a bar
@@ -2395,6 +2398,9 @@ details.cx-part[open] > summary .cx-h { margin-bottom: 2px; }
 .led-pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 8px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .led-pager[hidden] { display: none; }
 .led-pager .text { font-size: 12px; }
+.led-pager .led-at { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: inherit; font-variant-numeric: inherit; }
+.led-pager .led-at:hover, .led-pager .led-at.open { color: var(--fg); background: var(--pill); }
+.pop.proto-menu.sess-menu.led-pages { width: 180px; font-variant-numeric: tabular-nums; }
 
 /* ---- sessions, a segment of usage ------------------------------------------ */
 .sess-tools { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; flex: none; }
@@ -2627,8 +2633,10 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 /* outside the scrolling page, so they stay put under the header */
 .ptabs { position: relative; display: flex; flex: none; gap: 2px; margin: 0 12px 8px; }
 /* the view scrolls, so it clips at its own top: the card's edge and the
-   focus ring are drawn outside their box and need the room to be whole */
-body.panel .view { padding-top: var(--ring-room); }
+   focus ring are drawn outside their box and need the room to be whole.
+   Under the last card, the same 12px as at the sides: no tab's section adds
+   its own */
+body.panel .view { padding-top: var(--ring-room); padding-bottom: 12px; }
 .ptabs > .thumb { top: 0; bottom: 0; border-radius: 7px; box-shadow: 0 1px 2px rgba(0, 0, 0, .08), var(--card-edge); }
 .ptabs[hidden] { display: none; }
 .ptabs button { position: relative; z-index: 1; flex: 1; display: flex; align-items: center; justify-content: center; gap: 3px; height: 26px; border-radius: 7px; font-size: 12px; color: var(--muted); transition: color .15s, background-color .15s; }
@@ -2751,7 +2759,7 @@ body.panel .profiles > .chip-input { margin: 0; }
 body.panel .profiles #save { height: 25px; } /* the field's: the line keeps its height as it opens */
 
 /* ---- the panel's usage tab: accounts under their vendor, windows as rings -- */
-.panel-quota { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 2px 2px 6px; }
+.panel-quota { flex: none; display: flex; flex-direction: column; gap: 14px; }
 .pq-group { display: flex; flex-direction: column; gap: 8px; }
 /* a Remote magpie's groups, under its name and a hairline (panelFrom) */
 .pq-remote { display: flex; flex-direction: column; gap: 14px; }
@@ -3779,7 +3787,10 @@ body.panel .row.provider.pv-added::before { border-radius: 10px; }
   background: var(--pill); box-shadow: inset 0 0 0 1px var(--line-2);
   transition: background .12s, box-shadow .12s, color .12s;
 }
-.use .ic { width: 16px; height: 16px; }
+/* the same size in every chip and disc, over a row's own .ic and a tile
+   logo's 82%: in a box of its own a logo is held against the box */
+.row .uses > .use > .ic { width: 16px; height: 16px; }
+:is(.uses > .use, .ic-stack > .disc) > .ic > * { width: 100%; height: 100%; }
 .use:hover, .use.open { background: var(--pill-hover); box-shadow: inset 0 0 0 1px var(--line); }
 .use.open { box-shadow: inset 0 0 0 1px var(--accent); }
 .use.add { background: none; box-shadow: none; border: 1px dashed var(--line); color: var(--faint); }
@@ -5207,6 +5218,7 @@ body.window :is(#pvHead, #addSheet > .row-head) { top: -2px; }
 .editor.import .mchips .mchip { cursor: default; }
 .editor .bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line-2); margin-top: 2px; }
 .editor .bar .danger { margin-left: -7px; }
+.editor .bar > .ends { display: flex; gap: 4px; } /* Cancel and Save, never on two lines */
 .editor .editor-error { grid-column: 1 / -1; font-size: 12px; line-height: 1.45; color: var(--red); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .editor .editor-error.warn { color: var(--amber); }
 .editor .hint.unmasked-away { color: var(--amber); }
@@ -5518,6 +5530,9 @@ body:is(.mac, .web) .msheet { --msheet-pad: 24px; }
 .editor .mname .msys textarea { flex: 1; min-width: 0; min-height: 25px; box-sizing: border-box; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 11.5px; line-height: 1.45; resize: vertical; outline: none; transition: border-color .12s ease, box-shadow .12s ease; }
 .editor .mname .msys textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .editor .mname label.tick { gap: 4px; }
+/* a level the model's API has no word for (modellimits.js), saying so */
+.editor .mname label.tick:has(> :disabled) { color: var(--muted); cursor: default; }
+.editor .mname label.tick > .hint { margin: 0; color: inherit; }
 .mname .text { flex: none; padding: calc(2px + var(--trim, 0px)) 7px; font-size: 11.5px; }
 
 /* ---------- settings ---------- */
@@ -6365,6 +6380,8 @@ body.panel .modal { padding: 16px 12px; }
   body.web .segs .opt::after { content: ""; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
   body.web :is(.segs.regions, .connect .segs, .pm-bar .segs, .led-bar .segs, .gw-kinds-bar .segs, .ctx-contents-head .segs, .editor.importapps .approw .segs) { overflow-y: hidden; }
   body.web .text { padding: calc(8px + var(--trim, 0px)) 10px; }
+  body.web .mchips .mchips-rest { min-height: 0; padding: 0 9px; } /* a chip among chips, no taller than they are */
+  body.web :is(.us-fold-all, .rt-fold-all, .rt-purpose-clear) { padding: 0; } /* a sign alone: the padding left 4px of it */
   body.web .usage-clear button.text { margin-left: -6px; } /* its words under the note's (Guanran928 on X) */
   body.web .copy { min-width: 44px; }
   body.web .fields { width: 100%; grid-template-columns: minmax(0, 1fr) minmax(0, 124px); }
@@ -6478,6 +6495,8 @@ body.panel .modal { padding: 16px 12px; }
   body.web .editor .proxy-row .proxy-at:not([hidden]) { flex-basis: 100%; }
   body.web .editor .proxy-row .proxy-at > input.proxy-url { flex-basis: auto; }
   body.web .editor .bar { flex-wrap: wrap; }
+  /* what goes to a second line stays at the right (weixinzhuyi on Discord: Save alone at the left) */
+  body.web .editor .bar > .grow ~ :last-child { margin-left: auto; }
   body.web .pop { max-width: calc(100vw - 16px); max-height: calc(100% - 16px); }
   body.web .pop .picker-body { min-height: 0; }
   body.web .pop #list li { min-height: 44px; }
@@ -6588,6 +6607,8 @@ body.panel .modal { padding: 16px 12px; }
 .prefs .sync-note .who .sub + .sub { margin-top: 2px; }
 .editor.sync-form { grid-template-columns: 86px minmax(0, 1fr); }
 .editor label.tick { display: flex; align-items: center; gap: 7px; text-align: left; padding-top: 0; color: var(--fg-2); cursor: pointer; }
+.editor .lists-as { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; color: var(--fg-2); }
+.editor .lists-as .sess-pick { max-width: 100%; }
 .editor .agent-ticks { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .editor label.tick input { margin: 0; }
 .editor .fname { flex: 1; min-width: 0; font-size: 12.5px; color: var(--fg-2); overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
@@ -6710,7 +6731,7 @@ body.panel .modal { padding: 16px 12px; }
   .status.lift { background: var(--card); }
 }
 /* ---- the panel's Usage tab: the window's Requests, made small ---------------- */
-.panel-usage { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 6px; }
+.panel-usage { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .pu-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 24px; }
 .pu-bar .grow { flex: 1; }
 .pu-tools { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }

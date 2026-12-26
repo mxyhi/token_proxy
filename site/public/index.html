@@ -522,13 +522,6 @@ footer a:hover { color: var(--ink); }
       <span data-i18n="sponsor.aigocode">A subscription-based AI coding platform, not just pay-per-token. One account, one monthly plan for Claude Code, Codex and Gemini, with direct connection on the mainland and fast responses. Subscribe via this link to get an extra 10% credits!</span>
       <i aria-hidden="true">→</i>
     </a>
-    <a class="card" href="/go/ccodes/home" target="_blank" rel="noopener sponsored">
-      <img class="for-light" src="/img/sponsor-ccodes.png" width="680" height="170" alt="Ccode-AI">
-      <img class="for-dark" src="/img/sponsor-ccodes-dark.png" width="680" height="170" alt="Ccode-AI">
-      <hr>
-      <span data-i18n="sponsor.ccodes">Ccode-AI is one platform to reach and route AI models. Issues 6% VAT special invoices for companies, and signs contracts with entities in mainland China and abroad.</span>
-      <i aria-hidden="true">→</i>
-    </a>
     <a class="card" href="/go/modelgo/home" target="_blank" rel="noopener sponsored">
       <img class="for-light" src="/img/sponsor-modelgo.svg" width="293" height="59" alt="ModelGo">
       <img class="for-dark" src="/img/sponsor-modelgo-dark.svg" width="293" height="59" alt="ModelGo">
@@ -1187,7 +1180,7 @@ magpie tui                             <span class="c" data-i18n="cli.c.tui"># t
       if (g !== gen) return;
       const a = accts[n];
       who.textContent = T("new turn", "新一轮", "新しいターン", "neue Runde", "新一輪"); chip.textContent = T("new turn", "新一轮", "新しいターン", "neue Runde", "新一輪");
-      show(T(`A new turn: “${msg}”`, `新一轮对话：“${msg}”`, `新しいターン：「${msg}」`, `Eine neue Runde: „${msg}“`, `新一輪對話：「${msg}」`));
+      show(T(`A new turn: “${msg}”`, `新一轮对话：「${msg}」`, `新しいターン：「${msg}」`, `Eine neue Runde: „${msg}“`, `新一輪對話：「${msg}」`));
       const dot = await trip(null);
       if (g !== gen) return;
       chip.textContent = T("classifying…", "分类中…", "分類中…", "klassifiziere…", "分類中…");

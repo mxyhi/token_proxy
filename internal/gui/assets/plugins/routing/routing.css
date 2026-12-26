@@ -399,6 +399,17 @@
 .rt-steps .rt-there { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
 .rt-steps .rt-there[hidden] { display: none; }
 .rt-steps li.there > button.link { font-size: inherit; }
+/* a list of many members in a line: their number, which opens it under the
+   line (memFold) */
+.rt-steps li.folds { cursor: pointer; }
+.rt-memb { display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.rt-memb svg { flex: none; color: var(--muted); transition: transform .16s cubic-bezier(.23, 1, .32, 1); }
+.rt-memb[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (hover: hover) and (pointer: fine) { .rt-steps li.folds:hover > .rt-memb svg { color: var(--fg); } }
+@media (prefers-reduced-motion: reduce) { .rt-memb svg { transition: none; } }
+:root[data-motion="reduce"] .rt-memb svg { transition: none; }
+.rt-mems { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; cursor: auto; }
+.rt-mems[hidden] { display: none; }
 
 /* where a try's time went: one stacked bar, magpie's, the network's and
    the vendor's told apart by a swatch, each part named with its time */
@@ -1475,6 +1486,7 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
 }
 .rt-cond:hover { color: var(--fg); border-color: var(--muted); }
 .rt-cond.on { border-style: solid; color: var(--fg); background: var(--card-2); }
+.rt-cond.none { border-style: dashed; color: var(--muted); background: transparent; }
 /* a chip in a Settings row too, where .row .ic makes icons 18–22px (duanckham on X) */
 .rt-cond .ic, .row .rt-cond .ic, body.window .row .rt-cond .ic { width: 14px; height: 14px; flex: none; }
 .rt-cond > span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1648,7 +1660,7 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .ps-dot.wait { animation: ps-wait 1.2s ease-in-out infinite; }
 .ps-dot.gone { opacity: 0; }
 @keyframes ps-wait { 50% { opacity: .45; } }
-.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 2px 2px 6px; }
+.panel-routing { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .pr-head { display: flex; align-items: center; gap: 8px; min-height: 22px; padding: 0 2px 0 4px; font-size: 12px; color: var(--muted); }
 .pr-head .rt-livedot { margin-left: 0; flex: none; }
 .pr-today { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
@@ -1707,8 +1719,8 @@ button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent);
 .rt-gimport-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-gimport .acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .rt-gimport-done { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); }
-.rt-gimport-missing, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
-.rt-gimport-missing { color: var(--danger, #d66); }
+.rt-gimport-missing, .rt-gimport-empty, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.rt-gimport-empty { color: var(--danger, #d66); }
 /* smart create (smartBox): words in, a draft played, then Allow and create */
 .rt-gsmart { gap: 10px; position: relative; }
 .rt-gsmart-text { font-family: inherit; font-size: 13px; min-height: 64px; transition: opacity .2s ease; }
@@ -1844,6 +1856,9 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gimp-m .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
 .rt-gimp-m.out .dot { background: var(--faint); }
 .rt-gimp-m .from { flex-shrink: 4; min-width: 0; max-width: 45%; color: var(--muted); font-family: var(--code-font, var(--code)); font-size: 11.5px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.rt-gimp-list .rt-ghist-row:first-child { border-top: 0; }
+.rt-gimp-list .rt-ghist-row .minus { color: var(--muted); text-decoration-color: currentColor; }
+.rt-gimp-list .rt-ghist-row .plus { color: var(--fg); }
 .rt-gimp-m .to-arrow { color: var(--muted); flex: none; }
 .rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
 .rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
@@ -1950,10 +1965,14 @@ body.linux #view-gallery .rt-gal-head::before { -webkit-backdrop-filter: none; b
 .rt-gal-how .rt-gimp-cls { flex-wrap: wrap; row-gap: 2px; min-height: 0; font-size: inherit; }
 .rt-gal-how .rt-gimp-pick { font-size: inherit; }
 .rt-gal-sub { margin-top: 4px; font-size: 11px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rt-gal-models > .rt-gal-sub { margin-top: 12px; }
 .rt-gal-models .rt-gimp-m.wait .dot { background: var(--line); }
 .rt-gal-models .rt-gimp-m .from { max-width: 50%; }
+/* one that is here has nothing after it: the whole row is its name's */
+.rt-gal-models .rt-gimp-m .from:last-child { max-width: none; }
 .rt-gal-models .rt-gimp-m .to { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 button.rt-gal-sub { display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; transition: color .15s ease; }
+button.rt-gimp-count { font-size: 12px; font-weight: inherit; letter-spacing: 0; text-transform: none; }
 button.rt-gal-sub svg { transition: transform .2s cubic-bezier(.23, 1, .32, 1); }
 button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (hover: hover) and (pointer: fine) { button.rt-gal-sub:hover { color: var(--fg); } }
@@ -1966,7 +1985,8 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-gf.narrow .rt-gf-rows { grid-column: 1 / -1; padding-left: 24px; }
 .rt-gf-ag { width: 26px; height: 26px; margin-bottom: 3px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .rt-gf .rt-hub i { max-width: 100%; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gf .rt-node small { min-height: 15px; }
+/* a block, so a long one ends in … rather than losing both its ends */
+.rt-gf .rt-node small { display: block; min-height: 15px; }
 /* the agent here is anyone's: its mark says it, not the Routing page's colour dot,
    which would push its name off the node's centre */
 .rt-gf .rt-src b::before { content: none; }
@@ -2069,8 +2089,11 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .rt-acts-foot button.text:hover { color: var(--fg); }
 .rt-acts-foot button.text[hidden] { display: none; }
 /* the share sheet's words: the window's own font, across the field */
-.rt-gshare input:not([type]), .rt-gshare textarea { width: 100%; box-sizing: border-box; }
-.rt-gshare textarea { font: inherit; resize: vertical; }
+.rt-gshare textarea { width: 100%; box-sizing: border-box; padding: 5px 9px; font: inherit; font-size: 12.5px; resize: vertical; }
+/* its name stands level with its first line, as beside a one-line field: a
+   text box gives its last line to line up with */
+.rt-gshare label:has(+ div > textarea) { align-self: start; padding-top: 6px; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { body.web .rt-gshare label:has(+ div > textarea) { padding-top: 0; } }
 
 /* ---- what the routing groups saved (saved.js) -------------------------- */
 /* one quiet figure in large type, green only where it says less: at the
@@ -2102,7 +2125,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
    language (the side foot's padding holds what is past the card) */
 .sv-sidebox > .icon.sv-x { top: -7px; right: -8px; width: 18px; height: 18px; border-radius: 50%; color: var(--muted); background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .08); }
 .sv-sidebox > .icon.sv-x svg { width: 10px; height: 10px; }
-.sv-stripbox > .icon.sv-x { top: 7px; right: 16px; }
+.sv-stripbox > .icon.sv-x { top: 7px; right: 4px; }
 .sv-stripbox > .sv-strip > svg { transition: opacity .15s ease; }
 /* with a mouse, there while the pointer is over the card or focus is in
    it; on a touch screen, always */
@@ -2137,7 +2160,7 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
 .sv-spark .sv-line { fill: none; stroke: var(--green); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 
 /* the tray panel: one line over the tab's list */
-.sv-strip { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); height: 36px; margin: 0 12px 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
+.sv-strip { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; margin: 0 0 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
 @media (hover: hover) and (pointer: fine) { .sv-strip:hover { background: var(--pill); } }
 .sv-strip .sv-k { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; font-size: 12px; color: var(--fg-2); }
 .sv-strip .sv-v { flex: 0 1 auto; min-width: 0; font-size: 15px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }

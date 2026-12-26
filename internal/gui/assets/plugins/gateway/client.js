@@ -78,6 +78,7 @@ function renderGatewayLoading() {
 function renderGatewayView() {
   // Providers may arrive first; an unread state is not a free port.
   if (!load.done) return renderGatewayLoading();
+  if (gatewayHeld(renderGatewayView)) return;
   const page = $("#view-gateway");
   page.classList.remove("loading");
   page.removeAttribute("aria-busy");
@@ -131,11 +132,10 @@ function renderGatewayOwn() {
     } catch (err) { status(t(err.message), "err"); }
     renderGatewayOwn();
   }) : [];
-  const r = el("div", "row pref"), who = el("div", "who"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
-  who.append(el("div", "name", t("Port, allowed addresses and model ids")));
+  const r = el("div", "row pref"), go = el("button", "text", t("Settings") + " › " + $("#setTab-network").textContent);
   go.type = "button";
   go.onclick = (e) => openSettingsAt(e, "network", "#portList .row");
-  r.append(who, go);
+  r.append(go);
   box.replaceChildren(...rows, r);
 }
 
@@ -615,12 +615,13 @@ function gatewayModels() {
   // no reasoning field (reasonless) offers none
   const offered = (m) => m.reasonless ? [] : m.kept?.length || m.given ? m.kept || [] : m.efforts || [];
   // a provider kept only for routing groups (p.unlisted) and a model kept
-  // out of standalone lists by a group listing alone (p.keptBy) aren't
+  // out of standalone lists by a group listing alone (p.keptBy) or left by
+  // its provider to the groups it is in (p.leftTo) aren't
   // listed standalone by /v1/models either (akic404 on Discord)
   for (const p of providers.providers) {
     if (p.off || p.unlisted) continue;
-    const keptBy = p.keptBy || {};
-    for (const m of p.models) if (m.on && !keptBy[m.id]?.length) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
+    const keptBy = p.keptBy || {}, leftTo = p.leftTo || {};
+    for (const m of p.models) if (m.on && !keptBy[m.id]?.length && !leftTo[m.id]) out.push({ id: `${p.id}/${m.id}`, name: m.name, provider: p, context: m.context, output: m.output, efforts: offered(m), images: !!m.images, inputs: m.inputs || [] });
   }
   return out;
 }
@@ -1231,7 +1232,7 @@ magpie.plugin("gateway", (ctx) => {
       const json = (a) => JSON.stringify(a, (k, v) => (k === "seen" ? undefined : v));
       const same = (a, b) => json(a) === json(b);
       if (was && !$("#view-gateway").classList.contains("loading") && same({ ...was, gateway: { ...was.gateway, calls: 0 } }, { ...providers, gateway: { ...providers.gateway, calls: 0 } })) {
-        if (!same(was.gateway.calls, providers.gateway.calls)) renderActivity();
+        if (!same(was.gateway.calls, providers.gateway.calls) && !gatewayHeld(renderActivity)) renderActivity();
       } else renderGatewayView();
       // other computers' agents are asked again when drawn the same too
       if (gatewayHides("agents")) remoteAgentsAt($("#gatewayKeysBlock"));

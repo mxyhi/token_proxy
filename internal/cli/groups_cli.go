@@ -92,7 +92,8 @@ const groupUsage = `usage:
                                           named custom. Again, it updates the link; --stop takes it down;
                                           --text prints it as text to paste instead, sending nothing. A group
                                           removed leaves its link up: share <link> --stop takes it down.
-                                          --replace puts it over a version another computer shared
+                                          --replace puts it over a version another computer shared; --auto on
+                                          takes such a version by itself, unless you changed the group here
   magpie group token <id> [--out <file>]  the management token of a group you shared, to manage that share from
                                           another computer too: anyone who has it can change or take down the share
   magpie group import <link|text|-> [--over <id>]
@@ -621,7 +622,7 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 							by = append(by, p)
 						}
 					}
-					return fmt.Errorf("%s is in the group by its pattern %s: change the pattern (models-=%s, then models+= what you want), or switch the model off in the Routing view", x, strings.Join(by, ", "), by[0])
+					return fmt.Errorf("%s is in the group by its pattern %s: change the pattern (%s, then models+= what you want), or switch the model off in the Routing view", x, strings.Join(by, ", "), quoteArg("models-="+by[0]))
 				}
 				g.Members = slices.Delete(g.Members, i, i+1)
 			}
@@ -668,7 +669,7 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 		case "family", "tag":
 			g.Family = strings.TrimSpace(v)
 		case "note", "description", "desc", "remark":
-			g.Note = provider.CleanNote(v)
+			g.Note, err = provider.ReadNote(v)
 		case "listed":
 			// no: the models in it leave the lists agents see (#1783)
 			switch strings.ToLower(strings.TrimSpace(v)) {

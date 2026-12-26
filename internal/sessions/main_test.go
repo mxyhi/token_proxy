@@ -11,8 +11,9 @@ import (
 // a line past its scan fails here rather than for a user.
 func TestMain(m *testing.M) {
 	poisonReleased = true
-	// a test's saves are written as they come; TestSaveWaitsOutTheGap
-	// sets the gap
-	saveGap = 0
+	// a test's saves are written as they come; save_gap_test.go sets the
+	// gaps
+	saveGap, pollSaveGap = 0, 0
+	revRest = 0 // nor do windows wait (revisions_rest_test.go sets it)
 	testenv.Main(m)
 }

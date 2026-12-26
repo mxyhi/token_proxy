@@ -230,6 +230,9 @@ func TestNestedGroupKeepsItsOwnStays(t *testing.T) {
 	run := func(t *testing.T, way, stays string, deep int, ruled int, does func(*testing.T, *Server) (string, Route)) (string, Route) {
 		t.Helper()
 		fresh(t)
+		// A previous case's streamed answer can put y ahead of b in Speed first.
+		forgetSpeeds()
+		t.Cleanup(forgetSpeeds)
 		a, b, y, z := &sealer{name: "a", down: true}, &sealer{name: "b"}, &sealer{name: "y"}, &sealer{name: "z"}
 		stayUpstreams(t, a, b, y, z)
 		windows := map[string]provider.Allowance{"k-a": week(80, soon), "k-b": week(10, soon), "k-y": week(95, soon)}

@@ -37076,7 +37076,10 @@ function dateFmt(opts) {
 // Render only known UI templates. Never rewrite an interpolated path, account
 // or model, or a scheme, endpoint, package name or upstream project URL.
 function tpxText(key, text) {
-  if (key !== "magpie" && !Object.prototype.hasOwnProperty.call(I18N.zh, key)) return text;
+  const known = Object.prototype.hasOwnProperty.call(I18N.zh || {}, key)
+    || Object.prototype.hasOwnProperty.call(I18N[locale] || {}, key)
+    || globalThis.tpxBrandKeys?.has(key);
+  if (key !== "magpie" && !known) return text;
   const command = /magpie\.cmd|`magpie`|magpie command|run magpie$|links? magpie |terminal, magpie runs/i.test(key);
   return text.replace(/~\/\.config\/magpie\//g, "~/.config/token-proxy-magpie/")
     .replace(/(^|[^\w./@-])magpie(?= (?:web|serve|update|plugin|tray)\b)/g, "$1tpx")

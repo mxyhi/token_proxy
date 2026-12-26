@@ -134,7 +134,7 @@ func TestWordsInOneLanguage(t *testing.T) {
 		}
 		// the code after the words, untouched
 		mark := []byte("\nconst wordsHere = ")
-		if code := whole[0][bytes.Index(whole[0], mark):]; !bytes.HasSuffix(parts[0], code) {
+		if code := whole[0][bytes.Index(whole[0], mark):]; !bytes.HasSuffix(inOneLang(whole[0], lang), code) {
 			t.Errorf("i18n.js in %s changed its code", lang)
 		}
 		if lang == "en" {
@@ -154,6 +154,38 @@ func TestWordsInOneLanguage(t *testing.T) {
 		if len(got) != 1 || !maps.Equal(got[lang], all[lang]) || !slices.Equal(here, []string{"en", lang}) {
 			t.Errorf("a page switched to %s has %d of its %d words, says %q", lang, len(got[lang]), len(all[lang]), here)
 		}
+	}
+}
+
+// TPX translates static labels before it asks for the agent list. Run the
+// actual one-language scripts, including the plugin dictionaries, as shipped.
+func TestTokenProxyWordsAtStartup(t *testing.T) {
+	names := wordsFiles(t)
+	for _, lang := range append([]string{"en"}, wordLangs...) {
+		t.Run(lang, func(t *testing.T) {
+			parts := [][]byte{[]byte(`globalThis.bootPrefs = {tokenProxy: true};`)}
+			for _, name := range names {
+				b, ok := wordsOf(name, lang)
+				if !ok {
+					t.Fatalf("no %s in %s", name, lang)
+				}
+				parts = append(parts, b)
+			}
+			parts = append(parts, []byte(`locale = "`+lang+`";
+				for (const key of ["Show window when magpie opens", "Restore saved settings and remove magpie"]) {
+					if (!t(key).includes("TPX")) throw Error(t(key));
+				}
+				const label = t("In a new terminal, magpie runs this app: {path}", {path: "/opt/magpie"});
+				if (!label.includes("tpx") || !label.includes("/opt/magpie")) throw Error(label);
+				const name = "custom magpie model";
+				if (t(name) !== name) throw Error(t(name));
+				if (locale === "en" && (!globalThis.tpxBrandKeys?.has("Show window when magpie opens") || globalThis.tpxBrandKeys.has(name))) throw Error("bad English TPX key set");
+			`))
+			words, _ := readWords(t, parts...)
+			if lang != "zh" && words["zh"] != nil {
+				t.Fatal("loaded an extra Chinese dictionary")
+			}
+		})
 	}
 }
 

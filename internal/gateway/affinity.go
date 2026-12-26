@@ -43,6 +43,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -228,6 +230,13 @@ type stick struct {
 	// when it was answered (summedOf): notSummed for none yet, 0 where it
 	// isn't known. Kept on disk too
 	summed uint64
+	// moved: another key or account answered it before the one that did
+	// last. Kept on disk too
+	moved bool
+	// mixed: moved as the file had it, by a magpie that ran before, so not
+	// all the conversation has sealed is that one's, nor known whose
+	// (attributeSeals)
+	mixed bool
 }
 
 // resummed says whether the agent compacted the conversation since st
@@ -423,6 +432,9 @@ type savedStick struct {
 	// kept: whether such a stick's conversation was compacted since isn't
 	// known, and it is kept as it was
 	Summed uint64 `json:"summed,omitempty,string"`
+	// Moved is its moved, absent from a file written before it was kept:
+	// what such a stick's conversation has sealed counts as its answerer's
+	Moved bool `json:"moved,omitempty"`
 }
 
 func sticksPath() string { return filepath.Join(filepath.Dir(provider.Path()), "affinity.json") }
@@ -456,7 +468,7 @@ func stickOf(key string) (stick, bool) {
 			continue
 		}
 		sticks.m[k] = stick{rest: v.Rest, who: v.Who, model: v.Model, effort: v.Effort, turn: v.Turn, at: v.At, cacheRead: v.CacheRead, cacheWrite: v.CacheWrite,
-			hour: hourCache{tokens: v.CacheHour, at: v.CacheHourAt}, stoodIn: v.StoodIn, pin: v.Pin, probed: v.Probed, turnFor: v.TurnFor, summed: v.Summed}
+			hour: hourCache{tokens: v.CacheHour, at: v.CacheHourAt}, stoodIn: v.StoodIn, pin: v.Pin, probed: v.Probed, turnFor: v.TurnFor, summed: v.Summed, moved: v.Moved, mixed: v.Moved}
 	}
 	// read before the trim: the file's may be the oldest of them all, and
 	// it is what this request asked for
@@ -655,6 +667,9 @@ func appendSavedStick(b []byte, st *stick) ([]byte, error) {
 		b = append(b, `,"summed":"`...)
 		b = strconv.AppendUint(b, st.summed, 10)
 		b = append(b, '"')
+	}
+	if st.moved {
+		b = append(b, `,"moved":true`...)
 	}
 	return append(b, '}'), nil
 }
@@ -931,7 +946,12 @@ func strictKeep(scope, mode string, in http.Header, body, written []byte, cs []c
 	if mode != provider.AffinityStrict {
 		return cs, pl, nil
 	}
-	st, had, _ := strictStick(scope, in, stickKey(scope, in, body), written)
+	return strictKeepAt(scope, stickKey(scope, in, body), in, written, cs, pl)
+}
+
+// strictKeepAt is strictKeep of the conversation kept under key in scope.
+func strictKeepAt(scope, key string, in http.Header, written []byte, cs []candidate, pl planned) ([]candidate, planned, []Weighed) {
+	st, had, _ := strictStick(scope, in, key, written)
 	if !had || time.Since(st.at) > stickKeep || slices.ContainsFunc(cs, st.on) {
 		return cs, pl, nil
 	}
@@ -1807,7 +1827,7 @@ func withSession(scope, key string, named bool, a *Affinity, own stick, had bool
 	var lead stick
 	found := false
 	for k, st := range sticks.m {
-		if k == key || !strings.HasSuffix(k, "|"+id) || strings.Contains(k, "|agent:") || now.Sub(st.at) > heldFor {
+		if k == key || !strings.HasSuffix(k, "|"+id) || strings.Contains(k, "|agent:") || isNestedStick(k) || now.Sub(st.at) > heldFor {
 			continue
 		}
 		if n := st.cacheRead + st.cacheWrite; n >= cacheWorth && n > size && (!found || n > lead.cacheRead+lead.cacheWrite) {
@@ -1946,7 +1966,8 @@ func answeredStanding(key string, c candidate, turn int, u Usage, stoodIn, withi
 		}
 	}
 	hour = hour.after(u, now)
-	keepStick(key, stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, turn: turn, at: now, cacheRead: cacheRead, cacheWrite: cacheWrite, hour: hour, stoodIn: stoodIn, probed: probed, pin: pinOf(c.p), turnFor: max(now.Sub(asked), 0), summed: summed}, now)
+	keepStick(key, stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, turn: turn, at: now, cacheRead: cacheRead, cacheWrite: cacheWrite, hour: hour, stoodIn: stoodIn, probed: probed, pin: pinOf(c.p), turnFor: max(now.Sub(asked), 0), summed: summed,
+		moved: had && (st.moved || !c.sameVendor(st.who, st.model)), mixed: had && st.mixed}, now)
 	delete(sticks.opening, key)
 	sticks.Unlock()
 	noteSticks()
@@ -2125,6 +2146,12 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
+	return withoutTheseSeals(body, r.seals)
+}
+
+// withoutTheseSeals takes the items sealed as in gone out of a Responses
+// request, as withoutRefused does.
+func withoutTheseSeals(body []byte, gone map[[sha256.Size]byte]bool) ([]byte, bool) {
 	var q map[string]json.RawMessage
 	if decodeJSONView(body, &q) != nil {
 		return nil, false
@@ -2137,7 +2164,7 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 	for _, it := range items {
 		var t sealedItem
 		if decodeJSONView(it, &t) == nil {
-			if t.Enc != "" && r.seals[sha256.Sum256([]byte(t.Enc))] {
+			if t.Enc != "" && gone[sha256.Sum256([]byte(t.Enc))] {
 				if sealedKinds[t.Type] {
 					changed = true
 					continue
@@ -2148,7 +2175,7 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 			}
 			if t.Type == "agent_message" {
 				if b, ok := withoutSealedAgentMessage(it, func(c string) bool {
-					return r.seals[sha256.Sum256([]byte(c))]
+					return gone[sha256.Sum256([]byte(c))]
 				}); ok {
 					it, changed = b, true
 				}
@@ -2235,8 +2262,10 @@ func othersSeals(who string, ss [][sha256.Size]byte) [][sha256.Size]byte {
 
 // attributeSeals notes, of a Responses request in the conversation key,
 // the seals not known yet as sealed by who answered the conversation
-// last, of cands: they came in its reply. Only a conversation more than
-// one key or account may answer is read for them.
+// last, of cands: they came in its reply. Of one that moved before
+// magpie started (stick.mixed), those before that reply may be another's,
+// and stay unknown. Only a conversation more than one key or account may
+// answer is read for them.
 func attributeSeals(key string, cands []candidate, body []byte) {
 	if len(cands) < 2 || !bodyHas(body, "encrypted_content") {
 		return
@@ -2254,7 +2283,43 @@ func attributeSeals(key string, cands []candidate, body []byte) {
 	if i < 0 {
 		return
 	}
+	if st.mixed {
+		body = lastReply(body)
+	}
 	noteSealed(cands[i].vendor(), seals(body))
+}
+
+// lastReply is a Responses request with no input but the reply it goes on
+// from: the items the model gave last, before what the agent answered them
+// with.
+func lastReply(body []byte) []byte {
+	given := func(it gjson.Result) bool {
+		switch kind := it.Get("type").String(); kind {
+		case "", "message":
+			return it.Get("role").String() == "assistant"
+		case "agent_message":
+			return false
+		default:
+			return !strings.HasSuffix(kind, "_output")
+		}
+	}
+	items := topGet(body, "input").Array()
+	end := len(items)
+	for end > 0 && !given(items[end-1]) {
+		end--
+	}
+	b := []byte(`{"input":[`)
+	start := end
+	for start > 0 && given(items[start-1]) {
+		start--
+	}
+	for i, it := range items[start:end] {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, it.Raw...)
+	}
+	return append(b, "]}"...)
 }
 
 // refuseOthers notes, when who refused sent in the conversation key as
@@ -2265,18 +2330,57 @@ func attributeSeals(key string, cands []candidate, body []byte) {
 // that was all withoutSeals takes out, so asking without every seal
 // would ask the same again.
 func refuseOthers(key, who string, sent []byte) (any, all bool) {
+	out := sealsOut(sent)
+	ss := othersSeals(who, out)
+	noteRefused(key, who, ss)
+	return len(ss) > 0, len(ss) > 0 && len(ss) == len(out)
+}
+
+// sealsOut are the seals withoutSeals would take out of sent.
+func sealsOut(sent []byte) [][sha256.Size]byte {
 	left, ok := withoutSeals(sent)
 	if !ok {
-		return false, false
+		return nil
 	}
 	kept := map[[sha256.Size]byte]bool{}
 	for _, h := range seals(left) {
 		kept[h] = true
 	}
-	out := slices.DeleteFunc(seals(sent), func(h [sha256.Size]byte) bool { return kept[h] })
-	ss := othersSeals(who, out)
-	noteRefused(key, who, ss)
-	return len(ss) > 0, len(ss) == len(out)
+	return slices.DeleteFunc(seals(sent), func(h [sha256.Size]byte) bool { return kept[h] })
+}
+
+// foreignSeals are the seals to leave out of sent, a request from a client
+// of from in the conversation key, when who turned it away without saying
+// why (unnamedRefusal): each that who isn't known to have sealed. There are
+// none unless the conversation is known to carry another's: one whose
+// sealer is known (sealedWho), or one of a conversation others answered
+// too before magpie started (stick.mixed).
+func foreignSeals(key, who string, from provider.Protocol, sent []byte) map[[sha256.Size]byte]bool {
+	ss := sealsOut
+	if from != provider.Responses {
+		ss = func(sent []byte) [][sha256.Size]byte { return carriedSeals(from, sent) }
+	}
+	out := map[[sha256.Size]byte]bool{}
+	for _, h := range othersSeals(who, ss(sent)) {
+		out[h] = true
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sticks.Lock()
+	st, ok := stickOf(key)
+	sticks.Unlock()
+	if ok && st.mixed {
+		return out
+	}
+	sealedWho.Lock()
+	defer sealedWho.Unlock()
+	for h := range out {
+		if _, known := sealedWho.m[h]; known {
+			return out
+		}
+	}
+	return nil
 }
 
 // withoutSeals takes out of a Responses request's input what is sealed,

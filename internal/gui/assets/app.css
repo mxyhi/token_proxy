@@ -6031,6 +6031,8 @@ input.words.remote-key { width: 160px; }
    does not move when the inputs are replaced. */
 .bark-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; min-height: var(--field-h, 27px); max-width: 100%; }
 .bark-box input.words { width: 180px; }
+/* ntfy's rows: in a narrow window what they hold goes on more lines, and the name stays whole */
+:is(#ntfyRow, #ntfyServerRow) .who { flex: 1 0 auto; }
 .bark-box code { font-size: 12.5px; color: var(--muted); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; max-width: 220px; }
 .warm-at .warm-rm, .warm-at .warm-add { min-width: 24px; height: 26px; padding: 0 6px; font-size: 14px; line-height: 1; }
 .row.pref .sub .warn { color: var(--amber); }
@@ -6541,6 +6543,22 @@ body.panel .modal { padding: 16px 12px; }
   body.web #gatewayKeys .acc.with-limit > .gw-key-more { position: static; }
   body.web #gatewayKeys .acc.with-limit > .plan { flex: 0 1 auto; }
   body.web #gatewayKeys .acc > :is(.key-limit, .key-spend) { flex-basis: 100%; margin-right: 0; }
+}
+/* An account's line is two on a phone: who it is, its plan and the refresh,
+   then its caps, ticks, ⋯ and what ends it. On one, five controls left a
+   name four letters and ran the last past the row (ErEbus on Discord). The
+   break is a box of its own, so what follows keeps the order it is tabbed in. */
+@media (max-width: 600px) {
+  body.web .acc:not(.signed-out) > .acc-line { flex-wrap: wrap; row-gap: 4px; padding-left: 25px; }
+  body.web .acc:not(.signed-out) > .acc-line::before { content: ""; order: 1; flex: 0 0 100%; height: 0; margin-block: -2px; }
+  body.web .acc:not(.signed-out) > .acc-line > * { order: 2; }
+  body.web .acc:not(.signed-out) > .acc-line > :is(:first-child, .acct-who, .n, .plan, .quota-refresh) { order: 0; }
+  body.web .acc:not(.signed-out) > .acc-line > :first-child { margin-left: -25px; }
+  body.web .acc:not(.signed-out) > .acc-line > :is(.acct-who, .n) { flex: 1 1 0; }
+  body.web .acc:not(.signed-out) > .acc-line > .plan { flex: 0 1 auto; max-width: 45%; }
+  body.web .acc:not(.signed-out) > .acc-line > .grow { flex-basis: 1px; margin-left: -9px; } /* its own gap, or German's Make first wraps at 390px; the 1px keeps it off the break's line */
+  /* taken at 44 with the finger, drawn no taller than the pill beside it */
+  body.web .acc:not(.signed-out) > .acc-line > .text { margin: -9px 0 -9px auto; padding-inline: 4px; }
 }
 /* the longest strips on a phone's own width: the whole line, each choice
    sitting closer to the next, which keeps most of them on one */

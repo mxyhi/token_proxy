@@ -3,6 +3,7 @@ package gui
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yetone/magpie/internal/settings"
@@ -478,16 +479,16 @@ func busyNothing[T any](t *testing.T, what string, c <-chan T) {
 // only while a step waits on one (the debounce, each frame of the beat),
 // none idle, and puts a beating bird back still when stopped.
 func TestRunTrayBusyFollowsEdges(t *testing.T) {
+	synctest.Test(t, trayBusyFollowsEdges)
+}
+
+func trayBusyFollowsEdges(t *testing.T) {
 	f := newFakeTrayBusy()
-	// a cap-0 poke: each send returns once runTrayBusy took it, so what it
-	// did before it is done; settle pokes twice, the second a barrier for
-	// the first
 	poke, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	settle := func() { poke <- struct{}{}; poke <- struct{}{} }
 	go func() { defer close(done); runTrayBusy(f.env(), poke, stop) }()
 
 	// idle at start: no act, no timer
-	poke <- struct{}{} // the start's look is done once this is taken
+	synctest.Wait()
 	busyNothing(t, "act while idle", f.acts)
 	busyNothing(t, "timer while idle", f.armed)
 
@@ -512,12 +513,11 @@ func TestRunTrayBusyFollowsEdges(t *testing.T) {
 	}
 	// an edge between two frames: no frame early, the same frame's wake
 	f.set(at-time.Millisecond, 2)
-	settle()
+	poke <- struct{}{}
+	synctest.Wait()
 	busyNothing(t, "act on an edge between frames", f.acts)
-	for range 2 {
-		if d := busyRecv(t, "the frame's timer again", f.armed); d != time.Millisecond {
-			t.Fatalf("timer %v after an edge, want the rest of the frame's 1ms", d)
-		}
+	if d := busyRecv(t, "the frame's timer again", f.armed); d != time.Millisecond {
+		t.Fatalf("timer %v after an edge, want the rest of the frame's 1ms", d)
 	}
 
 	// stopped mid-beat (Settings turned it off): still again, no timer left
@@ -534,12 +534,16 @@ func TestRunTrayBusyFollowsEdges(t *testing.T) {
 // and looks again every busyAwayEvery; seen again, it beats. Nobody is asked
 // with nothing in flight, nor more often than that with something.
 func TestRunTrayBusyStillWhileAway(t *testing.T) {
+	synctest.Test(t, trayBusyStillWhileAway)
+}
+
+func trayBusyStillWhileAway(t *testing.T) {
 	f := newFakeTrayBusy()
 	poke, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() { defer close(done); runTrayBusy(f.env(), poke, stop) }()
 	defer func() { close(stop); <-done }()
 
-	poke <- struct{}{}
+	synctest.Wait()
 	if n := f.asked.Load(); n != 0 {
 		t.Fatalf("asked %d times whether anybody is there with nothing in flight, want none", n)
 	}
@@ -551,8 +555,8 @@ func TestRunTrayBusyStillWhileAway(t *testing.T) {
 		at += busyRecv(t, "a timer", f.armed)
 		f.set(at, 1)
 		f.fire <- busyAt(at)
-		poke <- struct{}{} // taken once the wake's look is done
-		busyRecv(t, "the wake's timer", f.armed)
+		// A second poke could win the select and cancel the pending wake.
+		synctest.Wait()
 		select {
 		case did = <-f.acts:
 		default:

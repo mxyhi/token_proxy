@@ -3425,8 +3425,17 @@ func memberGroupsIn(entries []Entry) map[string][]string {
 
 // DeleteGroup removes a group of the user's; one magpie found is hidden,
 // to come back with ShowGroup. A group another has in it, or classifies
-// with, stays until it is taken out of that one.
+// with, stays until it is taken out of that one, and one a job is on until
+// that has another model (GroupInUse). The agents on it are moved by
+// agent.DeleteGroup, which every surface removes a group with.
 func DeleteGroup(id string) error {
+	if err := groupsInUse([]string{id}); err != nil {
+		return err
+	}
+	return deleteGroup(id)
+}
+
+func deleteGroup(id string) error {
 	f, err := read()
 	if err != nil {
 		return err
@@ -3492,9 +3501,9 @@ func groupsGone(ids []string) {
 
 // DeleteGroups removes several groups at once, as DeleteGroup does each
 // (lc on Discord: they could only be removed one at a time). It is all or
-// none: refused, before any is removed, when one isn't there or a group
-// left holds one as a member or classifier; one held only by another of
-// them goes after it.
+// none: refused, before any is removed, when one isn't there, a group left
+// holds one as a member or classifier, or a job is on one (GroupInUse);
+// one held only by another of them goes after it.
 func DeleteGroups(ids []string) error {
 	in := map[string]bool{}
 	var left []string
@@ -3524,11 +3533,14 @@ func DeleteGroups(ids []string) error {
 			}
 		}
 	}
+	if err := groupsInUse(left); err != nil {
+		return err
+	}
 	for len(left) > 0 {
 		var next []string
 		var last error
 		for _, id := range left {
-			if err := DeleteGroup(id); err != nil {
+			if err := deleteGroup(id); err != nil {
 				next, last = append(next, id), err
 			}
 		}

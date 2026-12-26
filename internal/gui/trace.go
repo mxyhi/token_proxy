@@ -18,6 +18,7 @@ import (
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/usage"
+	"github.com/yetone/magpie/internal/usageapi"
 )
 
 // traceJSON is the gateway's routing trace since the page last asked.
@@ -354,8 +355,10 @@ func publicRefs() func(string) string {
 // pick, the group and the groups in it (未寒 on Discord: the live view
 // still said group/auto-<model>). The gateway keeps group/auto-<slug> in
 // the trace and its history (provider.CanonicalRef); r's own pointers are
-// the trace's, so what changes is copied first.
+// the trace's, so what changes is copied first. Its levels are by their
+// names too (gateway.Route.NamedLevels).
 func publicRoute(r gateway.Route, pub func(string) string) gateway.Route {
+	r = r.NamedLevels()
 	r.Model = pub(r.Model)
 	if r.For != nil {
 		f := *r.For
@@ -677,7 +680,7 @@ func traceRoutes(mux *http.ServeMux) {
 			writeJSON(rw, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(rw, map[string]any{"plan": plan})
+		writeJSON(rw, map[string]any{"plan": usageapi.StagePlan(plan)})
 	})
 	mux.HandleFunc("GET /api/gateway/trace", func(rw http.ResponseWriter, r *http.Request) {
 		gw := served.Load()

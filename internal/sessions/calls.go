@@ -275,6 +275,7 @@ func callsFor(since time.Time, session, agent string) []Call {
 	if !since.IsZero() {
 		keep = make([]bool, len(files))
 		sinceNano := since.UnixNano()
+		changedSince := since.Add(-lateLineLeast) // see lateLine
 		mu.Lock()
 		for i, f := range files {
 			if st := cache[f.path]; st != nil && st.Size == f.size && st.Mod == f.mod.UnixNano() && !st.Last.IsZero() && !st.Last.Before(since) {
@@ -282,6 +283,11 @@ func callsFor(since time.Time, session, agent string) []Call {
 			}
 		}
 		mu.Unlock()
+		for i := range files {
+			if t := lateLineOf(&files[i]); !t.IsZero() && !t.Before(since) {
+				keep[i] = true
+			}
+		}
 		callsMu.Lock()
 		for i, f := range files {
 			mayHave := false
@@ -292,7 +298,7 @@ func callsFor(since time.Time, session, agent string) []Call {
 					mayHave = true // file changed since last call read
 				}
 			} else {
-				mayHave = keep[i] || !f.changedTime().Before(since)
+				mayHave = keep[i] || !f.changedTime().Before(changedSince)
 			}
 			keep[i] = mayHave
 			if mayHave {
@@ -1714,30 +1720,15 @@ type CallSource struct {
 	// else zero (meaning Modified stands).
 	Changed time.Time
 	// Latest is the latest timestamp already parsed from this file at
-	// (Size, Modified) in sessions' cache, or zero if unknown.
+	// (Size, Modified) in sessions' cache, or zero if unknown. With no
+	// parses in memory it is known for the files whose last line is a second
+	// or more after Modified, those Modified alone would hide.
 	Latest time.Time
 	// WSL is the distro the file is in, "" for this computer's
 	WSL string
 }
 
 func CallSources() []CallSource { return callSourcesOf(callSources()) }
-
-// CallSourcesAndCodexIdentities is CallSources and CodexIdentities from one
-// walk of the Codex folders. The Requests page asks for both on every
-// rebuild, and the walk lstat()s each rollout: twice over 12k rollouts was
-// ~150ms of each rebuild.
-func CallSourcesAndCodexIdentities() ([]CallSource, map[string]CodexIdentity) {
-	codex := codexFiles()
-	// Refresh Codex summary parses before building CallSources so Latest is
-	// populated for changed rollouts whose NTFS ModTime stayed frozen.
-	identities := codexIdentitiesOf(codex)
-	// the listing is let go once its sources are taken: made new on each
-	// Requests and effort ask, it was ~100 MB of a minute of polls (#2278)
-	fs := callSourcesInto(listingBuf(), codex)
-	sources := callSourcesOf(fs)
-	putListingBuf(fs)
-	return sources, identities
-}
 
 // listingBufs are listings a read takes and lets go of before it ends,
 // kept on a shelf: a sync.Pool, emptied by the collections a poll makes
@@ -1760,13 +1751,19 @@ func callSourcesOf(fs []file) []CallSource {
 	pruneCalls(fs)
 	dropRelisted(fs)      // a kept call read from a live file again counts there only
 	kept := keptSources() // the calls of files no longer there (kept_calls.go)
-	out := make([]CallSource, 0, len(fs)+len(kept))
-	for _, f := range fs {
+	out := make([]CallSource, len(fs), len(fs)+len(kept))
+	fillCallSources(out, fs)
+	return append(out, kept...)
+}
+
+// fillCallSources makes out the sources of fs, one for one.
+func fillCallSources(out []CallSource, fs []file) {
+	for i, f := range fs {
 		var changed time.Time
 		if f.changedDelta != 0 {
 			changed = f.changedTime()
 		}
-		out = append(out, CallSource{
+		out[i] = CallSource{
 			Path:     f.path,
 			Key:      f.key,
 			Agent:    f.agent,
@@ -1774,9 +1771,10 @@ func callSourcesOf(fs []file) []CallSource {
 			Modified: f.mod.Time(),
 			Changed:  changed,
 			WSL:      f.m().wsl,
-		})
+		}
 	}
-	// Populate Latest from in-memory parses matching (Size, Modified) so
+	// Populate Latest from in-memory parses matching (Size, Modified), and
+	// from what is noted of files with a line after their ModTime, so
 	// callers pruning by since never skip a file whose ModTime lagged behind
 	// its parsed events. Locks are taken separately, never nested.
 	mu.Lock()
@@ -1786,6 +1784,11 @@ func callSourcesOf(fs []file) []CallSource {
 		}
 	}
 	mu.Unlock()
+	for i := range fs {
+		if out[i].Latest.IsZero() {
+			out[i].Latest = lateLineOf(&fs[i])
+		}
+	}
 	callsMu.Lock()
 	for i, f := range fs {
 		if m, ok := callMeta[f.path]; ok && m.size == f.size && m.mod == f.mod.UnixNano() && m.latest != 0 {
@@ -1795,7 +1798,6 @@ func callSourcesOf(fs []file) []CallSource {
 		}
 	}
 	callsMu.Unlock()
-	return append(out, kept...)
 }
 
 // ReadCallSource returns immutable calls for one source. Independent files can

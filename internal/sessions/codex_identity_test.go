@@ -90,8 +90,8 @@ func TestCodexIdentityParentChainsAndSummaryCache(t *testing.T) {
 			t.Errorf("identity %s = %+v, want %+v", id, got, want)
 		}
 	}
-	if sources, ids := CallSourcesAndCodexIdentities(); !reflect.DeepEqual(sources, CallSources()) || !reflect.DeepEqual(ids, CodexIdentities()) {
-		t.Fatalf("one walk for both differs: %d sources, %d identities", len(sources), len(ids))
+	if l := ListCallSources(); !reflect.DeepEqual(l.Sources, sortedCallSources()) || !reflect.DeepEqual(l.Identities, CodexIdentities()) {
+		t.Fatalf("one walk for both differs: %d sources, %d identities", len(l.Sources), len(l.Identities))
 	}
 
 	listed := map[string]Session{}
@@ -299,7 +299,10 @@ func TestCodexIdentitiesKeptWhileNoRolloutChanges(t *testing.T) {
 	built := func() map[string]CodexIdentity {
 		mu.Lock()
 		defer mu.Unlock()
-		return codexIdentitiesBuilt(append(codexFiles(), wslFiles("codex")...))
+		loadCache()
+		files := append(codexFiles(), wslFiles("codex")...)
+		refresh(files, nil)
+		return codexIdentitiesBuilt(codexIdentitiesFrom(files))
 	}
 	same := func(a, b map[string]CodexIdentity) bool {
 		return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()

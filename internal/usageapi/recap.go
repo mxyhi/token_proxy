@@ -7,10 +7,13 @@ package usageapi
 // and the models, agents and providers with the most tokens, and the
 // heatmap's days (HeatmapContext) for the days used and the busiest one. A
 // day the heatmap's 53 weeks don't reach is read from a picked range of 60
-// days or fewer, which the index sums a day each.
+// days or fewer, which the index sums a day each, or an hour each when the
+// range is one day (#10721).
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,10 +39,36 @@ type Recap struct {
 	// Days is how many days had a call, Busiest the one with the most
 	Days    int        `json:"days"`
 	Busiest *usage.Day `json:"busiest,omitempty"`
-	// the most tokens first, at most RecapTop each
+	// The page counts tokens without the cache's, or with them when the
+	// reader has it so: the lists are ranked and cut both ways, for a list
+	// cut by one lacks a row the other has at its top (#10722)
+	RecapLists
+	WithCache RecapLists `json:"with_cache"`
+}
+
+// RecapLists are the models, agents and providers with the most tokens, the
+// most first, at most RecapTop each.
+type RecapLists struct {
 	Models    []Share `json:"models"`
 	Agents    []Share `json:"agents"`
 	Providers []Share `json:"providers"`
+}
+
+// recapLists are the lists of by, whose own are the most tokens first.
+func recapLists(by map[string][]Share) RecapLists {
+	top := func(s []Share) []Share { return append([]Share{}, s[:min(len(s), RecapTop)]...) }
+	out := RecapLists{Models: top(by["model"]), Agents: top(by["agent"]), Providers: top(by["provider"])}
+	// a model's logo is its provider's, as the Overview shows it: the one
+	// that served most of its tokens this year (modelAt is the most first)
+	for i := range out.Models {
+		for _, at := range by["modelAt"] {
+			if _, model, _ := strings.Cut(at.ID, "/"); model == out.Models[i].ID {
+				out.Models[i].Icon = at.Icon
+				break
+			}
+		}
+	}
+	return out
 }
 
 // recapChunk is the most days one range read for the days before the
@@ -63,7 +92,7 @@ func RecapOf(ctx context.Context, year int, zone *time.Location) (Recap, error) 
 	if year == now.Year() {
 		last = now
 	}
-	out := Recap{Year: year, To: last.Format(time.DateOnly), Years: []int{now.Year()}, Models: []Share{}, Agents: []Share{}, Providers: []Share{}}
+	out := Recap{Year: year, To: last.Format(time.DateOnly), Years: []int{now.Year()}, RecapLists: recapLists(nil), WithCache: recapLists(nil)}
 	f := usage.Filter{Zone: zone}
 
 	p, ok := usage.RangeOf(first.Format(time.DateOnly), out.To)
@@ -78,18 +107,14 @@ func RecapOf(ctx context.Context, year int, zone *time.Location) (Recap, error) 
 		return Recap{}, err // not a year with no calls
 	}
 	out.Totals = l.Totals
-	top := func(s []Share) []Share { return append([]Share{}, s[:min(len(s), RecapTop)]...) }
-	out.Models, out.Agents, out.Providers = top(l.By["model"]), top(l.By["agent"]), top(l.By["provider"])
-	// a model's logo is its provider's, as the Overview shows it: the one
-	// that served most of its tokens this year (modelAt is the most first)
-	for i := range out.Models {
-		for _, at := range l.By["modelAt"] {
-			if _, model, _ := strings.Cut(at.ID, "/"); model == out.Models[i].ID {
-				out.Models[i].Icon = at.Icon
-				break
-			}
-		}
+	// the ledger's lists count the cache's tokens (usage.Totals.AllTokens)
+	out.WithCache = recapLists(l.By)
+	for _, shares := range l.By {
+		slices.SortFunc(shares, func(a, b Share) int {
+			return cmp.Or(cmp.Compare(b.Tokens(), a.Tokens()), cmp.Compare(b.Calls, a.Calls), cmp.Compare(a.ID, b.ID))
+		})
 	}
+	out.RecapLists = recapLists(l.By)
 
 	h, err := HeatmapContext(ctx, f)
 	if err != nil {
@@ -113,7 +138,8 @@ func RecapOf(ctx context.Context, year int, zone *time.Location) (Recap, error) 
 		out.Years = append(out.Years, year)
 	}
 	// the days the heatmap doesn't reach, a range of 60 days at most at a
-	// time: each point of its series is a day
+	// time: each point of its series is a day, or an hour of the one day
+	// left over, so points of one date are summed
 	if from := first.Format(time.DateOnly); h.From > from {
 		var early []usage.Day
 		end, _ := time.ParseInLocation(time.DateOnly, h.From, zone)
@@ -138,7 +164,15 @@ func RecapOf(ctx context.Context, year int, zone *time.Location) (Recap, error) 
 				if pt.Calls == 0 {
 					continue
 				}
-				early = append(early, usage.Day{Date: pt.Time.In(zone).Format(time.DateOnly), Calls: pt.Calls, Tokens: pt.AllTokens(), Cost: pt.Cost, Unpriced: pt.Unpriced})
+				date := pt.Time.In(zone).Format(time.DateOnly)
+				if len(early) == 0 || early[len(early)-1].Date != date {
+					early = append(early, usage.Day{Date: date})
+				}
+				d := &early[len(early)-1]
+				d.Calls += pt.Calls
+				d.Tokens += pt.AllTokens()
+				d.Cost += pt.Cost
+				d.Unpriced += pt.Unpriced
 			}
 		}
 		days = append(early, days...)

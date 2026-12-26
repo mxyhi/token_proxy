@@ -49,6 +49,7 @@ const KEYS = ["Share…", "Shared…", "Share {name}", "{name} is shared", "Titl
   "{n} models left out: not in your magpie", "1 rule left out with them", "Added {name}", "Done", "Replaced {name}",
   "Not in your magpie, left out: {models}", "The same model from your own provider: {models}", "Sent to another of your models: {models}",
   "Group gallery", "Search shared groups", "Most used", "Newest", "Like", "{here} of {n} models in your magpie",
+  "The models its patterns match are listed.", "The models its patterns match are listed; {n} more only as a number.", "{n} more not named", "1 more not named",
   "used by 1", "used by {n}", "Yours", "Imported", "No shared group matches", "No group is shared yet",
   "This group is no longer shared: its author stopped sharing it, or it was taken down", "Sharing isn't available in this magpie",
   "Couldn't reach usemagpie.ai: {error}", "None of its models is in your magpie: add a provider that serves one first",
@@ -65,7 +66,7 @@ const BARE = { id: "g8", url: "https://usemagpie.ai/g/g8", title: "Bare", versio
 function plan(use) {
   const m = [{ shared: "a/x", here: "a/x", served: true, same: ["b/x"] }, { shared: "custom/y", here: "" }];
   if (use && "a/x" in use) m[0].here = use["a/x"];
-  return { name: "One", routing: "order", members: m, rules: 1, dropped: 1, empty: !m[0].here };
+  return { name: "One", routing: "order", members: m, rules: 1, dropped: 1, empty: !m[0].here, serves: 1, of: 2 };
 }
 
 function serve(lang, posts, start = {}) {
@@ -74,6 +75,7 @@ function serve(lang, posts, start = {}) {
     group("two", "Two", ["a/m"]),
     group("auto-x", "x", ["a/x", "b/x"], { auto: true }),
   ];
+  for (const g of list) if (start.notes?.[g.id]) g.note = start.notes[g.id];
   let links = start.links || {};
   // what another computer did to the share (groups/status), and what
   // stands in the way here: a test sets them
@@ -109,7 +111,7 @@ function serve(lang, posts, start = {}) {
       if (act !== "community" && act !== "updates" && act !== "savings" && act !== "saved" && act !== "status") posts.push([act, b]);
       switch (act) {
         case "share": return json({ ...groups(), shared: SHARED });
-        case "public": return json({ shared: { magpie: "routing-group", version: 1, group: { name: "One", members: ["custom/x", "deepseek/deepseek-v4"] } } });
+        case "public": return json({ shared: { magpie: "routing-group", version: 1, group: { name: "One", members: ["custom/x", "deepseek/deepseek-v4"], match: ["custom/glm-*"] }, models: ["custom/glm-5.2"], unnamed: 3 } });
         case "token": return json({ token: TOKEN });
         case "status": {
           if (!look.status.gone) return json({ status: look.status });
@@ -131,7 +133,18 @@ function serve(lang, posts, start = {}) {
         case "unpublish": { const { [b.id]: _, ...rest } = links; links = rest; return json(groups()); }
         case "community": return json({ groups: [CARD, BARE], more: false });
         case "like": return json({ likes: b.on ? 3 : 2 });
-        case "updates": posts.asked = (posts.asked || 0) + 1; await start.held; return json({ updates: look.updates });
+        case "updates": {
+          posts.asked = (posts.asked || 0) + 1;
+          await start.held;
+          // one taken by itself as it was asked for: the groups come along
+          if (look.took) { links = { ...links, one: { ...links.one, version: look.took } }; list = list.map((g) => (g.id === "one" ? { ...g, name: "One anew" } : g)); }
+          return json({ updates: look.updates, ...(look.took ? { groups: groups() } : {}) });
+        }
+        case "auto": {
+          if (look.noauto) return json({ error: "the disk is full" }, 500);
+          links = { ...links, [b.id]: { ...links[b.id], auto: b.on } };
+          return json(groups());
+        }
         case "passover": { from = { ...from, two: { ...from.two, seen: b.version } }; return json(groups()); }
         case "preview": case "import": {
           if (act === "preview" && String(b.text).startsWith("mgs_")) return json({ text: "", manage: true, source: { ...CARD, id: "abc" }, plan: plan(b.use), into: "two" });
@@ -248,6 +261,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // Advanced: what goes out, and the group as text
       await sheet.locator("details.advanced summary").click();
       await page.waitForFunction(() => document.querySelector(".rt-gshare-json")?.textContent.includes("custom/x"));
+      // the models its patterns match, and how many go only as a number
+      const goes = JSON.parse(await sheet.locator(".rt-gshare-json").textContent());
+      assert.deepEqual([goes.models, goes.unnamed], [["custom/glm-5.2"], 3]);
+      const told = await sheet.locator("details.advanced .hint").first().textContent();
+      const listed = await say("The models its patterns match are listed; {n} more only as a number.", { n: 3 });
+      assert(told.endsWith(listed), told);
+      assert.match(told.slice(0, -listed.length), /[^ ] $|。$/, "how the two sentences meet");
       await sheet.locator("details.advanced button.text").click();
       await status("{name} copied: paste it into Import on another magpie's Routing page", { name: "One" });
       assert.deepEqual(posts.splice(0), [["public", { id: "one" }], ["share", { id: "one" }], ["copy", SHARED]]);
@@ -488,6 +508,58 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(errors, []);
   });
 
+  // NG_shiyu on X: the note is what a share is described with. The sheet
+  // opens with it, says it will be public, and types nothing back into it
+  for (const [lang, width] of [...LANGS.map((l) => [l, 420]), ["ko", 420], ["zh", 1280]]) {
+    test(`${engine} ${lang} ${width}: a group's note opens in its share sheet`, async (t) => {
+      const url = "https://usemagpie.ai/g/abc";
+      const two = { id: "abc", url, version: 3, title: "Old", description: "as it was", public: true, opens: { title: "Two", description: "for the office", author: "ann", public: false } };
+      const { page, errors, posts, say, status, snap } = await open(t, engine, lang, "", width, { links: { two }, updates: {}, notes: { one: "my own card", two: "for the office" } });
+      const sheet = page.locator("#modal .rt-gshare"), about = sheet.locator("textarea"), hint = sheet.locator(".fld .hint");
+      const share = async (id, item) => {
+        await page.locator(`.rt-group[data-id=${id}] .main`).click({ button: "right" });
+        await page.locator(".row-menu").getByRole("menuitem", { name: await say(item), exact: true }).click();
+        await sheet.waitFor();
+      };
+      await share("one", "Share…");
+      assert.equal(await about.inputValue(), "my own card");
+      assert.equal(await hint.textContent(), await say("This is the group’s note. Once shared, anyone can read it."));
+      await within(hint, "the note's hint", width);
+      const pads = await sheet.locator("input:not([type=checkbox]), textarea").evaluateAll((all) => all.map((e) => getComputedStyle(e).paddingLeft));
+      assert.deepEqual(pads, ["9px", "9px", "9px"], "the words sit on their field's edge");
+      // the sheet in place, not on its way there
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect.getComputedTiming().endTime === Infinity));
+      // Description's name: level with its first line, or over it on a phone
+      const [named, box] = [await sheet.locator("label:has(+ div > textarea)").evaluate((e) => {
+        const r = document.createRange();
+        r.selectNodeContents(e);
+        const b = r.getBoundingClientRect();
+        return { mid: (b.top + b.bottom) / 2, bottom: b.bottom, right: b.right };
+      }), await about.boundingBox()];
+      if (named.right <= box.x) assert(Math.abs(named.mid - box.y - 15) <= 2, `Description's name is ${named.mid - box.y}px down its field`);
+      else assert(named.bottom <= box.y, "Description's name is over its words");
+      await snap(`note-${width}`);
+      // something else typed is no note
+      await about.fill("for everyone");
+      assert(await hint.isHidden(), "words typed for the share are called the note");
+      await about.fill("my own card");
+      assert(await hint.isVisible(), "the note typed again isn't said to be it");
+      await sheet.locator(".rt-gshare-go").click();
+      await status("{name} is shared: its link is copied", { name: "One" });
+      const sent = posts.splice(0).filter(([act]) => act !== "copy");
+      assert.deepEqual(sent, [["publish", { id: "one", meta: { title: "One", description: "my own card", author: "", public: true } }]]);
+      await sheet.locator(".rt-gshare-stop").waitFor();
+      assert.equal(await hint.count(), 0, "a note already shared is said to go out");
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      // shared before, its note written since: as the server says it opens
+      await share("two", "Shared…");
+      assert.deepEqual([await sheet.locator("input:not([type=checkbox])").first().inputValue(), await about.inputValue(), await hint.isVisible()], ["Two", "for the office", true]);
+      if (lang !== "en") assert.notEqual(await hint.textContent(), "This is the group’s note. Once shared, anyone can read it.", "in English");
+      assert.deepEqual(errors, []);
+    });
+  }
+
   for (const [lang, width] of [...LANGS.map((l) => [l, 420]), ["zh", 980]]) {
     test(`${engine} ${lang} ${width}: the management token is copied, and another computer's changes told`, async (t) => {
       const { page, errors, posts, say, status, scrolled, snap } = await open(t, engine, lang, "", width);
@@ -658,6 +730,64 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await redraw();
       await up.waitFor();
       assert.equal(posts.asked, 2);
+      // taken by itself as it was asked for: the row is the group it is now
+      posts.look.updates = {};
+      posts.look.took = 2;
+      await later(61);
+      await redraw();
+      await page.locator(".rt-group[data-id=one]", { hasText: "One anew" }).waitFor();
+      await up.waitFor({ state: "detached" });
+      assert.equal(posts.asked, 3);
+      assert.deepEqual(errors, []);
+    });
+
+    // the same person's: newer versions from another computer taken with
+    // nobody asked, once ticked under Advanced of the share's sheet
+    test(`${engine} ${lang} ${width}: a shared group takes newer versions once ticked`, async (t) => {
+      const { page, errors, posts, say, status, scrolled, snap } = await open(t, engine, lang, "", width);
+      const before = await scrolled(), look = posts.look;
+      const sheet = page.locator("#modal .rt-gshare"), tick = sheet.locator(".rt-gshare-auto"), box = tick.locator("input");
+      const adv = sheet.locator("details.advanced summary");
+      const shareIt = async (item) => {
+        await page.locator(".rt-group[data-id=one] .main").click({ button: "right" });
+        await page.locator(".row-menu").getByRole("menuitem", { name: await say(item), exact: true }).click();
+        await sheet.waitFor();
+      };
+      await shareIt("Share…");
+      await adv.click();
+      assert.equal(await tick.count(), 0, "a group not shared yet");
+      await sheet.locator(".rt-gshare-go").click();
+      await sheet.locator(".rt-gshare-stop").waitFor();
+      assert.equal(await tick.isVisible(), false, "it isn't under Advanced");
+      await adv.click();
+      await tick.waitFor();
+      assert.equal(await box.isChecked(), false, "on with nobody asking for it");
+      assert.equal((await tick.innerText()).trim(), await say("Update the group on this computer automatically"));
+      assert.equal(await tick.getAttribute("title"), await say("When another of your computers shares a newer version. If you changed the group here too, yours stays and you look first."));
+      if (lang !== "en") assert.notEqual((await tick.innerText()).trim(), "Update the group on this computer automatically", `said in ${lang}`);
+      await within(sheet, "share sheet", width);
+      await within(tick, "the tick", width);
+      await snap(`auto-${width}`);
+      // not saved: as it was, and why. What goes out is read on the side
+      const asked = () => posts.splice(0).filter(([act]) => act === "auto");
+      look.noauto = true;
+      await tick.click();
+      await status("the disk is full");
+      assert.equal(await box.isChecked(), false, "ticked with nothing saved");
+      look.noauto = false;
+      await tick.click();
+      await page.waitForFunction(() => { const b = document.querySelector(".rt-gshare-auto input"); return b.checked && !b.disabled; });
+      assert.deepEqual(asked(), [["auto", { id: "one", on: true }], ["auto", { id: "one", on: true }]]);
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      await shareIt("Shared…");
+      await adv.click();
+      await tick.waitFor();
+      assert(await box.isChecked(), "forgotten once the sheet closed");
+      await tick.click();
+      await page.waitForFunction(() => { const b = document.querySelector(".rt-gshare-auto input"); return !b.checked && !b.disabled; });
+      assert.deepEqual(asked(), [["auto", { id: "one", on: false }]]);
+      assert.equal(await scrolled(), before, "a click moved the page");
       assert.deepEqual(errors, []);
     });
 

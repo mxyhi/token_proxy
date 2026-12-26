@@ -121,12 +121,12 @@ function anthropicMark() {
 const TRAY_WORDS = {
   "Allowances in the menu bar": "Allowances in the tray",
   "Menu bar windows": "Tray windows",
-  "Menu bar refresh": "Tray refresh",
+  "Menu bar allowance reads": "Tray allowance reads",
   "Menu bar Claude logo": "Tray Claude logo",
   "Menu bar pace": "Tray pace",
   "Menu bar cost": "Tray cost",
   "Menu bar currency": "Tray currency",
   "What magpie's requests cost, beside their tokens in the menu bar and its tooltip; off, the tokens alone": "What magpie's requests cost, beside their tokens in the tray and its tooltip; off, the tokens alone",
   "How much of each window is used, or how much is left, on the Usage page, the panel and the menu bar": "How much of each window is used, or how much is left, on the Usage page, the panel and the tray",
-  "When I ask: opening or refreshing the Usage page, a card's refresh, and magpie quota or accounts read them; routing, the menu bar and alerts go by the last reading till then. An account a vendor turns away for its quota is still read.": "When I ask: opening or refreshing the Usage page, a card's refresh, and magpie quota or accounts read them; routing, the tray and alerts go by the last reading till then. An account a vendor turns away for its quota is still read.",
+  "When I ask: opening or refreshing the Usage page or the menu bar panel's allowances, a card's refresh, and magpie quota or accounts read them; routing, the menu bar and alerts go by the last reading till then. An account a vendor turns away for its quota is still read.": "When I ask: opening or refreshing the Usage page or the tray panel's allowances, a card's refresh, and magpie quota or accounts read them; routing, the tray and alerts go by the last reading till then. An account a vendor turns away for its quota is still read.",
 };

@@ -2,6 +2,7 @@ package usageapi
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -10,6 +11,18 @@ import (
 	"github.com/yetone/magpie/internal/usage"
 )
 
+// recapHome gives a test a home of its own with no calls, and holds the
+// usage clock at now.
+func recapHome(t *testing.T, now time.Time) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	old := usage.Clock
+	usage.Clock = func() time.Time { return now }
+	t.Cleanup(func() { usage.Clock = old })
+}
+
 // A year's recap (0x0717_ on X) sums that year's calls alone, starts at its
 // first day with a call when that is after January 1, names the models,
 // agents and providers with the most tokens, and counts the days used and
@@ -17,15 +30,8 @@ import (
 // the index's own sums of a picked range, and so is the year before, which
 // it offers once that year has a call.
 func TestRecapOfAYear(t *testing.T) {
-	h := t.TempDir()
-	t.Setenv("HOME", h)
-	t.Setenv("USERPROFILE", h)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
 	zone := time.UTC
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, zone)
-	old := usage.Clock
-	usage.Clock = func() time.Time { return now }
-	t.Cleanup(func() { usage.Clock = old })
+	recapHome(t, time.Date(2026, 12, 19, 12, 0, 0, 0, zone))
 	at := func(y int, m time.Month, d, hour int) time.Time { return time.Date(y, m, d, hour, 0, 0, 0, zone) }
 	call := func(when time.Time, agent, prov, model string, in int) {
 		usage.Append(usage.Record{Time: when, Agent: agent, Provider: prov, Model: model, Input: in, Output: 10, Status: 200})
@@ -103,14 +109,7 @@ func TestRecapOfAYear(t *testing.T) {
 // A year with no call has no first day, no busiest day and nothing named,
 // and offers this year alone.
 func TestRecapOfAnEmptyYear(t *testing.T) {
-	h := t.TempDir()
-	t.Setenv("HOME", h)
-	t.Setenv("USERPROFILE", h)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	old := usage.Clock
-	usage.Clock = func() time.Time { return now }
-	t.Cleanup(func() { usage.Clock = old })
+	recapHome(t, time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
 	r, err := RecapOf(context.Background(), 0, time.UTC)
 	if err != nil {
 		t.Fatal(err)
@@ -118,4 +117,104 @@ func TestRecapOfAnEmptyYear(t *testing.T) {
 	if r.Calls != 0 || r.From != "" || r.Days != 0 || r.Busiest != nil || len(r.Models) != 0 || !slices.Equal(r.Years, []int{2026}) {
 		t.Errorf("an empty year's recap: %+v", r)
 	}
+}
+
+// A year's days before the heatmap's weeks are read a range at a time, and
+// a range of one day comes back an hour each: its hours are one day of the
+// recap, not one each (#10721). The heatmap starts 180, 61 and 362 days
+// into 2025 here, so the last range has 60 days, one and two.
+func TestRecapDayBeforeTheHeatmapIsOneDay(t *testing.T) {
+	for _, n := range []int{180, 61, 362} {
+		from := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC).AddDate(0, 0, n)
+		t.Run(from.Format(time.DateOnly), func(t *testing.T) {
+			recapHome(t, from.AddDate(0, 0, 364))
+			// three calls in as many hours of the last day before the
+			// heatmap's, two on its first
+			start := from.AddDate(0, 0, -1)
+			for day, calls := range []int{3, 2} {
+				for i := range calls {
+					usage.Append(usage.Record{Time: start.AddDate(0, 0, day).Add(time.Duration(i) * time.Hour), Agent: "codex", Provider: "openai", Model: "m", Input: 10, Status: 200})
+				}
+			}
+			if h := usage.HeatmapOf(usage.Filter{Zone: time.UTC}); h.From != from.Format(time.DateOnly) {
+				t.Fatalf("the heatmap starts %s, want %s for this case", h.From, from.Format(time.DateOnly))
+			}
+			r, err := RecapOf(context.Background(), 2025, time.UTC)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := start.Format(time.DateOnly)
+			if r.Days != 2 || r.From != want || r.Busiest == nil || r.Busiest.Date != want || r.Busiest.Calls != 3 || r.Busiest.Tokens != 30 {
+				t.Errorf("%d days from %s, busiest %+v; want 2 from %s, busiest with its 3 calls and 30 tokens", r.Days, r.From, r.Busiest, want)
+			}
+		})
+	}
+}
+
+// The page counts tokens without the cache's or with them, as the reader
+// left it, so a recap names its models, agents and providers by either: the
+// one with the most tokens and little cache is not cut from the first five
+// by those that read a lot from theirs (#10722). Read as the page reads it.
+func TestRecapRanksWithAndWithoutCache(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	type lists struct{ Models, Agents, Providers []Share }
+	read := func(t *testing.T) (plain, cached lists) {
+		t.Helper()
+		r, err := RecapOf(context.Background(), 0, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			lists
+			WithCache lists `json:"with_cache"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.lists, got.WithCache
+	}
+
+	t.Run("the first five", func(t *testing.T) {
+		recapHome(t, now)
+		for i, id := range []string{"m1", "m2", "m3", "m4", "m5", "m6"} {
+			cache := 10000
+			if id == "m6" {
+				cache = 0
+			}
+			usage.Append(usage.Record{Time: now.Add(time.Duration(i-10) * time.Hour), Agent: id, Provider: id, Model: id, Input: 100 * (i + 1), Output: 10, CacheRead: cache, Status: 200})
+		}
+		plain, cached := read(t)
+		check := func(how string, got lists, want ...string) {
+			t.Helper()
+			for list, shares := range map[string][]Share{"models": got.Models, "agents": got.Agents, "providers": got.Providers} {
+				var ids []string
+				for _, s := range shares {
+					ids = append(ids, s.ID)
+				}
+				if !slices.Equal(ids, want) {
+					t.Errorf("%s, %s cache: %v, want %v", list, how, ids, want)
+				}
+			}
+		}
+		check("without", plain, "m6", "m5", "m4", "m3", "m2")
+		check("with", cached, "m5", "m4", "m3", "m2", "m1")
+	})
+
+	// a model two providers served has the logo of the one with the most
+	// of its tokens, counted the same way
+	t.Run("a model's logo", func(t *testing.T) {
+		recapHome(t, now)
+		usage.Append(usage.Record{Time: now.Add(-time.Hour), Agent: "codex", Provider: "deepseek", Model: "m", Input: 100, CacheWrite: 500, Status: 200})
+		usage.Append(usage.Record{Time: now.Add(-2 * time.Hour), Agent: "codex", Provider: "openai", Model: "m", Input: 200, Status: 200})
+		plain, cached := read(t)
+		for want, got := range map[string]lists{"openai": plain, "deepseek": cached} {
+			if len(got.Models) != 1 || len(got.Providers) != 2 || got.Providers[0].ID != want || got.Models[0].Icon == "" || got.Models[0].Icon != got.Providers[0].Icon {
+				t.Errorf("models %+v, providers %+v; want %s first and its logo on the model", got.Models, got.Providers, want)
+			}
+		}
+	})
 }

@@ -1750,6 +1750,37 @@ func liftRests(agent, user string, vendorTill bool) {
 		delete(restingUntil.note, k)
 		liftedLocked(k, now)
 	}
+	dropOver(agent, user, now, func(n LimitNotice) bool { return vendorTill == !n.Until.IsZero() })
+}
+
+// windowMoved ends an account's rests out of quota till a time the vendor
+// gave when that time is one of was, the resets of windows a reading has
+// just found started again (provider.OnMoved): the refusal was for a window
+// that has ended, whatever it was last read at. A rest till another time
+// stands, to be asked again once at most (eased).
+func windowMoved(agent, user string, was []time.Time) {
+	named := func(until time.Time) bool {
+		return slices.ContainsFunc(was, func(t time.Time) bool { return provider.SameReset(t, until) })
+	}
+	if agent == "codex" {
+		liftCodexHoldTill(user, named)
+	}
+	defer saveDropped() // after the lock is let go
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	now := time.Now()
+	for k, r := range restingUntil.note {
+		if r.agent != agent || !strings.EqualFold(r.user, user) || !(r.Why == failQuota || r.Why == failCredit && agent == "codex") {
+			continue
+		}
+		if !(r.By == "resets" || r.By == "retry-after") || !named(restingUntil.m[k]) {
+			continue
+		}
+		delete(restingUntil.m, k)
+		delete(restingUntil.note, k)
+		liftedLocked(k, now)
+	}
+	dropOver(agent, user, now, func(n LimitNotice) bool { return !n.Until.IsZero() && named(n.Until) })
 }
 
 // askOnRenewalLocked has a rest the vendor gave the time of, out of quota
@@ -1819,6 +1850,7 @@ func init() {
 	provider.OnRenewed(renewed)
 	provider.OnStarted(restarted)
 	provider.OnEased(eased)
+	provider.OnMoved(windowMoved)
 	provider.OnCredits(creditsKnown)
 }
 
@@ -4202,9 +4234,11 @@ type weighing struct {
 	expires map[string]time.Time
 
 	// speed is each seat's speed lately, by restID (a group's heads can
-	// be two models on one key): filled only when the routing weighs by
-	// it (routes.Strategy.BySpeed)
-	speed map[string][2]float64
+	// be two models on one key): its ms to the first token, its tokens a
+	// second, and its upload's bytes a second where this request's size
+	// counted (uploadOf). Filled only when the routing weighs by it
+	// (routes.Strategy.BySpeed)
+	speed map[string][3]float64
 
 	// price is what each seat's model costs at the request's time, by
 	// restID (a group's heads can be two models on one key): filled only
@@ -4568,7 +4602,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 	if st.BySpeed {
 		// a map lookup each (speed.go): what was measured as answers
 		// ended, never the usage history
-		wg.speed = map[string][2]float64{}
+		wg.speed = map[string][3]float64{}
 		for i, c := range cs {
 			if c.media || c.decides {
 				// no answer of these is timed, so no turn is spent on
@@ -4580,7 +4614,9 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 				}
 			}
 			seats[i].TTFT, seats[i].TPS = speedOf(c, now)
-			wg.speed[c.restID()] = [2]float64{seats[i].TTFT, seats[i].TPS}
+			var up float64
+			seats[i].Upload, up = uploadOf(c, now)
+			wg.speed[c.restID()] = [3]float64{seats[i].TTFT, seats[i].TPS, up}
 		}
 	}
 	if st.ByPrice {

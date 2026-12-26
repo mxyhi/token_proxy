@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yetone/magpie/internal/groupshare"
@@ -14,13 +15,14 @@ import (
 )
 
 // groupShareCmd: `magpie group share <id> [--title …] [--about …] [--by …]
-// [--unlisted] [--replace] | --stop | --text`, the Routing page's Share…
-// sheet. --replace puts it over a version another computer shared.
+// [--unlisted] [--replace] | --auto on|off | --stop | --text`, the Routing
+// page's Share… sheet. --replace puts it over a version another computer
+// shared; --auto on takes such a version by itself (groupshare.TakeNewer).
 func groupShareCmd(rest []string) error {
-	usage := "magpie group share <id> [--title <title>] [--about <text>] [--by <name>] [--unlisted] [--replace] | --stop | --text\n       magpie group share <link> --stop   (a link a removed group was shared at)"
+	usage := "magpie group share <id> [--title <title>] [--about <text>] [--by <name>] [--unlisted] [--replace] | --auto on|off | --stop | --text\n       magpie group share <link> --stop   (a link a removed group was shared at)"
 	var id string
 	meta := groupshare.Meta{Public: true}
-	stop, text, replace := false, false, false
+	stop, text, replace, auto := false, false, false, ""
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		val := func() (string, error) {
@@ -46,6 +48,10 @@ func groupShareCmd(rest []string) error {
 			text = true
 		case "--replace":
 			replace = true
+		case "--auto":
+			if auto, err = val(); err == nil && auto != "on" && auto != "off" {
+				err = fmt.Errorf("--auto takes on or off, not %q\n%s", auto, usage)
+			}
 		case "-h", "--help":
 			fmt.Println(usage)
 			return nil
@@ -75,6 +81,20 @@ func groupShareCmd(rest []string) error {
 		return err
 	}
 	switch {
+	case auto != "":
+		if err := groupshare.SetAuto(context.Background(), g.ID, auto == "on"); err != nil {
+			return err
+		}
+		if auto == "off" {
+			fmt.Println(green.Render("✓"), "a newer version of", bold.Render(g.Name), "is taken when you review it")
+			return nil
+		}
+		fmt.Println(green.Render("✓"), bold.Render(g.Name), "takes newer versions from your other computers automatically", muted.Render("· changed here meanwhile, it waits for your review"))
+		took, err := groupshare.TakeNewer(context.Background())
+		if slices.Contains(took, g.ID) {
+			fmt.Println("  took version", groupshare.Shared()[g.ID].Version)
+		}
+		return err
 	case text:
 		// the group as text, to paste into another magpie: nothing goes
 		// to usemagpie.ai
@@ -92,7 +112,9 @@ func groupShareCmd(rest []string) error {
 		return nil
 	}
 	if old, ok := groupshare.Shared()[g.ID]; ok {
-		meta = mergeMeta(old.Meta, meta, rest)
+		was := old.Meta
+		was.Title = old.Opens(g).Title // the note is never sent unasked
+		meta = mergeMeta(was, meta, rest)
 	}
 	if strings.TrimSpace(meta.Title) == "" {
 		meta.Title = g.Name
@@ -114,6 +136,16 @@ func groupShareCmd(rest []string) error {
 	}
 	fmt.Println(green.Render("✓"), bold.Render(g.Name), "is shared at", bold.Render(m.URL), muted.Render("· "+how+" · version "+fmt.Sprint(m.Version)))
 	fmt.Println(muted.Render("  no key, account or folder goes with it; a provider you added yourself is named custom"))
+	if s, err := provider.PublicShare(g.ID); err == nil && len(s.Models)+s.Unnamed > 0 {
+		says := "  with it go the names of " + plural(len(s.Models), "model") + " its patterns match"
+		if s.Unnamed > 0 {
+			says += fmt.Sprintf(", and that there are %d more", s.Unnamed)
+		}
+		fmt.Println(muted.Render(says))
+	}
+	if m.Description == "" && g.Note != "" {
+		fmt.Println(muted.Render("  its note stays here: --about <text> adds a description, which anyone with the link can read"))
+	}
 	return nil
 }
 
@@ -229,7 +261,12 @@ func groupManage(tok, into string, add bool) error {
 	}
 	var res *provider.Imported
 	m, err := groupshare.Manage(ctx, tok, into, func(p groupshare.Page) (string, error) {
-		r, err := provider.ImportShared(p.Group, nil, false)
+		s, err := p.Shared()
+		if err != nil {
+			return "", err
+		}
+		s, _ = groupshare.Worded(s, &p, false)
+		r, err := importShared(s, false)
 		res = &r
 		return r.ID, err
 	})
@@ -325,7 +362,10 @@ func groupImportCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		page, s = &p, p.Group
+		if s, err = p.Shared(); err != nil {
+			return err
+		}
+		page = &p
 	} else {
 		var err error
 		if s, err = provider.ReadShared(src); err != nil {
@@ -340,12 +380,13 @@ func groupImportCmd(rest []string) error {
 		}
 		s.Group.ID, over = g.ID, true
 	}
-	res, err := provider.ImportShared(s, nil, over)
+	s, own := groupshare.Worded(s, page, over)
+	res, err := importShared(s, over)
 	if err != nil {
 		return err
 	}
 	if page != nil {
-		if err := groupshare.Imported(res.ID, *page); err != nil {
+		if err := groupshare.Imported(res.ID, *page, own); err != nil {
 			return err
 		}
 	}
@@ -355,6 +396,21 @@ func groupImportCmd(rest []string) error {
 		return err
 	}
 	return showGroup(g)
+}
+
+// importShared imports s, its patterns of a provider that isn't here taken
+// from the one here that is clearly it (provider.WithPatterns), over, as
+// the group it replaces has them.
+func importShared(s provider.SharedGroup, over bool) (provider.Imported, error) {
+	var kept map[string]string
+	if over {
+		kept = groupshare.Patterns(s.Group.ID)
+	}
+	res, err := provider.ImportShared(s, provider.WithPatterns(s, nil, kept, over), over)
+	if err == nil {
+		err = groupshare.KeepPatterns(res.ID, res.Patterns)
+	}
+	return res, err
 }
 
 // saidImported says what importing a shared group made, and what of it
@@ -367,6 +423,13 @@ func saidImported(res provider.Imported) {
 	fmt.Println(green.Render("✓"), verb, bold.Render(res.Name), muted.Render("· agents pick it as group/"+res.ID))
 	for _, i := range res.Instead {
 		fmt.Println(muted.Render("  " + i))
+	}
+	for _, p := range res.NoMatch {
+		says := "matches nothing in your magpie now"
+		if as := provider.PatternOf(p, "<provider>"); as != p {
+			says += ": add its provider, or take the same models of one you have with magpie group set " + res.ID + " " + quoteArg("models+="+as) + " " + quoteArg("models-="+p)
+		}
+		fmt.Println(amber.Render("!"), p, says)
 	}
 	if len(res.Missing) > 0 {
 		fmt.Println(amber.Render("!"), "left out, not in your magpie:", strings.Join(res.Missing, ", "))

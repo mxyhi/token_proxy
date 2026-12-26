@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"path"
@@ -124,6 +125,54 @@ func inOneLang(src []byte, lang string) []byte {
 	return out
 }
 
+// englishBrandKeys keeps only the static English labels that may need TPX
+// branding. English has no translation dictionary to distinguish them from
+// user-provided names after the other language blocks are removed.
+func englishBrandKeys(src []byte) []string {
+	var keys []string
+	for block := blockOf(src, "zh"); len(block) > 0; {
+		n := bytes.IndexByte(block, '\n') + 1
+		if n == 0 {
+			n = len(block)
+		}
+		line := bytes.TrimSpace(block[:n])
+		block = block[n:]
+		if len(line) < 2 || line[0] != '"' {
+			continue
+		}
+		end := -1
+		for i := 1; i < len(line); i++ {
+			if line[i] == '\\' {
+				i++
+				continue
+			}
+			if line[i] == '"' {
+				end = i
+				break
+			}
+		}
+		if end < 0 || !bytes.HasPrefix(bytes.TrimSpace(line[end+1:]), []byte(":")) {
+			continue
+		}
+		var key string
+		if err := json.Unmarshal(line[:end+1], &key); err == nil && strings.Contains(key, "magpie") {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func addEnglishBrandKeys(src, filtered []byte) []byte {
+	keys := englishBrandKeys(src)
+	if len(keys) == 0 {
+		return filtered
+	}
+	encoded, _ := json.Marshal(keys)
+	filtered = append(filtered, []byte("\n\nglobalThis.tpxBrandKeys = new Set(")...)
+	filtered = append(filtered, encoded...)
+	return append(filtered, []byte(");\n")...)
+}
+
 // blockOf is the lines inside lang's block of the words file src.
 func blockOf(src []byte, lang string) []byte {
 	for in, at := false, 0; at < len(src); {
@@ -153,7 +202,11 @@ func wordsOf(name, lang string) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		return inOneLang(b, lang), true
+		filtered := inOneLang(b, lang)
+		if name == "i18n.js" && lang == "en" {
+			filtered = addEnglishBrandKeys(b, filtered)
+		}
+		return filtered, true
 	}
 	if lang == "en" {
 		return nil, false

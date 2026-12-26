@@ -647,7 +647,7 @@ func TestNtfyAlertChannel(t *testing.T) {
 		t.Fatalf("test: %d %s", code, body)
 	}
 	lang := trayLang(settings.Load().Lang, systemLang)
-	if g, at := f.sent(); len(g) != 1 || at[0] != "POST / " || g[0]["topic"] != topic || g[0]["title"] != "magpie" || !strings.Contains(fmt.Sprint(g[0]["message"]), channelName("ntfy", lang)) {
+	if g, at := f.sent(); len(g) != 1 || at[0] != "POST / " || g[0]["topic"] != topic || g[0]["title"] != "TPX" || !strings.Contains(fmt.Sprint(g[0]["message"]), channelName("ntfy", lang)) {
 		t.Fatalf("sent %v at %v", g, at)
 	}
 	// a token for ntfy.sh isn't one's own server's, named by a pasted topic

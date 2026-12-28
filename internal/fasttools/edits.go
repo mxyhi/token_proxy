@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 const maxEdits = 100
@@ -62,7 +64,10 @@ func applyEdits(raw json.RawMessage) (string, error) {
 		if e.Path == "" {
 			return "", fmt.Errorf("edit %d has no path", i+1)
 		}
-		p := at(dir, e.Path)
+		p, err := at(dir, e.Path)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", e.Path, err)
+		}
 		fe := byPath[p]
 		if fe == nil {
 			fe = &fileEdit{path: p, name: shown(dir, p), mode: 0o644}
@@ -282,7 +287,8 @@ func nearest(text, old string) string {
 }
 
 // writeFile writes s to path through a file beside it renamed over it, so
-// a reader never sees it half-written, keeping its mode.
+// a reader never sees it half-written, keeping its mode and, on Windows,
+// the permissions it was given.
 func writeFile(path, s string, mode fs.FileMode) error {
 	// a link's file is written, and the link stays one
 	if r, err := filepath.EvalSymlinks(path); err == nil {
@@ -291,7 +297,7 @@ func writeFile(path, s string, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	f, err := appdir.CreateBeside(path, "."+filepath.Base(path)+".*", false)
 	if err != nil {
 		return err
 	}

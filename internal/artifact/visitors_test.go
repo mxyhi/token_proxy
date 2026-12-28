@@ -462,12 +462,17 @@ func TestFollowVisitorsEndsWithThePage(t *testing.T) {
 			t.Fatalf("asked %d times", site.Asks("list"))
 		}
 	}
+	// the page closes with no ask on its way: the site would count that one
+	// after it was given up (#11642)
+	r := linkReadOf(a.ID)
+	r.asking.Lock()
 	leave()
 	select {
 	case <-ended:
 	case <-time.After(20 * time.Second):
 		t.Fatal("still followed after the page was closed")
 	}
+	r.asking.Unlock()
 	asks := site.Asks("list")
 	time.Sleep(50 * time.Millisecond)
 	if site.Asks("list") != asks {

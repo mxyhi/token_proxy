@@ -91,13 +91,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForTimeout(300); // the editor drawn again as what it asked for comes in
 
         // each block: whether it is the top one, its label, its keys, its
-        // note, and where it sits among the accounts, Routing and Models
+        // note, and where it sits among the accounts, Models and Advanced,
+        // which Routing is folded in
         const seen = await ed.evaluate((ed, w) => {
           const e = ed.querySelector(":scope > .ebody") || ed, kids = [...e.children];
           const at = (x) => kids.findIndex((k) => k.contains(x));
           const label = (text) => at([...e.querySelectorAll("label")].find((l) => l.textContent === text) || null);
           return {
-            accounts: at(e.querySelector(".accts")), routing: label(w.routing), models: label(w.models),
+            accounts: at(e.querySelector(".accts")), models: label(w.models),
+            advanced: kids.findIndex((k) => k.matches("details.advanced") && [...k.querySelectorAll("label")].some((l) => l.textContent === w.routing)),
             blocks: [...e.querySelectorAll(".plugin-options")].map((b) => ({
               top: b.classList.contains("plugin-top"), at: at(b), label: kids[at(b) - 1].textContent,
               keys: [...b.querySelectorAll(".plugin-option")].map((o) => o.dataset.key),
@@ -106,7 +108,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             spill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           };
         }, w);
-        assert.ok(seen.accounts >= 0 && seen.models > seen.accounts && seen.routing > seen.models, JSON.stringify(seen));
+        assert.ok(seen.accounts >= 0 && seen.models > seen.accounts && seen.advanced > seen.models, JSON.stringify(seen));
         const shape = seen.blocks.map((b) => [b.top, b.label, b.keys, b.note]);
         if (which === "mixed") {
           assert.deepEqual(shape, [[true, w.field, ["panel"], true], [false, w.field, ["free_only"], false]]);

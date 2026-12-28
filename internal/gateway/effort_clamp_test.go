@@ -161,3 +161,19 @@ func TestEffortNotClampedForOtherRefusals(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// A relay's Chat API turning max away on gpt-6.1-sol in these words, with
+// the levels it takes, is asked again at the nearest, xhigh, and so from
+// then on (JJ-Lin's relay, #2822).
+func TestEffortClampReadsReasoningEffortDoesNotSupport(t *testing.T) {
+	fresh(t)
+	s := New()
+	p := provider.Provider{ID: "relay", Name: "Relay", Key: "k", Chat: "https://relay.example/v1"}
+	refusal := `{"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'max' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'.","type":"invalid_request_error","param":"reasoning_effort","code":"unsupported_value"}}`
+	if e, ok := s.effortClamp(p, "gpt-6.1-sol", "max", 400, []byte(refusal)); !ok || e != "xhigh" {
+		t.Fatalf("asked again at %q, %v; want xhigh", e, ok)
+	}
+	if e := s.fitTaken(p, "gpt-6.1-sol", "max"); e != "xhigh" {
+		t.Fatalf("the next request goes at %q, want xhigh", e)
+	}
+}

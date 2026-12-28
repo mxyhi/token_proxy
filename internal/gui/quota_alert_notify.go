@@ -118,6 +118,13 @@ func (n *notifier) sendAs(kind, title, body string) {
 	}
 	if err := send(o); err != nil {
 		log.Println("notifications:", err)
+		// Windows' notification platform isn't there, or refuses it: shown
+		// as an artifact's is, its words never code
+		if runtime.GOOS == "windows" {
+			if err := gateway.ShowDesktopOSNotification(title, body); err != nil {
+				log.Println("notifications:", err)
+			}
+		}
 	}
 }
 
@@ -134,10 +141,17 @@ var clickCategory = notifications.NotificationCategory{
 	Actions: []notifications.NotificationAction{{ID: linuxClick, Title: "Open"}},
 }
 
+// bodyText keeps a Linux notification's body the text it is: there a body
+// is markup, links and pictures included, and an account's, a vendor's or
+// a folder's name is in it.
+var bodyText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 // notice is the notification sent as id: on Linux under clickCategory.
 func notice(goos, id, title, body string) notifications.NotificationOptions {
+	title, body = gateway.NotifyWords(title, body)
 	o := notifications.NotificationOptions{ID: id, Title: title, Body: body}
 	if goos == "linux" {
+		o.Body = bodyText.Replace(body)
 		o.CategoryID = clickCategory.ID
 	}
 	return o

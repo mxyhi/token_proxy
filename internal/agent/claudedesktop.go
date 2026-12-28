@@ -866,7 +866,8 @@ func desktopOn(p desktopPaths) error {
 		} else {
 			fresh = true
 		}
-		if err := os.WriteFile(p.prof, was, 0o600); err != nil {
+		// it may hold the user's own gateway's key
+		if err := edit.WritePrivate(p.prof, was); err != nil {
 			return err
 		}
 		// the Display name set before Desktop was on magpie

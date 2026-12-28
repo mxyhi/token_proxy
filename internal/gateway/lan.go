@@ -183,7 +183,7 @@ func OnNetwork() bool {
 // this computer in (TestRemoteKeyedOnlyThroughKeyedFrom); this bare one
 // is for what isn't about one request (the page port's own answers, the
 // tool text naming magpie web's address).
-func remoteKeyed() bool { return settings.Shared().LAN || OnNetwork() }
+func remoteKeyed() bool { return settings.Ref().LAN || OnNetwork() }
 
 // keyedFrom: r, from another machine, is answered with an enabled gateway
 // key — while the gateway is shared or listens on the network
@@ -202,7 +202,7 @@ func keyedFrom(r *http.Request) bool { return remoteKeyed() || tunnelKeyed(r) }
 // network, and what it passes on carries X-Forwarded-For whoever sent
 // it, so a peer on the LAN would come in as a tunnel.
 func tunnelKeyed(r *http.Request) bool {
-	if !settings.Shared().Tunnels || viaPagePort(r) || !proxied(r) {
+	if !settings.Ref().Tunnels || viaPagePort(r) || !proxied(r) {
 		return false
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -212,7 +212,7 @@ func tunnelKeyed(r *http.Request) bool {
 
 // tunnelsOn: settings take a tunnel on this computer in (tunnelKeyed),
 // for what asks it of no one request.
-func tunnelsOn() bool { return settings.Shared().Tunnels }
+func tunnelsOn() bool { return settings.Ref().Tunnels }
 
 // PublicHost is PublicURL's host, "" when it isn't set.
 func PublicHost() string {
@@ -781,7 +781,9 @@ func (s *Server) listenOnceFreed(addr string) (net.Listener, error) {
 }
 
 // lanGuard: a request from an address the allow list (allow.go) leaves out
-// is refused first, whatever key it carries. A request from another machine — any peer that isn't
+// is refused first, whatever key it carries. A page the user listed can
+// read each refusal, and its preflight is answered before any of them
+// (corsAnswered, #2692). A request from another machine — any peer that isn't
 // loopback, and a proxy's or tunnel's on loopback — needs an enabled gateway
 // key, and is answered at all only while the gateway is shared or listens on
 // the network (OnNetwork). Loopback clients may still use any token,
@@ -789,6 +791,11 @@ func (s *Server) listenOnceFreed(addr string) (net.Listener, error) {
 // (KeyHere, localkey.go).
 func lanGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a page the user listed reads every refusal below, and its
+		// preflight, which reaches nothing, is answered here (cors.go)
+		if corsAnswered(w, r) {
+			return
+		}
 		// with mTLS on, another machine's request needs magpie's client
 		// certificate before anything else is looked at, a callback's
 		// token and a gateway key included (mtls.go)

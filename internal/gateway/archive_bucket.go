@@ -38,7 +38,7 @@ type archiveKeeper interface {
 // BucketArchiveCap is how large the archive in the bucket grows, in bytes:
 // settings' RequestArchiveMB, a GiB unless set.
 func BucketArchiveCap() int64 {
-	mb := settings.Shared().RequestArchiveMB
+	mb := settings.Ref().RequestArchiveMB
 	if mb <= 0 {
 		mb = 1024
 	}
@@ -112,6 +112,7 @@ func bucketAdded(k archiveKeeper, kept string, n int64) {
 	archivePending.Add(1)
 	go func() {
 		defer archivePending.Done()
+		defer contained("the pruning of the archive's bucket")
 		pruneBucketArchive(context.Background(), k, kept)
 	}()
 }
@@ -212,7 +213,7 @@ func pruneBucketOnce(ctx context.Context, k archiveKeeper, kept string) (int64, 
 			defer wg.Done()
 			for c := range jobs {
 				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				err := k.Delete(cctx, c.name)
+				err := unbroken("the pruning of the archive's bucket", func() error { return k.Delete(cctx, c.name) })
 				cancel()
 				if err != nil {
 					mu.Lock()

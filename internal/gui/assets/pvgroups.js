@@ -11,7 +11,9 @@
 // the list as it always was. They change how the list is shown and nothing else:
 // routing, the providers' ids and the order they are tried in never read
 // them. A provider switched off stays in its group, dimmed, after the
-// ones on there, so a provider is always where it was put. A group's grip
+// ones on there, so a provider is always where it was put; it is dragged
+// among the ones off, into a group or out of one (chen on Discord), to
+// the ones turned off in no group. A group's grip
 // or its name drags it, or Alt+↑/↓ moves it, among the groups; a row's logo drags it
 // anywhere in the list, into another group, out of one, or onto a folded
 // group's header, and the place it is let go sets the one order every
@@ -24,6 +26,10 @@
 // whose rule finds it. The rows' right-click menu lives here too. app.js
 // imports this when the list has groups or a row's menu is first opened,
 // so neither weighs on the core.
+
+// Move to Top and Move to Bottom: the arrow to a bar (a provider row's menu)
+const MOVE_TOP = "M8 13v-7.5M4.5 9l3.5-3.5 3.5 3.5M3.5 2.75h9", MOVE_BOTTOM = "M8 3v7.5M4.5 7l3.5 3.5 3.5-3.5M3.5 13.25h9";
+
 (() => {
   const FOLDER = "M2.5 4.5v8h11v-6.5H8L6.5 3.5h-4z";
   const groups = () => providers?.providerGroups || [];
@@ -334,7 +340,7 @@
         if (bare?.some((x) => x.hidden)) slide(() => bare.forEach(show), it);
         markEmpty();
         it.addEventListener("wheel", wheel, { passive: false });
-        sc = dragScroll(slot.parentElement);
+        sc = dragScroll(slot.parentElement, y0);
         handle.setPointerCapture(pointer);
       }
       ev.preventDefault();
@@ -408,41 +414,43 @@
   // first of its rows on whose middle is under the pointer; on a folded
   // one, its header. One with nobody shown opens a place for it when the
   // pointer reaches it, and Ungrouped with nobody is drawn while a row is
-  // held.
+  // held. One switched off goes among the ones off there, and in no group
+  // it is under Turned off, not Ungrouped.
   function liftRow(e, handle, row) {
-    const gone = $("#pvGroups > .pv-gnone");
+    const off = row.matches(".off"), gone = $(off ? "#offHead" : "#pvGroups > .pv-gnone");
+    const own = (r) => r.matches(".off") === off;
     lift(e, handle, row, (y) => {
       const zones = [];
-      for (const h of document.querySelectorAll("#pvGroups > .pv-ghead")) {
+      for (const h of document.querySelectorAll(off ? "#pvGroups > .pv-ghead:not(.pv-gnone), #offHead" : "#pvGroups > .pv-ghead")) {
         if (h.hidden) continue;
         const id = h.dataset.group, list = h.nextElementSibling, b = lay(list.hidden ? h : list);
-        const folded = id ? groups().find((x) => x.id === id)?.folded : providers.providerUngroupedFolded;
+        const folded = id ? groups().find((x) => x.id === id)?.folded : off ? offFolded : providers.providerUngroupedFolded;
         zones.push({ top: lay(h).top, bottom: b.bottom, ...folded && !pvQuery ? { head: h } : { list } });
       }
       const z = zones.find((z, i) => i === zones.length - 1 || y < (z.bottom + zones[i + 1].top) / 2);
       if (z.head) return z;
       const rows = [...z.list.children].filter((r) => r.matches(".row.provider:not(.dragging, [hidden])"));
-      const next = rows.find((r) => r.matches(".off") || y < lay(r).mid);
+      const next = rows.find((r) => (own(r) ? y < lay(r).mid : !off));
       return { list: z.list, before: next || null };
     }, (to, slot) => {
-      const id = row.dataset.id, g = to.head ? to.head.dataset.group : to.list.dataset.group || "";
-      const before = to.head ? null : [...to.list.children].slice([...to.list.children].indexOf(slot) + 1).find((r) => r.matches(".row.provider:not(.off, .dragging)"))?.dataset.id;
-      const was = onProviderIds(), on = was.filter((x) => x !== id);
+      const id = row.dataset.id, g = (to.head || to.list).dataset.group || "";
+      const before = to.head ? null : [...to.list.children].slice([...to.list.children].indexOf(slot) + 1).find((r) => r.matches(".row.provider:not(.dragging)") && own(r))?.dataset.id;
+      const was = onProviderIds(off), on = was.filter((x) => x !== id);
       // let go after the last of the group's own, or where it was in a group with none
       const mine = on.filter((x) => groupOf(x) === g);
       const i = before ? on.indexOf(before) : mine.length ? on.indexOf(mine.at(-1)) + 1 : was.indexOf(id);
       on.splice(i, 0, id);
-      return () => dropRow(id, g, on);
+      return () => dropRow(id, g, on, off);
     }, null, gone?.hidden ? [gone] : null);
   }
   // dropRow draws the provider in group g (or none) at its place in the
   // one order at once, then saves the group, then the order; one that
   // fails puts back what was, and a later move has the last word
-  async function dropRow(id, g, on) {
-    const prev = providers, was = groups(), moved = g !== groupOf(id), arranged = on.join() !== onProviderIds().join();
+  async function dropRow(id, g, on, off) {
+    const prev = providers, was = groups(), moved = g !== groupOf(id), arranged = on.join() !== onProviderIds(off).join();
     if (!moved && !arranged) return;
     let k = 0;
-    const order = prev.providers.map((p) => (p.off ? p.id : on[k++])), byId = new Map(prev.providers.map((p) => [p.id, p]));
+    const order = prev.providers.map((p) => (!p.off === !off ? on[k++] : p.id)), byId = new Map(prev.providers.map((p) => [p.id, p]));
     const gs = moved ? regroup(was, [id], g ? { id: g } : null) : was;
     providers = { ...prev, providers: order.map((x) => byId.get(x)), providerGroups: gs };
     renderProviders();

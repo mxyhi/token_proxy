@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/yetone/magpie/internal/appdir"
+	// before the window toolkit asks Windows for a DLL
+	_ "github.com/yetone/magpie/internal/dllguard"
+	// the heap is sampled once in 1 MB from the first inits on
+	_ "github.com/yetone/magpie/internal/heaprate"
 	// the helpers agents start go on one P before the other inits
 	_ "github.com/yetone/magpie/internal/onep"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/cli"
 	"github.com/yetone/magpie/internal/notices"
 	"github.com/yetone/magpie/internal/settings"

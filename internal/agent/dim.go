@@ -115,9 +115,9 @@ func dimCommand(gw, key, model string, powershell bool) string {
 	for _, kv := range l.vars(gw, key) {
 		k, v, _ := strings.Cut(kv, "=")
 		if powershell {
-			b.WriteString(`$env:` + k + "=" + psQuote(v) + "; ")
+			b.WriteString(`$env:` + k + "=" + proc.PowerShellQuote(v) + "; ")
 		} else {
-			b.WriteString(k + "=" + posixQuote(v) + " ")
+			b.WriteString(k + "=" + proc.ShellQuote(v) + " ")
 		}
 	}
 	return b.String() + "dima"

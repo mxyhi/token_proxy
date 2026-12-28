@@ -11,7 +11,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { reach, inEditor } = require("./reader.cjs");
+const { reach: wheelInto, inEditor, settled } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const now = new Date();
@@ -84,18 +84,19 @@ const posted = async (lifted) => {
   for (let i = 0; i < 60 && !lifted.length; i++) await new Promise((r) => setTimeout(r, 50));
   return lifted;
 };
-// A redraw can drop the pointer's `holds` class without moving anything
-// (#4127, yetone). Compare the scroll positions, including a box at zero.
-const scrolled = (page) => page.evaluate(() => ({
-  window: scrollY,
-  views: [...document.querySelectorAll(".view")].map((e) => [e.id, e.scrollTop]),
-  editor: document.querySelector(".ebody")?.scrollTop || 0,
-}));
+const scrolled = (page) => page.evaluate(() => [window.scrollY, ...[...document.querySelectorAll("*")].filter((e) => e.scrollTop > 0).map((e) => `${e.className}:${e.scrollTop}`)].join(" "));
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-const rowTop = (row) => row.evaluateAll((es) => {
-  if (es.length !== 1) throw new Error("expected one current account row");
-  return es[0].getBoundingClientRect().top;
-});
+// a reader wheels down to it, on the page or in the provider's editor (a
+// dialog, no view of the page), and it is the button under the pointer
+async function reach(page, go) {
+  await (await go.evaluate((e) => !!e.closest(".ebody")) ? inEditor : wheelInto)(page, go);
+  // found and read in one call: a row drawn again between the two hands
+  // locator.evaluate the button just replaced, out of the page (#2658)
+  const clear = () => go.evaluateAll((es) => es.length === 1 && [es[0].getBoundingClientRect()].every((r) => es[0].contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))));
+  let on = await clear();
+  for (let i = 0; i < 25 && !on; i++) { await page.waitForTimeout(40); on = await clear(); }
+  assert(on, "the button can't be reached");
+}
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of Object.keys(want)) {
@@ -131,33 +132,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await go.waitFor();
         assert.equal(await row.locator(".fix button").count(), 1, "a quota's rest has nothing to verify");
         assert(!(await sideways(page)), "the page scrolls sideways");
-        // A late draw can move the row after reach's last look (#2564).
-        // Read the button and its row together, then press that point: an
-        // automatic scroll by locator.click must not become our baseline.
-        let point;
-        for (let i = 0; i < 5 && !point; i++) {
-          await reach(page, go);
-          point = await go.evaluateAll((es) => {
-            const e = es.length === 1 ? es[0] : null, v = e?.closest(".view");
-            if (!v) return null;
-            const r = e.getBoundingClientRect(), b = v.getBoundingClientRect();
-            const x = r.left + r.width / 2, y = r.top + r.height / 2;
-            if (r.top < b.top || r.bottom > b.bottom || !e.contains(document.elementFromPoint(x, y))) return null;
-            return { x, y, top: e.closest(".rt-act").getBoundingClientRect().top };
-          });
-        }
-        assert(point, "the current button is clear in the view");
-        const top = point.top;
-        await page.mouse.click(point.x, point.y);
+        await reach(page, go);
+        const sc = await scrolled(page);
+        await go.click();
         assert.deepEqual(await posted(lifted), [{ key: rest.key }]);
         // the row no longer says it rests, though the kept request does
         await row.locator(".st.rest").waitFor({ state: "detached" });
         assert.equal(await row.locator(".fix").count(), 0);
-        // Lifting the rest changes the stage's line above this row. At a
-        // narrow width it wraps, so the hold scrolls by that extra height
-        // to keep this account where it was read (#2564, #4127, yetone).
-        const after = await rowTop(row);
-        assert(Math.abs(after - top) < 1, `the account moved on screen: ${top} → ${after}`);
+        // the row's line gone, the page is that much shorter till the next
+        // frame gives it back its room (app.js, hold): read once drawn
+        await settled(page);
+        assert.equal(await scrolled(page), sc, "the click scrolled");
         assert.deepEqual(errors, []);
       });
 
@@ -170,7 +155,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const go = row.getByRole("button", { name: want[lang].go, exact: true });
         await go.waitFor();
         assert(!(await sideways(page)), "the page scrolls sideways");
-        await inEditor(page, go);
+        await reach(page, go);
         // the note and Try now don't push the row's own buttons out of
         // reach (they did in German at 1100px before they took a line)
         await row.hover();
@@ -184,7 +169,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator('.acc[data-account-id="bbbbbbbbbb"] .key-rest').waitFor({ state: "detached" });
         assert.equal(await page.locator('.acc[data-account-id="bbbbbbbbbb"] .key-unrest').count(), 0);
         assert.equal((await page.locator("#status").textContent()).trim(), want[lang].note);
-        assert.deepEqual(await scrolled(page), sc, "the click scrolled");
+        assert.equal(await scrolled(page), sc, "the click scrolled");
         assert.deepEqual(errors, []);
       });
     }

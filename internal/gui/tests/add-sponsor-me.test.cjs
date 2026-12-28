@@ -9,7 +9,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { reach } = require("./reader.cjs");
+const { openAdd } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const MAIL = "mailto:yetoneful@gmail.com?subject=Sponsoring%20magpie";
@@ -69,7 +69,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", server(lang, opened));
         await page.goto("http://magpie.test/?view=providers");
-        await page.locator("#addProvider").click();
+        await openAdd(page);
         await page.locator("#addSheet .kind.lit").first().waitFor();
 
         assert.equal(await page.locator("#addSheet .sponsor-me").count(), 1);
@@ -82,12 +82,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(w.clear, "clear of the heading's light");
         assert(w.gridNext, "the partners' tiles follow the heading's row");
 
-        const join = page.locator("#addSheet .sponsor-me");
-        await reach(page, join);
-        await Promise.all([
-          page.waitForResponse((r) => new URL(r.url()).pathname === "/api/open"),
-          join.click(),
-        ]);
+        const asked = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/open");
+        await page.locator("#addSheet .sponsor-me").click();
+        await asked;
         assert.deepEqual(opened, [MAIL]);
         // the sheet stays open
         assert(await page.locator("#addSheet").isVisible());
@@ -99,7 +96,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const page = await (await browser.newContext({ viewport: { width: 900, height: 800 } })).newPage();
       await page.route("**/*", server("en", [], false));
       await page.goto("http://magpie.test/?view=providers");
-      await page.locator("#addProvider").click();
+      await openAdd(page);
       await page.locator("#addSheet .tile").first().waitFor();
       assert.equal(await page.locator("#addSheet .sponsor-me").count(), 0);
       await page.context().close();

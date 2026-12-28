@@ -220,8 +220,8 @@ func RekeyBili() error {
 }
 
 // biliKey puts the key magpie's recipe is sent with into bili's private
-// store, the way bili writes it: under the store's lock file, a 0600 file
-// renamed in, every other entry as it was. Magpie's gateway takes any key
+// store, the way bili writes it: under the store's lock file, a file its
+// user's alone renamed in, every other entry as it was. Magpie's gateway takes any key
 // from this computer, so the key says who is asking, unless a key is asked
 // of this computer's callers too (gateway.KeyHere): then it is the local
 // key, which says it as well (gateway.OwnKeyFor).
@@ -258,7 +258,7 @@ func biliKey() error {
 	var n [8]byte
 	rand.Read(n[:])
 	tmp := p + "." + hex.EncodeToString(n[:]) + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := appdir.CreatePrivate(tmp)
 	if err != nil {
 		return err
 	}
@@ -472,7 +472,7 @@ var biliModelGone = func(model string) bool {
 	if p == nil || p.Off || p.KeptToAgent() {
 		return true
 	}
-	if _, off := provider.ModelDisabled(*p, m); off {
+	if _, off := provider.ModelDisabled(p, m); off {
 		return true
 	}
 	if !p.Ready() {

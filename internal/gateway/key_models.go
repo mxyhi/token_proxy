@@ -65,7 +65,8 @@ func keyAllows(r *http.Request, p provider.Provider) func(model string) bool {
 	if !held {
 		return nil
 	}
-	return func(model string) bool { return modelAllowed(who, p, model) }
+	on := p // p itself, taken by the func, went to the heap for every request
+	return func(model string) bool { return modelAllowed(who, on, model) }
 }
 
 // keyListHolds is keyHolds for a list of models shown to the key: a
@@ -605,7 +606,7 @@ func allowedCandidates(who access.Identity, cs []candidate, pl planned, members 
 		if !members[c.p.ID+"/"+c.model] && !modelAllowed(who, c.p, c.model) {
 			continue // a model the key may not use: skipped, as before
 		}
-		if !accountAllowed(who, c) {
+		if !accountAllowed(who, &c) {
 			held = true
 			if i < len(pl.order) {
 				w := pl.order[i]
@@ -622,17 +623,17 @@ func allowedCandidates(who access.Identity, cs []candidate, pl planned, members 
 	pl.order = order
 	// nor is one held for its credits there for a reset to bring back, or
 	// one past its cap for a conversation kept strictly on it
-	gone := func(c candidate) bool {
+	gone := func(c *candidate) bool {
 		return !members[c.p.ID+"/"+c.model] && !modelAllowed(who, c.p, c.model) || !accountAllowed(who, c)
 	}
-	pl.held = slices.DeleteFunc(slices.Clone(pl.held), gone)
-	pl.capped = slices.DeleteFunc(slices.Clone(pl.capped), gone)
+	pl.held = lessThose(pl.held, gone)
+	pl.capped = lessThose(pl.capped, gone)
 	// nor one whose own list lacks the model, asked once those that list
 	// it refused the model (unlistedNext)
 	var unlisted []candidate
 	var unlistedW []Weighed
 	for i, c := range pl.unlisted {
-		if !gone(c) {
+		if !gone(&c) {
 			unlisted, unlistedW = append(unlisted, c), append(unlistedW, pl.unlistedW[i])
 		}
 	}
@@ -645,7 +646,7 @@ func allowedCandidates(who access.Identity, cs []candidate, pl planned, members 
 // fingerprint — "<provider>/<ref>", told apart in lower case, as
 // accounts are. A key that lists none uses every account, as keys
 // always did.
-func accountAllowed(who access.Identity, c candidate) bool {
+func accountAllowed(who access.Identity, c *candidate) bool {
 	if len(who.Accounts) == 0 {
 		return true
 	}
@@ -718,7 +719,7 @@ func heldByGroupAt(r *http.Request, id string) *http.Request {
 // groupHeld is the name of the first of gs, routing groups a candidate is
 // reached through, held to accounts (Group.Accounts) that leave its account
 // or key out — by AllowsAccount, a gateway key's rule; "" for none.
-func groupHeld(c candidate, gs []provider.Group) string {
+func groupHeld(c *candidate, gs []provider.Group) string {
 	for _, g := range gs {
 		if len(g.Accounts) > 0 && !(access.Identity{Accounts: g.Accounts}).AllowsAccount(c.p.ID, c.p.AccountID()) {
 			return cmp.Or(g.Name, g.ID)
@@ -727,11 +728,17 @@ func groupHeld(c candidate, gs []provider.Group) string {
 	return ""
 }
 
+// onAccountOf is whether m is sent on the account or key of its provider
+// whose stable id is account: any, when it names none of its own.
+func onAccountOf(m provider.Member, account string) bool {
+	return m.Account == "" || (access.Identity{Accounts: []string{m.Account}}).AllowsAccount(m.Provider.ID, account)
+}
+
 // memberHeld is the name of g, the group m is a member of, when m names
 // an account of its own (Member.Account, EastonXvii on X) other than c's;
 // "" when it names none or c's.
-func memberHeld(c candidate, m provider.Member, g provider.Group) string {
-	if m.Account == "" || (access.Identity{Accounts: []string{m.Account}}).AllowsAccount(c.p.ID, c.p.AccountID()) {
+func memberHeld(c *candidate, m provider.Member, g provider.Group) string {
+	if onAccountOf(m, c.p.AccountID()) {
 		return ""
 	}
 	if len(m.Via) > 0 {
@@ -752,10 +759,10 @@ func memberHeld(c candidate, m provider.Member, g provider.Group) string {
 // drawing's, the decision path's).
 func allowedKey(who access.Identity, p provider.Provider, model string) (provider.Provider, bool) {
 	if p.Key == "" {
-		return p, p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, candidate{p: p, model: model})
+		return p, p.Account == nil && !who.Bars(p.ID) || accountAllowed(who, &candidate{p: p, model: model})
 	}
 	for _, k := range p.KeysOn() {
-		if q := p.WithKey(k); accountAllowed(who, candidate{p: q, model: model}) {
+		if q := p.WithKey(k); accountAllowed(who, &candidate{p: q, model: model}) {
 			return q, true
 		}
 	}

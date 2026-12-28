@@ -7,7 +7,9 @@
 // kept, Agents too. A page kept that isn't one, or one gateway mode leaves
 // out (Agents), gives way to the first page (Providers there). A plugin's
 // page, reloaded or kept, comes back once its tab is there, in gateway mode
-// too (chen on Discord: F5 on one in Docker landed on Providers).
+// too (chen on Discord: F5 on one in Docker landed on Providers), and when
+// the plugins' pages are there before start.js has run, with no error
+// (#11257: "startView is not defined").
 // Chromium and WebKit, 1100 (sidebar) and 420 (header's tabs) wide. No
 // backend: the API is faked.
 const assert = require("node:assert/strict");
@@ -22,9 +24,10 @@ const BASE = "http://magpie.test/";
 
 const PAGE = { spec: "/x/alpha", name: "alpha", key: "plugin-alpha", title: "Alpha", reads: [], url: `/_magpie/plugin/${"a".repeat(32)}/alpha.html` };
 
-function server({ web = false, gateway = false } = {}) {
+function server({ web = false, gateway = false, held } = {}) {
   return async (route) => {
     const url = new URL(route.request().url());
+    if (held && url.pathname === "/start.js") await held();
     const json = (d) => route.fulfill({ json: d });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"en",theme:"light",web:${web}${gateway ? ",gateway:true" : ""}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
@@ -177,4 +180,57 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await gw.close();
     }
   });
+}
+
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const gateway of [false, true]) {
+    test(`${engine}${gateway ? " gateway" : ""}: a plugin's page comes back when its tab is there before start.js`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const context = await browser.newContext({ viewport: { width: 1100, height: 640 }, reducedMotion: "reduce" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      page.setDefaultNavigationTimeout(60000);
+      const errors = [];
+      recordNavigationErrors(page, engine, errors);
+      // start.js is answered once the plugin's tab is drawn, never before.
+      // The page tells of the tab itself: asked by an evaluate while it
+      // loads, WebKit now and then stops answering for good
+      let early = 0, tab;
+      await page.addInitScript(() => new MutationObserver((_, o) => {
+        if (!document.querySelector('#nav button[data-view="plugin-alpha"]')) return;
+        o.disconnect();
+        fetch("/tab-there?early=" + (typeof startView === "undefined" ? 1 : 0));
+      }).observe(document, { childList: true, subtree: true }));
+      const serve = server({ web: gateway, gateway, held: () => tab.promise });
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/") tab = Promise.withResolvers();
+        if (url.pathname !== "/tab-there") return serve(route);
+        early += +url.searchParams.get("early");
+        tab.resolve();
+        await route.fulfill({ status: 204 });
+      });
+      const on = (v, where) => page.waitForFunction((want) => typeof startView !== "undefined" && document.querySelector("#nav button[data-view].on")?.dataset.view === want
+        && [...document.querySelectorAll("main.view")].filter((m) => !m.hidden).every((m) => m.id === "view-" + want), v).then(() => {}, () => assert.fail(`${where}: not on ${v}`));
+      const first = gateway ? "providers" : "agents";
+      await page.goto(BASE);
+      await on(first, "first open");
+      await keep(page, "plugin-alpha");
+      await page.goto(BASE);
+      await on("plugin-alpha", "the one kept");
+      await page.waitForSelector("main.plugin-page iframe");
+      await page.goto(BASE + "?view=plugin-alpha");
+      await on("plugin-alpha", "asked for");
+      // left for another page, a list read again doesn't take the reader back
+      await page.evaluate(() => show("routing"));
+      await on("routing", "left");
+      await page.evaluate(() => loadPluginPages());
+      await on("routing", "the list read again");
+      await page.goto(BASE + "?view=usage");
+      await on("usage", "another page asked for");
+      assert.equal(early, 4, "the tab was there before start.js each time");
+      assert.deepEqual(errors, []);
+    });
+  }
 }

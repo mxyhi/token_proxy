@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -38,6 +39,17 @@ func TestGatewayEndWaitsForItsLoops(t *testing.T) {
 	if _, err := os.Stat(late); err != nil {
 		t.Fatalf("ListenAndServe returned with a loop it started still saving: %v", err)
 	}
+}
+
+func TestLoopEndSignalsEvenIfCleanupPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var bg loops
+		start := time.Now()
+		bg.endThen(func() { panic("cleanup failed") })
+		if time.Since(start) >= loopsEndFor {
+			t.Fatal("the end waited for its timeout after cleanup had already stopped")
+		}
+	})
 }
 
 // A loop that doesn't end with its ctx is left, and the gateway's end

@@ -1071,7 +1071,7 @@ func CodexNativePicked() (map[string]bool, bool) {
 		// own is left whole
 		avail := p.Available()
 		keep := map[string]bool{}
-		for _, m := range p.FreeOf(settings.Shared(), avail) {
+		for _, m := range p.FreeOf(settings.Ref(), avail) {
 			keep[m.ID] = true
 		}
 		return keep, len(avail) > 0
@@ -1193,7 +1193,31 @@ func CodexNativeCompact() func(slug string) int {
 	s := settings.Shared()
 	typed := s.ForAgent("codex").CompactTyped()
 	pct := s.CompactPercent("codex")
-	return func(slug string) int { return settings.AtPercent(cmp.Or(compactOf(s, "codex", slug), typed), pct) }
+	return func(slug string) int { return settings.AtPercent(cmp.Or(compactOf(&s, "codex", slug), typed), pct) }
+}
+
+// CodexNativeSizes puts the windows and thresholds the user set for the
+// ChatGPT account's own models on an entry of Codex's list: the gateway does
+// it to each entry it hands Codex, and the Agents page to the one it counts
+// Codex's compaction points from (agent.CodexAsyncPointsNow). cached is an
+// entry of Codex's own cache, which keeps what magpie handed Codex last and
+// takes the account's own window back when none is set.
+func CodexNativeSizes(cached bool) func(e map[string]any) {
+	window, capAt := CodexNativeWindow(cached), settings.Ref().ContextCap
+	compact := CodexNativeCompact()
+	return func(e map[string]any) {
+		slug, _ := e["slug"].(string)
+		base, _ := e["context_window"].(float64) // decoded backend or cache JSON
+		top, _ := e["max_context_window"].(float64)
+		if n, most, ok := window(slug, int(base), int(top)); ok {
+			codexcat.Window(e, n, most)
+		} else {
+			// none the user set: the longest context for every model
+			// holds (settings.ContextCap)
+			codexcat.Cap(e, capAt)
+		}
+		codexcat.Compacts(e, compact(slug), cached)
+	}
 }
 
 // codexWindowsTag is the windows and thresholds the user set on the codex
@@ -1202,15 +1226,15 @@ func CodexNativeCompact() func(slug string) int {
 func codexWindowsTag() []catalog.Model {
 	p, _ := find(All(), "codex")
 	var out []catalog.Model
-	for k, n := range settings.Shared().ModelCompacts {
+	for k, n := range settings.Ref().ModelCompacts {
 		if model, ok := strings.CutPrefix(k, "codex/"); ok {
 			out = append(out, catalog.Model{ID: "~compact-at:" + model, Context: n})
 		}
 	}
 	slices.SortFunc(out, func(a, b catalog.Model) int { return strings.Compare(a.ID, b.ID) })
-	if n := settings.Shared().ContextCap; n > 0 {
+	if n := settings.Ref().ContextCap; n > 0 {
 		id := "~cap"
-		if settings.Shared().ContextCapAll {
+		if settings.Ref().ContextCapAll {
 			id = "~capall"
 		}
 		out = append(out, catalog.Model{ID: id, Context: n})
@@ -1218,7 +1242,7 @@ func codexWindowsTag() []catalog.Model {
 	for _, k := range slices.Sorted(maps.Keys(p.Contexts)) {
 		out = append(out, catalog.Model{ID: "=" + k, Context: p.Contexts[k]})
 	}
-	agent := settings.Shared().AgentContexts["codex"]
+	agent := settings.Ref().AgentContexts["codex"]
 	for _, k := range slices.Sorted(maps.Keys(agent)) {
 		out = append(out, catalog.Model{ID: "~agent-window:" + k, Context: agent[k]})
 	}
@@ -1271,7 +1295,7 @@ func codexListedIf(shown []Entry, find func(id string) (Group, []Member, bool), 
 				m.Members = append(m.Members, member.Provider.ID+"/"+member.Model)
 			}
 		}
-		m.Compact = CompactFor(s, e, find)
+		m.Compact = CompactFor(&s, e, find)
 		CodexTiersWith(&m, e, members, ultra)
 		CodexSeals(&m, e, members)
 		ms = append(ms, m)

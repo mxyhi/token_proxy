@@ -246,7 +246,7 @@ magpie codex effort high</pre></div>
       <tr><td><code>openai_base_url</code></td><td>网关地址。你自己设的地址保持不变</td></tr>
       <tr><td><code>model_provider</code></td><td>magpie 作为供应商时为 <code>"magpie"</code></td></tr>
       <tr><td><code>model_catalog_json</code></td><td>magpie 作为供应商时，目录文件 <code>magpie-models.json</code> 的路径</td></tr>
-      <tr><td><code>[model_providers.magpie]</code></td><td><code>name</code>、<code>base_url</code>（网关的 <code>/v1</code>）、<code>wire_api = "responses"</code> 和网关的 Key。你的供应商 Key 留在 magpie 里</td></tr>
+      <tr><td><code>[model_providers.magpie]</code></td><td><code>name</code>、<code>base_url</code>（网关的 <code>/v1</code>）、<code>wire_api = "responses"</code>、让 Codex 提供画图工具的请求头，和网关的 Key。你的供应商 Key 留在 magpie 里</td></tr>
     </table></div>
     <div class="code"><span class="lang">~/.codex/config.toml</span><button class="copy" data-copy="ex-cx-toml">复制</button><pre id="ex-cx-toml">model = "deepseek/deepseek-v4-pro"
 model_provider = "magpie"
@@ -255,8 +255,9 @@ model_catalog_json = "/Users/you/.codex/magpie-models.json"
 [model_providers.magpie]
 name = "magpie"
 base_url = "http://127.0.0.1:3425/v1"
-wire_api = "responses"</pre></div>
-    <p>这是 magpie 作为供应商时的样子，表里还有网关的 Key 和一个请求头。登录了 ChatGPT 时，顶层只设 <code>openai_base_url</code> 和 <code>model</code>。<code>[model_providers.magpie]</code> 表写入后会一直保留：Codex 的会话记着它开始时用的供应商，在 magpie 上开始的会话没有这个表就打不开。</p>
+wire_api = "responses"
+http_headers = { "x-openai-actor-authorization" = "magpie" }</pre></div>
+    <p>这是 magpie 作为供应商时的样子，表里还有网关的 Key。登录了 ChatGPT 时，顶层只设 <code>openai_base_url</code> 和 <code>model</code>。<code>[model_providers.magpie]</code> 表写入后会一直保留：Codex 的会话记着它开始时用的供应商，在 magpie 上开始的会话没有这个表就打不开。</p>
 
     <h3 id="restore">切回 OpenAI 自己的模型</h3>
     <p>在那一行选 Codex 自己的模型，或者运行 <code>magpie codex default</code>。magpie 去掉 <code>model_provider</code>、<code>model_catalog_json</code> 和网关地址，恢复你原来的供应商和模型。你自己在顶层设的供应商保持不变。在 magpie 上开始的会话会移回 Codex 当前的供应商下，Codex 才列得出来；magpie 的回收站里留一份副本。</p>

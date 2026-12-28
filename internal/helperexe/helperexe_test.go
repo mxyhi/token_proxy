@@ -161,6 +161,9 @@ func TestSmallProgramLinksNoApp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list")
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no small program is built for Windows")
+	}
 	cmd := exec.Command("go", "list", "-deps", "./cmd")
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "CGO_ENABLED=0")
 	out, err := cmd.CombinedOutput()
@@ -177,9 +180,8 @@ func TestSmallProgramLinksNoApp(t *testing.T) {
 		}
 		// its 36 random bytes come from /dev/urandom (tuitools'
 		// random.go): crypto/rand brought its FIPS generator and
-		// math/big; on Windows, where no small program is built, the
-		// whole magpie links it anyway
-		if (l == "crypto/rand" || l == "math/big") && runtime.GOOS != "windows" {
+		// math/big
+		if l == "crypto/rand" || l == "math/big" {
 			t.Errorf("the small program links %s", l)
 		}
 		if !strings.HasPrefix(l, "github.com/yetone/magpie") {

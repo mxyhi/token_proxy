@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { intoSight } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const settings = {
@@ -69,8 +70,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     return page;
   };
   const menu = (page) => page.locator(".proto-menu");
-  // the list drawn with this name: textContent, the page may be hidden
-  const drawn = (page, name) => page.waitForFunction((n) => document.querySelector("#providers .row.provider .name")?.textContent === n, name);
+  // the list in with this name, and drawn where Providers is the page shown
+  // (under another page it is drawn when Providers is opened)
+  const drawn = (page, name) => page.waitForFunction((n) => providers?.providers[0]?.name === n
+    && (view !== "providers" || document.querySelector("#providers .row.provider .name")?.textContent === n), name);
   // the answer comes in now, and the list is drawn of it
   const answer = async (page, st) => {
     st.hold = false;
@@ -137,7 +140,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     // as a reader would: scrolled to first, since a scroll closes a menu,
     // and the editor no longer drawn again as what it asked for comes in
     const settle = async () => {
-      await saved.scrollIntoViewIfNeeded();
+      await intoSight(saved);
       await page.waitForFunction(() => {
         const s = (window.settled ||= {}), b = document.querySelector(".editor button.proxy-saved"), y = b?.getBoundingClientRect().top;
         if (s.b !== b || s.y !== y) Object.assign(s, { b, y, at: performance.now() });

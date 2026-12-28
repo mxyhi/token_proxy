@@ -402,13 +402,13 @@ func shownRefs(s settings.Settings, rs []modelRef) {
 		return
 	}
 	for i := range rs {
-		rs[i].Name = provider.ShownName(s, rs[i].ID, rs[i].Name)
+		rs[i].Name = provider.ShownName(&s, rs[i].ID, rs[i].Name)
 	}
 }
 
 // servedRef is a served model as the Routing page lists it
 func servedRef(e provider.Entry, s settings.Settings) modelRef {
-	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
+	return modelRef{Free: e.Free, Zero: !e.Free && e.Provider.PricedFree(&s, e.Model), ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Shown(), Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(*e.Provider, e.Model), FastExtra: provider.FastExtra(*e.Provider, e.Model), OwnFast: provider.OwnFast(*e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Inputs: mediaInputs(e.Inputs), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 }
 
 type poolJSON struct {
@@ -417,6 +417,7 @@ type poolJSON struct {
 	Icon     string   `json:"icon,omitempty"`
 	Kind     string   `json:"kind"` // "account" or "key"
 	Who      []string `json:"who"`
+	Own      []bool   `json:"own,omitempty"` // which of Who the user named: no account to hide
 	Routing  string   `json:"routing"`
 	Affinity string   `json:"affinity"`
 	Sink     bool     `json:"sink,omitempty"` // provider.Provider.Sink
@@ -464,6 +465,17 @@ func onOf(p provider.Provider) (kind string, who []string) {
 	return "key", who
 }
 
+// ownOn is which of onOf's accounts go by a name the user gave: that is
+// theirs to read, where an account's own name is one "Hide accounts" hides
+// (noteAccounts in app.js, #2462).
+func ownOn(p provider.Provider) []bool {
+	own := []bool{p.AccountName(p.Account.User) != ""}
+	for _, q := range p.AlsoOn() {
+		own = append(own, p.AccountName(q.Account.User) != "")
+	}
+	return own
+}
+
 // keyPools is a provider's keys by the protocol they're made for, as the
 // gateway routes over them: keys made for different protocols are not one
 // pool (gateway.perKeyOf).
@@ -471,7 +483,7 @@ func keyPools(p provider.Provider) []poolJSON {
 	var out []poolJSON
 	at := map[provider.Protocol]int{}
 	for _, k := range p.KeysOn() {
-		if len(p.WithKey(k).Speaks()) == 0 {
+		if on := p.WithKey(k); len(on.Speaks()) == 0 {
 			continue // made for a protocol this provider has no endpoint for
 		}
 		i, ok := at[k.Protocol]
@@ -869,7 +881,7 @@ func groupsState() groupsJSON {
 			continue
 		}
 		if kind, who := onOf(p); kind == "account" && len(who) > 1 {
-			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Shown(), Icon: p.Icon, Kind: kind, Who: who, Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
+			out.Pools = append(out.Pools, poolJSON{Provider: p.ID, Name: p.Shown(), Icon: p.Icon, Kind: kind, Who: who, Own: ownOn(p), Routing: p.Routing, Affinity: p.Affinity, Sink: p.Sink})
 			continue
 		}
 		pools := keyPools(p)

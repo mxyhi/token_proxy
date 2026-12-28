@@ -149,7 +149,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	if !ok {
 		msg := unknownRetrieval(r, asked, kind)
 		if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
-			msg = switchedOff(off, asked)
+			msg = switchedOff(r, off, asked)
 		}
 		call.Status, call.Error = 404, msg
 		writeError(w, provider.Chat, 404, msg)
@@ -181,8 +181,18 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			call.refused = true
 			s.record(call)
 			return
-		} else if len(paused) > 0 {
-			p, model = ms[0].Provider, ms[0].Model // not the paused one, when planning finds none
+		}
+		// and one kept for rules, which are for chats
+		var reserved []provider.RuleOnly
+		if ms, reserved = provider.RuleOnlyOut(g, ms, provider.NoRules); len(ms) == 0 && len(reserved) > 0 {
+			call.Status, call.Error = 400, ruleOnlyRecord(reserved)
+			writeError(w, provider.Chat, 400, ruleOnlyError(asked, reserved))
+			call.refused = true
+			s.record(call)
+			return
+		}
+		if len(paused)+len(reserved) > 0 {
+			p, model = ms[0].Provider, ms[0].Model // not one left out, when planning finds none
 		}
 	}
 	call.To = provider.Chat
@@ -223,7 +233,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	// (groupKeeps): those a spent limit of the key's counts
 	if keyHeld && isGroup {
 		keeps := groupKeeps(keyWho, g, ms)
-		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !keeps[c.p.ID+"/"+c.model] })
+		tries = lessThose(tries, func(c *candidate) bool { return !keeps[c.p.ID+"/"+c.model] })
 		if len(tries) == 0 {
 			st, msg := keyGroupRefusal(w, keyWho, asked, ms)
 			call.Status, call.Error = st, msg
@@ -236,7 +246,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	// the accounts or keys the calling key may not use are left out of
 	// the tries too (#905): a group's members through it no less
 	if keyWho, held := accountHolds(r); held {
-		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(keyWho, c) })
+		tries = lessThose(tries, func(c *candidate) bool { return !accountAllowed(keyWho, c) })
 		if len(tries) == 0 {
 			msg := keyAccountsError(keyWho, asked)
 			call.Status, call.Error = 403, msg
@@ -273,7 +283,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	side.seats(seats)
 	// unless every try is on this machine or the local network, set
 	// to go unmasked (provider.SkipsRedaction)
-	if slices.ContainsFunc(tries, func(c candidate) bool { return !c.unmasked() }) {
+	if someOf(tries, func(c *candidate) bool { return !c.unmasked() }) {
 		var done func()
 		var err error
 		var hits maskHits
@@ -305,7 +315,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	defer asker.let()
 	for i, c := range tries {
 		last := i == len(tries)-1
-		if asker.take(c) != nil && !last {
+		if asker.take(&c) != nil && !last {
 			// another request is asking whether it is back (back_ask.go)
 			skipped = append(skipped, c.label()+": "+backAskedSaid)
 			continue
@@ -387,14 +397,23 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		var code int
 		var res *http.Response // a streamed answer, not read yet
 		var natIn, natOut int
+		var live liveAnswer // res's audio in the client's shape
 		if st, ok := req.(streamedRetrieval); ok && st.streams() && nat == nil {
 			res, b, got, code, err = s.retrieveOpen(ctx, c.p, provider.Chat, base+path, ctype, "", out)
+		} else if nat != nil && nat.live != nil {
+			res, b, got, code, err = s.retrieveOpenSigned(ctx, c.p, nat.proto, nat.url, ctype, cmp.Or(nat.accept, "application/json"), out, nat.sign)
+			if res != nil {
+				if live, got, err = nat.live(res); err != nil {
+					res.Body.Close()
+					res, code, err = nil, 502, fmt.Errorf("%s: %v", provider.HostOf(nat.url), err)
+				}
+			}
 		} else if nat != nil {
 			// whole, then put in the client's shape
 			if nat.exchange != nil {
 				b, code, err = nat.exchange(s.metered(c.p.Via(ctx), c.p, ""), &http.Client{Transport: s.client.Transport, CheckRedirect: provider.KeepsCredentials})
 			} else {
-				b, got, code, err = s.retrieveSigned(ctx, c.p, nat.proto, nat.url, ctype, "application/json", out, nat.sign)
+				b, got, code, err = s.retrieveSigned(ctx, c.p, nat.proto, nat.url, ctype, cmp.Or(nat.accept, "application/json"), out, nat.sign)
 			}
 			if err == nil {
 				if b, got, natIn, natOut, err = nat.answer(ctx, b); err != nil {
@@ -417,14 +436,14 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		tried(code, err)
 		call.Millis = time.Since(start).Milliseconds()
 		if err == nil {
-			servedSideKey(c)
-			servedMedia(c)
+			servedSideKey(&c)
+			servedMedia(&c)
 			asker.answered()
 			if audio {
 				provider.Unretire(c.p.ID, c.model)
 			}
 		} else if r.Context().Err() == nil {
-			s.restSuspendedSide(c, code, err.Error())
+			s.restSuspendedSide(&c, code, err.Error())
 			if audio && retiredItself(code, b, own) {
 				retired = true
 				provider.Retire(c.p.ID, c.model)
@@ -451,7 +470,12 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 			w.Header().Set("Content-Type", req.answerType(got))
 			w.WriteHeader(code)
 			var cut error
-			in, outTokens, cut = copyAnswer(w, res.Body)
+			if live != nil {
+				_, _, cut = copyAnswer(w, live)
+				in, outTokens = live.tokens()
+			} else {
+				in, outTokens, cut = copyAnswer(w, res.Body)
+			}
 			res.Body.Close()
 			call.Millis = time.Since(start).Milliseconds()
 			if cut != nil {
@@ -577,8 +601,11 @@ func embeddingKeyAllows(p provider.Provider, who access.Identity) func(string) b
 	return func(model string) bool {
 		keys, _, _, _ := p.KeysFor(model, nil)
 		return slices.ContainsFunc(keys, func(k provider.KeyOn) bool {
-			return who.AllowsAccount(p.ID, provider.KeyID(k.Key)) &&
-				strings.TrimRight(p.WithKey(k.KeyAccount).OpenAIBase(), "/") != ""
+			if !who.AllowsAccount(p.ID, provider.KeyID(k.Key)) {
+				return false
+			}
+			on := p.WithKey(k.KeyAccount)
+			return strings.TrimRight(on.OpenAIBase(), "/") != ""
 		})
 	}
 }

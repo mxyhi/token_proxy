@@ -34,6 +34,7 @@ import (
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/jsonc"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
 )
 
@@ -220,8 +221,10 @@ func setClaudeEnvTokenLocked(token string) error {
 // and edit.SetJSON keeps a file's mode, so a long-lived subscription token
 // would sit where every other account on the computer can read it, unlike
 // the sign-in Claude Code keeps in .credentials.json (0600) or the
-// keychain. A file that isn't there yet is made 0600 first, so the token
-// is never in a file anyone else can read, not even for a moment.
+// keychain. A file that isn't there yet is made its owner's first, so the
+// token is never in a file anyone else can read, not even for a moment. On
+// Windows a mode says nothing, and on a drive other than the profile's the
+// file's permissions let every account in: they are closed too.
 func claudeSettingsPrivate(path string) error {
 	target, err := edit.Target(path) // a symlink's target holds the token
 	if err != nil {
@@ -229,22 +232,17 @@ func claudeSettingsPrivate(path string) error {
 	}
 	st, err := os.Stat(target)
 	if errors.Is(err, os.ErrNotExist) {
-		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		if _, err := f.WriteString("{}\n"); err != nil {
-			f.Close()
-			return err
-		}
-		return f.Close()
+		return appdir.WriteNew(target, []byte("{}\n"))
 	}
 	if err != nil {
 		return err
 	}
 	if perm := st.Mode().Perm(); perm&0o077 != 0 {
-		return os.Chmod(target, perm&^0o077)
+		if err := os.Chmod(target, perm&^0o077); err != nil {
+			return err
+		}
 	}
+	appdir.KeepFile(target)
 	return nil
 }
 

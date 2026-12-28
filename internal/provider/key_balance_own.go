@@ -265,14 +265,14 @@ var cnyPerUSD = func() (float64, bool) {
 
 // KeyOwnBalance is the balance typed for p's key keyID, and whether it
 // has one.
-func (p Provider) KeyOwnBalance(keyID string) (OwnBalance, bool) {
+func (p *Provider) KeyOwnBalance(keyID string) (OwnBalance, bool) {
 	b, ok := p.KeyOwnBalances[strings.ToLower(keyID)]
 	return b, ok
 }
 
 // OwnBalanceEstimate is what is left of the balance typed for p's key
 // keyID, and whether it has one.
-func (p Provider) OwnBalanceEstimate(keyID string) (BalanceEstimate, bool) {
+func (p *Provider) OwnBalanceEstimate(keyID string) (BalanceEstimate, bool) {
 	b, ok := p.KeyOwnBalance(keyID)
 	if !ok {
 		return BalanceEstimate{}, false
@@ -462,8 +462,10 @@ func (p Provider) TakesOwnBalance() bool {
 	if hasBalanceSource(p) || clineKeyCard(p) || openCodeZen(p) {
 		return false
 	}
-	_, plan := planQuotaSourceOf(p)
-	return !plan
+	src, plan := planQuotaSourceOf(p)
+	// Fireworks' pay-as-you-go keys share a Nexus plan's host, and a
+	// balance typed for one is shown rather than its wallet
+	return !plan || src.url == fireworksAPI
 }
 
 // ownBalanceCard is the card of key (one of p's) with a balance typed by

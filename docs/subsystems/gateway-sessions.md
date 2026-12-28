@@ -28,8 +28,18 @@ asked for two minutes or the app's page has gone away (`letGoStats`,
 kept for the life of the process, and the start's warm-up builds it, so an
 idle app held it too: ~90 MB of a 140 MB idle heap over 250k calls in 17k
 gateway sessions (`TestForgetGatewaySessionsLetsGo`, `TestIdleStatsLetGo`).
+It also goes three minutes after its last reader, whoever built it
+(`gatewayKept`, `TestIdleGatewayProjectionLetGo`): the hourly distilling and
+the Sessions page's list ask for no stats, so the stats' clock never ran. A
+search and a delete don't build it: they only need which sessions there are
+and when each was last used, and count that alone (`usage.GatewayLasts`, a
+name and a time a session, its full blocks counted once;
+`TestGatewayLastsAreTheProjections`, `TestSessionsSearchEveryAgent`).
 The warm-up builds it only while the Sessions or Usage built-in is on, the
 pages that show it (`warmSteps`, `pageShown`, `TestWarmUpOnlyForPagesShown`).
+It reads the Usage page's calls first and counts the stats after them, so the
+stats it keeps aren't held beside the whole history's calls
+(`TestWarmUpCountsStatsLast`).
 
 WorkBuddy and CodeBuddy Code name their conversation in `X-Conversation-ID`.
 The gateway reads it as a native session header, after the existing native
@@ -193,7 +203,10 @@ The page asks for the agent's newest 500 rows (`?limit=500`), and the next
 500 (`&offset=`) only when the reader clicks Show older sessions, never as
 they scroll (or for a word typed in the filter, which is looked for in every
 session); `total` is the agent's rows and `more` says there are rows after
-the page. The rows that come in can put two folders under one that wasn't
+the page. A page gone back to names the list it has (`X-Magpie-Had`) and is
+sent the rows that changed since (`writeJSONRows`); an ask with `&offset=`
+doesn't, so older rows never stand for the list. The rows that come in can put
+two folders under one that wasn't
 drawn before: folders in sight stay in sight, the new one over them open
 (`keepInSight`), and the rows in view stay where they are on screen
 (`inPlace`). The rows are placed by their last activity first, from what
@@ -234,7 +247,10 @@ only while two of them have sessions, and answers an agent's own list
 otherwise; it opens on it only for a reader who picked it. Where the
 agents' tabs fit the head but not with this one too, the tabs go without
 their counts, so that nobody's became the menu for it
-(`sessions-toolbar.test.cjs`). An agent's own
+(`sessions-toolbar.test.cjs`). Where one line can't hold the tabs or the
+menu whole beside the search and the buttons, the head takes two: the agents
+and Settings, then the search with its buttons
+(`sessions-head-widths.test.cjs`). An agent's own
 list reads what changed in all its files before it is placed; here the rows
 are placed by the parses kept, a changed file by its own time (which is never
 before its last activity), and only the files of the page's rows are read,
@@ -493,6 +509,13 @@ know the question, counts again once. Money limits are counted from the
 calls at today's prices, never from these sums. Two builds of a tree have
 one version: each is told apart by its own file's size and time, and where
 that can't be read the second asks nothing until the catalog changes.
+A start whose rows on disk were made by other code (`rowsOfOtherCode`) has
+no figures from before to show: every row is made again whatever the prices
+say. It asks before its first page instead, so the history is made once,
+under the name it keeps, not once under the old name and again behind the
+page. A count behind the page also waits while the app's warm-up reads the
+history (`usage.HoldRecounts` in `warmHistory`), so the two aren't held at
+once.
 Verification: `TestPricesAskedBehindThePage`,
 `TestAnUpdateThatPricesTheSameCountsNothing`,
 `TestPricesThatCannotBeReadAreAskedLater`, `TestQuitWhilePricesAreAsked`,
@@ -500,7 +523,28 @@ Verification: `TestPricesAskedBehindThePage`,
 `TestTierPricesAreAsked`, `TestFinishedDaysPricedByTheNewRules`,
 `TestNewRulesCountedAfterAQuit`,
 `TestNewRulesPriceTheCallsOfAGoneSession`, `TestUnreadableCatalogChangesNoSum`,
-`TestMainNamesTheBuildForPrices`.
+`TestMainNamesTheBuildForPrices`, `TestNewRowCodeCountsTheHistoryOnce`,
+`TestNewRowCodeKeepsTheNameOfTheSamePrices`,
+`TestOwnRowsAreShownWhilePricesAreAsked`,
+`TestNewRowCodeWithoutPricesAsksLater`, `TestCountsWaitForAReadOfTheHistory`,
+`TestWarmUpHoldsRecounts`.
+
+A build of the whole history goes over it in spans of time, and unpacks a
+session that reaches into several of them once for each (`coldSpans`,
+`cold_split.go`). A session of 16,384 calls or more is ~150 bytes a call
+unpacked: the longest seen, 114,000 calls, takes 33 MB. Such sessions are
+unpacked one at a time in one shared buffer (`openedIn`, `giantRows`), by the
+builds and by the hashes that name finished days (`sourceDigest`), and the
+buffer goes with the last of them (`holdGiants`). A build opens each once,
+before its first span is paired, and keeps it compressed (`giantParts`,
+`foldedGiant`), so no span is paired with the buffer held. A row is in the
+reach of two spans or three, and is kept once: rows and strings are folded in
+blocks, a block's rows turned first (`turnRows`: every row's first byte, then
+every row's second), each span opens the blocks its rows and their strings are
+in, and a block goes with the last span that reads it. Verification:
+`TestGiantsShareOneBuffer`, `TestGiantsAreHashedInOneBuffer`,
+`TestGiantDigestUsesTheSharedBuffer`, `TestFirstBuildOpensGiantsInOneBuffer`,
+`TestGiantPartsAreWhatWithinGives`.
 
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
@@ -576,6 +620,15 @@ store that can't be read leaves the last names standing (unknown, not
 untitled), one gone takes its names with it, and one without
 `agent_session_records` yet names none. Another path never inherits a
 store's names.
+
+Reading any SQLite store costs memory that SQLite's allocator (modernc's)
+keeps once the store is closed, up to the most it ever held: only its
+`Trim` hands the empty regions back, and nothing in the library calls it.
+[`giveback.go`](../../internal/sqlitedb/giveback.go) does, 30 seconds after
+a store was opened and then after 30, 60, 120 and 240 more, for a read that
+was still going, and not again until the next store is opened. A store open
+for longer than that asks for it (`GiveBack`) once it is closed: the search
+index does.
 
 The read is behind the same session consent as the CLIs: each lookup
 asks `Reads` for Claude Code, Codex and agy now, the store is read for
@@ -1489,6 +1542,26 @@ older than the listing's 200; any other agent, or a session not found
 so, is `Find`'s. Verification: `TestFindOneIsFindWithoutAFullPass`,
 `TestSessionsShowListsOneAgent`.
 
+The id T3 Code gives a thread (its "Copy thread ID") is no agent's session
+id, so `magpie sessions show` with one said "no session" (target_current_ on
+X). An id no agent has, or `t3code:<id>`, is looked up in T3 Code's
+`statev2.sqlite` (`FindT3Thread` in
+[`t3code_thread.go`](../../internal/sessions/t3code_thread.go)):
+`orchestration_v2_projection_provider_threads` gives the driver and the
+agent's own id (Pi's is its session file's path), and that session is shown.
+`read_session` of the Magpie Sessions MCP server takes one too. The folder is
+`$T3CODE_HOME` or `~/.t3`, `userdata` or `dev` in it; the database is opened
+with `OpenUntouched`, so nothing is written there and no `-wal` or `-shm`
+left. A thread handed from one agent to another names each session, the one
+it is in now first, and shows none. A database that can't be opened, has
+other tables, or is from before T3 Code V2 (`state.sqlite`) is
+`ErrT3Unread`: it says magpie couldn't look, not that there is none. T3 Code
+turned off in what magpie reads, it isn't opened. The titles of the rows on
+the Sessions page aren't taken from it (#8070). Verification:
+`TestT3ThreadSessions`, `TestT3ThreadLeavesNothingBehind`,
+`TestT3ThreadsUnread`, `TestSessionsShowT3CodeThread`,
+`TestSessionsMCPReadsAT3CodeThread`.
+
 The sheet's "turn i / N" counts the whole session. A first read that is cut,
 or starts past the start (a search's, `from` > 0), carries `turns`, the
 user's text messages in the whole file, and `turnsBefore`, those among the
@@ -1519,8 +1592,10 @@ sessions of an agent whose files are read (`HasTranscript`) are read from their
 own file (`SearchSession`), first through a byte prefilter (`mayHold`: the
 query's longest word, in pieces between what a URL may escape (`rawWords`:
 `api.example.com/v1` is `api.example.com` and `v1`), ASCII case folded
-without a copy, in 1 MiB chunks;
-skipped for zstd files, for queries JSON may escape, and for a session whose
+without a copy, in 1 MiB chunks. A word is looked for by its two bytes that
+session files hold least of (`foldCommon`), at 32 places a step (`fold.go`): by
+its first letter, every "t" of a file stopped the search for "test". The
+prefilter is skipped for zstd files, for queries JSON may escape, and for a session whose
 path isn't the file its conversation is in, `linesFile`: an OpenCode session's
 info file or database, a Cursor chat's SQLite store, whose newest pages sit in
 its `-wal`; `search_db_test.go`), then decoded only to
@@ -1537,7 +1612,8 @@ ASCII is not found where a URL holds it escaped: the prefilter looks for
 it as typed. The match shown runs from the first word to the last
 when they are within 80 runes, else is the first word. Of a Claude or Codex file
 only the lines holding every word of the query are decoded (`readTranscriptOf`,
-a part being one line's); Pi's tree is read whole. Without that, one 1.3 GB
+a part being one line's; `lineHolding` asks for the word of the rarest bytes
+first); Pi's tree is read whole. Without that, one 1.3 GB
 Claude session took the whole 8 seconds; with it, all 58 of the owner's (3 GB)
 are searched in 3–7 s on a loaded machine. Gateway sessions, and the native sessions of an agent whose files aren't
 read (then `unread: true`), are searched in their recorded transcript
@@ -1555,7 +1631,8 @@ Implementation: [`internal/sessions/search.go`](../../internal/sessions/search.g
 `searchSessions` in [`internal/gui/sessions_manage.go`](../../internal/gui/sessions_manage.go),
 [`internal/gui/assets/plugins/sessions/client.js`](../../internal/gui/assets/plugins/sessions/client.js).
 Verification: `TestSearchSession*` (`TestSearchSessionReadsOnlyLinesWithTheWords`
-for the line filter), `TestContainsFold`, `TestMayHoldSkipsAFileWithoutTheWords`,
+for the line filter), `TestFoldWord*`, `TestFoldWordsAreLookedForByTheirRarestBytes`,
+`TestFoldCommonHasEveryASCIIByteOnce`, `TestMayHoldSkipsAFileWithoutTheWords`,
 `TestGatewayTitleAndSearch`, `TestSessionsSearch*`; browser
 `sessions-search.test.cjs`.
 
@@ -1631,7 +1708,12 @@ session gone or rewritten is dropped. A search waits for that at most 2 s
 `indexed` of `total`; while the first listing of the sessions is still
 running (about 50 s over a 29 GB Claude Code and 60 GB Codex history with
 a cold `sessions.json`) it says `listing` instead, so neither the page nor
-the MCP server reads an empty first answer as "no session says it". Words are letter-or-digit runs matched by their start
+the MCP server reads an empty first answer as "no session says it". Three
+minutes after the last search (`saidIdle`) the index is closed, its list of
+the sessions goes with it, and what SQLite had mapped is given back
+(`sqlitedb.GiveBack`). The next search opens it, and waits for the sessions
+to be listed again however long that takes (`relisted`), since without them it
+would find nothing. Words are letter-or-digit runs matched by their start
 (`auth` finds `authentication`); Chinese, Japanese and Korean go as each
 two characters side by side (`saidWords`, `saidTerms`). The index only says
 which sessions are worth reading: those are read newest first
@@ -1707,6 +1789,8 @@ Verification: `TestSearchSaid*` (`TestSearchSaidReadsAGrownFileFromWhereItEnded`
 `TestSearchSaidLeavesOutAgentsNotRead`, `TestSearchSaidLeavesOutNotBeforeTheLimit`),
 `TestSaidRouteLeavesOutNotBeforeTheLimit`, `TestSaidWords`, `TestSaidTerms`,
 `TestSearchFindsWordsInsideURLEscapes`, `TestSaidIndexTakesTheOldOneAway`,
+`TestSaidIndexClosesIdle`, `TestSaidIndexStaysOpenWhileRead`,
+`TestSearchSaidWaitsForTheListAfterIdle`,
 `TestTranscriptAtStartsBeforeTheHit`, `TestSessionsMCP*`
 (`TestSessionsMCPFindsWhatCodexSaidAndRan`, a Codex rollout with Windows'
 line ends), `TestReadFind*`, `TestAgentOf`, `TestSaidTextAtTheMost`,
@@ -1967,7 +2051,8 @@ machine, or another with an enabled gateway key, behind the same Host check.
 A key that is held (`heldKey`: a budget, models or accounts) is refused the
 summary and gets the ledger filtered to its own `CallerKey`, with its filter
 lists cut to its own rows (`usageapi.OwnPage`): the ledger's facets are drawn
-from every call in the period, so without the cut they would name other keys.
+from every call in the period, so without the cut they would name other keys,
+and the user's other computers (`TestHeldKeyIsToldOfNoOtherComputer`).
 `TestUsageOverGateway` covers both, and a red when either cut is removed.
 Both read their query strictly
 ([`internal/usageapi/params.go`](../../internal/usageapi/params.go),
@@ -1977,8 +2062,12 @@ a period `Period.Known` doesn't take, or a `day`, `route`, `via`, `offset`,
 parameter in `param` (`refuseParam`), never the 30-day default. Before,
 `PeriodOf` read `period=1d` and an unknown `last=24h` as 30 days, so a
 dashboard summed 271,080 calls as a day's (#10921, jinpwng on X;
-`TestUsageParamsRefused`). The window's `/api/usage` reads stay lenient
-(`PeriodOf`, `FilterOf`): the GUI writes them. `magpie usage` names a
+`TestUsageParamsRefused`). A query longer than `queryMost`, or with more
+than `picksMost` agents, models or providers, is a 400 too: each pick is
+compared with those before it and with every call of the period
+(`TestUsageQueryHasALimit`). The
+window's `/api/usage` reads stay lenient (`PeriodOf`, `FilterOf`): the GUI
+writes them. `magpie usage` names a
 period or flag it doesn't take too, and points a `1d` at `--last 1d`.
 The summary takes the ledger's `agent`, `callerKey`, `model`, `provider`,
 `account`, `purpose` and `computer`, all kept together
@@ -2105,15 +2194,26 @@ The log's full blocks are kept in log-v1.bin
 ([`log_disk.go`](../../internal/usage/log_disk.go)) and mapped, not read
 into the heap, on every system: a long history's 45 MB stayed there for
 good on Windows, and the collector let the heap grow by as much again
-(#8258). A
+(#8258). A start under new code parses the whole log instead; the save
+after it, and each later one with 1 MB of full blocks in the heap
+(`logHeapMost`), moves them to the pages of the file it wrote
+(`logDiskMapped`). A
 save renames over the mapped file; a Windows that refuses has the old one
 set aside first
 ([`log_change_windows.go`](../../internal/usage/log_change_windows.go)).
+On Windows the mapping keeps the file open: once a mapped file nothing had
+open was renamed over, Windows 11 read its pages no longer in memory as
+zeros, the calls of those blocks were gone from every page, and the next
+save wrote the zeros down (#11709). A save also compares each mapped block
+with its sum of when it was read (`logDiskSums`); a block that changed is
+never written, and the log is read again. A block of zeros in a file saved
+before that has the whole file read again from the log.
 requests-v1.bin is still read into the heap on Windows: its mapping is in
 `rowSource`'s files, and a change there has every user's call shards read
 again, so it waits for the next change that moves `rowSourceKey` anyway
 (#9673).
-`TestLogDiskBlocksMapped`, `TestRenameOverMapped`, `TestRenameAsideOfMapped`.
+`TestLogDiskBlocksMapped`, `TestLogDiskSavedBlocksMapped`, `TestRenameOverMapped`, `TestRenameAsideOfMapped`,
+`TestMappedPagesOutliveTheirFile`, `TestChangedPagesAreNotSaved`, `TestEmptiedBlockIsNotRead`.
 
 ### Bandwidth
 
@@ -2419,7 +2519,8 @@ come from one folder, once. `Dirs` names T3 Code's folder of its
 instances once (`t3AgyShown`), not each profile. T3 Code's other
 providers keep their own folders (Claude Code's, Codex's through a shadow
 home linked to `~/.codex`, Pi's `~/.pi/agent`), read already; T3 Code's
-own copy of a thread (`statev2.sqlite`) is not read. T3 Code run in a WSL
+own copy of a thread (`statev2.sqlite`) is not listed, only asked for the
+session a thread's id is of (`FindT3Thread`). T3 Code run in a WSL
 distro keeps its profiles under the distro's `~/.t3`, listed read only
 with the distro's listing (`wslT3Agy`; each entry's `dir` is what `Dirs`
 names; tovelo on Discord, `TestWSLAgyCallsInT3Code`). An entry a listing

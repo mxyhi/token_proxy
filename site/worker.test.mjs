@@ -653,6 +653,49 @@ test("sponsors: the home page and the READMEs link every sponsor through /go", a
   for (const s of SPONSORS.filter((s) => s.home)) assert.equal(home.includes(`href="/go/${s.id}/home"`), !s.homeEnded, s.id);
 });
 
+// The home page's own script, run with a stand-in page;
+// site/sponsors.browser.mjs runs it in real browsers.
+test("sponsors: a home card is counted once when half of it has come on screen, and never without PostHog", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const { SPONSORS } = await import("./sponsors.js");
+  const html = readFileSync(new URL("./public/index.html", import.meta.url), "utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).filter((s) => s.includes("magpie sponsor shown"));
+  assert.equal(scripts.length, 1);
+  const cards = [...html.matchAll(/<a class="card" href="([^"]+)"/g)].map((m) => ({ getAttribute: (a) => (a === "href" ? m[1] : null) }));
+  const run = (loaded) => {
+    const page = { sent: [], watched: new Set() };
+    const posthog = loaded ? { capture: (event, props) => page.sent.push([event, { ...props }]) } : undefined;
+    const context = {
+      addEventListener: (type, f) => { if (type === "DOMContentLoaded") page.ready = f; },
+      document: { querySelectorAll: (sel) => (sel === ".sponsor .card" ? cards : []) },
+      IntersectionObserver: class {
+        constructor(f, opts) { page.tell = f; assert.equal(opts.threshold, 0.5); }
+        observe(c) { page.watched.add(c); }
+        unobserve(c) { page.watched.delete(c); }
+      },
+    };
+    context.window = context;
+    vm.runInNewContext(scripts[0], context);
+    // the worker adds PostHog's snippet below this script
+    context.posthog = posthog;
+    page.ready();
+    return page;
+  };
+  const page = run(true);
+  assert.equal(page.watched.size, cards.length);
+  // an observer's first call names every card, one that only peeks in too
+  page.tell(cards.map((target) => ({ target, isIntersecting: true, intersectionRatio: 0.2 })));
+  assert.deepEqual(page.sent, []);
+  for (const target of cards) page.tell([{ target, isIntersecting: true, intersectionRatio: 0.5 }]);
+  const live = SPONSORS.filter((s) => s.home && !s.homeEnded).map((s) => s.id);
+  assert.deepEqual(page.sent.map(([event, props]) => [event, props.where]), live.map(() => ["magpie sponsor shown", "home"]));
+  assert.deepEqual(page.sent.map(([, props]) => props.id).sort(), live.sort());
+  assert.equal(page.watched.size, 0, "a card that was counted is still watched");
+  // Do Not Track, Global Privacy Control: there is no window.posthog
+  assert.equal(run(false).watched.size, 0);
+});
+
 // HTMLRewriter is Cloudflare's; this stands in for the two uses here: a
 // selector's inner content set, and the body appended to
 class FakeRewriter {
@@ -665,7 +708,8 @@ class FakeRewriter {
         let t = await res.text();
         for (const [sel, h] of hs) {
           let inner, tail = "";
-          h.element({ setInnerContent: (x) => (inner = x), append: (x) => (tail += x) });
+          const tag = (t.match(new RegExp(`<${sel}\\b[^>]*>`)) || [""])[0];
+          h.element({ setInnerContent: (x) => (inner = x), append: (x) => (tail += x), hasAttribute: (n) => new RegExp(`\\s${n}[\\s=>]`).test(tag) });
           if (sel === "#wall" && inner !== undefined) t = t.replace(/(<div id="wall">)[\s\S]*?(<\/div>)/, (_, a, b) => a + inner + b);
           if (sel === "body") t = t.replace("</body>", tail + "</body>");
         }
@@ -1390,4 +1434,42 @@ test("notes: /api/notes takes the area headings out unless the app says areas=1"
 test("notes: the releases feed keeps a table, with its alignment", () => {
   const html = '<h3>性能</h3>\n<p>Before.</p>\n<markdown-accessiblity-table><table>\n<thead>\n<tr>\n<th>指标</th>\n<th align="right">优化前</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>a <code>x|y</code></td>\n<td align="right"><strong>−39%</strong></td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n<ul>\n<li>after</li>\n</ul>';
   assert.equal(feedNotes(html), "### 性能\n\nBefore.\n\n| 指标 | 优化前 |\n| --- | ---: |\n| a `x\\|y` | **−39%** |\n\n- after");
+});
+
+// PostHog is told a page's address with its #, the links clicked and what
+// the page shows. An import link's # holds a provider's key.
+test("analytics: a page that can hold a key loads none, and no other page tells what follows its #", async () => {
+  const { readdirSync } = await import("node:fs");
+  const root = new URL("./public/", import.meta.url);
+  const pages = readdirSync(root, { recursive: true }).map((f) => String(f).replaceAll("\\", "/")).filter((f) => f.endsWith(".html"));
+  // the pages whose script makes an import link of what it was given
+  const keyed = pages.filter((f) => /import[#?]["'`]\s*\+/.test(readFileSync(new URL(f, root), "utf8"))).sort();
+  assert.deepEqual(keyed, ["docs/import.html", "docs/ja/import.html", "docs/zh/import.html", "import.html"]);
+  const env = {
+    ASSETS: {
+      fetch: async (r) => {
+        const f = new URL(r.url).pathname.slice(1).replace(/\.html$/, "") || "index";
+        try { return new Response(readFileSync(new URL(f + ".html", root), "utf8"), { headers: { "Content-Type": "text/html; charset=utf-8" } }); } catch { return new Response("nf", { status: 404 }); }
+      },
+    },
+  };
+  const was = globalThis.HTMLRewriter;
+  globalThis.HTMLRewriter = FakeRewriter;
+  try {
+    const get = async (path) => {
+      const res = await worker.fetch(new Request(`https://usemagpie.ai${path}`, { headers: { Cookie: "lang=en" } }), env, ctx);
+      assert.equal(res.status, 200, path);
+      return res.text();
+    };
+    for (const f of keyed)
+      for (const path of ["/" + f.replace(/\.html$/, ""), "/" + f])
+        assert.doesNotMatch(await get(path), /posthog|\/r\/static/i, path);
+    for (const path of ["/docs/start", "/docs/zh/start"]) {
+      const html = await get(path);
+      assert.match(html, /posthog\.init\(/, path);
+      assert.match(html, /[{,]disable_capture_url_hashes:true[,}]/, path);
+    }
+  } finally {
+    globalThis.HTMLRewriter = was;
+  }
 });

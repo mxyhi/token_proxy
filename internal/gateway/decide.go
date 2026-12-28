@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/budget"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
@@ -598,7 +599,7 @@ func (s *Server) systemOne(ctx context.Context, p provider.Provider, model strin
 	}
 	rec.Millis = time.Since(start).Milliseconds()
 	s.keepDecide(ctx, p, &rec, d)
-	usage.Append(rec)
+	budget.Append(rec)
 	if out != nil {
 		return nil, out
 	}
@@ -773,7 +774,11 @@ func (s *Server) serveSystemOneBody(w http.ResponseWriter, r *http.Request, body
 			writeError(w, provider.Chat, http.StatusNotFound, unknownModel(r, q.Model, ""))
 			return
 		}
-		writeError(w, provider.Chat, status, err.Error())
+		msg := err.Error()
+		if name, off := disabledGroupOf(q.Model); off {
+			msg = groupSwitchedOff(r, name, q.Model)
+		}
+		writeError(w, provider.Chat, status, msg)
 		return
 	} else if ok {
 		s.serveDecisionGroup(w, r, body, q.Model, g, ms)
@@ -1378,7 +1383,7 @@ func withGeminiEffortFor(body []byte, model, effort string, efforts []string) []
 // ("provider/model:low+high") is bounded by those instead. They bound what the candidate is asked for
 // (withinLevels): the agent, a model's suffix or the turn's pick asking
 // for a level the group doesn't offer is sent the nearest it does (#671).
-func groupLevels(g provider.Group, ms []provider.Member, c candidate) []string {
+func groupLevels(g provider.Group, ms []provider.Member, c *candidate) []string {
 	if len(c.levels) > 0 {
 		// the member's own (Member.Levels): the agent picked among the
 		// group's, and this member is sent the nearest of those it was

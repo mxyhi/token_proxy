@@ -305,6 +305,9 @@ type GroupRef struct {
 	// Paused: the models a pause rule left out of the request, so not in
 	// Members (provider.PausedOut)
 	Paused []provider.Paused `json:"paused,omitempty"`
+	// RuleOnly: the models kept for the group's rules, none of which sent
+	// them the request, so not in Members (provider.RuleOnlyOut)
+	RuleOnly []provider.RuleOnly `json:"ruleOnly,omitempty"`
 }
 
 // SubGroup is a routing group in the group a request asked for.
@@ -810,6 +813,12 @@ func (w Weighed) shown() string {
 }
 
 func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from provider.Protocol) Weighed {
+	return weighedAt(&c, &p, &wg, fallback, from)
+}
+
+// weighedAt is weighed without a copy of each: 4.5 KB on the stack of
+// every caller.
+func weighedAt(c *candidate, p *provider.Provider, wg *weighing, fallback bool, from provider.Protocol) Weighed {
 	w := Weighed{ID: c.rest, Provider: p.ID, Name: p.Name, Icon: p.Icon, Preset: p.Preset, Model: c.model, Fixed: c.effort, Fast: c.fast, Ultra: c.fast && c.ultra,
 		Routing: p.Routing, Fallback: fallback, Shared: c.rest != p.ID, Rank: c.rank, NoURL: c.noURL, Reserve: c.reserve, UseFirst: c.p.UseFirst, PastCap: c.pastCap}
 	switch {
@@ -822,7 +831,7 @@ func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from 
 		}
 	case c.rest != p.ID:
 		w.Kind, w.Who = "key", provider.KeyShown(c.p.KeyName, c.p.Key)
-		w.Fit, w.Speaks = keyFit(c.p, c.model, from), c.p.KeyProtocol
+		w.Fit, w.Speaks = keyFit(&c.p, c.model, from), c.p.KeyProtocol
 	default:
 		w.Kind = "provider"
 	}
@@ -1211,7 +1220,10 @@ func (t *trace) update(r *Route, f func(r *Route)) {
 			c.Left = append([]Weighed(nil), r.Left...)
 			c.Tries = append([]Try{}, r.Tries...)
 			c.Usage = append([]RouteUsage(nil), r.Usage...)
-			go saveRoute(c)
+			go func() {
+				defer contained("the saving of a request's route")
+				saveRoute(c)
+			}()
 		}
 	}
 	t.changed()

@@ -2,13 +2,18 @@ package usage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/s2"
 
 	"github.com/yetone/magpie/internal/sessions"
 )
@@ -84,6 +89,16 @@ var (
 	replaceLogFile = os.Rename
 )
 
+// logDiskSums is what the archive of each block of the file's pages summed
+// to when it was read, by the block's serial. A save writes none that has
+// changed since (errLogPages). logIndex guards it.
+var logDiskSums map[uint64]uint32
+
+// errLogPages is a save's of a block whose pages aren't what was read of
+// them: written, the file would stand for calls it doesn't have, for good
+// (#11709).
+var errLogPages = errors.New("log-v1.bin changed under its mapping")
+
 // logDiskRead is the file's snapshot of the log at path, when the log's
 // first bytes are still the ones it was written of. Where the system maps
 // the file, the blocks are of its pages, as requests-v1.bin's are
@@ -152,6 +167,7 @@ func logDiskOf(b []byte, m *diskMapping, path string, size int64) *logDisk {
 	if header == nil || len(header) != 0 || d.full.off > size || d.full.hash == "" || logRecordHash(path, d.full.off) != d.full.hash {
 		return nil
 	}
+	logDiskSums = map[uint64]uint32{}
 	chunk := func() *rowChunk {
 		var raw []byte
 		raw, b, ok = cutDiskEntry(b)
@@ -162,7 +178,14 @@ func logDiskOf(b []byte, m *diskMapping, path string, size int64) *logDisk {
 		if err != nil {
 			return nil
 		}
+		// an archive of nothing, zeros say: its calls would read as none
+		if n, err := s2.DecodedLen(c.Archive); err != nil || n == 0 {
+			return nil
+		}
 		c.serial, c.mapped = nextChunkSerial(), m
+		if m != nil {
+			logDiskSums[c.serial] = crc32.ChecksumIEEE(c.Archive)
+		}
 		return c
 	}
 	kept := probeRows{}
@@ -204,20 +227,104 @@ func logDiskKept(path string, off int64) {
 }
 
 // logDiskWrite keeps s's full blocks, when they reach further than the
-// file was last written with and logDiskEvery has passed since.
-func logDiskWrite(s *logSnapshot) {
+// file was last written with and logDiskEvery has passed since. It is false
+// when s has a block whose pages have changed (errLogPages): the log is to
+// be read again.
+func logDiskWrite(s *logSnapshot) bool {
 	if s.full.off == 0 || s.full.hash == "" || s.full.digest == nil {
-		return
+		return true
 	}
 	logDiskWrote.Lock()
 	defer logDiskWrote.Unlock()
 	w := &logDiskWrote
 	if w.path == s.path && (s.full.off <= w.off || time.Since(w.at) < logDiskEvery) {
+		return true
+	}
+	err := logDiskSave(s)
+	if err == nil {
+		w.path, w.off, w.at = s.path, s.full.off, time.Now()
+		if logHeapBytes(s) >= logHeapMost {
+			logDiskMapped(s)
+		}
+	}
+	return err != errLogPages
+}
+
+// logHeapMost is how much of the full blocks may stay in the heap after a
+// save. What is kept by a block's pointer (probeMemo, lastPrefix) is made
+// again once the blocks are others, so a save moves them only when there is
+// something to give back: after a parse of the whole log, and then each
+// ~13k calls.
+var logHeapMost = 1 << 20
+
+// logHeapBytes is what s's full blocks hold of the heap.
+func logHeapBytes(s *logSnapshot) int {
+	n := 0
+	for _, lane := range [][]*rowChunk{s.probes[:s.full.probes], s.blocks[:s.full.n]} {
+		for _, c := range lane {
+			if c.mapped == nil {
+				n += len(c.Archive)
+			}
+		}
+	}
+	return n
+}
+
+// logDiskMapped has s's full blocks be of the pages of the file logDiskSave
+// just wrote, as onDisk does for requests-v1.bin. A start under new code
+// parses the whole log, and its blocks stayed in the heap until the next
+// start: 28 MB of a long history's, after nearly every update, and the
+// collector let the heap grow by a quarter of it again. All of them move,
+// the ones of an older file too, or each save would leave one more
+// replaced file mapped. s is not handed out yet; its blocks may be, so
+// they are copied, each with its serial. Nothing changes where the file
+// can't be mapped or isn't what was written.
+func logDiskMapped(s *logSnapshot) {
+	m, ok := mapLogFile(logDiskPath())
+	if !ok {
 		return
 	}
-	if logDiskSave(s) == nil {
-		w.path, w.off, w.at = s.path, s.full.off, time.Now()
+	var probes, blocks []*rowChunk
+	sums := map[uint64]uint32{}
+	whole := false
+	if !readMapped(m, func() {
+		_, b, ok := cutDiskEntry(m.data) // the header
+		if !ok {
+			return
+		}
+		lane := func(from []*rowChunk) []*rowChunk {
+			to := make([]*rowChunk, 0, len(from))
+			for _, c := range from {
+				var raw, archive []byte
+				if raw, b, ok = cutDiskEntry(b); !ok {
+					return nil
+				}
+				if _, _, archive, ok = diskEntryArchive(raw); !ok || !bytes.Equal(archive, c.Archive) {
+					ok = false
+					return nil
+				}
+				next := *c
+				next.Archive, next.mapped = archive, m
+				sums[next.serial] = crc32.ChecksumIEEE(archive)
+				to = append(to, &next)
+			}
+			return to
+		}
+		if probes = lane(s.probes[:s.full.probes]); !ok {
+			return
+		}
+		if _, b, ok = cutDiskEntry(b); !ok { // the probes after them
+			return
+		}
+		blocks = lane(s.blocks[:s.full.n])
+		whole = ok && len(b) == 0
+	}) || !whole {
+		return
 	}
+	logFileRead(m)
+	logDiskSums = sums
+	s.probes = append(probes, s.probes[s.full.probes:]...)
+	s.blocks = append(blocks, s.blocks[s.full.n:]...)
 }
 
 func logDiskSave(s *logSnapshot) error {
@@ -287,6 +394,10 @@ func logDiskSave(s *logSnapshot) error {
 			continue
 		}
 		b := diskEntry(buf, c)
+		if c.mapped != nil && (b == nil || crc32.ChecksumIEEE(b[len(b)-len(c.Archive):]) != logDiskSums[c.serial]) {
+			err = errLogPages
+			break
+		}
 		if b == nil {
 			err = errDiskEntry
 			break

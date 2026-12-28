@@ -35,6 +35,7 @@ import (
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/shelf"
 	"github.com/yetone/magpie/internal/steady"
 )
 
@@ -514,6 +515,11 @@ type host struct {
 	dead     chan struct{}
 	err      error
 	loaded   []Loaded
+	// unsafe is why a provider is sent nothing by this host: the version of
+	// its plugin the host loaded has a hole (Unsafe). It is the host's, not
+	// asked of the disk at each request: an update writes the new version
+	// there before the host running the old one is replaced.
+	unsafe map[string]error
 	// loading is the "loading" events so far, under mu (whileLoading)
 	loading []string
 	// renewing is how many sign-ins the host is renewing: stop lets them
@@ -616,7 +622,7 @@ var errHostsEnded = errors.New("magpie is restarting; the plugins are back in a 
 
 // EndHosts stops every plugin host, waits until each has been waited for,
 // and starts none after: what magpie runs before it puts a new version in
-// its own place (update.Reexec). A host still running at the exec was one
+// its own place (update.Restart). A host still running at the exec was one
 // nothing waited for after it, so each restart to update (magpie web's
 // AutoRestart) left one <defunct> magpie-bun under magpie's pid for as long
 // as it ran (#3285, found by skygunner and AAEE86; acezan on Discord saw
@@ -748,7 +754,7 @@ type writeReq struct {
 // pipe takes, so a body in pieces is no more writes than one whole.
 const piece = 64 << 10
 
-var lineBufs = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, piece) }}
+var lineBufs = shelf.Of[bufio.Writer]{New: func() *bufio.Writer { return bufio.NewWriterSize(nil, piece) }}
 
 // writeTo writes the line to w, one with a body a piece at a time.
 func (r writeReq) writeTo(w io.Writer) error {
@@ -761,7 +767,7 @@ func (r writeReq) writeTo(w io.Writer) error {
 		}
 		return err
 	}
-	buf := lineBufs.Get().(*bufio.Writer)
+	buf := lineBufs.Get()
 	defer func() {
 		buf.Reset(nil)
 		lineBufs.Put(buf)
@@ -1693,6 +1699,13 @@ func startWith(ctx context.Context, bun string, search *crashSearch) (*host, boo
 		if why := cmp.Or(search.out[e.Spec], leftOutFor(e.Spec, bun)); why != "" {
 			held = append(held, Loaded{Spec: e.Spec, Error: why, Crashed: true})
 			continue
+		}
+		if why := Unsafe(e); why != nil {
+			id, _ := safeFrom(why.Package)
+			if h.unsafe == nil {
+				h.unsafe = map[string]error{}
+			}
+			h.unsafe[id] = why
 		}
 		items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options, moved[e.Spec]), Gateway(Target(e.Spec)), IsPath(e.Spec)})
 	}
@@ -3175,6 +3188,9 @@ func Fetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	)
 	err := onHost(func() (*host, error) { return get(ctx) }, func(got *host) (err error) {
 		h = got
+		if why := h.unsafe[r.Provider]; why != nil {
+			return why
+		}
 		id, c, err = h.beginStream(ctx)
 		return err
 	})

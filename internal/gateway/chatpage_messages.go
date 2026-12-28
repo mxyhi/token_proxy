@@ -462,7 +462,7 @@ type chatBlock struct {
 	start map[string]any
 	out   int // the page's index, -1 for one it is shown whole at its end
 	text  strings.Builder
-	sig   string
+	sig   strings.Builder
 	args  strings.Builder
 }
 
@@ -523,7 +523,7 @@ func (t *chatTurn) round() chatRound {
 				b.text.WriteString(s)
 			case "signature_delta":
 				s, _ := d["signature"].(string)
-				b.sig += s
+				b.sig.WriteString(s)
 			case "input_json_delta":
 				s, _ := d["partial_json"].(string)
 				b.args.WriteString(s)
@@ -600,7 +600,7 @@ func (t *chatTurn) round() chatRound {
 		case "text":
 			res.content = append(res.content, map[string]any{"type": "text", "text": b.text.String()})
 		case "thinking":
-			res.content = append(res.content, map[string]any{"type": "thinking", "thinking": b.text.String(), "signature": b.sig})
+			res.content = append(res.content, map[string]any{"type": "thinking", "thinking": b.text.String(), "signature": b.sig.String()})
 		case "redacted_thinking", "web_search_tool_result":
 			res.content = append(res.content, b.start)
 		case "server_tool_use", "tool_use":
@@ -723,7 +723,7 @@ func (t *chatTurn) read(c chatPageCall) map[string]any {
 // model is offered generate_image; and the model to name for it, "" for
 // Settings' own, when the caller's key may not use that one.
 func chatDraws(r *http.Request) (string, bool) {
-	if settings.Shared().ImageGen == "off" {
+	if settings.Ref().ImageGen == "off" {
 		return "", false
 	}
 	_, shown, def := mediaModelsFor(r, false)

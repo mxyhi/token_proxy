@@ -371,7 +371,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		rw.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		rw.Header().Set("Content-Disposition", `attachment; filename="`+csvStamp(p, q.Get("day"), now)+`.csv"`)
-		usage.WriteCSV(rw, rows)
+		usage.WriteSheet(rw, rows)
 	})
 	// the rows the ledger shows, all its pages, as a CSV in Downloads
 	mux.HandleFunc("POST /api/usage/requests/export", func(rw http.ResponseWriter, r *http.Request) {
@@ -385,7 +385,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		var b bytes.Buffer
-		if err := usage.WriteCSV(&b, rows); err != nil {
+		if err := usage.WriteSheet(&b, rows); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -622,7 +622,9 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		// and a remote magpie's, for its cards (office/codex)
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		writeJSON(rw, append(hs, provider.RemoteQuotaHistories(ctx, days)...))
+		// asked for on every visit to the Usage page, ~1 MB over 45 days of
+		// a few accounts: only those read since are sent again
+		writeJSONRows(rw, r, "accounts", rowsOf[provider.QuotaHistory](append(hs, provider.RemoteQuotaHistories(ctx, days)...)), struct{}{})
 	})
 	// Historical whole-window estimates come only from this computer's
 	// readings and ledger. Selecting a cycle never asks a vendor.

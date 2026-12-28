@@ -414,6 +414,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 		// sysModes: those lifted into the system prompt (latestModeInSystem)
 		var mode string
 		var sysModes []string
+		var system growing
 		var rawItems []json.RawMessage // decoded only for native standalone outputs and sealed reasoning
 		for i, it := range items {
 			if it.Role == "assistant" || strings.HasPrefix(it.Type, "function_call") || strings.HasPrefix(it.Type, "custom_tool_call") || strings.HasPrefix(it.Type, "tool_search") || it.Type == "reasoning" {
@@ -470,10 +471,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				}
 				if it.Role == "system" || it.Role == "developer" {
 					if t := text(parts); t != "" {
-						if r.System != "" {
-							r.System += "\n\n"
-						}
-						r.System += t
+						r.System = system.add(r.System, "\n\n", t)
 					}
 					continue
 				}
@@ -1245,15 +1243,19 @@ func mergeTurns(msgs []Message) []Message {
 			continue
 		}
 		parts := make([]Part, 0, n)
+		// answered: a message of the run so far holds a result. Kept, not
+		// looked for in the parts before each message: 48,000 messages in a
+		// row, 3.9 MB, held a core for 12 to 27 seconds
+		answered := false
 		for k, m := range msgs[i:j] {
 			at := len(parts)
 			parts = append(parts, m.Parts...)
+			results := slices.ContainsFunc(m.Parts, isResult)
 			if k > 0 && m.Role == "user" && len(m.Parts) > 0 {
 				parts[at].starts = true
-				if !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(parts[:at], isResult) {
-					parts[at].opens = true
-				}
+				parts[at].opens = parts[at].opens || answered && !results
 			}
+			answered = answered || results
 		}
 		out = append(out, Message{Role: msgs[i].Role, Parts: parts})
 		i = j
@@ -1287,6 +1289,7 @@ func responseInstructions(r *Request) *Request {
 	out.Messages = nil
 	replied = false
 	block := 0 // the system text blocks before the first reply told so far
+	var system growing
 	for _, m := range r.Messages {
 		replied = replied || turnReplies(m)
 		if m.Role == "system" || m.Role == "developer" {
@@ -1297,10 +1300,7 @@ func responseInstructions(r *Request) *Request {
 					if plan.left() {
 						t = plan.text(m.Parts, &block)
 					}
-					if out.System != "" {
-						out.System += "\n\n"
-					}
-					out.System += t
+					out.System = system.add(out.System, "\n\n", t)
 				}
 			}
 			continue
@@ -2373,6 +2373,7 @@ type responsesDecoder struct {
 	calling bool            // a function call is open
 	sent    strings.Builder // the open call's argument deltas given so far
 	held    string          // its deltas since they made whole JSON, not given yet
+	holds   growing         // where held is joined
 	whole   jsonWhole       // where its deltas stand in their JSON
 	full    string          // the open call's arguments as its done events give them
 	// waiting are the calls added but not given yet, in the order added;
@@ -2494,7 +2495,7 @@ func (d *responsesDecoder) giveWaiting(all bool, emit func(Event)) error {
 // it the deltas are whole JSON, which the done events may yet replace.
 func (d *responsesDecoder) argsDelta(delta string, emit func(Event)) {
 	if d.whole.feed(delta) {
-		d.held += delta
+		d.held = d.holds.add(d.held, "", delta)
 		return
 	}
 	text := d.held + delta
@@ -2592,9 +2593,12 @@ func pickArgs(streamed, done string) string {
 }
 
 func (d *responsesDecoder) decode(data string, emit func(Event)) error {
+	if p, ok := pieceOf(data); ok {
+		return d.decodePiece(p, data, emit)
+	}
 	lines, ok := d.asFunctionCall(data)
 	if !ok {
-		return d.decodeEvent(data, emit)
+		return d.decodeWhole(data, emit)
 	}
 	for _, line := range lines {
 		if err := d.decodeEvent(line, emit); err != nil {
@@ -2623,6 +2627,14 @@ func (d *responsesDecoder) wasGiven(it rItem) bool {
 }
 
 func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
+	if p, ok := pieceOf(data); ok {
+		return d.decodePiece(p, data, emit)
+	}
+	return d.decodeWhole(data, emit)
+}
+
+// decodeWhole is decodeEvent of an event that isn't a piece pieceOf reads.
+func (d *responsesDecoder) decodeWhole(data string, emit func(Event)) error {
 	var ev struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
@@ -2699,14 +2711,6 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				d.addedID[*ev.OutputIndex] = ev.Item.ID
 			}
 		}
-	case "response.output_text.delta":
-		d.endCall(emit)
-		d.items = true
-		if ev.Delta != "" {
-			d.gave = true
-			d.texts.delta(ev.ItemID, ev.OutputIndex)
-		}
-		emit(Event{Kind: KText, Text: ev.Delta})
 	case "response.reasoning_summary_part.added":
 		// a summary comes in parts, each a heading and its paragraph; a
 		// client given them as one text is given them apart, as the
@@ -2716,33 +2720,14 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			d.thought = false
 			emit(Event{Kind: KThink, Text: "\n\n"})
 		}
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+	case "response.output_text.delta", "response.function_call_arguments.delta",
+		"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
 		"response.reasoning.delta", "response.reasoning_summary.delta":
-		d.endCall(emit)
-		if ev.Delta != "" && (ev.Type == "response.reasoning_summary_text.delta" || ev.Type == "response.reasoning_summary.delta") {
-			d.thought = true
+		p := replyPiece{typ: ev.Type, delta: ev.Delta, itemID: ev.ItemID}
+		if ev.OutputIndex != nil {
+			p.index, p.placed = *ev.OutputIndex, true
 		}
-		d.items = true
-		if ev.Delta != "" {
-			d.thoughts.delta(ev.ItemID, ev.OutputIndex)
-		}
-		emit(Event{Kind: KThink, Text: ev.Delta})
-	case "response.function_call_arguments.delta":
-		d.items = true
-		if d.giving == nil {
-			if c := d.waitingCall(ev.ItemID, ev.OutputIndex); c != nil {
-				c.lines = append(c.lines, data)
-				if d.calling || c.name == "" {
-					return nil // the open call keeps its own; this one waits its turn, or its name
-				}
-				return d.give(c, emit)
-			}
-		}
-		if d.calling {
-			d.argsDelta(ev.Delta, emit)
-		} else {
-			emit(Event{Kind: KToolArgs, Text: ev.Delta})
-		}
+		return d.decodePiece(p, data, emit)
 	case "response.function_call_arguments.done":
 		if d.giving == nil {
 			if c := d.waitingCall(ev.ItemID, ev.OutputIndex); c != nil {
@@ -2889,6 +2874,50 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		}
 		emit(Event{Kind: KError, Text: provider.SaidTyped(cmp.Or(msg, streamErrorText(data)), []byte(data)), Code: code, Status: status, Said: said,
 			Resets: saidResets(data, time.Now()), VendorCode: streamErrorCode(data, code), ErrType: streamErrType(data)})
+	}
+	return nil
+}
+
+// decodePiece reads one piece of a reply's text, reasoning or arguments.
+// p.delta is kept with what it is said in; data and p's item id are the
+// caller's, copied where they are kept.
+func (d *responsesDecoder) decodePiece(p replyPiece, data string, emit func(Event)) error {
+	switch p.typ {
+	case "response.output_text.delta":
+		d.endCall(emit)
+		d.items = true
+		if p.delta != "" {
+			d.gave = true
+			d.texts.delta(p.itemID, p.at())
+		}
+		emit(Event{Kind: KText, Text: p.delta})
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.reasoning.delta", "response.reasoning_summary.delta":
+		d.endCall(emit)
+		if p.delta != "" && (p.typ == "response.reasoning_summary_text.delta" || p.typ == "response.reasoning_summary.delta") {
+			d.thought = true
+		}
+		d.items = true
+		if p.delta != "" {
+			d.thoughts.delta(p.itemID, p.at())
+		}
+		emit(Event{Kind: KThink, Text: p.delta})
+	case "response.function_call_arguments.delta":
+		d.items = true
+		if d.giving == nil {
+			if c := d.waitingCall(p.itemID, p.at()); c != nil {
+				c.lines = append(c.lines, strings.Clone(data))
+				if d.calling || c.name == "" {
+					return nil // the open call keeps its own; this one waits its turn, or its name
+				}
+				return d.give(c, emit)
+			}
+		}
+		if d.calling {
+			d.argsDelta(p.delta, emit)
+		} else {
+			emit(Event{Kind: KToolArgs, Text: p.delta})
+		}
 	}
 	return nil
 }

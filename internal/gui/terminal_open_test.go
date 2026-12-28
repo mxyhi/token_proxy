@@ -140,7 +140,7 @@ func TestDiscoverOwnTerminals(t *testing.T) {
 func TestAgentLineWindows(t *testing.T) {
 	sandboxHome(t)
 	// no ; in it: Windows reads PATH as split there
-	dir := filepath.Join(t.TempDir(), `it's a $(New-Item made1) & New-Item made2 #`)
+	dir := filepath.Join(t.TempDir(), `it's a $(New-Item made1) & New-Item made2 # ’ & New-Item made3 #`)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestAgentLineWindows(t *testing.T) {
 	t.Cleanup(proc.Forget)
 	a := &agent.Agent{ID: "claude", Bin: "claude"}
 	got := agentLine(a, "", "windows")
-	if want := "& '" + strings.ReplaceAll(a.BinPath(), "'", "''") + "'"; got != want || !strings.Contains(got, "it''s") {
+	if want := "& '" + strings.NewReplacer("'", "''", "’", "’’").Replace(a.BinPath()) + "'"; got != want || !strings.Contains(got, "it''s") || !strings.Contains(got, "’’ & New") {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	if runtime.GOOS != "windows" {
@@ -185,6 +185,11 @@ func TestAgentLineWSL(t *testing.T) {
 	if got := agentLine(a, "", "windows"); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
+	// PowerShell 5.1 would end the word at the double quote, and wsl.exe
+	// take the rest of the model's name as its own arguments
+	if got := agentLine(a, `claude --model 'a" -e sh -c "touch RAN'`, "windows"); got != "" {
+		t.Fatalf("a double quote goes to wsl.exe: %s", got)
+	}
 }
 
 // The script a Linux terminal runs, run for real by a stand-in terminal:
@@ -210,7 +215,7 @@ func TestOpenLinuxTerminalRuns(t *testing.T) {
 	t.Setenv("SHELL", filepath.Join(bin, "shell"))
 	proc.Forget()
 	t.Cleanup(proc.Forget)
-	line := "cd " + shellQuote(work) + " && echo ran > ran"
+	line := "cd " + proc.ShellQuote(work) + " && echo ran > ran"
 	if err := openLinuxTerminal(line, "xterm"); err != nil {
 		t.Fatal(err)
 	}

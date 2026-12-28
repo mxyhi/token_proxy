@@ -16,6 +16,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openAdd } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -126,7 +127,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // the Add sheet: every subscription that warns first is marked,
         // the rest aren't
-        await page.locator("#addProvider").click();
+        await openAdd(page);
         const sheet = page.locator("#addSheet");
         const tile = sheet.locator('.tile[data-pick="Claude"]');
         await tile.waitFor();
@@ -139,7 +140,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await sheet.locator('.tile[data-pick="ChatGPT"] .badge.risk').count(), 0, "ChatGPT's tile unmarked");
         const marked = await sheet.locator(".tile .badge.risk").count();
         const warned = await page.evaluate(() => [...document.querySelectorAll("#addSheet .tile[data-pick]")].filter((b) => {
-          const s = SUBS.concat(pluginSubs()).find((x) => [x.name, shortName(x.name)].includes(b.dataset.pick));
+          // a tile's title starts with the whole name
+          const s = SUBS.concat(pluginSubs()).find((x) => b.title.startsWith(t("{name} subscription", { name: x.name }) + " · "));
           return s?.risk;
         }).length);
         assert.equal(marked, warned, "each warned subscription's tile marked, no other");

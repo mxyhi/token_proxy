@@ -88,7 +88,9 @@ clone a working tree or synchronize arbitrary files.
 - [`usage.go`](../../internal/davsync/usage.go) shares separately sealed usage
   and quota files through a remote's `files` interface. Each computer keeps
   its last `usage.SharedDays` (90) days on the server and removes the day
-  past them. The others keep a day they brought in after its owner removed
+  past them, or a year or every day where that is asked for
+  ([below](#how-much-usage-the-server-keeps)). The others keep a day they
+  brought in after its owner removed
   it, so Usage's All never loses another computer's oldest days (maoye_eth
   on X). Only a day inside the window, two days of room left for the
   owner's time zone, goes here when the server no longer lists it
@@ -312,6 +314,14 @@ clone a working tree or synchronize arbitrary files.
   global one. A request whose context already names a proxy keeps it.
   `TestSyncTakesItsOwnProxy`, `TestSyncProxySaved`,
   `settings-sync-proxy.test.cjs`.
+- A redirect on the server's own origin is followed as it is. One to
+  another origin is followed for a read alone, as a WebDAV drive answers one
+  with a signed address of its storage, and with no sign-in, header of the
+  user's or `Referer` (`redirect.Bare` in
+  [`redirect.go`](../../internal/redirect/redirect.go)). Any other request
+  isn't sent on: Go would resend a PUT's body with a 307 and turn it into a
+  GET with a 302, whose 200 read as uploaded. WebDAV's error names the
+  address it points to. `TestDAVSignInStaysAtItsServer`.
 
 ## What stays on each computer
 
@@ -509,6 +519,56 @@ there a key missing from the store was taken away
 (`TestFileImportKeepsKeysHere`, `TestBackupImportKeepsGatewayKeysHere`,
 `TestRestoreCLIKeepsGatewayKeysHere`). A first sync join still drops this
 computer's default key for the folder's (`keepUnseenGatewayKeys`).
+
+## How much usage the server keeps
+
+`Config.UsageDays` (#8034, #11423, #10458;
+[`usage_older.go`](../../internal/davsync/usage_older.go)) is how many of a
+computer's own days stay on the server: 0 for the 90 of the window, 365, or
+-1 for all (`UsageDaysChoices`). Settings has it as a row once usage is
+shared, the command line as `magpie webdav usage-days 90|365|all` (the same
+for `s3`, `azure`, `drive` and `github`); both end in `SetUsageDays`. Setting
+the sync up again keeps it.
+
+- **It is each computer's own choice, about its own files.** What another
+  computer keeps there is read whatever is chosen here
+  (`takeOlder`), so a computer set up later has the whole history of one that
+  keeps all (`TestEveryDayOfUsageReachesANewComputer`). An older magpie on
+  another computer reads the window only, and leaves the older files alone.
+  One sharing from the same computer takes them away again, and this one puts
+  them back at its next share.
+- **More days put only what the server lacks** (`putOlder`): a day listed
+  there is left as it is, unless it doesn't open with the passphrase in use.
+  **Fewer take this computer's own older files away** and nobody else's
+  (`removePast`, `TestFewerDaysOfUsageTakeOnlyOwnAway`); the history here
+  stays. Settings asks first.
+- **A share does a part of it**: at most `olderReads` (300) files read and
+  `olderWrites` (100) put or removed, 30 seconds each way, the newest days
+  first. The next sync goes on (`TestOlderUsageGoesOnAtTheNextShare`). On
+  GitHub every file put is a commit, which is what the 100 is for.
+- **A share goes on from the last one's day** (`usageState.goesOn`; `madeOn`,
+  kept among `Sent` so an older magpie sharing from the same computer leaves
+  it): the day it was on, put while it still went on, every day since, and
+  yesterday at the least. After days without a sync only yesterday and today
+  went up before, and the ones between never did
+  (`TestDaysWithoutASyncAreSharedToo`). A state with no `madeOn` has its
+  window looked through once for days that never went up
+  (`TestDaysAnOlderMagpieLeftOutAreShared`). Away for longer than the window,
+  `putOlder` puts the days that left it meanwhile
+  (`TestLongerWithoutASyncThanTheWindow`).
+- **An older day never holds up the others.** One that can't be read is asked
+  for again at the next share and is the status's usage error meanwhile; one
+  that doesn't open is left out until its file changes
+  (`TestAnOldDayThatWontOpen`). Nothing older is put from a usage log that
+  was read only in part (`TestNoOlderUsageFromALogReadInPart`).
+- Days past the window are put as they were counted: they are not named again
+  with their Git repositories (`usageState.Repos`), and session titles stay
+  within the 90 days.
+- The folder outgrows one listing: WebDAV's further pages are followed
+  through `Link: rel="next"` on the same host (`TestWebDAVListsEveryPage`),
+  and a GitHub folder of 1,000 entries or more, where the contents API stops,
+  is read as a tree (`TestGitHubListsPastAThousandFiles`). A listing that
+  can't be had whole fails the share: a day missing from it would look gone.
 
 ## Runtime and state
 
@@ -1019,6 +1079,31 @@ moves magpie's own files and cache to another disk, and back.
   into place. The empty `magpie` folder on the disk is then removed. The
   config moves first: a cache that fails after it says so and leaves the
   config moved.
+- **Other accounts (Windows):** a drive other than the profile's lets every
+  account on the computer read and change what is made on it.
+  `makePrivate` makes the `magpie` folder there with permissions of its own
+  (the user, administrators, SYSTEM), before anything is copied into it; an
+  empty one another account made is made anew. `KeepPrivate`
+  ([`private_windows.go`](../../internal/appdir/private_windows.go)), at
+  every start and after a move, takes from the config and cache folders,
+  wherever they are (a portable magpie's `data`, `XDG_CONFIG_HOME`), what
+  the folder above gives everyone. What the user gives an account by hand
+  stays. exFAT and FAT32 keep no permissions, and a share is its server's
+  to guard: both are used as they are. The temporary folder is the user's
+  own to place too (`TEMP=D:\Temp`): what magpie puts there (the Claude
+  bridge's callback token, requests and replies on their way, the script an
+  update runs as administrator) is made by `appdir.MkdirTemp` and
+  `appdir.CreateTemp` ([`temp_windows.go`](../../internal/appdir/temp_windows.go)),
+  the user's alone from the moment it is there, never by `os`'s
+  (`TestTempsAreMadeHere`). The Claude bridge's work folder, whose name can
+  be guessed, is `claude-work-<account's number>` there and used only when
+  no other account made it or was let in (`appdir.OnlyMine`).
+  The program itself is kept the same way
+  ([`program_windows.go`](../../internal/appdir/program_windows.go)): see
+  the installed copy in [gui-shell.md](gui-shell.md). A portable magpie takes
+  `data`, `.portable` and `webview-profile` beside its exe only when no other
+  account of the computer put them there (`appdir.TrustBeside`); otherwise it
+  logs so and uses its usual folders.
 - **Disk gone:** a link that leads nowhere is `UnreachableError`. `cli.Main`
   stops on it, with a native alert from the app (as #989), rather than
   starting an empty magpie that would write a new config over the link.
@@ -1523,7 +1608,9 @@ was changed here). `Status` gives them as the view's `libraryLeft` and
 `libraryProblems`, dropping a problem settled since (`library.Unsettled`:
 Update fetched the skill), and Settings › Sync shows them in red under the
 status (`askPreviewRows` in syncfiles.js; `TestSyncSkillsBySourceAndLeftOut`,
-`sync-library-left.test.cjs`). A restore (`backup.Restore` through the
+`sync-library-left.test.cjs`). `magpie webdav` (and `s3`, `azure`, `drive`,
+`github`) prints both under its status too (`libraryLines` in
+webdav_cli.go), for a computer with no window. A restore (`backup.Restore` through the
 restore and plan paths) doesn't record them yet.
 
 Skill and local plugin files carried by `readSkillsMax` leave dependency

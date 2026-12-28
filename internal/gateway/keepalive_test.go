@@ -264,38 +264,36 @@ func TestTranslatedSilenceKeptAliveForABound(t *testing.T) {
 					lines <- sc.Text()
 				}
 			}()
-			// Kept alive: the client hears 10 of what it counts, which at
-			// one each 20ms takes 200ms of the 1s bound. A loaded machine
-			// may take longer, so it is waited for, up to 20s.
-			count := func(until <-chan time.Time, enough int) int {
-				n := 0
-				for {
-					select {
-					case line, ok := <-lines:
-						if !ok {
-							return n
-						}
-						if strings.Contains(line, c.alive) {
-							if n++; n == enough {
-								return n
-							}
-						}
-					case <-until:
-						return n
+			// Kept alive: the client hears 3 of what it counts, of the ~50
+			// that one each 20ms makes in the bound. 10 were too many for
+			// a loaded machine, which gave 8 (#5536).
+			n := 0
+			next := func(until <-chan time.Time) bool {
+				select {
+				case line, ok := <-lines:
+					if ok && strings.Contains(line, c.alive) {
+						n++
 					}
+					return ok
+				case <-until:
+					t.Fatalf("still open after 20s, %d of %q heard: want it kept alive for the provider's %v of silence, then ended", n, c.alive, bound)
+					return false
 				}
 			}
-			if n := count(time.After(20*time.Second), 10); n < 10 {
-				t.Fatalf("a silent provider's client heard %d of %q, want it kept alive", n, c.alive)
+			until := time.After(20 * time.Second)
+			for n < 3 {
+				if !next(until) {
+					t.Fatalf("a silent provider's client heard %d of %q, want it kept alive", n, c.alive)
+				}
 			}
-			// Let go: one each 20ms for the bound is at most ~55 more
-			// (the bound, and the held stream's 100ms of comments after
-			// it). Unbounded, the 4s after would hold ~200.
-			n := count(time.After(4*time.Second), -1)
-			t.Logf("%d more of %q after the first 10", n, c.alive)
-			if n > 100 {
-				t.Fatalf("the client was kept alive %d more times, long past the provider's %v of silence", n, bound)
+			// Let go: the stream ends by itself. How many more are heard
+			// first says nothing: the held stream keeps a Chat client with
+			// the same comments for a bound of its own after the translated
+			// one's, ~95 in all, more on a loaded machine.
+			until = time.After(20 * time.Second)
+			for next(until) {
 			}
+			t.Logf("%d of %q before the end", n, c.alive)
 		})
 	}
 }

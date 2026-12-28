@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/groupshare"
 	"github.com/yetone/magpie/internal/provider"
 	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
@@ -220,13 +221,7 @@ func groupTokenCmd(rest []string) error {
 	} else {
 		// never over a file there: another's mode would stay, and so may
 		// who else reads it
-		f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		_, err = f.WriteString(tok + "\n")
-		if err = errors.Join(err, f.Close()); err != nil {
-			_ = os.Remove(out)
+		if err := appdir.WriteNew(out, []byte(tok+"\n")); err != nil {
 			return err
 		}
 		from = " < " + filepath.Base(out)

@@ -13,6 +13,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openAdd } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -32,7 +33,10 @@ const presets = [
   { id: "openai", name: "OpenAI", icon: "openai", kind: "vendor", chat: "https://api.openai.example.com/v1" },
   { id: "openrouter", name: "OpenRouter", icon: "openai", kind: "relay", chat: "https://openrouter.example.com/v1", sponsored: true },
 ];
-const providers = [{ id: "taken", name: "Taken", icon: "generic", preset: "taken", models: [], agents: [], key: { set: true, masked: "sk-…ab12" } }];
+const taken = { id: "taken", name: "Taken", icon: "generic", preset: "taken", models: [], agents: [], key: { set: true, masked: "sk-…ab12" } };
+// and more of them than the window has room for: the same partners are under
+// the list too (add-below.test.cjs), out of sight here until the sheet opens
+const providers = [taken, ...Array.from({ length: 24 }, (_, i) => ({ ...taken, id: "p" + i, name: "Provider " + i, preset: "" }))];
 
 function server(lang, list, counted) {
   return async (route) => {
@@ -78,7 +82,7 @@ async function nextTo(tile, sel, what) {
 
 async function openSheet(page) {
   await page.goto("http://magpie.test/?view=providers");
-  await page.locator("#addProvider").click();
+  await openAdd(page);
   const sheet = page.locator("#addSheet");
   await sheet.locator(".tile").first().waitFor();
   await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
@@ -86,6 +90,45 @@ async function openSheet(page) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  // #11686 (tlerbao): macOS 13.3 WebKit crashed mixing currentColor into
+  // new-dot-ring's box-shadow. Its input must be the resolved foreground.
+  test(engine + ": new partner ring on the Add button", async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ reducedMotion: "no-preference" });
+    await page.route("**/*", server("en", [partner("acme", "Acme AI", { new: true })]));
+    await page.goto("http://magpie.test/?view=providers&theme=dark");
+    const add = page.locator("#addProvider.primary.has-new");
+    for (const contrast of [false, true]) {
+      if (contrast) await page.addStyleTag({ path: path.resolve(__dirname, "../contrast.css") });
+      const dot = await add.evaluate((b) => {
+        const s = getComputedStyle(b, "::after");
+        return {
+          ring: s.getPropertyValue("--ring").trim(), fg: s.getPropertyValue("--accent-fg").trim(),
+          colour: s.backgroundColor, words: getComputedStyle(b).color,
+          names: s.animationName, repeats: s.animationIterationCount,
+        };
+      });
+      assert.equal(dot.colour, dot.words);
+      assert.equal(dot.names, "new-dot-in, new-dot-ring");
+      assert.equal(dot.repeats, "1, 2");
+      assert.equal(dot.ring, dot.fg, "the animated colour mix must not receive currentColor");
+    }
+    const animation = () => add.evaluate((b) => getComputedStyle(b, "::after").animationName);
+    await page.evaluate(() => window.holdStill(true));
+    assert.equal(await animation(), "none");
+    await page.evaluate(() => window.holdStill(false));
+    assert.equal(await animation(), "new-dot-in, new-dot-ring");
+    await openAdd(page);
+    const tile = page.locator("#addSheet .tile .new-dot");
+    assert.deepEqual(await tile.evaluate((d) => {
+      // The list already drew the dot. Replay its entrance on the tile.
+      d.classList.add("in");
+      const s = getComputedStyle(d);
+      return [s.animationName, s.animationIterationCount, s.getPropertyValue("--ring")];
+    }), ["new-dot-in, new-dot-ring", "1, 1", ""]);
+  });
+
   test(engine + ": partners come first in the add sheet", async (t) => {
     assert(["chromium", "webkit"].includes(engine), "BROWSER must be chromium or webkit");
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -197,6 +240,45 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(counted.slice(1), [{ what: "opened", ids: ["acme"] }, { what: "keys", ids: ["acme"] }]);
       await page.context().close();
     });
+    // a partner's key page as usemagpie.ai lists it is a /go link, magpie's
+    // own, and opens unasked, counted once; an address that only looks like
+    // one still asks, and opens nothing until its Open
+    for (const [keysUrl, asks] of [
+      ["https://usemagpie.ai/go/acme/keys", false],
+      ["https://usemagpie.ai/go/acme/keys/cn", false],
+      ["http://usemagpie.ai/go/acme/keys", true],
+      ["https://usemagpie.ai/docs", true],
+      ["https://usemagpie.ai/go/../docs", true],
+      ["https://usemagpie.ai:8443/go/acme/keys", true],
+      ["https://usemagpie.ai.evil.example/go/acme/keys", true],
+      ["https://evil.example/go/acme/keys?https://usemagpie.ai/go/", true],
+    ]) {
+      await t.test((asks ? "asks first: " : "opens unasked: ") + keysUrl, async () => {
+        const page = await (await browser.newContext({ viewport: { width: 900, height: 800 } })).newPage();
+        page.setDefaultTimeout(10000);
+        page.setDefaultNavigationTimeout(60000);
+        const errors = [], counted = [], opened = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        await page.route("**/*", server("en", partners.map((p) => (p.id === "acme" ? { ...p, regions: undefined, keysUrl } : p)), counted));
+        await page.route("**/api/open", (route) => { opened.push(route.request().postDataJSON().url); return route.fulfill({ status: 204, body: "" }); });
+        const sheet = await openSheet(page);
+        await sheet.locator(".tile", { hasText: "Acme AI" }).click();
+        const dlg = page.locator("dialog.action-confirm");
+        const asked = asks ? null : page.waitForRequest("**/api/open");
+        await page.locator("#modal .editor").getByRole("button", { name: "Get a key ↗" }).click();
+        if (asks) {
+          await dlg.locator(".link-host").waitFor();
+          assert.deepEqual(opened, []);
+        } else {
+          await asked;
+          assert.equal(await dlg.count(), 0, "a dialog was shown");
+          assert.deepEqual(opened, [keysUrl]);
+        }
+        assert.deepEqual(counted.filter((c) => c.what === "keys"), asks ? [] : [{ what: "keys", ids: ["acme"] }]);
+        assert.deepEqual(errors, []);
+        await page.context().close();
+      });
+    }
     // a partner listed since the sheet last showed them puts a small dot on
     // the add button, named in its title, until the sheet shows it; one
     // added, or not listed in the page's language, doesn't
@@ -222,7 +304,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await nav.getAttribute("title"), title);
 
         // the sheet shows them: no dot, then or after the page comes back
-        await add.click();
+        await openAdd(page);
         await page.locator("#addSheet .tile").first().waitFor();
         assert.equal(await add.evaluate((b) => b.classList.contains("has-new")), false);
         assert.equal(await nav.evaluate((b) => b.classList.contains("has-dot")), false);
@@ -246,7 +328,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the dots outlast the sheet showing them, closing and opening again
         await page.keyboard.press("Escape");
         await page.locator("#addSheet").waitFor({ state: "hidden" });
-        await add.click();
+        await openAdd(page);
         await page.locator("#addSheet .tile").first().waitFor();
         assert.deepEqual((await tileDots()).map((d) => d.name), want);
         // a dot drawn again doesn't scale in again
@@ -261,7 +343,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual((await tileDots()).map((d) => d.name), want.slice(1));
         await page.keyboard.press("Escape");
         await page.locator("#addSheet").waitFor({ state: "hidden" });
-        await add.click();
+        await openAdd(page);
         await page.locator("#addSheet .tile").first().waitFor();
         assert.deepEqual((await tileDots()).map((d) => d.name), want.slice(1));
         await page.keyboard.press("Escape");
@@ -302,7 +384,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const add = page.locator("#addProvider");
       await add.waitFor();
       assert.equal(await nav.evaluate((b) => b.classList.contains("has-dot")), true);
-      await add.click();
+      await openAdd(page);
       await page.locator("#addSheet .tile").first().waitFor();
       assert.equal(await nav.evaluate((b) => b.classList.contains("has-dot")), false);
       await page.keyboard.press("Escape");

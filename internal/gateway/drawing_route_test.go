@@ -443,3 +443,41 @@ func TestCodexDrawingUnderAnotherAppsName(t *testing.T) {
 		t.Fatalf("a provider that draws it: %d %s", code, raw)
 	}
 }
+
+// Codex on a model of a Remote magpie draws with its own image tool: the
+// tool always asks for a bare gpt-image-2, and it is drawn there, on the
+// GPT Image that magpie shares under its own provider's name, whether the
+// turn is known or not, with no image model set here (tryanewact on X).
+func TestCodexImageToolDrawsOnARemoteMagpie(t *testing.T) {
+	fresh(t)
+	e := drawingRelay(t, "office", "codex/gpt-image-2")
+	p, err := provider.Find("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := *p
+	remote.Preset, remote.Chat = provider.RemoteMagpiePreset, remote.Responses
+	if err := provider.Save(remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveLive("office", remote.Responses, []catalog.Model{{ID: "text"}, {ID: "codex/gpt-image-2", Draws: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = provider.Find("office"); err != nil || !p.IsRemoteMagpie() {
+		t.Fatalf("office: %+v %v", p, err)
+	}
+	s := New()
+	drawingMainTurn(t, s, "office/text", "session", "turn", "", "magpie")
+	for _, turn := range []string{"turn", "another"} {
+		for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
+			before := len(e.got(path))
+			code, a, raw := drawingToolCall(t, s, path, "gpt-image-2", "session", turn, "magpie")
+			if code != 200 || a.Model != "office/codex/gpt-image-2" || len(a.Data) != 1 || a.Data[0].B64 == "" {
+				t.Errorf("%s, turn %s: %d %s", path, turn, code, raw)
+			}
+			if got := e.got(path); len(got) != before+1 || !strings.Contains(got[len(got)-1], "codex/gpt-image-2") {
+				t.Errorf("%s, turn %s: the Remote magpie was asked %v", path, turn, got[before:])
+			}
+		}
+	}
+}

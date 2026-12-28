@@ -103,22 +103,39 @@ func carryReasoning(dec func(string, func(Event)) error, from, actual provider.P
 	if from == provider.Responses || actual != provider.Responses {
 		return dec
 	}
-	var held []json.RawMessage
-	return func(data string, emit func(Event)) error {
-		return dec(data, func(ev Event) {
-			switch {
-			case ev.Kind == KSealed && ev.Name == sealResponses && ev.Text != "":
-				held = append(held, json.RawMessage(ev.Text))
-				if h, ok := carriedSeal(Part{Kind: Thinking, Sealed: json.RawMessage(ev.Text), SealedBy: sealResponses}); ok {
-					noteSealed(who, [][sha256.Size]byte{h})
-				}
-			case ev.Kind == KToolStart && len(held) > 0:
-				ev.ID = reasonedID(ev.ID, held)
-				held = nil
-			}
-			emit(ev)
-		})
+	c := &reasonCarrier{dec: dec, who: who}
+	c.see = c.carry
+	return c.decode
+}
+
+// reasonCarrier is carryReasoning's decoder. What it gives dec to emit to is
+// made once, as signerNoter's is: it was an allocation an event of every
+// reply.
+type reasonCarrier struct {
+	dec  func(string, func(Event)) error
+	who  string
+	held []json.RawMessage
+	emit func(Event) // the event being decoded's
+	see  func(Event) // carry, made once
+}
+
+func (c *reasonCarrier) decode(data string, emit func(Event)) error {
+	c.emit = emit
+	return c.dec(data, c.see)
+}
+
+func (c *reasonCarrier) carry(ev Event) {
+	switch {
+	case ev.Kind == KSealed && ev.Name == sealResponses && ev.Text != "":
+		c.held = append(c.held, json.RawMessage(ev.Text))
+		if h, ok := carriedSeal(Part{Kind: Thinking, Sealed: json.RawMessage(ev.Text), SealedBy: sealResponses}); ok {
+			noteSealed(c.who, [][sha256.Size]byte{h})
+		}
+	case ev.Kind == KToolStart && len(c.held) > 0:
+		ev.ID = reasonedID(ev.ID, c.held)
+		c.held = nil
 	}
+	c.emit(ev)
 }
 
 // unreasonCalls takes the reasoning off a parsed request's call ids: each

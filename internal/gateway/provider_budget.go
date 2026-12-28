@@ -153,14 +153,14 @@ func budgetHoldOf(p provider.Provider, reads []budgetRead, now time.Time) *capHo
 
 // budgetHeld is how p is held at a budget set on it at now, its requests
 // in flight counted, nil when it has none or none is spent.
-func budgetHeld(p provider.Provider, now time.Time) *capHold {
+func budgetHeld(p *provider.Provider, now time.Time) *capHold {
 	if len(p.BudgetsOn()) == 0 {
 		return nil
 	}
-	reads := budgetReads(p, now)
+	reads := budgetReads(*p, now)
 	budgetFlight.Lock()
 	defer budgetFlight.Unlock()
-	return budgetHoldOf(p, reads, now)
+	return budgetHoldOf(*p, reads, now)
 }
 
 // budgetTake lets a try of model on p go, holding what it is expected to
@@ -216,6 +216,7 @@ func budgetTake(p provider.Provider, model string, body int64, now time.Time) (r
 			ws = append(ws, w)
 		}
 		budgetFlight.Unlock()
+		id := p.ID // not p, which the func would take to the heap at every try
 		var once sync.Once
 		return func() {
 			once.Do(func() {
@@ -228,7 +229,7 @@ func budgetTake(p provider.Provider, model string, body int64, now time.Time) (r
 						delete(budgetFlight.held, w)
 					}
 				}
-				budgetFlight.gen[p.ID]++
+				budgetFlight.gen[id]++
 			})
 		}, nil
 	}

@@ -3,7 +3,9 @@
 // there: the host is sent the user's name and a hash of their password
 // (NTLM) before it says whether x is there. The path a tool is given is
 // written by a model, which may have read it on a web page, and the tools
-// that only read are ones agents run without asking.
+// that only read are ones agents run without asking. An artifact's page
+// writes paths as well, in its desktop calls, and nobody is asked before the
+// ones that need no permission.
 //
 // Only Windows opens such a path so; elsewhere nothing is refused.
 package uncpath
@@ -38,6 +40,99 @@ func Refusal(p string) string {
 // whatever this one runs on: the browser's, where magpie runs in WSL.
 func OnWindows(p string) string {
 	return refusal(p, os.Getenv("USERDNSDOMAIN"), homeHost())
+}
+
+// AddressOnWindows is OnWindows for an address a browser on Windows may
+// open: "" for every one but a file: address that names a computer, which
+// the browser opens as the path it stands for (file://host/share is
+// \\host\share). It is read as Chrome and Edge read one there, who take a
+// computer's name after any number of slashes but three.
+func AddressOnWindows(address string) string {
+	// tabs and line ends are dropped wherever they are, spaces at the ends
+	u := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, address)
+	for {
+		u = strings.TrimFunc(u, func(r rune) bool { return r <= ' ' || r == '\ufeff' || unicode.IsSpace(r) })
+		rest, source := cutFold(u, "view-source:")
+		if !source {
+			break
+		}
+		u = rest
+	}
+	rest, file := cutFold(u, "file:")
+	if !file {
+		return ""
+	}
+	rest = strings.ReplaceAll(rest, `\`, "/")
+	name := strings.TrimLeft(rest, "/")
+	if len(name) > 1 && letter(name[0]) && (name[1] == ':' || name[1] == '|') && (len(name) == 2 || name[2] == '/') {
+		return "" // a drive's
+	}
+	if len(rest)-len(name) == 3 {
+		// a path of this computer's, unless its dots leave //host/share
+		if name = pastDots(name); !strings.HasPrefix(name, "/") {
+			return ""
+		}
+		name = strings.TrimLeft(name, "/")
+	}
+	return OnWindows(`\\` + name)
+}
+
+// cutFold is s without prefix, written in any case, and whether it had it.
+func cutFold(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
+}
+
+// pastDots is an address's path, less its first slash, with its . and ..
+// carried out as a browser does: a// keeps its empty name.
+func pastDots(p string) string {
+	var out []string
+	for _, part := range strings.Split(p, "/") {
+		switch strings.ReplaceAll(strings.ToLower(part), "%2e", ".") {
+		case ".":
+		case "..":
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, part)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+// Elsewhere is whether p, opened on Windows, leads to another computer than
+// this one and those the folders own are on, or is a device path. It is for a
+// page's path, which has no business outside its folders whoever is asked:
+// where the path is relative or on a drive it says no, and p is judged by its
+// name alone. Asked before p is opened, or a link in it followed, in any way.
+func Elsewhere(p string, own ...string) bool {
+	if GOOS != "windows" {
+		return false
+	}
+	host, network, ok := hostOf(p)
+	if !ok || !network {
+		return !ok
+	}
+	return !slices.ContainsFunc(own, func(dir string) bool {
+		h, network, ok := hostOf(dir)
+		return ok && network && named(h) == named(host)
+	})
+}
+
+// named is host as it is compared: WSL's shares have two names.
+func named(host string) string {
+	if h := strings.ToLower(host); h != "wsl$" {
+		return h
+	}
+	return "wsl.localhost"
 }
 
 // homeHost is the computer the user's home folder is on, "" for this one.

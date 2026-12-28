@@ -30,13 +30,13 @@ func TestRestAllOffFailures(t *testing.T) {
 		{402, `{"error":{"message":"Insufficient balance"}}`},
 		{503, `{"error":{"message":"upstream connect error"}}`},
 	} {
-		r := s.restAfter(c, tc.status, http.Header{"Retry-After": {"3600"}}, []byte(tc.body))
+		r := s.restAfter(&c, tc.status, http.Header{"Retry-After": {"3600"}}, []byte(tc.body))
 		if r.By != "off" || r.Until.After(time.Now()) || resting(c) {
 			t.Fatalf("status %d: by=%s, resting=%v", tc.status, r.By, resting(c))
 		}
 	}
 	for i := 0; i <= slowRests; i++ {
-		if _, ok := restSlow(c, time.Now()); ok {
+		if _, ok := restSlow(&c, time.Now()); ok {
 			t.Fatal("slow starts rested")
 		}
 	}
@@ -89,7 +89,7 @@ func TestRestAllOffExisting(t *testing.T) {
 		t.Fatal("an old rest still qualifies for background probing")
 	}
 	c := candidate{p: p, rest: "relay", model: "m"}
-	if _, ok := sunkAt(c); ok {
+	if _, ok := sunkAt(&c); ok {
 		t.Fatal("old rate limit still changes order")
 	}
 	if _, ok := RestOf("neighbor/m"); !ok {
@@ -133,22 +133,22 @@ func TestRestAllOffDiscardsMissingModel(t *testing.T) {
 	scriptedOn(t, "a", provider.Chat, &scripted{replies: []reply{{200, "", chatOK}}})
 	c := candidate{p: provider.Provider{ID: "a"}, rest: "a", model: "m"}
 	now := time.Now()
-	noteLacks(c, now)
-	if !lacksModel(c, now) {
+	noteLacks(&c, now)
+	if !lacksModel(&c, now) {
 		t.Fatal("missing model was not remembered with default rests")
 	}
 	if err := provider.SetRestCap("a", provider.RestCapAllOff); err != nil {
 		t.Fatal(err)
 	}
-	if lacksModel(c, now) {
+	if lacksModel(&c, now) {
 		t.Fatal("old missing-model refusal still changes routing with all rests off")
 	}
 	// A request started before the setting changed may still report a refusal.
-	noteLacks(c, now)
+	noteLacks(&c, now)
 	if err := provider.SetRestCap("a", 0); err != nil {
 		t.Fatal(err)
 	}
-	if lacksModel(c, now) {
+	if lacksModel(&c, now) {
 		t.Fatal("returning to default brought back a missing-model refusal")
 	}
 }
@@ -255,7 +255,7 @@ func TestRestAllOffAccountPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := candidate{p: *p, model: codexDrawerFamily, rest: "codex"}
-	restDrawer(c, 429, "You have exhausted your capacity. Your quota will reset after 3h.")
+	restDrawer(&c, 429, "You have exhausted your capacity. Your quota will reset after 3h.")
 	if _, ok := imageRestOf("codex", p.Account.User, time.Now()); !ok {
 		t.Fatal("fixture did not rest the image model")
 	}
@@ -266,7 +266,7 @@ func TestRestAllOffAccountPaths(t *testing.T) {
 		t.Fatal("old image rest still holds")
 	}
 	// Use the pre-save provider: in-flight failures must read the new setting.
-	restDrawer(c, 429, "You have exhausted your capacity. Your quota will reset after 3h.")
+	restDrawer(&c, 429, "You have exhausted your capacity. Your quota will reset after 3h.")
 	if _, ok := restOf(c.restID()); ok {
 		t.Fatal("image refusal rested after all-off was saved")
 	}
@@ -275,7 +275,7 @@ func TestRestAllOffAccountPaths(t *testing.T) {
 			t.Fatal("a relayed Codex turn still uses a refusal hold")
 		}
 	}
-	r := New().restAfter(c, 401, http.Header{}, []byte(`{"error":{"message":"invalid api key"}}`))
+	r := New().restAfter(&c, 401, http.Header{}, []byte(`{"error":{"message":"invalid api key"}}`))
 	if r.By != "off" {
 		t.Fatal("in-flight account failure did not read all-off")
 	}

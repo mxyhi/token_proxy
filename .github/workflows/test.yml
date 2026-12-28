@@ -198,6 +198,20 @@ jobs:
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/gateway -run '^TestDesktopNotification'
 
+      # A bare name is a program beside magpie.exe to Windows before it is the
+      # system's own, and a .cmd's argument is read by cmd.exe.
+      - name: Programs a page and magpie run (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 5m ./internal/gateway ./internal/proc -run '^Test(DesktopPTY|BatchFile|EchoArgs|PowerShellScript)'
+
+      # The browser an artifact is looked at in is spoken to over Windows' own
+      # named pipes, whose code no other system runs.
+      - name: Preview browser (Windows)
+        if: runner.os == 'Windows'
+        env:
+          MAGPIE_BROWSER_CHROME: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+        run: go test -v -count=1 ./internal/gateway -run '^(TestCDPPipe|TestChromeEndsGoToChromeAlone|TestHeadlessBrowserForReal|TestClaudeWorkDirOnASharedDrive)$'
+
       - name: Production plugin flow
         if: runner.os == 'Linux' && matrix.part == ''
         timeout-minutes: 10
@@ -294,6 +308,38 @@ jobs:
       - name: Windows Installed apps entry
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/shortcut -run '^Test(Write|InstalledAppsEntry|OwnUninstall)'
+
+      # A drive other than the profile's lets every account in: magpie's
+      # folders there are its user's alone, and so is an agent's file with a
+      # key in it. The drive is a temporary folder with a drive's permissions.
+      - name: Windows folders on another drive
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 5m ./internal/appdir ./internal/edit ./internal/update ./internal/tuidrive -run '^Test(KeepPrivate|Move|Temp|OnlyMine|Program|AddFromDownloads|CommandOfADownload|Tidy|Landing|PrivateFile|KeepFile|KeyedFile|KeyedTemp|PlainFileOnAnother|WriteKeepsPermissions|KeepKeyedLooks|PrivateFolder|NewPrivateFile)'
+
+      # The files with a secret in them that magpie makes where the user says
+      # (exported sign-ins, a certificate's key, a token), in Downloads, or
+      # for another app are the user's alone on such a drive too.
+      - name: Windows private files on another drive
+        if: runner.os == 'Windows'
+        run: go test -v -count=1 -timeout 5m ./internal/appdir ./internal/provider ./internal/library ./internal/agent ./internal/mtls ./internal/fasttools ./internal/cli ./internal/gui -run 'TheUsersAlone|^TestGroupToken'
+
+      # magpie is first opened from a download folder: the window toolkit's
+      # DLLs come from Windows' own folder, never from beside the program.
+      - name: DLLs beside the program (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 8m . ./internal/dllguard -run '^Test(PlantedDLLs|ImportsOnlySyscall)$'
+
+      # Windows tells a file from another put in its place only when it was
+      # asked in time (internal/fileid), and deletes no program that runs.
+      - name: Files replaced under magpie (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 5m ./internal/fileid ./internal/redact ./internal/pii ./internal/sessions -run '^Test(StatTells|SentFile|RulePack|CodexTitlesReplaced|OpenCodeTraceSQLite)'
+
+      # A plugin's hooks go with it, and the safety check finds what an agent
+      # installed itself, where paths are written with backslashes.
+      - name: Plugin hooks and the safety check (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout 5m ./internal/library ./internal/cli -run '^Test(LostPluginHooks|Orphaned|PluginFolderIn|LibraryCheck)'
 
       # One cache per part: the repo's 10GB of caches is shared with the
       # image builds' layers, so the part's older one is deleted first.

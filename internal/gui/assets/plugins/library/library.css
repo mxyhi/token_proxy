@@ -1817,7 +1817,7 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 
 /* The tray panel's newest artifacts (panelart.js), its Artifacts tab:
    rows as tall as the agents', the glyph where their icon is */
-.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 0 0 6px; }
+.panel-art { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .panel-art[hidden] { display: none; }
 .panel-art .row-head { padding: 0 2px 0 4px; }
 .panel-art .pa-all { flex: none; margin-left: auto; }
@@ -1837,6 +1837,11 @@ button.row.lib-mcpfailrow:focus-visible { outline: 2px solid var(--accent); outl
 .lib-scantitle { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
 .lib-scantitle b { font-weight: calc(600 + var(--ui-shift, 0)); }
 .lib-scanremove { flex: none; }
+/* the warnings of an install nobody was shown yet (askInstall): the list
+   scrolls, its question and buttons stay */
+.lib-installask[open] { display: flex; flex-direction: column; gap: 12px; width: min(520px, calc(100vw - 32px)); }
+.lib-installask h2, .lib-installask .bar { flex: none; margin: 0; }
+.lib-installask .lib-scanbox { flex: 0 1 auto; min-height: 96px; overflow-y: auto; overscroll-behavior: contain; }
 .lib-scanlist { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .lib-scanlist[hidden] { display: none; }
 .lib-scanitem { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 6px 8px; border-radius: 8px; background: var(--card-2); }
@@ -1869,8 +1874,15 @@ button.lib-scanat { cursor: pointer; transition: color .15s ease; }
 /* a found server's row keeps its buttons beside its name at every width: its
    check's tag, on a line of its own there, is cut short (its title says it
    whole) rather than run under them */
-.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow) .name > .lib-scantag { display: inline-block; max-width: calc(100% - 7px); line-height: 17px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; vertical-align: middle; }
-.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow) .name > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
+.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow, .lib-projclaude) .name > .lib-scantag { display: inline-block; max-width: calc(100% - 7px); line-height: 17px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; vertical-align: middle; }
+.lib-row:is(.lib-foundserver, .lib-newfound-row, .lib-projhead, .lib-projownrow, .lib-projclaude) .name > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
+/* a plugin an agent installed: beside its name on the line under the part's,
+   on a line of its own when it doesn't fit there */
+.lib-native .lib-src:has(> .lib-scantag) { flex-wrap: wrap; row-gap: 4px; }
+.lib-native .lib-src:has(> .lib-scantag) > .lib-srcbits { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.lib-native .lib-src:has(> .lib-scantag) .lib-srcpick { text-align: start; white-space: normal; }
+.lib-src > .lib-scantag { display: block; flex: 0 1 auto; min-width: 0; height: 17px; line-height: 17px; padding: 0 6px; font-size: 10.5px; font-weight: calc(500 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+.lib-src > .lib-scantag::before { display: inline-block; margin-right: 5px; vertical-align: 1px; }
 /* skills outside the library, by their tag: where each is, what was found */
 .lib-foundchecks { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lib-foundchecks .lib-scanbox + .lib-scanbox { margin-top: 6px; }

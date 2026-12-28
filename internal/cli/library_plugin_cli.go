@@ -14,14 +14,18 @@ import (
 )
 
 const libraryPluginUsage = `magpie library plugin [list] [--json]   the plugins in the library, and the agents each is given to
-  magpie library plugin import <source> [plugin…] [agents=a,b…|none]   put a source's plugins in the library, as
+  magpie library plugin import <source> [plugin…] [agents=a,b…|none] [--seen <x>]   put a source's plugins in the library, as
                                      Library › Claude plugins does: <source> is a folder here (a plugin's, a Pi package's or a marketplace's),
                                      owner/repo, or a git address. A marketplace's plugins are named after it; with no
                                      agents= the plugin goes to every agent the Library shows, as the page does, and
                                      agents=none keeps it in the library for projects alone
-                                     (magpie library project plugin on <dir> <plugin> gives it to one)
-  magpie library plugin update <plugin>   fetch it again from its source (a folder's edits, a repository's new commits),
-                                     as the page's Update does: its agents and on/off stay
+                                     (magpie library project plugin on <dir> <plugin> gives it to one). One fetched
+                                     that the plugin check warns of is not installed: the warnings are printed, with
+                                     the --seen that installs it all the same
+  magpie library plugin update <plugin> [--seen <x>]   fetch it again from its source (a folder's edits, a repository's
+                                     new commits), as the page's Update does: its agents and on/off stay. One with new
+                                     warnings of the plugin check is not updated: they are printed, with the --seen
+                                     that updates it all the same
   magpie library plugin on|off <plugin>   give its parts to its agents again, or take them from every agent (kept in the library)
   magpie library plugin agents <plugin> a,b…|none   the agents it is given to
   magpie library plugin rm <plugin>       take it and every part of it out of the library and every agent
@@ -69,7 +73,17 @@ func libraryPluginCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
-	for _, a := range args[1:] {
+	seen, again := "", "magpie library plugin import "+quoteArg(args[0])
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if a == "--seen" {
+			if i++; seen != "" || i == len(args) || strings.HasPrefix(args[i], "-") {
+				return usage()
+			}
+			seen = args[i]
+			continue
+		}
+		again += " " + quoteArg(a)
 		if s, ok := strings.CutPrefix(a, "agents="); ok {
 			if given {
 				return usage()
@@ -88,7 +102,12 @@ func libraryPluginCmd(rest []string) error {
 	if !given {
 		agents = shownLibraryAgents(v)
 	}
-	res, err := library.InstallPlugins(source, names, agents)
+	res, err := library.InstallPluginsSeen(source, names, agents, seen)
+	var unseen *library.UnseenError
+	if errors.As(err, &unseen) {
+		heldInstall(unseen, "plugin check", again)
+		return errors.New("nothing was installed")
+	}
 	if err != nil {
 		return err
 	}
@@ -120,6 +139,7 @@ func libraryPluginCmd(rest []string) error {
 		for _, s := range own {
 			fmt.Println(" ", s)
 		}
+		libraryPluginWarnings(n)
 	}
 	for _, p := range res.Skipped {
 		fmt.Println(amber.Render("!"), p.Agent, muted.Render(p.What+":"), p.Error)
@@ -136,9 +156,16 @@ func libraryPluginCmd(rest []string) error {
 // page makes (plugins/update, plugins/on, plugins/agents, plugins/remove).
 func libraryPluginChange(cmd string, args []string) error {
 	usage := func() error { return fmt.Errorf("usage:\n  %s", libraryPluginUsage) }
-	want := 1
+	want, seen := 1, ""
 	if cmd == "agents" {
 		want = 2
+	}
+	if cmd == "update" && len(args) > 1 {
+		var replace, ok bool
+		if replace, seen, ok = skillUpdateFlags(args[1:]); !ok || replace {
+			return usage()
+		}
+		args = args[:1]
 	}
 	if len(args) != want || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") }) {
 		return usage()
@@ -159,7 +186,12 @@ func libraryPluginChange(cmd string, args []string) error {
 	reach := cmd == "on" // say who it doesn't reach
 	switch cmd {
 	case "update":
-		res, err = library.UpdatePlugin(name)
+		res, err = library.UpdatePluginSeen(name, seen)
+		var warned *library.WarnedError
+		if errors.As(err, &warned) {
+			heldPluginUpdate(warned.HeldUpdate)
+			return fmt.Errorf("%s isn't updated", name)
+		}
 		done = "updated"
 	case "on", "off":
 		res, err = library.PluginOn(name, cmd == "on")
@@ -201,6 +233,9 @@ func libraryPluginChange(cmd string, args []string) error {
 	fmt.Println(green.Render("✓"), name, done)
 	for _, s := range claudeOnlyLines(own) {
 		fmt.Println(" ", s)
+	}
+	if cmd == "update" && !slices.Contains(res.Current, name) {
+		libraryPluginWarnings(name)
 	}
 	if reach {
 		if v, err = library.Read(res.Problems); err == nil {

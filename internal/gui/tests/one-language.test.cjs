@@ -41,12 +41,20 @@ const FILES = [...fs.readFileSync(path.join(assets, "index.html"), "utf8").match
 const memo = new Map();
 const words = (name, lang) => {
   const k = name + " " + lang;
-  if (!memo.has(k)) memo.set(k, cut(fs.readFileSync(path.join(assets, name), "utf8"), lang));
+  if (!memo.has(k)) {
+    const src = fs.readFileSync(path.join(assets, name), "utf8"), result = cut(src, lang);
+    if (name === "i18n.js" && lang === "en") {
+      const zh = cut(src, "zh").block;
+      const keys = [...zh.matchAll(/^ {4}("(?:\\.|[^"\\])*")\s*:/gm)].map((m) => JSON.parse(m[1])).filter((key) => key.includes("magpie"));
+      result.file += `\nglobalThis.tpxBrandKeys = new Set(${JSON.stringify(keys)});\n`;
+    }
+    memo.set(k, result);
+  }
   return memo.get(k);
 };
 
 // server serves the page as named for the language named, its settings in set
-function server(set, named) {
+function server(set, named, tokenProxy = false) {
   const s = { settings: { lang: set, theme: "light" }, late: [], fail: false, hold: null };
   s.serve = async (route) => {
     const req = route.request(), url = new URL(req.url()), name = url.pathname.slice(1), l = url.searchParams.get("l");
@@ -59,7 +67,7 @@ function server(set, named) {
       return js(`takeWords("${l}", {\n${FILES.map((f) => words(f, l).block).join("\n")}});\n`);
     }
     if (l && FILES.includes(name)) return js(words(name, l).file);
-    if (name === "boot.js") return js(`window.bootPrefs = ${JSON.stringify({ lang: s.settings.lang, theme: "light", web: true })};`);
+    if (name === "boot.js") return js(`window.bootPrefs = ${JSON.stringify({ lang: s.settings.lang, theme: "light", web: !tokenProxy, tokenProxy })};`);
     if (name === "wails/runtime.js") return js("export const Window = {};");
     if (name === "api/state") return route.fulfill({ json: { agents: [], profiles: [], settings: s.settings } });
     if (name === "api/settings") {
@@ -89,8 +97,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     // open gives a page set to one language, its files named for another
-    const open = async (set, named, slow = 0) => {
-      const s = server(set, named), errors = [];
+    const open = async (set, named, slow = 0, tokenProxy = false) => {
+      const s = server(set, named, tokenProxy), errors = [];
       if (slow) s.hold = new Promise((r) => { setTimeout(r, slow); });
       const ctx = await browser.newContext({ viewport: { width: 1100, height: 700 }, locale: "en-US" });
       const page = await ctx.newPage();
@@ -103,6 +111,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.waitForSelector("#nav button.on");
       return { s, page, errors, done: async () => { await ctx.close(); assert.deepEqual(errors, []); } };
     };
+    await t.test("TPX reaches the Agents list without the Chinese dictionary", async () => {
+      const { page, errors, done } = await open("en", "en", 0, true);
+      assert.deepEqual(errors, []);
+      await page.locator("#agents .empty-state").waitFor({ state: "visible" });
+      assert.deepEqual(await has(page), []);
+      await page.click('#nav button[data-view="providers"]');
+      await page.waitForFunction(() => view === "providers");
+      await done();
+    });
     const want = (id) => ({ locale: id, says: SAYS[id] });
     const same = async (page, id, at) => {
       const r = await reads(page);

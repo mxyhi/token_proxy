@@ -2376,6 +2376,7 @@ let quotaPressed = -Infinity;
 const quotaPressing = () => !!agentMenu && performance.now() - quotaPressed < 1000;
 for (const k of ["mousedown", "click"]) addEventListener(k, (e) => { if (quotaPressing() && !e.target.closest?.(".row-menu")) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 function quotaCardMenus(card, subs) {
+  foldCards.push([card, subs]);
   let press = null;
   card.oncontextmenu = (e) => {
     if (e.target.closest("input, textarea")) return;
@@ -2474,6 +2475,8 @@ function hiddenQuotas() {
 // renderQuotaHid: the line under the cards saying how many are hidden,
 // opening them, each with Unhide, and Show all
 function renderQuotaHid() {
+  foldCards = [];
+  if (quotaView === "table") drawFoldAll();
   renderQuotaOff();
   const hb = $("#quotaHid");
   const cards = hiddenQuotas(), rowList = hiddenRowList();
@@ -2737,6 +2740,7 @@ async function bindQuotaCard(from, to) {
 
 let ledger = null; // the page shown: { rows, offset, total, agents, …totals }
 let ledgerWant = ""; // the ledParams it was read with
+let ledLabel = ""; // the label its session is under
 let ledOffset = 0, ledPurpose = "", ledAgent = "", ledProvider = "", ledAccount = "", ledCallerKey = "", ledFailed = false, ledRetried = false, ledQuery = "", ledModel = "", ledRoute = 0, ledComputer = "", ledDay = "", ledVia = "";
 
 const LED_PAGE = 100;
@@ -2775,11 +2779,11 @@ const ledOwn = (k) => ledLent.delete(k);
 
 let ledRouteInfo = null, ledBeforeRoute = null;
 window.openUsageRoute = (route) => {
-  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
+  if (!ledBeforeRoute) ledBeforeRoute = { period, ledOffset, ledLabel, ledPurpose, ledAgent, ledProvider, ledAccount, ledCallerKey, ledFailed, ledRetried, ledQuery, ledModel, ledComputer, ledDay, ledVia, lent: [...ledLent] };
   ledRoute = route.id;
   ledRouteInfo = route;
   ledReq = null;
-  ledOffset = 0; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
+  ledOffset = 0; ledLabel = ""; ledPurpose = ""; ledAgent = ""; ledProvider = ""; ledAccount = ""; ledCallerKey = ""; ledFailed = false; ledRetried = false; ledQuery = ""; ledModel = ""; ledComputer = ""; ledVia = "";
   ledDay = "";
   ledLent.clear();
   $("#ledQ").value = "";
@@ -2815,7 +2819,7 @@ window.openUsageMCP = (p) => {
 function ledRouteOff() {
   ledRoute = 0; ledRouteInfo = null;
   if (ledBeforeRoute) {
-    ({ period, ledOffset, ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "" } = ledBeforeRoute);
+    ({ period, ledOffset, ledLabel = "", ledPurpose = "", ledAgent, ledProvider, ledAccount = "", ledCallerKey, ledFailed, ledRetried = false, ledQuery, ledModel, ledComputer = "", ledDay = "", ledVia = "" } = ledBeforeRoute);
     ledLent.clear();
     for (const k of ledBeforeRoute.lent || []) ledLent.add(k);
   }
@@ -2849,6 +2853,7 @@ function ledParams(extra) {
   if (ledDay) q.set("day", ledDay);
   if (ledAgent) q.set("agent", ledAgent);
   if (ledPurpose) q.set("purpose", ledPurpose);
+  if (ledLabel) q.set("label", ledLabel);
   if (ledProvider) q.set("provider", ledProvider);
   if (ledAccount) q.set("account", ledAccount);
   if (ledComputer) q.set("computer", ledComputer);
@@ -3310,6 +3315,8 @@ function ledDetail(r) {
   add("Upstream stop reason", r.stop);
   // the provider an aggregator (OpenRouter …) said answered behind it
   add("Upstream provider", r.upstream);
+  add("Title", r.title);
+  add("Labels", (r.labels || []).join(" · "));
   add("Session ID", r.session);
   // a call that isn't a turn of the conversation says what it was for, as
   // the agent named it: a subagent's, a title, an approval check… — a
@@ -3376,7 +3383,7 @@ function ledDetail(r) {
   // brings none of what was said
   const cx = el("div", "led-cx");
   if (r.computer) {
-    cx.append(el("p", "cx-none", t("What was said stays on {computer}: sync shares the usage alone.", { computer: r.computerName || r.computer })));
+    cx.append(el("p", "cx-none", t("What was said stays on {computer}.", { computer: r.computerName || r.computer })));
   } else {
     cx.append(el("p", "cx-none", t("Loading…")));
     ledLoadContent(r).then((c) => {
@@ -4797,8 +4804,70 @@ function ledProviderMore(p) {
   };
 }
 
+// ledComputers are the Computer filter's choices, a Remote magpie whose
+// key may not see its usage there among them (#6211): picking it says where
+// that is turned on (ledUntold)
+function ledComputers(l) {
+  const off = (l.remotes || []).filter((r) => r.state === "off").map((r) => ({ v: "remote:" + r.provider, name: r.name, note: "" }));
+  const opts = computerOpts(l.computers, l.remotes);
+  return off.length && !opts.length ? [{ v: "this", name: t("This computer"), note: "" }, ...off] : opts.concat(off);
+}
+const ledUntold = (r) => t("{name} doesn't show its usage here yet. Turn it on there: {where}", { name: r.name, where: [t("Gateway"), t("Gateway keys"), r.key, t("Advanced"), t("This computer's usage")].filter(Boolean).join(" › ") });
+// A Remote magpie's older days come in behind the page: it is read again
+// as they do, while it is looked at.
+let ledMore = 0;
+function ledReadMore(l) {
+  clearTimeout(ledMore);
+  if (l.remotes?.some((r) => r.reading)) ledMore = setTimeout(() => {
+    if (!document.hidden && view === "usage" && usageTab === "requests" && ledger === l) loadLedger(true).then(() => { if (ledger === l) ledReadMore(l); }, () => {});
+  }, 1500);
+}
+
+// ledPages draws the ledger's pager, a page at a time, the newest first:
+// the page either side and, between them, the requests shown, which opens
+// a list of every page to go straight to one (cxzlw on Discord, 100 pages
+// down). Its buttons outlive a redraw: the list may be open on one while
+// the ledger reads itself again.
+function ledPages(l) {
+  const pager = $("#ledPager");
+  pager.hidden = l.total <= LED_PAGE;
+  const open = pager.querySelector(".led-at.open");
+  if (pager.hidden) {
+    if (open) closeProtoMenu();
+    return pager.replaceChildren();
+  }
+  const go = (offset) => { ledOffset = offset; loadLedger().catch((e) => status(e.message, "err")); };
+  if (!pager.firstChild) {
+    const at = el("button", "text led-at");
+    at.setAttribute("aria-haspopup", "menu");
+    at.setAttribute("aria-expanded", "false");
+    at.append(el("span"), svg(CHEV, 11, 1.8));
+    pager.append(el("button", "text"), at, el("button", "text"));
+    for (const b of pager.children) b.type = "button";
+  }
+  const [prev, at, next] = pager.children;
+  prev.textContent = t("Newer");
+  next.textContent = t("Older");
+  prev.disabled = l.offset <= 0;
+  next.disabled = l.offset + l.rows.length >= l.total;
+  prev.onclick = () => go(Math.max(0, l.offset - LED_PAGE));
+  next.onclick = () => go(l.offset + LED_PAGE);
+  at.firstChild.textContent = t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) });
+  at.title = t("Go to page");
+  at.onclick = (e) => {
+    e.stopPropagation();
+    if (at.classList.contains("open")) return closeProtoMenu();
+    const pages = Array.from({ length: Math.ceil(l.total / LED_PAGE) }, (_, i) => ({ v: String(i), name: t("Page {n}", { n: i + 1 }), literalName: true, note: "" }));
+    openProtoMenu(at, pages, String(Math.floor(l.offset / LED_PAGE)), (v) => go(+v * LED_PAGE), "Go to page", "sess-menu led-pages", "left", false, pages.length > 8 ? "Page number…" : "");
+    // the page shown, in the middle of a long list
+    const box = document.querySelector(".led-pages"), on = box?.querySelector(".pm-item.on");
+    if (on) box.scrollTop = on.offsetTop - (box.clientHeight - on.offsetHeight) / 2;
+  };
+}
+
 function renderLedger() {
   const l = ledger;
+  ledReadMore(l);
   readsLater();
   const callers = l.callerKeys || [];
   const providers = l.providers || [];
@@ -4814,10 +4883,11 @@ function renderLedger() {
   // there are such calls, so one key's are told from the rest (#2521)
   const noKey = callers.length > 0 && (ledCallerKey === "none" || (l.by?.callerKey || []).some((s) => s.id === "none"));
   const missingCaller = ledCallerKey && ledCallerKey !== "none" && !callers.some((k) => k.id === ledCallerKey);
-  const computers = computerOpts(l.computers);
+  const computers = ledComputers(l);
   const missingComputer = ledComputer && !computers.some((c) => c.v === ledComputer);
   if (missingAgent || missingProvider || missingAccount || missingCaller || missingComputer) {
-    if (missingComputer) ledComputer = "";
+    // one picked before its usage was here stays picked once it is
+    if (missingComputer) ledComputer = l.remotes?.find((r) => "remote:" + r.provider === ledComputer && computers.some((c) => c.v === r.computer))?.computer || "";
     if (missingAccount) ledAccount = "";
     if (missingAgent) ledAgent = keptAgents.join("\n");
     if (missingProvider) ledProvider = keptProviders.join("\n");
@@ -4833,8 +4903,10 @@ function renderLedger() {
   renderPeriod();
   renderArchive();
 
-  const unknown = !l.total && l.unread; // none read, not none made (#11204)
-  if (unknown) costUnread(l.unread);
+  const untold = l.remotes?.find((r) => "remote:" + r.provider === ledComputer);
+  const unknown = untold || !l.total && l.unread; // none read, not none made (#11204)
+  if (untold) costHead("—", "", ledUntold(untold));
+  else if (unknown) costUnread(l.unread);
   else costHead(fmtCost(l, l.provider), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
 
   // the filters: choices seen in the period, and failures alone
@@ -4851,6 +4923,7 @@ function renderLedger() {
   sessPick($("#ledKey"), "All gateway keys", ledCallerKey, callers.map((k) => ({
     v: k.id, name: k.name, note: "",
   })).concat(noKey ? [{ v: "none", name: t("No gateway key"), note: "" }] : []), "Gateway keys", (v) => { ledCallerKey = v; ledOwn("callerKey"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
+  labelPick($("#ledLabel"), l.labels, ledLabel, (v) => { ledLabel = v; ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
   const seg = $("#ledStatus");
   seg.replaceChildren();
   // every request, those the agent got an error for, and those answered
@@ -4893,6 +4966,10 @@ function renderLedger() {
     $("#ledSum").append(" · ", jump);
   }
   $("#ledSum").title = unknown || sum.join() == exact.join() ? "" : exact.join(" · ");
+  // what is here of a Remote magpie not reached now is as it last was
+  for (const r of l.remotes || []) {
+    if (r.at && (!ledComputer || ledComputer === "others" || ledComputer === r.computer)) $("#ledSum").append(" · " + t("{label}: {value}", { label: r.name, value: asOf(r.at) }));
+  }
   // the two sources and their total, in the same block of cells as the totals
   // above them: what magpie carried, what it only read about in the agents'
   // own session files, and the two together. Each is a filter: picking one
@@ -4968,9 +5045,9 @@ function renderLedger() {
   const pager = $("#ledPager");
   if (!l.total) {
     wrap.classList.add("none");
-    const filtered = ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
+    const filtered = ledLabel || ledPurpose || ledDay || ledRoute || ledAgent || ledProvider || ledAccount || ledComputer || ledCallerKey || ledModel || ledVia || ledFailed || ledRetried || ledQuery.trim();
     const none = noCallsIn(period);
-    wrap.replaceChildren(el("div", "led-none", l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
+    wrap.replaceChildren(el("div", "led-none", untold ? ledUntold(untold) : l.unread ? logUnread(l.unread) : filtered ? t("No requests match these filters.") : t(none, { n: periodHours(period) })));
     if (!filtered && !l.unread) readsNote(wrap.firstChild);
     ledFit();
     ledHScroll();
@@ -5213,18 +5290,7 @@ function renderLedger() {
   ledGrow.disconnect();
   ledGrow.observe(table);
 
-  // a page at a time: the newest first
-  pager.hidden = l.total <= LED_PAGE;
-  pager.replaceChildren();
-  if (!pager.hidden) {
-    const prev = el("button", "text", t("Newer"));
-    const next = el("button", "text", t("Older"));
-    prev.disabled = l.offset <= 0;
-    next.disabled = l.offset + l.rows.length >= l.total;
-    prev.onclick = () => { ledOffset = Math.max(0, l.offset - LED_PAGE); loadLedger().catch((e) => status(e.message, "err")); };
-    next.onclick = () => { ledOffset = l.offset + LED_PAGE; loadLedger().catch((e) => status(e.message, "err")); };
-    pager.append(prev, el("span", "", t("{a}–{b} of {n}", { a: ledNum(l.offset + 1), b: ledNum(l.offset + l.rows.length), n: ledNum(l.total) })), next);
-  }
+  ledPages(l);
   $("#ledNote").textContent = (l.unread ? logUnread(l.unread) + " " : "") + t("Each request's tokens as its provider reported them; the cost estimated using effective model prices, including custom prices. Export CSV saves every page.");
 }
 
@@ -5486,6 +5552,7 @@ try {
 let sessStats = null; // { from, to, days: [{ date, usage, active }], agents } for sessRange
 let sessModel = ""; // "" for every model
 let sessFolder = ""; // "" for every folder; a folder's place (sessPlace)
+let sessLabel = ""; // "" for every session; a label of the user's own, which the server sums by
 // the repository (host/owner/name) each folder seen is in: a session counts
 // under it, whichever clone or worktree of it it ran in (cheez_ai on X). The
 // range's stats say it of the folders in them (st.repos).
@@ -5640,19 +5707,19 @@ function loadSessions() {
 async function readSessions() {
   const first = !sessions || !sessStats;
   if (first) renderSessionsLoading();
-  const range = sessRange, q = sessOverQ();
+  const range = sessRange, label = sessLabel, q = sessOverQ();
   const stop = first ? sessWatchIndex() : () => {};
   // the list is every range's; the stats and overview are this range's,
   // and a range picked meanwhile stops them (rangeSignal)
   const signal = rangeSignal("sessions", range);
   let s, st, o;
   try {
-    [s, st, o] = await Promise.all([readOnce("sessions"), readOnce("sessions/stats?days=" + sessDays(), signal), sessOverview(q, signal)]);
+    [s, st, o] = await Promise.all([readOnce("sessions?effort=0"), readOnce("sessions/stats?days=" + sessDays() + (label && "&label=" + encodeURIComponent(label)), signal), sessOverview(q, signal)]);
   } catch (e) {
-    if (range !== sessRange || ledAborted(e)) return;
+    if (range !== sessRange || label !== sessLabel || ledAborted(e)) return;
     throw e;
   } finally { stop(); }
-  if (range !== sessRange) return; // another range was picked meanwhile; its load draws
+  if (range !== sessRange || label !== sessLabel) return; // another range or label was picked meanwhile; its load draws
   const fresh = q === sessOverQ(); // no filter changed meanwhile
   // an answer the same as the last is the object read then (api's sameReads)
   if (sessions && sessStats && sameRead(s, sessions) && sameRead(st, sessStats) &&
@@ -5683,10 +5750,10 @@ function readOnce(path, signal) {
 // sessOverview reads a query's overview, once while a read of it is under
 // way: the page's reload, a filter's and a range's each asked for their
 // own (#2278)
-const sessOverview = (q, signal) => readOnce("sessions/overview?" + q, signal);
+const sessOverview = (q, signal) => readOnce("sessions/overview?" + q + "&effort=0", signal);
 
 // the overview's query: the range and the filters
-const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, [sessIsRepo(sessFolder) ? "repo" : "cwd"]: sessFolder }).toString();
+const sessOverQ = () => new URLSearchParams({ days: sessDays(), agent: sessAgent === "all" ? "" : sessAgent, model: sessModel, [sessIsRepo(sessFolder) ? "repo" : "cwd"]: sessFolder, ...(sessLabel && { label: sessLabel }) }).toString();
 // loadSessOverview reads the overview again when a filter changes, and draws
 // the page once it is in; one read at a time for a query
 function loadSessOverview() {
@@ -5710,6 +5777,8 @@ function renderSessionsLoading() {
   $("#usageCost").replaceChildren(el("span", "skeleton sk-cost"));
   renderSessRange();
   $("#sessAgent").hidden = $("#sessModel").hidden = $("#sessFolder").hidden = true;
+  // a label's totals are a pass of their own: it can be let go of meanwhile
+  $("#sessLabel").hidden = !sessions?.labels?.length;
   $("#sessChart").hidden = true;
   $("#sessGrid").hidden = true;
   $("#sessListHead").hidden = true;
@@ -5781,9 +5850,7 @@ function sessWatchIndex() {
 // them. Still with reduced motion.
 const SESS_TIPS = [
   "Read once, kept: after this the page opens from the index in a blink",
-  "Only what changed is read again, from where it was left",
   "Every session is read on this computer; nothing leaves it",
-  "The biggest files go first, so none is left running on alone",
 ];
 function sessIndexHero() {
   const hero = el("div", "sess-indexing");
@@ -6002,6 +6069,14 @@ function fmtDur(sec) {
   return t("{h}h {m}m", { h: Math.floor(m / 60), m: m % 60 });
 }
 
+// labelPick: the filter by a label the user put on sessions, there once one
+// has any
+function labelPick(b, labels, value, choose) {
+  labels ||= [];
+  sessPick(b, "All labels", value, labels.map((l) => ({ v: l.name, name: l.name, note: t(l.n === 1 ? "{n} session" : "{n} sessions", { n: l.n }) })), "Labels", choose);
+  b.hidden = !labels.length && !value;
+}
+
 function renderSessions() {
   const view = $("#view-usage");
   view.classList.remove("loading");
@@ -6041,6 +6116,11 @@ function renderSessions() {
   sessPick($("#sessModel"), "All models", sessModel, models, "Model", (v) => { sessModel = v; renderSessions(); });
   sessPick($("#sessFolder"), "All folders", sessFolder, folders, "Folder", (v) => { sessFolder = v; renderSessions(); });
   if (sessFolder) $("#sessFolder").title = places.tip(sessFolder);
+  labelPick($("#sessLabel"), sessions?.labels, sessLabel, (v) => {
+    sessLabel = v;
+    sessStats = null;
+    loadSessions().catch((e) => status(e.message, "err"));
+  });
 
   // the list: the sessions at work in the range, under every filter. Which
   // ones were at work is the range's own answer (st.keys, the sessions
@@ -6051,10 +6131,10 @@ function renderSessions() {
   const inRange = st.keys ? new Set(st.keys) : null;
   const from = !inRange && sessDays() && st.from ? sessDate(st.from) : null;
   const q = sessQuery.trim().toLowerCase();
-  const list = sessConversations(all.filter((s) => byAgent(s) && byFolder(s) &&
+  const list = sessConversations(all.filter((s) => byAgent(s) && byFolder(s) && (!sessLabel || s.labels?.includes(sessLabel)) &&
     (!sessModel || s.models.some((m) => m.model === sessModel)) &&
     (inRange ? inRange.has(s.agent + ":" + s.id) : !from || new Date(s.last) >= from) &&
-    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q)))));
+    (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model), ...(s.labels || [])].some((x) => (x || "").toLowerCase().includes(q)))));
 
   // the range's totals, of every session under the filters
   const used = rows.filter((r) => byAgent(r) && byModel(r) && byFolder(r));
@@ -6093,9 +6173,9 @@ function renderSessions() {
   if (!used.length && !list.length) {
     stats.classList.remove("six");
     stats.classList.add("empty");
-    const filtered = sessAgent !== "all" || sessModel || sessFolder || q;
+    const filtered = sessAgent !== "all" || sessModel || sessFolder || sessLabel || q;
     stats.append(el("div", "none", !all.length && !rows.length ? t("No sessions yet. Claude Code's, Codex's, Hermes, OpenCode's and Pi's sessions on this computer show up here, with what each cost and the command that resumes it.") : filtered ? t("No session matches.") : t("Nothing in this range.")));
-    if (from && all.some((s) => byAgent(s) && byFolder(s) &&
+    if (from && all.some((s) => byAgent(s) && byFolder(s) && (!sessLabel || s.labels?.includes(sessLabel)) &&
       (!sessModel || s.models.some((m) => m.model === sessModel)) &&
       (!q || [s.title, s.cwd, s.id, s.name, ...s.models.map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))))) {
       stats.firstChild.textContent = t("No sessions in this range");
@@ -6182,7 +6262,7 @@ function renderSessions() {
     box.hidden = !list.length && !q;
     // a page of the list, not all of it: the same filters keep the pages
     // opened, a changed one starts at the first (see sessListKey)
-    const key = [sessAgent, sessModel, sessFolder, sessRange, q].join("\0");
+    const key = [sessAgent, sessModel, sessFolder, sessLabel, sessRange, q].join("\0");
     if (key !== sessListKey) { sessListKey = key; sessShown = SESS_PAGE; }
     const page = list.slice(0, sessShown);
     sessDrawn = page.length;
@@ -6608,7 +6688,7 @@ function renderSessTop() {
       const had = sessFull.get(s.key);
       if (!open && (!had || had.error)) {
         sessFull.set(s.key, "…");
-        api("sessions/one?key=" + encodeURIComponent(s.key)).then((full) => sessFull.set(s.key, full), (e) => sessFull.set(s.key, { error: e.message }))
+        api("sessions/one?key=" + encodeURIComponent(s.key) + "&effort=0").then((full) => sessFull.set(s.key, full), (e) => sessFull.set(s.key, { error: e.message }))
           .then(() => { if (sessTopOpen === s.key && view === "usage" && usageTab === "sessions") renderSessTop(); });
       }
       renderSessTop();
@@ -6957,6 +7037,7 @@ function sessionItem(s) {
   const sub = el("div", "sub", [s.cwd ? baseName(s.cwd) : "", sessModelsText(s), ago(s.last)].filter(Boolean).join(" · "));
   sub.title = [s.cwd, ...(s.via || []).map(viaText)].filter(Boolean).join("\n");
   if (s.wsl) sub.prepend(wslBadge(s), " ");
+  for (const l of [...(s.labels || [])].reverse()) sub.prepend(el("span", "sm-label", l), " ");
   who.append(sub);
   r.append(who, ...sessSpent(s));
   const go = el("span", "sess-go");
@@ -7326,12 +7407,12 @@ function packUsage() {
     return { n, at, tall, empty };
   };
   let held = [];
-  const heights = () => {
+  const heights = (n) => {
     for (const c of cards) c.style.minHeight = "";
     fitQuota([...list.querySelectorAll(".quota-windows")]);
     const hs = cards.map((c) => c.getBoundingClientRect().height);
     held = usageWaits(cards, hs);
-    return foldedHeights(cards, hs);
+    return foldedHeights(cards, hs, n);
   };
   const columns = (n) => {
     list.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
@@ -7342,7 +7423,7 @@ function packUsage() {
     // the same cards, as many columns fitting: the columns as they are, a
     // fixed number's narrower or wider with the window
     if (cardColumns) columns(usagePacked.n);
-    best = place(usagePacked.n, heights());
+    best = place(usagePacked.n, heights(usagePacked.n));
   } else {
     list.classList.remove("packed");
     for (const c of cards) c.style.gridArea = "";
@@ -7352,36 +7433,43 @@ function packUsage() {
     for (let n = most; n >= least; n--) {
       if (waits && kept && n !== kept && kept >= least && kept <= most) continue;
       columns(n);
-      const p = place(n, heights());
+      const p = place(n, heights(n));
       if (!best) best = p;
       else if (p.tall <= best.tall * 1.3 && p.empty < best.empty * 0.6) best = p;
     }
     // measured again: a count beside its name or under it is the width's
     columns(best.n);
-    best = place(best.n, heights());
+    best = place(best.n, heights(best.n));
   }
   usagePacked = { most, least, keys, n: best.n };
   if (!cardColumns && !held.some(Boolean) && !cards.some((c) => usageWaiting(c.dataset.key)) && usageTall["#" + most] !== best.n) { usageTall["#" + most] = best.n; usageTallKeep(); }
   list.classList.add("packed");
-  const allFolded = cards.every((c) => c.dataset.folded);
+  const shut = usageShut(cards);
   best.at.forEach(([c, top, h], i) => {
     const area = `${top + 1} / ${c + 1} / span ${Math.max(1, h)} / span 1`;
     if (cards[i].style.gridArea !== area) cards[i].style.gridArea = area;
-    const min = cards[i].dataset.folded == 1 || allFolded && cards[i].dataset.folded || held[i] ? h + "px" : "";
+    const min = cards[i].dataset.folded == 1 || shut || held[i] ? h + "px" : "";
     if (cards[i].style.minHeight !== min) cards[i].style.minHeight = min;
   });
   // the cards drawn anew or moved to another column: the one being read
   // stays where it was on the screen
   followPin($("#view-usage"));
 }
-// foldedHeights: a folded card as tall as the tallest folded one of one
-// account, or whole rows of it when every card is folded so the grid
-// lines up; an open card (or multi-account card with All N accounts open
-// or in a mixed grid, #10797) stays as tall as itself (jen_celeus on X)
-function foldedHeights(cards, hs) {
+// foldedHeights: in columns a folded card as tall as the tallest folded one
+// of one account, or whole rows of it when none is open (usageShut) so the
+// grid lines up; one column has nothing to line up. An open card (or
+// multi-account card with All N accounts open or in a mixed grid, #10797)
+// stays as tall as itself (jen_celeus on X)
+function foldedHeights(cards, hs, n) {
+  if (n === 1) return hs;
   const row = Math.max(0, ...hs.filter((h, i) => cards[i].dataset.folded == 1)) + USAGE_GAP;
-  const all = cards.every((c) => c.dataset.folded);
-  return hs.map((h, i) => row > USAGE_GAP && (cards[i].dataset.folded == 1 || all && cards[i].dataset.folded) ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
+  const shut = usageShut(cards);
+  return hs.map((h, i) => shut || cards[i].dataset.folded == 1 ? Math.ceil((h + USAGE_GAP) / row - .01) * row - USAGE_GAP : h);
+}
+// usageShut: whether some card is folded to a row and none is open; one with
+// nothing to fold (a plan alone, an error, keys) isn't open
+function usageShut(cards) {
+  return cards.some((c) => c.dataset.folded == 1) && cards.every((c) => c.dataset.folded || !c.querySelector('.quota-acct-fold[aria-expanded="true"]'));
 }
 // usagePlace packs heights hs into n columns: [column, top, height] each
 function usagePlace(n, hs) {
@@ -7464,6 +7552,7 @@ function creditDays(daily, named) {
 // card is watched too, so one that only shrinks is packed again (#2059).
 const usagePack = new ResizeObserver(() => { if (!usagePackFrame) usagePackFrame = requestAnimationFrame(packUsage); });
 function packUsageNow(list) {
+  drawFoldAll();
   packUsage();
   usagePack.disconnect();
   usagePack.observe(list);
@@ -7471,6 +7560,37 @@ function packUsageNow(list) {
     usagePack.observe(card);
     for (const part of card.children) usagePack.observe(part);
   }
+}
+
+// The allowances' one button that folds every card, or opens every one when
+// all are folded (lyj1115 on X), as Routing's sessions have. foldCards: the
+// cards as drawn, each with its accounts (quotaCardMenus). It turns the same
+// folds the cards have: All N accounts' (quotaall.js), or each account's own.
+// Opened, a card's accounts are as they come: the last to answer in full.
+let foldCards = [];
+const foldStrip = ([card]) => card.querySelector(":scope > .quota-all");
+function drawFoldAll() {
+  const b = $("#usageFoldAll");
+  if (!b) return;
+  // one account with no figures has nothing to fold
+  const cards = foldCards.filter(([card, subs]) => subs.length > 1 || card.querySelector(":scope > .subscription-head > .quota-acct-fold"));
+  b.hidden = cards.length < 2;
+  if (b.hidden) return;
+  const strips = cards.filter(foldStrip).map(([, subs]) => subs[0].provider);
+  const rest = cards.filter((c) => !foldStrip(c)).map(([, subs]) => subs);
+  const open = strips.some((p) => !quotaAllFolded(p)) || rest.some((subs) => subs.some((q) => usageAcctOpen(q, subs)));
+  const name = t(open ? "Collapse all" : "Expand all");
+  b.title = name;
+  b.setAttribute("aria-label", name);
+  if (b.dataset.on !== String(open)) {
+    b.dataset.on = open;
+    b.replaceChildren(svg(open ? "m5 3 3 3 3-3M5 13l3-3 3 3" : "m5 6 3-3 3 3M5 10l3 3 3-3", 13, 1.6));
+  }
+  b.onclick = () => {
+    if (rest.length) setUsageAccts(rest.flat(), open ? false : () => undefined);
+    if (strips.length) setQuotaAllFolded(strips, open);
+    backToReader($("#view-usage"));
+  };
 }
 
 // The allowances' trend pick in the page's head, and what a curve under a

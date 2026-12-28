@@ -321,15 +321,15 @@ func (s *seenVersion) saw(v string) {
 // SawCodexClient notes the version a Codex client's request says it is —
 // its `version` header, else the one in its User-Agent (codex_cli_rs/0.159.0,
 // Codex Desktop/0.159.0) — when the request is Codex's (it names an
-// originator, or its User-Agent is codex_…), and the Codex app's own
-// version beside it (codexBuildSeen).
+// originator, or its User-Agent is codex_…), and what the Codex app says
+// of itself (codexAppSeen).
 func SawCodexClient(h http.Header) {
 	ua := h.Get("User-Agent")
 	if h.Get("originator") == "" && !strings.HasPrefix(strings.ToLower(ua), "codex") {
 		return
 	}
-	if m := codexBuildRe.FindStringSubmatch(ua); m != nil {
-		codexBuildSeen.saw(m[1])
+	if m := codexBuildRe.FindStringSubmatch(ua); m != nil && codexVersionRe.MatchString(m[1]) {
+		codexAppSeen.saw(m[1], m[2])
 	}
 	v := claudeSemverRE.FindString(h.Get("version"))
 	if v == "" {
@@ -355,9 +355,7 @@ func ForgetCodexClientsForTest() {
 	codexSeen.Lock()
 	codexSeen.v = ""
 	codexSeen.Unlock()
-	codexBuildSeen.Lock()
-	codexBuildSeen.v = ""
-	codexBuildSeen.Unlock()
+	codexAppSeen.forget()
 	codexVersionCache.Lock()
 	codexVersionCache.v, codexVersionCache.at = "", time.Time{}
 	codexVersionCache.Unlock()
@@ -866,7 +864,23 @@ func CodexNativeHidden() map[string]bool {
 	if !only && len(HiddenModels("codex")) == 0 && len(AgentsOff()) == 0 && bars == nil {
 		return nil
 	}
-	off := ModelOff("codex")
+	return codexNativeOut(ModelOff("codex"), bars)
+}
+
+// CodexNativeOff is CodexNativeHidden without what the user only left out
+// of Codex's own list: the account's slugs Codex's background work isn't
+// put on either (CodexBackgroundModels).
+func CodexNativeOff() map[string]bool {
+	off, bars := AgentsOff(), KeptFrom("codex")
+	if len(off) == 0 && bars == nil {
+		return nil
+	}
+	return codexNativeOut(func(id string) bool { return off[id] }, bars)
+}
+
+// codexNativeOut is the slugs of the ChatGPT accounts' own models that off
+// or bars leaves out.
+func codexNativeOut(off func(id string) bool, bars func(Entry) bool) map[string]bool {
 	out := map[string]bool{}
 	// read where catalogOf("codex") copies them from: it keeps every one
 	// of the accounts' own (CodexOwn) and no group is one, and its copy of

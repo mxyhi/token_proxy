@@ -82,9 +82,9 @@ const words = {
   },
   zh: {
     busy: "1/1 运行中 · 2 排队", running: "3 运行中", one: "并发 1", two: "并发 2", three: "并发 3", four: "并发 4", five: "并发 5", seven: "并发 7", none: "并发不限",
-    menu: "同时请求数", def: "沿用提供商", other: "其他…", save: "保存", cancel: "取消", close: "关闭", queue: "排队上限", wait: "排队等待",
+    menu: "同时请求数", def: "沿用供应商", other: "其他…", save: "保存", cancel: "取消", close: "关闭", queue: "排队上限", wait: "排队等待",
     badQueue: "排队上限：0 到 10000 的整数",
-    noQueue: "不排队", noQueueHint: "超过同时请求数时，请求立刻交给下一个 Key、账号或成员；都没有空位时立刻拒绝",
+    noQueue: "不排队", noQueueHint: "超过同时请求数时，请求立刻交给下一个密钥、账号或成员；都没有空位时立刻拒绝",
   },
 };
 
@@ -332,8 +332,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
       const missing = await page.evaluate(() => [
         "Queue size", "Queue wait", "No bound", "As long as it takes",
-        "How many requests may wait for each key or account; one more is turned away at once. 0 or empty is no bound",
-        "Seconds a request waits for a free slot before it is turned away. 0 or empty waits as long as it takes",
+        "How many requests may wait for each key or account. When it is full the next one is asked, and when all are full a request is refused. 0 or empty is no bound",
+        "Seconds a request waits for a free slot before the next key or account is asked; with none left it is refused. 0 or empty waits as long as it takes",
         "Queue size: a whole number from 0 to 10000", "Queue wait: a whole number of seconds from 0 to 3600",
         "{n}/{max} running · {q} queued", "{n}/{max} running", "{n} running", "{n} at once", "No limit at once", "its own", "the provider's",
         "At most {n} requests out at once on this one, {whose}; more wait in a queue and go in order. Counted across every model, routing group and agent",

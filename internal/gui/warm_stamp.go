@@ -78,18 +78,43 @@ func stampWarm() {
 	}
 }
 
-// historyAsked is whether a page has asked for the history: one of the
-// Sessions API's reads, or a Usage one that takes turns with the warm-up
-// (coldTurn). Not any read of pageReads': the sidebar asks for
+// historyAsked is what of the history the pages have asked for: any of the
+// Sessions API's reads (askedSessions), and of those that take turns with
+// the warm-up (coldTurn), the Sessions ones (askedStats) and the Usage
+// ones (askedRequests). Not any read of pageReads': the sidebar asks for
 // /api/usage/groups on every page.
-var historyAsked atomic.Bool
+var historyAsked atomic.Uint32
 
-// letWarmGo lets go of what the warm-up kept when no page has asked for
-// the history: the indexes are on disk, and a page reads what it needs of
-// them.
+const (
+	askedSessions uint32 = 1 << iota
+	askedStats
+	askedRequests
+	// askedUsage is the Usage page's Overview (/api/usage), whose totals
+	// the index on disk has: none of the calls is needed for it
+	askedUsage
+)
+
+// letWarmGo lets go of what the warm-up kept that no page has asked for:
+// the indexes are on disk, and a page reads what it needs of them. The
+// sidebar's Sessions page shows neither the ranges' stats nor the calls,
+// and each of the Usage page's two tabs only its own. The calls need none
+// of the parsed sessions either (~25 MB for 24,704 files), which stayed
+// three minutes after each update with the Usage page open.
 func letWarmGo() {
-	if !historyAsked.Load() {
+	asked := historyAsked.Load()
+	switch {
+	case asked == 0:
 		forgetHistory()
+		return
+	case asked&askedSessions == 0:
+		if letGoStats() {
+			sessions.RestParses() // the Usage page reads none
+		}
+	case asked&askedStats == 0:
+		letGoRanges()
+	}
+	if asked&askedRequests == 0 {
+		usage.ForgetRequests()
 	}
 }
 

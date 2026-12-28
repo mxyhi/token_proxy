@@ -21,6 +21,9 @@ import (
 
 const libraryUsage = `magpie library                     what the library gives each agent: instructions, MCP servers, skills
   magpie library sync                write it into the agents again (after one is installed, or edited by hand)
+  magpie library check [--json]      what the check's local rules find in the library's skills, plugins, MCP servers, subagents
+                                     and commands, and in the skills and MCP servers only the agents have
+  magpie library check skill|plugin|mcp|subagent|command|found-skill|found-mcp|found-plugin <name> [--json]   every place found in that one
   magpie library instructions        print the shared instructions
   magpie library instructions set <file|->   replace them with a file's text (- for stdin)
   magpie library instructions agents <a,b…|none>   the agents that get them
@@ -53,7 +56,9 @@ const libraryUsage = `magpie library                     what the library gives 
   magpie library skill router <name> routed|direct   with the router on, list the skill there (the default) or keep it each agent's own
   magpie library skill off-here <name>   turn it off on this computer only: a sync neither carries that nor turns it back on
   magpie library skill on-here <name>    …and on again here
-  magpie library skill add-calls <name>  add the skills of its repository it calls that the library hasn't, for its agents
+  magpie library skill add-calls <name> [--seen <x>]  add the skills of its repository it calls that the library hasn't, for its
+                                         agents; ones the skill check warns of are not added: the warnings are printed,
+                                         with the --seen that adds them all the same
   magpie library skill hand-over <name…>|--all   move skills kept in ~/.agents/skills into the library's folder: the agents that read them
                                      there keep them, ticked, and you can turn each off
   magpie library skill hand-back <name>  …and back into ~/.agents/skills, where those agents read it whatever is ticked
@@ -107,6 +112,8 @@ func libraryCmd(args []string) error {
 	switch sub, rest := args[1], args[2:]; sub {
 	case "sync":
 		res, err = library.Sync()
+	case "check":
+		return checkCmd(rest)
 	case "instructions":
 		if len(rest) == 0 {
 			v, err := library.ReadInstructions()
@@ -274,9 +281,17 @@ func libraryCmd(args []string) error {
 			res, err = library.SkillRouterHow(rest[1], rest[2] == "direct")
 		case len(rest) == 2 && (rest[0] == "off-here" || rest[0] == "on-here") && !strings.HasPrefix(rest[1], "-"):
 			res, err = library.SkillHere(rest[1], rest[0] == "on-here")
-		case len(rest) == 2 && rest[0] == "add-calls" && !strings.HasPrefix(rest[1], "-"):
+		case len(rest) >= 2 && rest[0] == "add-calls" && !strings.HasPrefix(rest[1], "-"):
 			// the skills of its repository it calls (seeridia on X)
-			res, err = library.AddSkillCalls(context.Background(), rest[1])
+			replace, seen, ok := skillUpdateFlags(rest[2:])
+			if !ok || replace {
+				return fmt.Errorf("usage:\n  %s", libraryUsage)
+			}
+			var unseen *library.UnseenError
+			if res, err = library.AddSkillCallsSeen(context.Background(), rest[1], seen); errors.As(err, &unseen) {
+				heldInstall(unseen, "skill check", "magpie library skill add-calls "+quoteArg(rest[1]))
+				return errors.New("nothing was added")
+			}
 		case len(rest) >= 2 && rest[0] == "hand-over":
 			if res, err = handOverSkills(rest[1:]); res == nil && err == nil {
 				return nil
@@ -918,8 +933,14 @@ func takeOverSkills(args []string) (*library.Result, error) {
 
 // skillWarnings says what the skill check warns of in the library's skill
 // called name, as the page's tag does (Hexguu on X): where, and the words.
-func skillWarnings(name string) {
-	r, err := library.ScanSkill(name)
+func skillWarnings(name string) { checkWarnings(library.ScanSkill(name)) }
+
+// libraryPluginWarnings is skillWarnings of the library's plugin called
+// name: its skills, commands, hooks and servers are read as a skill's
+// files are.
+func libraryPluginWarnings(name string) { checkWarnings(library.ScanPlugin(name)) }
+
+func checkWarnings(r *skillscan.Report, err error) {
 	if err != nil || r.Warns() == 0 {
 		return
 	}
@@ -952,19 +973,42 @@ func heldUpdate(h library.HeldUpdate, replace bool) {
 		printWarnings(h.Report)
 		return
 	}
-	fmt.Println(amber.Render("!"), h.Name, muted.Render("not updated:"), "the update has warnings of the skill check that the version here doesn't (local rules, which can be wrong):")
-	// each one: --seen takes them all
-	for _, f := range h.Report.Findings {
-		printFinding(f)
-	}
-	if h.Report.More > 0 {
-		fmt.Println(muted.Render(fmt.Sprintf("    and %d more", h.Report.More)))
-	}
-	again := "  magpie library skill update " + h.Name
+	again := "magpie library skill update " + h.Name
 	if replace {
 		again += " --replace-edits"
 	}
-	fmt.Println(muted.Render(again + " --seen " + h.Seen + "  updates it all the same"))
+	printHeld(h, "skill check", again)
+}
+
+// heldPluginUpdate is heldUpdate for a plugin's.
+func heldPluginUpdate(h library.HeldUpdate) {
+	printHeld(h, "plugin check", "magpie library plugin update "+h.Name)
+}
+
+func printHeld(h library.HeldUpdate, check, again string) {
+	fmt.Println(amber.Render("!"), h.Name, muted.Render("not updated:"), "the update has warnings of the "+check+" that the version here doesn't (local rules, which can be wrong):")
+	printEveryWarning(h.Report)
+	fmt.Println(muted.Render("  " + again + " --seen " + h.Seen + "  updates it all the same"))
+}
+
+// heldInstall says an install that waits for the warnings of what it
+// fetched to be read, which no list showed.
+func heldInstall(e *library.UnseenError, check, again string) {
+	for _, h := range e.Held {
+		fmt.Println(amber.Render("!"), h.Name, muted.Render("not installed:"), "the "+check+" warns of its files (local rules, which can be wrong); look before it is installed:")
+		printEveryWarning(h.Report)
+	}
+	fmt.Println(muted.Render("  " + again + " --seen " + e.Seen() + "  installs it all the same"))
+}
+
+// printEveryWarning is each warning found: a --seen takes them all.
+func printEveryWarning(r *skillscan.Report) {
+	for _, f := range r.Findings {
+		printFinding(f)
+	}
+	if r.More > 0 {
+		fmt.Println(muted.Render(fmt.Sprintf("    and %d more", r.More)))
+	}
 }
 
 // printWarnings is a check's first warnings: where, and the words.

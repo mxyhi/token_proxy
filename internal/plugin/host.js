@@ -319,7 +319,11 @@ for (const name of ["kill", "_kill"]) {
   process[name] = function (pid, signal) {
     const how = leaving ? "" : endsUs(pid, signal)
     if (how) refuse(how)
-    return ends[name].call(process, pid, signal)
+    const sent = ends[name].call(process, pid, signal)
+    const term = signal == null || signal === "SIGTERM" || signal === os.constants.signals.SIGTERM
+    // true from kill, 0 from _kill, when it went
+    if (term && (sent === true || sent === 0) && [process.pid, -process.pid, 0].includes(Number(pid))) ownTerm = true
+    return sent
   }
 }
 
@@ -335,7 +339,8 @@ function endsUs(pid, signal) {
   const all = os.constants.signals
   const name = signal == null ? "SIGTERM" : typeof signal === "number" ? Object.keys(all).find((k) => all[k] === signal) : String(signal)
   if (!Object.hasOwn(all, name ?? "") || IGNORED.has(name)) return ""
-  const heard = process.platform !== "win32" && name !== "SIGKILL" && name !== "SIGSTOP" && process.listenerCount(name) > 0
+  // not by the host's own (endTold), which ends it for every plugin
+  const heard = process.platform !== "win32" && name !== "SIGKILL" && name !== "SIGSTOP" && process.listeners(name).some((f) => f !== endTold)
   if (heard && who !== "process.ppid" && who !== "-1") return ""
   return `process.kill(${who}, "${name}")`
 }
@@ -1061,10 +1066,10 @@ function asked(input, init) {
 // subagent and parent subagent the agent named (SessionToPluginHeader,
 // SubagentToPluginHeader, ParentSubagentToPluginHeader), the effort asked
 // of a model with variants (EffortHeader), and the agent the request came
-// from (CallerAgentHeader and the three beside it): for the plugin to read,
+// from (CallerAgentHeader and the four beside it): for the plugin to read,
 // never for its vendor, so a plugin that sends on the headers it was given
 // sends them nowhere.
-const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via", "x-magpie-caller-elsewhere"]
+const MAGPIE_ONLY = ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via", "x-magpie-caller-elsewhere", "x-magpie-caller-api"]
 
 function unsaid(input, init) {
   if (input instanceof Request && MAGPIE_ONLY.some((k) => input.headers.has(k))) {
@@ -4307,21 +4312,62 @@ function renewal(provider, key) {
   pending++ // the host doesn't leave in the middle of it
   r = renew(provider, key, a).finally(() => {
     renewing.delete(key)
-    // nor does magpie stop it in the middle of one (host.go's stop)
-    tellRenewing()
     done()
   })
   renewing.set(key, r)
-  tellRenewing()
   return r
 }
 
-// tellRenewing tells magpie how many renewals are under way: magpie's own
-// (renewing) and those a plugin makes in a request under the account's
-// renewal lock (renewLocking), which a stopped host is let finish alike.
-function tellRenewing() {
-  send({ event: "renewing", count: renewing.size + renewLocking })
+// renewsNow runs fn holding the renewal lock of the account at key: magpie's
+// own renewal (renew), or one a plugin makes in a request (underRenewLock).
+// While it runs the vendor may have spent the old token and the new one not
+// be saved yet, so the host doesn't exit, nor magpie kill it, in the middle
+// of one (host.go's stop, told by the count): one only waiting for its lock
+// has asked the vendor nothing and isn't counted. A host being stopped
+// starts none: with several accounts due, the time a stop allows would run
+// out in the middle of a later one.
+let renewsUnderWay = 0
+async function renewsNow(key, fn) {
+  const unlock = await lockRenew(key)
+  if (stopping()) {
+    unlock()
+    throw new Error("magpie is stopping; the sign-in is not renewed now")
+  }
+  pending++
+  renewsUnderWay++
+  tellRenewing()
+  try {
+    return await fn()
+  } finally {
+    unlock()
+    renewsUnderWay--
+    tellRenewing()
+    if (told && !renewsUnderWay) leave(143)
+    done()
+  }
 }
+
+function tellRenewing() {
+  send({ event: "renewing", count: renewsUnderWay })
+}
+
+// told is set once the system asked this process itself to end: systemd
+// stopping a magpie service sends its SIGTERM to every process of the
+// service, the host among them, which ended there and then in the middle of
+// a renewal. It ends once the renewals under way are saved, at once with none.
+// One a plugin sends itself, for a listener of its own, ends nothing.
+let told = false
+let ownTerm = false
+const stopping = () => closed || told
+function endTold() {
+  if (ownTerm) {
+    ownTerm = false
+    return
+  }
+  told = true
+  if (!renewsUnderWay) leave(143)
+}
+process.on("SIGTERM", endTold)
 
 // fresh renews the sign-in at key when it is due, waiting at most
 // RENEW_WAIT for it: a renewal that takes longer goes on, and is kept when
@@ -4377,16 +4423,34 @@ function keepsAlive(a) {
 // away, and the account was marked signed out under the token the first
 // had saved (plugins #331). So a renewal is made under a lock file of the
 // account's beside plugin-auth.json, held across the plugin's refresh,
-// and the sign-in is read again under it. The lock names its holder's pid:
-// one whose holder is gone is taken over at once, and one held longer
-// than RENEW_LOCK_STALE by anyone. A pid is this host's to ask about only
+// and the sign-in is read again under it. The lock names its holder: its
+// pid, and when that process started (born), since a pid is given out
+// again. While that very process runs the lock is its own, however long it
+// takes: one held longer than RENEW_LOCK_STALE used to be anyone's, so a
+// computer asleep in the middle of a renewal, or a vendor slow to answer,
+// had a second host spend the token the first had sent. Once it is gone
+// the lock is taken over at once. A pid is this host's to ask about only
 // in its own pid namespace: two Kubernetes pods on one volume (a rolling
 // update's old pod and new one) each run magpie as pid 1 and a host as a
 // low pid of their own, and a pod asking after the other's pid asked after
 // a process of its own, found none, and took a lock the other held: both
 // spent one refresh token. So a lock names where its pid is (renewHost), and
-// one from elsewhere is judged by its age alone.
+// one from elsewhere, or with no start (a magpie from before it, a system
+// that doesn't tell), is judged by its age, RENEW_LOCK_STALE.
 const RENEW_LOCK_STALE = 60 * 1000
+
+// A renewal waits lockWait for the lock, then isn't made (RenewBusy): what
+// asked for it goes on with the token it has, and the refresh token isn't
+// spent. Nothing waits for ever either: a lock seen unchanged through
+// LOCK_HUNG ticks of lockTick (10 minutes the computer was awake) is taken
+// from a holder that hangs, and one judged by its age through LOCK_UNSURE
+// (2 minutes: a computer whose clock is ahead).
+let lockWait = 35 * 1000
+let lockTick = 5 * 1000
+const LOCK_HUNG = 120
+const LOCK_UNSURE = 24
+
+class RenewBusy extends Error {}
 
 // renewHost is where this host's pid means something: the machine's (or
 // pod's) name and, on Linux, its pid namespace.
@@ -4407,11 +4471,95 @@ function alive(pid) {
   }
 }
 
+// born is this process's start as proc.StartStamp says it, handed over by
+// magpie (init); "" when the system doesn't tell.
+let born = ""
+
+// bornOf asks magpie for another process's: "" when it can't be told, null
+// when magpie doesn't answer (it is gone, stdin closed).
+const bornAsks = new Map() // what bornOf waits for, by its number
+let asks = 0
+function bornOf(pid) {
+  if (pid === process.pid) return born
+  if (closed) return null
+  return new Promise((ok) => {
+    const n = ++asks
+    const over = (v) => {
+      clearTimeout(t)
+      bornAsks.delete(n)
+      ok(v)
+    }
+    const t = setTimeout(over, 2000, null)
+    bornAsks.set(n, over)
+    send({ event: "born", pid, count: n })
+  })
+}
+
+// holding says whether the holder a lock names (h) still runs: true, false,
+// or undefined when that can't be told here.
+async function holding(h) {
+  if (!Number.isInteger(h?.pid) || (h.host !== undefined && h.host !== renewHost)) return undefined
+  if (!alive(h.pid)) return false
+  if (!h.born) return undefined
+  const b = await bornOf(h.pid)
+  return b === "" ? undefined : b === null || b === h.born
+}
+
+// seenFor is how many ticks the lock has held raw since it was first seen
+// held so. A tick is a timer's, not the clock's: a computer asleep makes
+// none, and a clock set forward none either.
+const watched = new Map() // lock file → { raw, ticks }
+function seenFor(lock, raw) {
+  const was = watched.get(lock)
+  if (was?.raw === raw) return was.ticks
+  const w = { raw, ticks: 0 }
+  watched.set(lock, w)
+  const t = setInterval(() => {
+    let now = null
+    try {
+      now = fs.readFileSync(lock, "utf8")
+    } catch {}
+    if (now === raw && watched.get(lock) === w) return void w.ticks++
+    clearInterval(t)
+    if (watched.get(lock) === w) watched.delete(lock)
+  }, lockTick)
+  t.unref?.()
+  return 0
+}
+
+// takeOver removes the lock while it still holds raw, true when it did. One
+// process at a time (the .take file, which move.go's makes too): two that
+// judged one lock at once could each remove it, the second the lock the
+// first had just made its own.
+function takeOver(lock, raw) {
+  const guard = `${lock}.take`
+  try {
+    fs.writeFileSync(guard, "", { flag: "wx", mode: 0o600 })
+  } catch {
+    try {
+      // left by one that died at it
+      if (Math.abs(Date.now() - fs.statSync(guard).mtimeMs) > 10 * 1000) fs.unlinkSync(guard)
+    } catch {}
+    return false
+  }
+  try {
+    if (fs.readFileSync(lock, "utf8") !== raw) return false
+    fs.unlinkSync(lock)
+    return true
+  } catch {
+    return false
+  } finally {
+    try {
+      fs.unlinkSync(guard)
+    } catch {}
+  }
+}
+
 async function lockRenew(key) {
   const lock = `${authPath}.renew-${createHash("sha256").update(key).digest("hex").slice(0, 16)}.lock`
-  const me = JSON.stringify({ pid: process.pid, host: renewHost, at: Date.now(), n: randomUUID() })
+  const me = JSON.stringify({ pid: process.pid, host: renewHost, born: born || undefined, at: Date.now(), n: randomUUID() })
   fs.mkdirSync(path.dirname(authPath), { recursive: true })
-  for (let start = Date.now(), wait = 10; ; wait = Math.min(wait * 2, 500)) {
+  for (let start = performance.now(), wait = 10; ; wait = Math.min(wait * 2, 500)) {
     try {
       fs.writeFileSync(lock, me, { flag: "wx", mode: 0o600 })
       return () => {
@@ -4430,18 +4578,15 @@ async function lockRenew(key) {
       age = Date.now() - fs.statSync(lock).mtimeMs
       h = JSON.parse(raw)
     } catch {}
-    // a holder gone, or one too long at it; a file not written yet is
-    // judged by its age, and one whose pid is another pod's or machine's
-    // by its own time (a host before renewHost names none: its pid is asked
-    // after here, as it was)
-    const here = h?.host === undefined || h.host === renewHost
-    const stale = Number.isInteger(h?.pid) ? (here && !alive(h.pid)) || Date.now() - h.at > RENEW_LOCK_STALE : age > RENEW_LOCK_STALE
-    if (raw !== null && (stale || Date.now() - start > 2 * RENEW_LOCK_STALE)) {
-      try {
-        if (fs.readFileSync(lock, "utf8") === raw) fs.unlinkSync(lock)
-      } catch {}
-      continue
+    if (raw !== null) {
+      const held = await holding(h)
+      const ticks = seenFor(lock, raw)
+      // a file not written yet names no time: its own is taken
+      const old = (Number.isInteger(h?.pid) ? Date.now() - h.at : age) > RENEW_LOCK_STALE
+      const over = held === undefined ? old || ticks >= LOCK_UNSURE : !held || ticks >= LOCK_HUNG
+      if (over && takeOver(lock, raw)) continue
     }
+    if (performance.now() - start > lockWait) throw new RenewBusy("the sign-in is being renewed by another process of magpie's; not renewed a second time")
     await new Promise((ok) => setTimeout(ok, wait))
   }
 }
@@ -4480,14 +4625,13 @@ async function authNow() {
 // {id}}, fn): fn(stored) runs holding the account's renewal lock, stored
 // being the sign-in as plugin-auth.json holds it now (authNow), so a token
 // another host renewed and saved meanwhile is taken rather than spent
-// again. When the file can't be read as it is now, fn isn't run and the
+// again. When the file can't be read as it is now, or another process is at
+// the account's renewal still (lockRenew's RenewBusy), fn isn't run and the
 // lock throws: a plugin renews nothing then. What fn saves (auth.set) is
 // saved before the lock is let go.
-// It counts as a renewal while it runs: the host doesn't exit, nor magpie
-// kill it, in the middle of one. Called again for the same account within
-// fn, or from magpie's own renewal (auth.refresh, which holds the lock
-// already), it runs fn at once.
-let renewLocking = 0
+// It counts as a renewal while it runs (renewsNow). Called again for the
+// same account within fn, or from magpie's own renewal (auth.refresh, which
+// holds the lock already), it runs fn at once.
 const renewHeld = new AsyncLocalStorage() // the accounts whose lock is held here
 const heldWith = (key) => new Set([...(renewHeld.getStore() ?? []), key])
 
@@ -4497,29 +4641,23 @@ async function underRenewLock(key, fn) {
     return v === undefined ? undefined : structuredClone(v)
   }
   if (renewHeld.getStore()?.has(key)) return fn(await stored())
-  const unlock = await lockRenew(key)
-  pending++
-  renewLocking++
-  tellRenewing()
-  try {
-    return await renewHeld.run(heldWith(key), async () => fn(await stored()))
-  } finally {
-    unlock()
-    renewLocking--
-    tellRenewing()
-    done()
-  }
+  return renewsNow(key, () => renewHeld.run(heldWith(key), async () => fn(await stored())))
 }
 
 async function renew(provider, key, a) {
   const was = readAuth()[key]
   const at = renewAt(a, was)
   if (!at || Date.now() < at) return // renewed meanwhile
-  const unlock = await lockRenew(key)
   try {
-    await renewLocked(provider, key, a, was)
-  } finally {
-    unlock()
+    await renewsNow(key, () => renewLocked(provider, key, a, was))
+  } catch (e) {
+    if (e instanceof RenewBusy) {
+      // the token that is here goes on, and is asked about again in a while
+      unrenewed.set(key, { at: Date.now(), secret: secretOf(was), gone: false, error: e.message, n: 1 })
+      send({ event: "log", level: "warn", message: `${renewedWhose(provider)}: ${e.message}` })
+      return
+    }
+    if (!stopping()) throw e // else the sign-in goes on as it is
   }
 }
 
@@ -5191,11 +5329,18 @@ const handlers = {
     chosen = p.options ?? {}
     if (p.loadMillis > 0) loadWait = p.loadMillis
     if (p.listMillis > 0) listWait = p.listMillis
+    if (typeof p.born === "string") born = p.born
+    if (p.lockMillis > 0) lockWait = p.lockMillis
+    if (p.lockTickMillis > 0) lockTick = p.lockTickMillis
     if (Number.isSafeInteger(p.lineMax) && p.lineMax > 0) wireLineMax = p.lineMax
     oneByOne = p.oneByOne === true
     await loadPlugins(p.plugins ?? [], p.ahead ?? [])
     // from here on, when magpie holds this host as the one calls go to
     watchHeavy(p.heavy)
+    if (p.rest?.quietMillis > 0) {
+      rest.quiet = p.rest.quietMillis
+      rest.every = Math.max(Number(p.rest.everyMillis) || 0, 0)
+    }
     const paths = new Map((p.plugins ?? []).filter((x) => x.path).map((x) => [x.spec, x.target]))
     return { plugins: loaded.map(withProviders).map((l) => withFiles(l, paths.get(l.spec))) }
   },
@@ -5329,8 +5474,30 @@ function waitForReady(record) {
 }
 let pending = 0
 let closed = false
+
+// rest is when a quiet host gives its memory back: once it has had no call
+// to answer for quiet ms, and no more often than every ms. Bun.shrink runs
+// a full collection, drops the compiled code and hands the system the
+// pages the allocator kept; a host left to itself goes on holding what its
+// busiest moment took. What is called again is compiled again, a few ms of
+// the next call, so a host asked nothing since its last rest is left alone.
+const rest = { quiet: 0, every: 0, at: -Infinity, timer: undefined }
+function restLater() {
+  if (!(rest.quiet > 0)) return
+  clearTimeout(rest.timer)
+  const wait = Math.max(rest.quiet, rest.at + rest.every - performance.now())
+  rest.timer = setTimeout(() => {
+    if (pending > 0) return // its end asks for the next
+    rest.at = performance.now()
+    Bun.shrink?.()
+  }, wait)
+  rest.timer.unref?.()
+}
+
 const done = () => {
-  if (--pending === 0 && closed) leave(0)
+  if (--pending !== 0) return
+  if (closed) leave(0)
+  else restLater()
 }
 
 const gatewayInflight = new Map() // RPC id -> AbortController
@@ -5357,6 +5524,10 @@ rl.on("line", (line) => {
     gatewayInflight.get(id)?.abort()
     signInInflight.get(id)?.abort()
     rpcInflight.get(id)?.abort()
+    return
+  }
+  if (msg.method === "born") {
+    bornAsks.get(msg.params?.n)?.(msg.params.born ?? "")
     return
   }
   if (msg.method === "credit") {

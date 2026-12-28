@@ -25,6 +25,7 @@ import (
 
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/labels"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/proc"
@@ -42,6 +43,8 @@ type sessionJSON struct {
 	// Via: the models the gateway sent its calls to, at the reasoning
 	// each was asked for, when it went through magpie
 	Via []usage.Via `json:"via,omitempty"`
+	// Labels are the user's own labels on it
+	Labels []string `json:"labels,omitempty"`
 }
 
 // gatewayExternal is a gateway session without its days: a list, a manage
@@ -74,6 +77,7 @@ func gatewaySession(g usage.GatewaySession) sessions.Session {
 
 func sessionRoutes(mux *http.ServeMux, w Windows) {
 	steadyGC()
+	labelRoutes(mux)
 	mux.HandleFunc("GET /api/sessions", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		// the list and the Codex threads' effort each list every session file
 		defer sessions.OneListing()()
@@ -88,6 +92,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		if n <= 0 {
 			n = sessions.All
 		}
+		wantsEffort := effortAsked(r)
 		agents := map[string]agent.Look{}
 		// what a row is named and drawn as, beside the list, for listTag
 		var drawn strings.Builder
@@ -105,7 +110,9 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		// told so without the rows being made, encoded and hashed again,
 		// ~60% of an unchanged poll's ~22 MB over ~17k real sessions
 		logV, logKnown := usage.LogVersion()
-		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp(), effort: codexEffortHas(usage.All)}
+		marked := sessionLabels()
+		drawn.WriteString("\x02" + marked.Stamp())
+		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp(), effort: wantsEffort && codexEffortHas(usage.All)}
 		made := -1
 		listTags.Lock()
 		if t, ok := listTags.m[n]; ok && logKnown && t.same(now) && r.Header.Get("X-Magpie-Had") == t.tag {
@@ -121,7 +128,8 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		}
 		// an uninstalled agent's rows that were taken off the list
 		list = sessions.ForgottenOut(list)
-		rows := newListRows(list, n, agents)
+		rows := newListRows(list, n, agents, wantsEffort)
+		rows.labels = marked
 		listsRowed.Add(1)
 		tag := writeJSONRows(rw, r, "sessions", rows, struct {
 			// Terminal is set where magpie can open Terminal on the
@@ -129,7 +137,9 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			// another computer.
 			Terminal bool     `json:"terminal"`
 			Dirs     []string `json:"dirs"` // where they were read from
-		}{terminalHere() && !isWeb(w), dirs})
+			// Labels are every label in use, for the page to pick by
+			Labels []labels.Count `json:"labels,omitempty"`
+		}{terminalHere() && !isWeb(w), dirs, marked.Counts()})
 		if tag != "" && logKnown {
 			now.made, now.tag = made, tag
 			listTags.Lock()
@@ -146,7 +156,10 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/sessions/stats", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		defer sessions.ShareListing()()
 		n, _ := strconv.Atoi(r.URL.Query().Get("days"))
-		st, gen := statsForGen(n)
+		// &label=: the sessions under it alone, a pass of their own
+		// (statsLabelled); with none this is the page's kept range
+		label := r.URL.Query().Get("label")
+		st, gen := statsAsked(n, label)
 		names := map[string]string{}
 		for _, a := range looksAll() {
 			names[a.ID] = a.Shared
@@ -161,20 +174,25 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			}
 		}
 		repos := sessionRepos(st, gen)
-		others := otherSessions(st, n, repos)
+		// what the other computers spent is told by repository, not by
+		// session: under a label it is left out
+		var others othersUse
+		if label == "" {
+			others = otherSessions(st, n, repos)
+		}
 		// the page has this very answer: told so without encoding and
 		// hashing a long history's ~6 MB of it again on every poll (#2278)
 		statsTags.Lock()
 		t, ok := statsTags.m[n]
 		statsTags.Unlock()
-		if ok && t.gen == gen && maps.Equal(t.agents, agents) && maps.Equal(t.repos, repos) && t.others == others.stamp && r.Header.Get("X-Magpie-Had") == t.tag {
+		if label == "" && ok && t.gen == gen && maps.Equal(t.agents, agents) && maps.Equal(t.repos, repos) && t.others == others.stamp && r.Header.Get("X-Magpie-Had") == t.tag {
 			rw.Header().Set("X-Magpie-Tag", t.tag)
 			rw.Header().Set("X-Magpie-Same", "1")
 			rw.WriteHeader(http.StatusOK)
 			return
 		}
 		tag := writeSame(rw, r, func(w io.Writer) error { return statsAnswer(w, st, agents, repos, others.use) })
-		if tag != "" {
+		if tag != "" && label == "" {
 			statsTags.Lock()
 			if statsTags.m == nil || len(statsTags.m) >= statsMemoMost {
 				statsTags.m = map[int]statsTag{}
@@ -190,7 +208,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		defer sessions.ShareListing()()
 		q := r.URL.Query()
 		n, _ := strconv.Atoi(q.Get("days"))
-		writeOverview(rw, max(0, n), q.Get("agent"), q.Get("model"), q.Get("cwd"), q.Get("repo"))
+		writeOverview(rw, max(0, n), q.Get("agent"), q.Get("model"), q.Get("cwd"), q.Get("repo"), q.Get("label"), effortAsked(r))
 	}))
 	// progress is how far the reading of the session files has got, for
 	// the page to show while its first read takes a while.
@@ -217,7 +235,11 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		if s.Agent == "codex" {
-			addCodexModelEffort(&s, codexEffortNow(usage.All))
+			var effort map[string][]sessions.ModelEffort
+			if effortAsked(r) {
+				effort = codexEffortNow(usage.All)
+			}
+			addCodexModelEffort(&s, effort)
 		}
 		j := sessionJSON{Session: s, Name: s.Agent, Icon: "generic"}
 		for _, a := range looksAll() {
@@ -232,7 +254,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		}
 		j.Via = viaOf(usage.Vias(since.Add(-time.Minute)), s)
 		sessions.ClaudeSide(&j.Session, usage.LastVia(j.Via))
-		j.Path = tilde(j.Path)
+		j.Path, j.Labels = tilde(j.Path), labelsOf(sessionLabels(), &s)
 		writeJSON(rw, j)
 	})
 	// transcript is what was said in a session, read from the agent's own
@@ -708,13 +730,13 @@ var overviewsMade atomic.Int64
 
 const overviewsKept = 8
 
-func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd, repo string) {
+func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd, repo, label string, wantsEffort bool) {
 	if model != "" {
 		if alias := provider.UsageAlias(); alias != nil {
 			model = alias(model)
 		}
 	}
-	st, gen := statsForGen(days)
+	st, gen := statsAsked(days, label)
 	key := overviewKey{days: days, gen: gen, agent: agentID, model: model, cwd: cwd}
 	var in func(string) bool
 	if repo != "" {
@@ -739,7 +761,7 @@ func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd, repo s
 		}
 	}
 	var effort map[string][]sessions.ModelEffort
-	if k.codex {
+	if k.codex && wantsEffort {
 		period := usage.All
 		if days > 0 {
 			if p, ok := usage.RangeOf(st.From, st.To); ok {
@@ -958,6 +980,19 @@ func forgetIdleStats() {
 // letGoStats is forgetIdleStats' letting go, which a range being read
 // puts off: it says whether they went.
 func letGoStats() bool {
+	if !letGoRanges() {
+		return false
+	}
+	letGoRepos()
+	letGoLabelStats()
+	// what every range's gateway sessions are read out of, built for them
+	usage.ForgetGatewaySessions()
+	return true
+}
+
+// letGoRanges is letGoStats for the ranges alone, the Usage page's
+// Sessions tab: the Sessions page's list reads the rest too.
+func letGoRanges() bool {
 	statsMemo.Lock()
 	for _, k := range statsMemo.m {
 		if k.busy {
@@ -973,10 +1008,7 @@ func letGoStats() bool {
 	statsTags.Lock()
 	statsTags.m = nil
 	statsTags.Unlock()
-	letGoRepos()
 	sessions.ForgetKeptRanges()
-	// what every range's gateway sessions are read out of, built for them
-	usage.ForgetGatewaySessions()
 	return true
 }
 
@@ -1011,12 +1043,16 @@ func combinedSessionStatsMade(days []int) []statsMade {
 	return made
 }
 
-func withGatewaySessions(st sessions.Stats, days int, nativeKeys map[string]bool) sessions.Stats {
-	var since time.Time
+// statsSince is when a range's stats begin, zero for every day's.
+func statsSince(st sessions.Stats, days int) (since time.Time) {
 	if days > 0 && st.From != "" {
 		since, _ = time.ParseInLocation(time.DateOnly, st.From, sessions.Local())
 	}
-	gs, gd := usage.GatewaySessionWindowExcept(since, nativeKeys)
+	return since
+}
+
+func withGatewaySessions(st sessions.Stats, days int, nativeKeys map[string]bool) sessions.Stats {
+	gs, gd := usage.GatewaySessionWindowExcept(statsSince(st, days), nativeKeys)
 	ext := make([]sessions.ExternalSession, 0, len(gs))
 	title := sessions.GatewayTitler()
 	for _, g := range gs {
@@ -1082,8 +1118,7 @@ var warmAfter = 3 * time.Second
 
 // warmHistory is the warm-up, when the indexes may be far behind
 // (warmDue). When they aren't, a page's first ask reads what it needs of
-// them, with no turn to wait for, and begins Codex's effort itself
-// (codexEffortNow), as it does once a page has rested.
+// them, with no turn to wait for, as it does once a page has rested.
 func warmHistory() {
 	if !warmDue(time.Now()) {
 		coldTurns.over.Store(true)
@@ -1097,17 +1132,14 @@ func warmHistory() {
 }
 
 // warmSteps are the reads the warm-up makes before any page asks for them.
-// The last is Codex's per-thread effort, when there are Codex sessions: a
-// first Codex page after a start read it from the whole ledger while it
-// waited (#2776), and every later ask is answered from what it kept.
-//
-// Each is for a page the window shows: the stats and Codex's effort for
-// Sessions and Usage › Sessions, the requests for Usage. With both
-// built-ins off there is nothing to warm (royce on Discord: every
-// built-in off, ~500 MB). With a 250k-row ledger the warm-up for pages
-// nobody could open took magpie to a 374 MB peak footprint and held
-// 145 MB two minutes after the start; without it, 121 MB and 79 MB.
-// Turned on later, a page's first ask reads what it needs.
+// Each is for a page the window shows: the stats for Sessions and Usage ›
+// Sessions, the requests for Usage. Codex's effort, which no page draws,
+// isn't one of them (effortAsked). With both built-ins off there is
+// nothing to warm (royce on Discord: every built-in off, ~500 MB). With a
+// 250k-row ledger the warm-up for pages nobody could open took magpie to a
+// 374 MB peak footprint and held 145 MB two minutes after the start;
+// without it, 121 MB and 79 MB. Turned on later, a page's first ask reads
+// what it needs.
 func warmSteps() []func() {
 	sess, use := pageShown("sessions"), pageShown("usage")
 	var steps []func()
@@ -1116,13 +1148,6 @@ func warmSteps() []func() {
 	}
 	if use {
 		steps = append(steps, func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) })
-	}
-	if sess || use {
-		steps = append(steps, func() {
-			if slices.ContainsFunc(statsFor(0).Keys, func(k string) bool { return strings.HasPrefix(k, "codex:") }) {
-				underTightGC(warmCodexEffort)
-			}
-		})
 	}
 	return steps
 }
@@ -1134,9 +1159,6 @@ var pageShown = func(id string) bool {
 	rt := pluginrt.Running()
 	return rt == nil || rt.Active(id)
 }
-
-// warmCodexEffort reads what the Sessions page's Codex rows ask for.
-var warmCodexEffort = func() { usage.CodexModelEffort(usage.All) }
 
 // warmUp runs the warm-up's reads, then hands what they threw away back to
 // the system at once. Reading a long history allocates many times what it
@@ -1192,7 +1214,14 @@ var coldTurnsTaken = !testing.Testing()
 // sessions.Ask).
 func coldTurn(h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		historyAsked.Store(true)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/sessions"):
+			historyAsked.Or(askedSessions | askedStats)
+		case r.URL.Path == "/api/usage":
+			historyAsked.Or(askedUsage)
+		default:
+			historyAsked.Or(askedRequests)
+		}
 		if coldTurnsTaken && !coldTurns.over.Load() {
 			t := time.NewTimer(coldTurnMost)
 			select {

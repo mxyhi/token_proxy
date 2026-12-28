@@ -519,6 +519,9 @@ type unlistedJSON struct {
 	Provider string   `json:"provider"`
 	Icon     string   `json:"icon,omitempty"`
 	Groups   []string `json:"groups"`
+	// Grouped: its provider lists the models in no group, and this one is
+	// left to those that have it (provider.LeftToGroups)
+	Grouped bool `json:"grouped,omitempty"`
 }
 
 // unlistedModels lists provider.Unlisted for the page.
@@ -527,7 +530,7 @@ func unlistedModels() []unlistedJSON {
 	if len(es) == 0 {
 		return nil
 	}
-	in := provider.MemberGroups()
+	in, left := provider.MemberGroups(), provider.LeftToGroups("")
 	out := make([]unlistedJSON, 0, len(es))
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range es {
@@ -535,7 +538,7 @@ func unlistedModels() []unlistedJSON {
 		if gs == nil {
 			gs = []string{}
 		}
-		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), Icon: e.Provider.Icon, Groups: gs})
+		out = append(out, unlistedJSON{ID: e.ID, Name: e.Shown(set), Provider: e.Provider.Shown(), Icon: e.Provider.Icon, Groups: gs, Grouped: len(left[e.ID]) > 0})
 	}
 	return out
 }
@@ -736,6 +739,9 @@ type settingsJSON struct {
 	// drafted with Automatic's model in its place (draftModel), and the
 	// row says so
 	GroupDraftMissing string `json:"groupDraftMissing,omitempty"`
+	// the picks of Codex's side jobs and of masking's route that magpie
+	// can't find any more, for their rows to say (#11568)
+	PicksMissing []string `json:"picksMissing,omitempty"`
 	// the reasoning levels of the model that drafts groups now, and the
 	// one it is asked at when one is picked (draftEfforts)
 	GroupDraftEfforts   []string `json:"groupDraftEfforts,omitempty"`
@@ -845,6 +851,10 @@ type settingsJSON struct {
 	// never either, nor the robot's signing secret (yingxianyu on X)
 	DingTalkSet   bool `json:"dingtalkSet,omitempty"`
 	ServerChanSet bool `json:"serverChanSet,omitempty"`
+	// whether an ntfy topic and an access token are set; never the topic,
+	// which is enough to read it, nor the token (KFCMacdonald_s on X)
+	NtfySet      bool `json:"ntfySet,omitempty"`
+	NtfyTokenSet bool `json:"ntfyTokenSet,omitempty"`
 	// the update webhook a container calls to be updated (update.Hook):
 	// its host alone, never its path, query or token; UpdateHookEnv, it
 	// is MAGPIE_UPDATE_HOOK's; UpdateHookShow, magpie runs in a container,
@@ -1184,6 +1194,8 @@ func settingsState() settingsJSON {
 	s.PushoverToken, s.PushoverUser = "", ""
 	s.DingTalkSet, s.DingTalkWebhook, s.DingTalkSecret = strings.TrimSpace(s.DingTalkWebhook) != "", "", ""
 	s.ServerChanSet, s.ServerChanKey = strings.TrimSpace(s.ServerChanKey) != "", ""
+	s.NtfySet, s.NtfyTopic = strings.TrimSpace(s.NtfyTopic) != "", ""
+	s.NtfyTokenSet, s.NtfyToken = strings.TrimSpace(s.NtfyToken) != "", ""
 	if h := update.HookOf(s.Settings); h.On() {
 		s.UpdateHookHost, s.UpdateHookTokenSet, s.UpdateHookEnv = h.Host(), h.Token != "", h.Env
 	}
@@ -1208,7 +1220,7 @@ func settingsState() settingsJSON {
 		s.TerminalDefault = found.Default
 	}
 	s.FX = costFX(s.Settings)
-	if (s.UsageAlert > 0 || s.BalanceAlert > 0 || s.ResetReminder > 0 || s.TurnDoneAlert > 0 || s.MaskAlert) && notifyProblem != nil {
+	if (s.UsageAlert > 0 || s.BalanceAlert > 0 || s.ResetReminder > 0 || s.TurnDoneAlert > 0 || s.MaskAlert || !s.CheckinAlertOff) && notifyProblem != nil {
 		s.NotifyProblem = notifyProblem()
 	}
 	s.ProxyNow, s.ProxySource = netproxy.Describe()
@@ -1291,6 +1303,11 @@ func settingsState() settingsJSON {
 	s.TranslateMissing = translateMissing(s.Translate)
 	s.TranslateSkillsTo = skillsStateOf(s.Settings, s.TranslateAuto)
 	s.GroupDraftMissing = translateMissing(s.GroupDraft)
+	for _, v := range []string{s.CodexTitles, s.CodexDescriptions, s.CodexPredictions, s.CodexSuggestions, s.CodexAutoReview, s.RedactRouteTo} {
+		if strings.Contains(v, "/") && translateMissing(v) != "" {
+			s.PicksMissing = append(s.PicksMissing, v)
+		}
+	}
 	s.GroupDraftEfforts, s.GroupDraftEffortNow = draftEfforts(s.Settings, s.TranslateAuto)
 	shownRefs(s.Settings, s.MaskRouteModels)
 	searchState(&s)
@@ -1345,6 +1362,10 @@ func settingsState() settingsJSON {
 		}
 	}
 	shownRefs(s.Settings, s.ImageGenModels)
+	// Codex's image model is one of those its picker has, as its route asks
+	if v := s.CodexImages; strings.Contains(v, "/") && !slices.ContainsFunc(s.ImageGenModels, func(m modelRef) bool { return m.ID == v }) {
+		s.PicksMissing = append(s.PicksMissing, v)
+	}
 	if v := gateway.ListedDrawer(s.ImageGen); v != s.ImageGen {
 		s.ImageGenShown = v
 	}
@@ -2393,8 +2414,8 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		// an alert turned on or moved is looked at now, the Mac asked for its
 		// leave to notify as it is turned on (#368)
-		if (in.UsageAlert != cur.UsageAlert || in.BalanceAlert != cur.BalanceAlert || in.ResetReminder != cur.ResetReminder || in.TurnDoneAlert != cur.TurnDoneAlert || in.MaskAlert != cur.MaskAlert) &&
-			(in.UsageAlert > 0 || in.BalanceAlert > 0 || in.ResetReminder > 0 || in.TurnDoneAlert > 0 || in.MaskAlert) && onAlerts != nil {
+		if ((in.UsageAlert != cur.UsageAlert || in.BalanceAlert != cur.BalanceAlert || in.ResetReminder != cur.ResetReminder || in.TurnDoneAlert != cur.TurnDoneAlert || in.MaskAlert != cur.MaskAlert) &&
+			(in.UsageAlert > 0 || in.BalanceAlert > 0 || in.ResetReminder > 0 || in.TurnDoneAlert > 0 || in.MaskAlert) || cur.CheckinAlertOff && !in.CheckinAlertOff) && onAlerts != nil {
 			onAlerts()
 		}
 		// the tray menu follows the page's language (#301)
@@ -4186,10 +4207,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// a Telegram bot's token and chat, a Discord webhook (gandli on X),
 	// Pushover's token and user key (VersunPan on X), a DingTalk robot's
 	// webhook and signing secret and a ServerChan SendKey (yingxianyu on
-	// X), that every alert and the daily summary also go to. A field left
-	// out stays; "" takes it away, and DingTalk's webhook taken away takes
-	// its secret too. The tokens, the webhooks, the user key, the secret
-	// and the SendKey are written and never read back by the page.
+	// X), and an ntfy topic with its server and access token (KFCMacdonald_s
+	// on X), that every alert and the daily summary also go to. A field left
+	// out stays; "" takes it away, DingTalk's webhook taken away takes its
+	// secret too, and ntfy's topic its server and token. An ntfy token stays
+	// with the server it was set for: a server named without it, a pasted
+	// topic's too, leaves it behind. The tokens, the webhooks, the user key,
+	// the secret, the SendKey and the topic are written and never read back
+	// by the page.
 	// telegramAPI is the Bot API server Telegram's go to, "" Telegram's own
 	// (Hexguu on X); it is no secret, and Save checks it and keeps it with
 	// no slash at its end.
@@ -4204,6 +4229,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			DingTalkHook   *string `json:"dingtalkWebhook"`
 			DingTalkSecret *string `json:"dingtalkSecret"`
 			ServerChanKey  *string `json:"serverChanKey"`
+			NtfyServer     *string `json:"ntfyServer"`
+			NtfyTopic      *string `json:"ntfyTopic"`
+			NtfyToken      *string `json:"ntfyToken"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -4239,6 +4267,22 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.ServerChanKey != nil {
 			s.ServerChanKey = *in.ServerChanKey
 		}
+		ntfyWas := s.NtfyServer
+		if in.NtfyServer != nil {
+			s.NtfyServer = *in.NtfyServer
+		}
+		if in.NtfyToken != nil {
+			s.NtfyToken = *in.NtfyToken
+		}
+		if in.NtfyTopic != nil {
+			if s.NtfyTopic = *in.NtfyTopic; strings.TrimSpace(s.NtfyTopic) == "" {
+				s.NtfyServer, s.NtfyToken = "", ""
+			}
+		}
+		s.NtfyServer, s.NtfyTopic, s.NtfyToken = settings.NormalNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken)
+		if in.NtfyToken == nil && s.NtfyServer != ntfyWas {
+			s.NtfyToken = ""
+		}
 		if err := settings.CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
 			fail(rw, err)
 			return
@@ -4256,6 +4300,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		if err := settings.CheckServerChan(s.ServerChanKey); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckNtfy(s.NtfyServer, s.NtfyTopic, s.NtfyToken); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -4299,7 +4347,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, settingsState())
 	})
 	// a message to the saved Telegram chat, Discord webhook, Pushover user,
-	// DingTalk robot or ServerChan SendKey, to see that it arrives
+	// DingTalk robot, ServerChan SendKey or ntfy topic, to see that it arrives
 	mux.HandleFunc("POST /api/alert-channels/test", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			To string `json:"to"`
@@ -4640,7 +4688,7 @@ func held(h http.Handler) http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/sessions") || strings.HasPrefix(r.URL.Path, "/api/usage") {
 			if strings.HasPrefix(r.URL.Path, "/api/sessions") {
-				historyAsked.Store(true)
+				historyAsked.Or(askedSessions)
 			}
 			// a page waits on the session files: the warm-up reading
 			// them reads at full speed meanwhile
@@ -4688,6 +4736,7 @@ func stateSettings(s settings.Settings) settings.Settings {
 	s.TelegramToken, s.DiscordWebhook = "", ""
 	s.PushoverToken, s.PushoverUser = "", ""
 	s.DingTalkWebhook, s.DingTalkSecret, s.ServerChanKey = "", "", ""
+	s.NtfyTopic, s.NtfyToken = "", ""
 	s.UpdateHook, s.UpdateHookToken = "", ""
 	return s
 }
@@ -5265,6 +5314,13 @@ func fail(rw http.ResponseWriter, err error) {
 		b, _ := json.Marshal(ls)
 		out["code"], out["lines"] = "no_answer", string(b)
 		out["error"] = redactProxyErr(out["error"])
+	}
+	// a routing group a setting is on: which settings, for the page to name
+	// as it shows them (#11568)
+	var inUse *provider.GroupInUse
+	if errors.As(err, &inUse) {
+		b, _ := json.Marshal(inUse.Groups)
+		out["why"] = string(b)
 	}
 	var unavailable *agent.RuntimeUnavailableError
 	if errors.As(err, &unavailable) {

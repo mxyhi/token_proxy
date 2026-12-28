@@ -71,9 +71,17 @@ type compositor struct {
 	asks chan request // every request after the globals were listed
 }
 
+func wireEvent(from uint32, event uint16, args []byte) []byte {
+	return append(words(from, uint32(8+len(args))<<16|uint32(event)), args...)
+}
+
 func (d *compositor) event(from uint32, event uint16, args []byte) {
 	d.t.Helper()
-	b := append(words(from, uint32(8+len(args))<<16|uint32(event)), args...)
+	d.write(wireEvent(from, event, args))
+}
+
+func (d *compositor) write(b []byte) {
+	d.t.Helper()
 	if _, err := d.conn.Write(b); err != nil {
 		d.t.Errorf("the desktop couldn't tell: %v", err)
 	}
@@ -110,11 +118,12 @@ func wayland(t *testing.T, path string, offers ...offer) <-chan *compositor {
 	}
 	ended := make(chan struct{})
 	up := make(chan *compositor, 1)
-	var conn net.Conn
+	accepted := make(chan net.Conn, 1)
 	go func() {
 		defer close(ended)
-		var err error
-		if conn, err = l.Accept(); err != nil {
+		conn, err := l.Accept()
+		accepted <- conn
+		if err != nil {
 			return
 		}
 		d := &compositor{t: t, conn: conn, asks: make(chan request, 16)}
@@ -141,8 +150,9 @@ func wayland(t *testing.T, path string, offers ...offer) <-chan *compositor {
 					d.event(id, 0, slices.Concat(words(o.name), text(o.iface), words(o.version)))
 				}
 			case to == 1 && r.op == 0: // sync
-				d.event(id, 0, words(0))
-				d.event(1, 1, words(id)) // delete_id
+				// A client missing the protocol may hang up as soon as it
+				// reads done. Send delete_id in the same write.
+				d.write(slices.Concat(wireEvent(id, 0, words(0)), wireEvent(1, 1, words(id))))
 				listed = true
 				up <- d
 			default:
@@ -152,7 +162,7 @@ func wayland(t *testing.T, path string, offers ...offer) <-chan *compositor {
 	}()
 	t.Cleanup(func() {
 		l.Close()
-		if conn != nil {
+		if conn := <-accepted; conn != nil {
 			conn.Close()
 		}
 		<-ended

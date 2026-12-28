@@ -70,12 +70,21 @@
       const tile = (n, label, sub, title) => {
         const k = el("div", "kpi");
         k.append(el("b", "", n), el("span", "", label));
-        if (sub) k.append(el("small", "", sub));
+        // a line in parts wraps between them, as the Overview's tiles do
+        if (Array.isArray(sub)) {
+          const s = el("small", "parts");
+          s.append(...usageParts(sub));
+          k.append(s);
+        } else if (sub) k.append(el("small", "", sub));
         if (title) k.title = title;
         stats.append(k);
       };
       tile(String(rc.calls), t(rc.calls === 1 ? "call" : "calls"));
-      tile(fmtN(usageTokens(rc)), t("tokens"), t("{a} in · {b} out", { a: fmtN(rc.input), b: fmtN(rc.output) }));
+      // the cache's tokens are said whether the total counts them or not:
+      // the tray panel's always does, so its 30 days can read as more than
+      // the year here (Sheldon43725597 on X)
+      const cache = cacheOf(rc), inOut = t("{a} in · {b} out", { a: fmtN(rc.input), b: fmtN(rc.output) });
+      tile(fmtN(usageTokens(rc)), t(cache && usageWithCache ? "tokens with cache" : "tokens"), cache ? [inOut, t("{a} cache", { a: fmtN(cache) })] : inOut);
       // a year of calls none of which has a price shows no cost, not $0
       const cost = fmtCost(rc);
       if (cost) tile(cost, t("cost"), rc.unpriced ? unpricedCalls(rc.unpriced) : "", rc.unpriced ? unpricedCallsWhy(rc.unpriced) : "");
@@ -84,7 +93,9 @@
       stats.style.setProperty("--rc-n", stats.childElementCount);
       ed.append(stats);
       const total = Math.max(1, usageTokens(rc));
-      for (const [key, shares] of [["Models", rc.models], ["Agents", rc.agents], ["Providers", rc.providers]]) {
+      // ranked and cut as the tokens are counted here (usageWithCache)
+      const top = usageWithCache ? rc.with_cache : rc;
+      for (const [key, shares] of [["Models", top.models], ["Agents", top.agents], ["Providers", top.providers]]) {
         if (!shares?.length) continue;
         const h = el("div", "row-head");
         h.append(el("span", "label", t(key)));
@@ -118,22 +129,25 @@
     if (lists.length && es.some((e) => Math.abs(e.contentRect.width - (e.target.usW || 0)) > 0.5)) lineUpBars([[...lists[0].parentElement.querySelectorAll(":scope > .list")]]);
   });
 
+  // the read that is out, and the dialog that was up when it was asked for
   let asking = null;
   // first: opened from the Overview, not a year picked in the sheet
   async function open(year, from, first) {
-    if (asking) return;
-    asking = from || null;
+    if (asking && asking.on === confirmAsk) return;
+    const mine = asking = { on: confirmAsk };
+    // the sheet it was picked in has been closed: it doesn't come back
+    const gone = () => asking !== mine || confirmAsk !== mine.on;
     from?.classList.add("busy");
     try {
       let rc = await read(year);
       // January's look back at a year with no call is this year's
       if (first && !rc.calls && rc.years?.[0] > rc.year) rc = await read(rc.years[0]);
-      sheet(rc);
+      if (!gone()) sheet(rc);
     } catch (e) {
-      status(e.message, "err");
+      if (!gone()) status(e.message, "err");
     } finally {
       from?.classList.remove("busy");
-      asking = null;
+      if (asking === mine) asking = null;
     }
   }
 

@@ -52,11 +52,15 @@ func Middleware(target string) (file string, only bool) {
 }
 
 // ListStamp changes when plugins.json does.
-func ListStamp() string { return listStamp() }
+func ListStamp() string { return listStampHeld() }
 
 // SeenStamp changes when plugins.json, what is installed, or a plugin added
-// by its path does.
-func SeenStamp() string { return seenStamp() }
+// by its path does. A request looks once: SeenStampNow is for what compares
+// it from before a step with after.
+func SeenStamp() string { return seenStampHeld() }
+
+// SeenStampNow is SeenStamp looked at now, whatever the request holds.
+func SeenStampNow() string { return seenStamp() }
 
 // OptionsExample is the options a plugin at target suggests, from its
 // package.json's magpie.options: what its options editor starts from
@@ -66,6 +70,11 @@ func OptionsExample(target string) map[string]any {
 	if err != nil {
 		return nil
 	}
+	return optionsIn(b)
+}
+
+// optionsIn is the options b suggests, a package's package.json.
+func optionsIn(b []byte) map[string]any {
 	var pkg struct {
 		Magpie struct {
 			Options map[string]any `json:"options"`

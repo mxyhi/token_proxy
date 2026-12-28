@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/yetone/magpie/internal/groupshare"
@@ -60,6 +61,25 @@ type previewJSON struct {
 	Shared *provider.SharedGroup `json:"shared"`
 }
 
+// useFor is what shared group s is imported with: the user's picks (use),
+// the nearest model for a member that isn't here, and for a pattern whose
+// provider isn't, over, what the group it replaces has for it.
+func useFor(s provider.SharedGroup, use map[string]string, over bool) map[string]string {
+	var kept map[string]string
+	if over {
+		kept = groupshare.Patterns(s.Group.ID)
+	}
+	return provider.WithPatterns(s, provider.WithNear(s, use), kept, over)
+}
+
+func importShared(s provider.SharedGroup, use map[string]string, over bool) (provider.Imported, error) {
+	res, err := provider.ImportShared(s, useFor(s, use, over), over)
+	if err == nil {
+		err = groupshare.KeepPatterns(res.ID, res.Patterns)
+	}
+	return res, err
+}
+
 // sharedFrom is the shared group text names: a link to one on
 // usemagpie.ai, fetched, or the group as text.
 func sharedFrom(ctx context.Context, text string) (provider.SharedGroup, *groupshare.Page, error) {
@@ -71,7 +91,7 @@ func sharedFrom(ctx context.Context, text string) (provider.SharedGroup, *groups
 		if err != nil {
 			return provider.SharedGroup{}, nil, err
 		}
-		s, err := provider.ReadShared(mustJSON(p.Group))
+		s, err := p.Shared()
 		return s, &p, err
 	}
 	s, err := provider.ReadShared(text)
@@ -104,7 +124,7 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 		writeJSON(rw, groupsState())
 	case "public":
 		// what Share… would send, for the user to see before it goes
-		s, err := provider.PublicGroup(gid)
+		s, err := provider.PublicShare(gid)
 		if err != nil {
 			fail(rw, err)
 			return true
@@ -135,11 +155,12 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 	case "manage":
 		var added *provider.Imported
 		m, err := groupshare.Manage(ctx, text, b.Into, func(p groupshare.Page) (string, error) {
-			s, err := provider.ReadShared(mustJSON(p.Group))
+			s, err := p.Shared()
 			if err != nil {
 				return "", err
 			}
-			res, err := provider.ImportShared(s, provider.WithNear(s, b.Use), false)
+			s, _ = groupshare.Worded(s, &p, false)
+			res, err := importShared(s, b.Use, false)
 			added = &res
 			return res.ID, err
 		})
@@ -157,13 +178,14 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 				fail(rw, err)
 				return true
 			}
-			s, err := provider.ReadShared(mustJSON(p.Group))
+			s, err := p.Shared()
 			if err != nil {
 				fail(rw, err)
 				return true
 			}
 			into, _ := groupshare.Belongs(p)
-			out := previewJSON{Manage: true, Source: &p, Plan: provider.PlanImport(s, provider.WithNear(s, b.Use), false), Into: into, Shared: &s}
+			named, _ := groupshare.Worded(s, &p, false)
+			out := previewJSON{Manage: true, Source: &p, Plan: provider.PlanImport(named, useFor(s, b.Use, false), false), Into: into, Shared: &s}
 			out.Source.Group = provider.SharedGroup{} // it is Shared
 			writeJSON(rw, out)
 			return true
@@ -180,7 +202,8 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 		if b.Into != "" {
 			s.Group.ID, over = b.Into, true
 		}
-		out := previewJSON{Text: mustJSON(s), Source: page, Plan: provider.PlanImport(s, provider.WithNear(s, b.Use), over), Into: b.Into, Shared: &s}
+		named, _ := groupshare.Worded(s, page, over)
+		out := previewJSON{Text: mustJSON(s), Source: page, Plan: provider.PlanImport(named, useFor(s, b.Use, over), over), Into: b.Into, Shared: &s}
 		if page != nil {
 			out.Source.Group = provider.SharedGroup{} // it is Shared
 		}
@@ -199,13 +222,14 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 		if b.Into != "" {
 			s.Group.ID, over = b.Into, true
 		}
-		res, err := provider.ImportShared(s, provider.WithNear(s, b.Use), over)
+		s, own := groupshare.Worded(s, page, over)
+		res, err := importShared(s, b.Use, over)
 		if err != nil {
 			fail(rw, err)
 			return true
 		}
 		if page != nil {
-			if err := groupshare.Imported(res.ID, *page); err != nil {
+			if err := groupshare.Imported(res.ID, *page, own); err != nil {
 				fail(rw, err)
 				return true
 			}
@@ -232,13 +256,29 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 			return true
 		}
 		writeJSON(rw, map[string]any{"likes": n, "liked": groupshare.Liked()})
+	case "auto":
+		// newer versions from the user's other computers taken unasked, or
+		// not; one that waits already is taken now
+		if err := groupshare.SetAuto(ctx, gid, on); err != nil {
+			fail(rw, err)
+			return true
+		}
+		if on {
+			takeNewer(ctx)
+		}
+		writeJSON(rw, groupsState())
 	case "updates":
+		took := takeNewer(ctx)
 		u, err := groupshare.Updates(ctx)
 		if err != nil {
 			// offline is no newer version, said nowhere
 			u = map[string]groupshare.Update{}
 		}
-		writeJSON(rw, map[string]any{"updates": u})
+		out := map[string]any{"updates": u}
+		if took {
+			out["groups"] = groupsState()
+		}
+		writeJSON(rw, out)
 	case "passover":
 		if err := groupshare.PassOver(gid, b.Version); err != nil {
 			fail(rw, err)
@@ -249,6 +289,17 @@ func groupShareAction(rw http.ResponseWriter, r *http.Request, action, gid, text
 		return false
 	}
 	return true
+}
+
+// takeNewer is whether a group set to it took a newer version just now;
+// what fails is tried again in an hour, and shows on the group's row
+// meanwhile.
+func takeNewer(ctx context.Context) bool {
+	took, err := groupshare.TakeNewer(ctx)
+	if err != nil {
+		log.Printf("groups: a newer shared version wasn't taken: %v", err)
+	}
+	return len(took) > 0
 }
 
 // groupGone is a shared group usemagpie.ai doesn't have, sharing off here,

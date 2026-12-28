@@ -33,6 +33,47 @@ test("a plugin's words are said in every language", () => {
   }
 });
 
+test("a routing group has one name in Chinese", () => {
+  // the page said 路由组 while ten hints still said 路由分组
+  const other = [];
+  for (const { file, dict } of strings().files)
+    for (const lang of ["zh", "zh-TW"])
+      for (const says of Object.values(dict[lang])) if (/路由分[组組]/.test(says)) other.push(`${file} ${lang}: ${says}`);
+  assert.deepEqual(other, []);
+});
+
+test("a skill has one name in Chinese", () => {
+  // 技能 in most texts, Skill in some fifty; the file, the folders and the
+  // command keep their names
+  const other = [];
+  for (const { file, dict } of strings().files)
+    for (const lang of ["zh", "zh-TW"])
+      for (const says of Object.values(dict[lang]))
+        if (/(?<![\w./{-])skills?(?![\w./}:-])/i.test(says)) other.push(`${file} ${lang}: ${says}`);
+  assert.deepEqual(other, []);
+});
+
+test("a key has one name in Chinese", () => {
+  // 密钥 in most texts, Key in some eighty. What stays: a header or URL as
+  // it is sent, and a name as the vendor's own page or another app has it.
+  const own = [/Bearer <key>/g, /x-goog-api-key/g, /\?key=\{key\}/g, /\/api-keys/g, /(Secret )?Access Key/g, /Management Key/g, /› API Keys/g, /Bring Your Own Key/g,
+    /RFC 2119 key words/g, /Magpie 的 Key/g, /Base URL 或 API Key/g, /、Key [设設][为為] \{key\}/g];
+  const other = [];
+  for (const { file, dict } of strings().files)
+    for (const lang of ["zh", "zh-TW"])
+      for (const says of Object.values(dict[lang]))
+        if (/[\u4e00-\u9fff]/.test(says) && /(?<![\w{])keys?(?![\w}])/i.test(own.reduce((s, r) => s.replace(r, ""), says))) other.push(`${file} ${lang}: ${says}`);
+  assert.deepEqual(other, []);
+});
+
+test("an allowance window has one name in Chinese", () => {
+  const other = [];
+  for (const { file, dict } of strings().files)
+    for (const lang of ["zh", "zh-TW"])
+      for (const says of Object.values(dict[lang])) if (/用量(窗口|視窗|時段)/.test(says)) other.push(`${file} ${lang}: ${says}`);
+  assert.deepEqual(other, []);
+});
+
 test("a line about a routing begins with its name", () => {
   // "Least used first: {who} goes first." was told by another name than the
   // one picked in Routing, in zh, zh-TW, ja and de (#11426)

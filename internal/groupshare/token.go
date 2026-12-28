@@ -8,6 +8,7 @@ package groupshare
 // address, and is in no error here.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,9 +85,7 @@ func readToken(text string) (id, token string, err error) {
 // Token is the management token of the link group gid is shared at, for
 // the user to carry to another computer.
 func Token(gid string) (string, error) {
-	mu.Lock()
-	r, err := read()
-	mu.Unlock()
+	r, _, err := current()
 	if err != nil {
 		return "", err
 	}
@@ -121,9 +120,7 @@ func check(ctx context.Context, text string) (p Page, token string, err error) {
 	if err != nil {
 		return p, "", err
 	}
-	mu.Lock()
-	r, err := read()
-	mu.Unlock()
+	r, _, err := current()
 	if err != nil {
 		return p, "", err
 	}
@@ -185,9 +182,7 @@ func Manage(ctx context.Context, text, gid string, add func(Page) (string, error
 		if !groupIDs()[gid] {
 			return Mine{}, fmt.Errorf("no group %q", gid)
 		}
-		mu.Lock()
-		r, err := read()
-		mu.Unlock()
+		r, _, err := current()
 		if err != nil {
 			return Mine{}, err
 		}
@@ -209,10 +204,19 @@ func Manage(ctx context.Context, text, gid string, add func(Page) (string, error
 	}
 	m := Mine{Meta: metaOf(p), ID: p.ID, URL: Site() + "/g/" + p.ID, Token: token, At: time.UnixMilli(p.Updated).UTC()}
 	if added || sameHere(gid, p) {
-		m.Version = p.Version
+		m.Version, m.Sum = p.Version, sumHere(gid, p)
+	}
+	if added {
+		m.Here = words(gid, Own{})
+	} else if g, ok := groupOf(gid); ok {
+		h := hereOf(g, p.Title, p.Description)
+		m.Here = &h
 	}
 	err = change(func(r *record) {
 		if f, ok := r.From[gid]; ok && f.ID == p.ID {
+			if f.Here != nil {
+				m.Here = f.Here
+			}
 			// its updates are this computer's own now, no author's to be
 			// told of
 			if m.Version == 0 {
@@ -222,6 +226,10 @@ func Manage(ctx context.Context, text, gid string, add func(Page) (string, error
 		}
 		for old, o := range r.Mine {
 			if o.ID == p.ID {
+				if old == gid { // pasted again
+					m.Auto = m.Auto || o.Auto
+					m.Here = cmp.Or(o.Here, m.Here)
+				}
 				delete(r.Mine, old) // a group no longer here (check)
 			}
 		}
@@ -311,9 +319,9 @@ func versions(ctx context.Context, ids []string) ([]Update, error) {
 }
 
 // kept are what usemagpie.ai drops of a group that comes to it
-// (site/groups.js, PRIVATE), and its id, which is each computer's own:
-// no difference between two of them.
-var kept = []string{"id", "keys", "accounts", "redact", "note", "matched", "auto", "hidden", "disabled", "seen", "template", "former", "placed", "routedAt"}
+// (site/groups.js, PRIVATE), and its id and name, which are each
+// computer's own: no difference between two of them.
+var kept = []string{"id", "name", "keys", "accounts", "redact", "note", "matched", "auto", "hidden", "disabled", "seen", "template", "former", "placed", "routedAt"}
 
 // sameHere is whether group gid here is what p has. A share an older
 // magpie made may name the user's own providers in places (Publicly):
@@ -328,16 +336,19 @@ func sameHere(gid string, p Page) bool {
 }
 
 // sameGroup reports whether a and b are one group's content.
-func sameGroup(a, b provider.SharedGroup) bool {
-	text := func(s provider.SharedGroup) string {
-		raw, _ := json.Marshal(s.Group)
-		var m map[string]any
-		_ = json.Unmarshal(raw, &m)
-		for _, k := range kept {
+func sameGroup(a, b provider.SharedGroup) bool { return content(a) == content(b) }
+
+// content is s without what is each computer's own (kept), but for those
+// of it in but.
+func content(s provider.SharedGroup, but ...string) string {
+	raw, _ := json.Marshal(s.Group)
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	for _, k := range kept {
+		if !slices.Contains(but, k) {
 			delete(m, k)
 		}
-		out, _ := json.Marshal(m)
-		return string(out)
 	}
-	return text(a) == text(b)
+	out, _ := json.Marshal(m)
+	return string(out)
 }

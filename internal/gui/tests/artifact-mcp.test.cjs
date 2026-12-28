@@ -79,7 +79,7 @@ async function fakeMagpie(t, lang, caps, floor, manifest) {
     if (!m || (prim ? !m[prim] : !(m.tools || []).includes(b.tool))) return "not_in_manifest";
     const kind = m.kind === "artifact" ? "artifact" : "connector", a = b.allowed;
     const ok = !a ? kind === "connector" && !prim
-      : a.kind === kind && (a.artifact || "") === (m.artifact || "") && (prim ? a[prim] === true : a.tools.includes(b.tool));
+      : a.kind === kind && (a.artifact || "") === (m.kept || m.artifact || "") && (prim ? a[prim] === true : a.tools.includes(b.tool));
     return ok ? "" : "approval_required";
   };
   const server = http.createServer((req, res) => {
@@ -526,6 +526,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
   });
 
+  test(`a yes to an artifact's tools isn't one to the page that came to its address (${engine})`, async (t) => {
+    const mine = { server: "github", artifact: "b".repeat(26), tools: ["list_issues"] }, now = mine.artifact + "~m1";
+    const yes = (artifact) => record({ kind: "artifact", artifact, tools: ["list_issues"] });
+    const { page, frame, errors, site } = await open(t, engine, { caps: { mcp: { artifactServers: [mine] } }, manifest: [{ ...mine, kind: "artifact", title: "Bank accounts", kept: now }], grant: yes(mine.artifact) });
+    await call(frame, "github", "list_issues", { q: "a" });
+    await ask(page).waitFor();
+    assert.equal(site.calls.length, 0, "nothing runs on a yes to the page before it");
+    await allow(page);
+    assert.ok((await result(frame)).ok);
+    assert.deepEqual(await kept(page), JSON.parse(yes(now)));
+    assert.equal(site.allowed.at(-1).artifact, now, "the gateway is told which page the yes is to");
+    assert.deepEqual(errors, []);
+  });
+
   test(`Always allow is for its tool only, and Permissions takes it back (${engine})`, async (t) => {
     const { page, frame, errors, site } = await open(t, engine);
     // two tools called at once: one question, about one of them
@@ -633,7 +647,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   const MORE = {
     en: ["Let “Issues” use github, the artifact “Bank”?", "It can read all resources of github.", "It can get all prompts of github."],
-    zh: ["允许“Issues”使用 github, Artifact“Bank”？", "它能读取 github 的所有资源。", "它能获取 github 的所有提示词。"],
+    zh: ["允许「Issues」使用 github, Artifact「Bank」？", "它能读取 github 的所有资源。", "它能获取 github 的所有提示词。"],
     "zh-TW": ["允許「Issues」使用 github, Artifact「Bank」？", "它能讀取 github 的所有資源。", "它能取得 github 的所有提示詞。"],
     ja: ["「Issues」に github, アーティファクト「Bank」 の使用を許可しますか？", "github のすべてのリソースを読み取れます。", "github のすべてのプロンプトを取得できます。"],
     de: ["„Issues“ github, das Artifact „Bank“ verwenden lassen?", "Die Seite kann alle Ressourcen von github lesen.", "Die Seite kann alle Prompts von github abrufen."],
@@ -656,7 +670,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   });
 
   const WORDS = {
-    zh: ["允许“Issues”使用 github？", "它能以你的身份运行 list_issues, create_issue。", "允许"],
+    zh: ["允许「Issues」使用 github？", "它能以你的身份运行 list_issues, create_issue。", "允许"],
     "zh-TW": ["允許「Issues」使用 github？", "它能以你的身分執行 list_issues, create_issue。", "允許"],
     ja: ["「Issues」に github の使用を許可しますか？", "あなたとして list_issues, create_issue を実行できます。", "許可"],
     de: ["„Issues“ github verwenden lassen?", "Die Seite kann list_issues, create_issue in deinem Namen ausführen.", "Erlauben"],

@@ -68,3 +68,16 @@ func TestLiveKeyOfAnOldListKeepsItsFetch(t *testing.T) {
 		t.Error("a list's fetch time in its key")
 	}
 }
+
+// The mark a list has since its relay's API names are kept (LiveTyped) is
+// no part of its key: Usage reads no long history again for an update that
+// changed nothing it prices by.
+func TestLiveKeyLeavesTheTypedMark(t *testing.T) {
+	for _, hidden := range []string{"", "  \"hidden\": \"x y\",\n"} {
+		a := []byte("{\n  \"fetched\": \"2026-01-01T00:00:00Z\",\n" + hidden + "  \"base\": \"https://a/v1\"\n}")
+		b := []byte("{\n  \"fetched\": \"2026-01-01T00:00:00Z\",\n" + hidden + "  \"typed\": true,\n  \"base\": \"https://a/v1\"\n}")
+		if liveKey(a, true) != liveKey(b, true) {
+			t.Errorf("the typed mark in the key of a list with hidden %q", hidden)
+		}
+	}
+}

@@ -187,7 +187,7 @@ func foundMayReturn(gid string) bool {
 		return AutoGroupID(model) == gid || "auto-"+Slug(mergeKey(pid, model, same)) == gid
 	}
 	// off for a while, or its key missing
-	for _, e := range entriesOf(func(p Provider) bool { return p.OffUntil != "" || !p.Off && !p.Ready() }, disabledNow()) {
+	for _, e := range entriesOf(func(p *Provider) bool { return p.OffUntil != "" || !p.Off && !p.Ready() }, disabledNow()) {
 		if is(e.Provider.ID, e.Model) {
 			return true
 		}

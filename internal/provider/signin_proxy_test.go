@@ -95,7 +95,7 @@ func TestSignInGoesThroughItsProxy(t *testing.T) {
 	stored := func() Provider {
 		t.Helper()
 		p, _ := storedPicks("codex")
-		return p
+		return *p
 	}
 
 	// the first account, through a proxy picked for it: the subscription's
@@ -285,7 +285,7 @@ func TestClaudeSignInBridgesASOCKSProxy(t *testing.T) {
 	}
 	for _, f := range []string{"login-proxy", "status-proxy"} {
 		b, _ := os.ReadFile(filepath.Join(filepath.Dir(exe), f))
-		if !strings.HasPrefix(string(b), "http://127.0.0.1:") {
+		if !strings.HasPrefix(string(b), "http://magpie:") {
 			t.Fatalf("%s: Claude Code ran with HTTPS_PROXY=%q", f, b)
 		}
 	}

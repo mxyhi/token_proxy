@@ -17,6 +17,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/proc"
 )
@@ -451,7 +452,7 @@ func ompSetLock(p ompPlace, x OmpPlugin, on bool) error {
 		if err := os.MkdirAll(p.dir, 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p.lockPath(), []byte("{\n  \"plugins\": {},\n  \"settings\": {}\n}"), 0o600); err != nil {
+		if err := appdir.WriteNew(p.lockPath(), []byte("{\n  \"plugins\": {},\n  \"settings\": {}\n}")); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
 	}

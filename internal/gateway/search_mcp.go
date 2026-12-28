@@ -220,7 +220,7 @@ func answerMCP(w http.ResponseWriter, r *http.Request, server string, limit int6
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	writeJSON(w, http.StatusOK, out[0])
+	writeReply(w, out[0])
 }
 
 // searchMCPCall answers one request: its result, or its JSON-RPC error.
@@ -241,7 +241,7 @@ func (s *Server) searchMCPCall(r *http.Request, m mcpMessage) (any, map[string]a
 			"name":        searchMCPTool,
 			"title":       "Web search",
 			"description": t.Description,
-			"inputSchema": json.RawMessage(searchMCPSchema(settings.Shared().SearchPages())),
+			"inputSchema": json.RawMessage(searchMCPSchema(settings.Ref().SearchPages())),
 			"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": true},
 		}, fetchTool()}}, nil
 	case "tools/call":

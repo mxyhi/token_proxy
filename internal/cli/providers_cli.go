@@ -393,7 +393,7 @@ func keyColumn(p provider.Provider) string {
 }
 
 // signedOut is Provider.SignedOut, for a test to stand in for.
-var signedOut = provider.Provider.SignedOut
+var signedOut = func(p provider.Provider) bool { return p.SignedOut() }
 
 // providers: `magpie providers`
 func providers() error {
@@ -2547,9 +2547,8 @@ func serve() error {
 	if exe := follow.restartTo(); exe != "" {
 		// the plugin hosts end, waited for, first, as magpie web's
 		// reexec does (#3285)
-		plugin.EndHosts()
 		log.Printf("magpie serve: restarting into %s", exe)
-		return serveReexec(exe, os.Args[1:], os.Environ())
+		return serveRestart(exe, os.Args[1:], os.Environ(), plugin.EndHosts)
 	}
 	return err
 }

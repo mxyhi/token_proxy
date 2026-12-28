@@ -221,7 +221,9 @@ type Key struct {
 	// Library lets the key write the Library's instructions and skills
 	// through the management API's /library/ routes, and nothing else
 	// there (new_niu_ma on X): AdminLocal from this computer only,
-	// AdminAny from the network too; "" for none. A key that manages
+	// AdminAny from the network too; "" for none. From the network the
+	// router's run_code asks for AdminAny too, to save a script as a skill
+	// (gateway.hubSaveWhy). A key that manages
 	// magpie doesn't get it with Admin, nor this one Admin with it: the
 	// instructions go into every agent's prompt here and a skill is what
 	// an agent runs, which managing providers and keys doesn't give. Only
@@ -249,6 +251,11 @@ type Key struct {
 	// Issuer is the id of the key it was issued under, which bounds it
 	// (issue.go); "" for one the user made or issued themselves.
 	Issuer string `json:"issuer,omitempty"`
+	// IssuerSum tells the issuer's secret the key was issued under
+	// (secretSum): rotated since, the key stops working (identityOf), as
+	// whoever had the old value may have issued it. "" for one a magpie
+	// from before this issued, until its issuer is rotated (endIssued).
+	IssuerSum string `json:"issuerSum,omitempty"`
 	// Issues lets the key issue short-lived keys under itself
 	// (POST /v1/magpie/keys); an issued key never can.
 	Issues bool `json:"issues,omitempty"`
@@ -549,7 +556,7 @@ func List() ([]Key, error) {
 	for i := range keys {
 		k := &keys[i]
 		k.Masked = Masked(k.Secret)
-		k.Secret = ""
+		k.Secret, k.IssuerSum = "", ""
 	}
 	return keys, nil
 }
@@ -580,7 +587,7 @@ func LANSecret() string {
 	// not shared, the usual case, is told by the settings alone, before
 	// the lock: taken first, every agent's sync (keeping) made and locked
 	// caller-keys.json.lock, ~100 times in a start's first 20s (#1665)
-	if !settings.Shared().LAN {
+	if !settings.Ref().LAN {
 		return ""
 	}
 	mu.Lock()
@@ -829,7 +836,7 @@ func Update(action string, in Change) (string, error) {
 		if i < 0 {
 			return "", errors.New("Key not found")
 		}
-		defaultKey := keys[i].LAN || keys[i].ID == settings.Shared().LANKeyID
+		defaultKey := keys[i].LAN || keys[i].ID == settings.Ref().LANKeyID
 		if defaultKey {
 			keys[i].LAN = true
 		}
@@ -849,6 +856,7 @@ func Update(action string, in Change) (string, error) {
 				}
 				secret = Prefix + token
 			}
+			endIssued(keys, keys[i])
 			keys[i].Secret = secret
 		case "rename-key":
 			keys[i].Name = name
@@ -1251,11 +1259,20 @@ func On(id string) bool {
 			return err == nil
 		}
 	}
+	k, ok := unmovedLANKey(keys)
+	return ok && k.ID == id
+}
+
+// unmovedLANKey is the sharing key of an older magpie's Settings while it
+// isn't written to the store: a read-only config directory may prevent the
+// first write. Never after either durable marker exists (LANKeyID, a
+// sharing key among keys), nor a revoked mirror.
+func unmovedLANKey(keys []Key) (Key, bool) {
 	s := settings.Load()
-	if s.LAN && s.LANKeyID == "" && s.LANKey != "" && !strings.HasPrefix(s.LANKey, revokedLANPrefix) && !slices.ContainsFunc(keys, func(k Key) bool { return k.LAN }) {
-		return legacyLANKey(s.LANKey).ID == id
+	if !s.LAN || s.LANKeyID != "" || s.LANKey == "" || strings.HasPrefix(s.LANKey, revokedLANPrefix) || slices.ContainsFunc(keys, func(k Key) bool { return k.LAN }) {
+		return Key{}, false
 	}
-	return false
+	return legacyLANKey(s.LANKey), true
 }
 
 func legacyLANKey(secret string) Key {
@@ -1355,6 +1372,7 @@ func configureLAN(on, rotate bool) error {
 				keys = append(keys, Key{ID: id, Name: "Magpie", LAN: true})
 				i = len(keys) - 1
 			}
+			endIssued(keys, keys[i])
 			keys[i].Secret = Prefix + token
 			if err := save(keys); err != nil {
 				return err

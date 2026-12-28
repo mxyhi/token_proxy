@@ -411,13 +411,11 @@ func currencySign(code string) string {
 func number(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
-		return x, true
+		return x, isAmount(x)
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
+		return parseAmount(x)
 	case json.Number:
-		f, err := x.Float64()
-		return f, err == nil
+		return parseAmount(x.String())
 	}
 	return 0, false
 }
@@ -1393,7 +1391,7 @@ func readBalanceOne(b []byte, path string) (string, *float64, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if math.IsInf(n, 0) || math.IsNaN(n) {
+	if !isAmount(n) {
 		return "", nil, fmt.Errorf("the balance path divides by nothing")
 	}
 	if sign == "" && e.dollar {
@@ -1438,7 +1436,7 @@ func readBalanceNumber(b []byte, path string) (n float64, sign string, percent b
 	if n, err = e.number(); err != nil {
 		return 0, sign, percent, err
 	}
-	if math.IsInf(n, 0) || math.IsNaN(n) {
+	if !isAmount(n) {
 		return 0, sign, percent, fmt.Errorf("%q divides by nothing", path)
 	}
 	if sign == "" && e.dollar {
@@ -2107,6 +2105,9 @@ type balanceSeen struct {
 	// plan is a sub2api key's subscription plan, when its reply told
 	// one (readSub2APIPlan), for its card's plan and end
 	plan *sub2APIPlan
+	// account is whose the balance is, hashed, when that was told apart
+	// from the balance (fireworksBalance)
+	account string
 }
 
 // balanceReadMain is balanceRead without the quota groups, telling seen
@@ -2118,6 +2119,14 @@ func balanceReadMain(ctx context.Context, p Provider, seen *balanceSeen) (amount
 	// id typed as a header's name among them (userIDHeader)
 	p.Headers = userIDHeader(p.Headers)
 	src, ok := balanceSourceOf(p)
+	if !ok && fireworksBalanceKey(p) {
+		// asked in several steps, its plan first (fireworks_plan.go)
+		left, whose, err := fireworksBalance(ctx, p)
+		if seen != nil {
+			seen.account = whose
+		}
+		return left, nil, nil, nil, err == nil, !errors.Is(err, errNoBalance), err
+	}
 	if !ok && probesBalance(p) {
 		// a relay added by hand: its balance where relays tell it, or
 		// no card (balance_probe.go)
@@ -2494,7 +2503,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 		}
 		src, ok := balanceSourceOf(p)
 		zen := !ok && openCodeZen(p)
-		if !ok && !clineKeyCard(p) && !zen && !probesBalance(p) && !hasQuotaGroups(p) {
+		if !ok && !clineKeyCard(p) && !zen && !probesBalance(p) && !hasQuotaGroups(p) && !fireworksBalanceKey(p) {
 			// A key with a balance the user typed has a card of its own.
 			if p.TakesOwnBalance() {
 				for _, k := range ownBalanceKeys(p) {
@@ -2633,7 +2642,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 				q.BalanceParts = cardParts(parts)
 				q.BalanceSplit = split
 				q.Windows = append(q.Windows, ws...)
-				q.wideBalance = wide
+				q.whose = balanceWhose(seen, wide)
 				now := time.Now()
 				q.ReadAt = &now
 				// what routing goes by, read just now rather than in a minute,
@@ -2676,7 +2685,7 @@ func KeyBalances(ctx context.Context) []SubscriptionQuota {
 			for i := range out {
 				for _, k := range c.data {
 					if sameCard(k, out[i]) {
-						out[i].SharedBalance = k.SharedBalance
+						out[i].SharedBalance, out[i].MaybeShared = k.SharedBalance, k.MaybeShared
 					}
 				}
 			}

@@ -39,7 +39,7 @@ func (g *deltasGiven) note(id string, index *int) {
 		if g.ids == nil {
 			g.ids = map[string]bool{}
 		}
-		g.ids[id] = true
+		g.ids[strings.Clone(id)] = true // an event's own bytes (pieceOf)
 	}
 }
 

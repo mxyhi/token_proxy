@@ -27,6 +27,39 @@ func TestEndpointAPIs(t *testing.T) {
 	}
 }
 
+// supported_endpoint_types, as New API and other relays write it (#2822):
+// kept apart from APIs, which would bar the model from the rest, and only
+// where it names Responses; an odd value loses nothing but itself.
+func TestFetchEndpointTypes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Write([]byte(`{"object":"list","data":[
+			{"id":"a","supported_endpoint_types":["openai","chat","responses"]},
+			{"id":"b","supported_endpoint_types":["openai-response-compact","openai-response"]},
+			{"id":"c","supported_endpoint_types":["anthropic","openai"]},
+			{"id":"d","supported_endpoint_types":"openai-response"},
+			{"id":"e","supported_endpoint_types":[1,null,{"x":1},"OpenAI-Response"]},
+			{"id":"f","supported_endpoint_types":null},
+			{"id":"g"},
+			{"id":"a","supported_endpoint_types":["openai"]}]}`))
+	}))
+	defer srv.Close()
+	ms, _, err := FetchAt(context.Background(), srv.URL+"/v1", "k", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range ms {
+		got[m.ID] = strings.Join(m.Types, ",")
+		if len(m.APIs) > 0 {
+			t.Errorf("%s is held to %v", m.ID, m.APIs)
+		}
+	}
+	want := map[string]string{"a": "chat,responses", "b": "responses", "c": "", "d": "", "e": "responses", "f": "", "g": ""}
+	if !maps.Equal(got, want) {
+		t.Errorf("types %v, want %v", got, want)
+	}
+}
+
 // A list that tells each model's context window (Command Code, OpenRouter)
 // has it kept; an odd value is only left out.
 func TestFetchContextLength(t *testing.T) {

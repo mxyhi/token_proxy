@@ -48,6 +48,7 @@ func (l *loops) Go(name string, f func()) {
 			}
 			l.mu.Unlock()
 		}()
+		defer contained("the loop " + name)
 		f()
 	})
 }
@@ -67,6 +68,7 @@ func (l *loops) endThen(after func()) (still []string) {
 	l.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
+		defer contained("the loop endThen")
 		l.wg.Wait()
 		if after != nil {
 			after()

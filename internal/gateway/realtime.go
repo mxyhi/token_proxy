@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -215,7 +216,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if keyWho, held := accountHolds(r); held {
-		tries = slices.DeleteFunc(tries, func(c candidate) bool { return !accountAllowed(keyWho, c) })
+		tries = lessThose(tries, func(c *candidate) bool { return !accountAllowed(keyWho, c) })
 		if len(tries) == 0 {
 			turnAway(http.StatusForbidden, keyAccountsError(keyWho, asked))
 			return
@@ -251,13 +252,13 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 			up, code, err = s.dialRealtime(provider.WithModel(ctx, try.p.ID, try.model), r, try.p, u, offered)
 		}
 		if err == nil {
-			servedSideKey(try)
-			servedMedia(try)
+			servedSideKey(&try)
+			servedMedia(&try)
 			c = try
 			break
 		}
 		if why == "" && r.Context().Err() == nil {
-			s.restSuspendedSide(try, code, err.Error())
+			s.restSuspendedSide(&try, code, err.Error())
 		}
 		if !last && r.Context().Err() == nil {
 			skipped = append(skipped, try.label()+": "+err.Error())
@@ -289,7 +290,7 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		sess.live, sess.host = true, provider.HostOf(c.p.Gemini)
 	}
 	sess.heldBack, _ = r.Context().Value(realtimeHeldBack{}).(*atomic.Bool)
-	sess.done = func(status int, u Usage) { recordRealtime(r, c, asked, status, u) }
+	sess.done = func(status int, u Usage) { recordRealtime(r, &c, asked, status, u) }
 	if !keyLevels(r.Context()).Open() {
 		sess.levels = func(b []byte) []byte { return s.realtimeWithinKeyLevels(r.Context(), b, c.p, c.model) }
 	}
@@ -351,6 +352,11 @@ func (s *Server) relayRealtime(ctx context.Context, w http.ResponseWriter, r *ht
 	// its limit is spent (keyLimited let it in while it had some left)
 	if keyWho := access.Caller(r.Context()); keyWho.KeyID != "" {
 		go func() {
+			defer func() {
+				if panicked("a realtime session's look at its key", recover()) {
+					sess.stop(client, up, errBroke.Error())
+				}
+			}()
 			t := time.NewTicker(keyCheck)
 			defer t.Stop()
 			for {
@@ -423,7 +429,7 @@ func resolveRealtimeModel(r *http.Request, asked string) (provider.Provider, str
 		return p, model, 0, ""
 	}
 	if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
-		return provider.Provider{}, "", http.StatusNotFound, switchedOff(off, asked)
+		return provider.Provider{}, "", http.StatusNotFound, switchedOff(r, off, asked)
 	}
 	if strings.Contains(asked, "/") {
 		return provider.Provider{}, "", http.StatusNotFound, unknownModel(r, asked, "")
@@ -625,6 +631,18 @@ func audioFrame(typ string) bool {
 	return typ == "input_audio_buffer.append" || strings.HasSuffix(typ, "input_audio.append") || strings.HasSuffix(typ, "audio.delta")
 }
 
+// eventFrame: a frame that says something, so is masked and read, rather
+// than one of bare sound: every text frame, and a binary one that holds an
+// object as text, which Gemini Live answers in and a vendor may take. It
+// need not be JSON magpie can read, since a vendor may be less strict.
+func eventFrame(typ websocket.MessageType, b []byte) bool {
+	if typ == websocket.MessageText {
+		return true
+	}
+	b = trimJSON(bytes.TrimPrefix(trimJSON(b), []byte("\ufeff")))
+	return len(b) > 0 && b[0] == '{' && utf8.Valid(b) && !bytes.ContainsFunc(b, func(r rune) bool { return r < ' ' && r != '\t' && r != '\n' && r != '\r' })
+}
+
 type realtimeSession struct {
 	to    string // who serves it, for the log
 	host  string // and where, for what the client is told
@@ -685,7 +703,7 @@ func (rs *realtimeSession) pipe(ctx context.Context, client, up *websocket.Conn)
 	}
 	ends := make(chan end, 2)
 	run := func(from, to *websocket.Conn, fromClient bool) {
-		err := rs.copy(ctx, from, to, fromClient)
+		err := unbroken("a realtime session's frames", func() error { return rs.copy(ctx, from, to, fromClient) })
 		var un realtimeUnsent
 		if errors.As(err, &un) {
 			ends <- end{!fromClient, true, un.err}
@@ -731,6 +749,9 @@ func (rs *realtimeSession) pipe(ctx context.Context, client, up *websocket.Conn)
 		if rs.heldBack != nil {
 			rs.heldBack.Store(true)
 		}
+	case errors.Is(e.err, errBroke):
+		status, why = http.StatusInternalServerError, e.err.Error()
+		code, reason = websocket.StatusInternalError, trimReason(why)
 	case code == -1 || code == websocket.StatusNoStatusRcvd || code == websocket.StatusAbnormalClosure || code == websocket.StatusTLSHandshake:
 		if e.fromClient {
 			code, reason = websocket.StatusGoingAway, ""
@@ -812,7 +833,7 @@ func (rh *realtimeHold) out(typ websocket.MessageType, b []byte) ([]byte, error)
 	switch {
 	case ok:
 		return kept, nil
-	case typ == websocket.MessageBinary, h.offOnly:
+	case !eventFrame(typ, b), h.offOnly:
 		return b, nil
 	}
 	return nil, errRealtimeNotJSON
@@ -847,7 +868,7 @@ func (rs *realtimeSession) copy(ctx context.Context, from, to *websocket.Conn, f
 		if fromClient && rs.levels != nil {
 			b = rs.levels(b)
 		}
-		if typ == websocket.MessageText {
+		if eventFrame(typ, b) {
 			kind := topGet(b, "type").String()
 			switch {
 			case audioFrame(kind):
@@ -908,7 +929,7 @@ func (rs *realtimeSession) heard(kind string, b []byte) {
 
 // recordRealtime counts one response of r's session on c as a call of its
 // own in the usage ledger.
-func recordRealtime(r *http.Request, c candidate, asked string, status int, u Usage) {
+func recordRealtime(r *http.Request, c *candidate, asked string, status int, u Usage) {
 	keyID, keyName := "", ""
 	if c.p.Account == nil && c.p.Key != "" {
 		keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName

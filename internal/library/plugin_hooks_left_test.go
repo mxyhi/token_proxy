@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+// unescaped is a settings file's text with each backslash of a path of
+// Windows' there once, as the path itself has it.
+func unescaped(text string) string { return strings.ReplaceAll(text, `\\`, `\`) }
+
 // loseHookRecords drops what the library has noted of the hooks in each
 // agent's file, as a save by another magpie in between does.
 func loseHookRecords(t *testing.T, agents ...string) {
@@ -55,7 +59,7 @@ func TestLostPluginHooksGoWithTheirPlugin(t *testing.T) {
 		}
 	}
 	ours := func() int {
-		return strings.Count(read(t, settings), "export CLAUDE_PLUGIN_ROOT='"+pluginDir("acme-kit"))
+		return strings.Count(unescaped(read(t, settings)), "export CLAUDE_PLUGIN_ROOT='"+pluginDir("acme-kit"))
 	}
 	ok(t)(InstallPlugins(src, nil, []string{"claude"}))
 	if n := ours(); n != 3 {
@@ -97,7 +101,8 @@ func TestLostPluginHooksGoWithTheirPlugin(t *testing.T) {
 // in the folder's name too, and no other command.
 func TestPluginHookOf(t *testing.T) {
 	h := sandbox(t)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, "it's"))
+	// PowerShell's strings end at a curly quote too
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, "it's a ’kit‘"))
 	was, git := cmdOS, gitBash
 	t.Cleanup(func() { cmdOS, gitBash = was, git })
 	gitBash = func() string { return "" }
@@ -110,6 +115,13 @@ func TestPluginHookOf(t *testing.T) {
 		if got := pluginHookOf("echo; " + cmd); got != "" {
 			t.Errorf("%s: a command of the user's is %q's", sys, got)
 		}
+	}
+	// a hook written before the curly quotes were doubled is still known
+	cmdOS = "windows"
+	cmd, _ := pluginHookEnv("echo done", "acme-kit")
+	old := strings.NewReplacer("’’", "’", "‘‘", "‘").Replace(cmd)
+	if got := pluginHookOf(old); old == cmd || got != "acme-kit" {
+		t.Errorf("as written before: %q of %s", got, old)
 	}
 	for _, cmd := range []string{"", "echo done", "export CLAUDE_PLUGIN_ROOT='/x/acme-kit' CLAUDE_PLUGIN_DATA='/y'; echo"} {
 		if got := pluginHookOf(cmd); got != "" {
@@ -146,7 +158,7 @@ func TestLostPluginHooksGoFromEveryAgent(t *testing.T) {
 		t.Helper()
 		for _, id := range agents {
 			got := read(t, files[id])
-			if n := strings.Count(got, lint); n != want {
+			if n := strings.Count(unescaped(got), lint); n != want {
 				t.Errorf("%s: %s has the plugin's hook %d times, want %d:\n%s", when, id, n, want, got)
 			}
 			if strings.Count(got, "say mine") != 1 {
@@ -184,7 +196,7 @@ func TestOrphanedPluginHooksGoAtASync(t *testing.T) {
 	h := sandbox(t)
 	pluginAgents(t, h)
 	hooks := filepath.Join(h, ".codex/hooks.json")
-	in := pluginsDir()
+	in := filepath.ToSlash(pluginsDir())
 	write(t, filepath.Join(in, "handmade/run.sh"), "echo mine\n")
 	entry := func(cmds ...string) string {
 		var hs []string
@@ -347,7 +359,10 @@ func TestLostPluginHooksBehindAProjectsLinkStay(t *testing.T) {
 func TestPluginFolderIn(t *testing.T) {
 	h := sandbox(t)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, "o'neil"))
-	in := pluginsDir()
+	// each as commands with forward slashes, and as the system writes it
+	in, as := filepath.ToSlash(pluginsDir()), func(cmd string) string {
+		return strings.ReplaceAll(cmd, "/", string(filepath.Separator))
+	}
 	for _, c := range []struct{ cmd, want string }{
 		{in + "/acme-kit/run.sh", "acme-kit"},
 		{in + "/acme-kit", "acme-kit"},
@@ -362,8 +377,10 @@ func TestPluginFolderIn(t *testing.T) {
 		{in, ""},
 		{"echo acme-kit", ""},
 	} {
-		if got := pluginFolderIn(c.cmd); got != c.want {
-			t.Errorf("%s: %q, want %q", c.cmd, got, c.want)
+		for _, cmd := range []string{c.cmd, as(c.cmd)} {
+			if got := pluginFolderIn(cmd); got != c.want {
+				t.Errorf("%s: %q, want %q", cmd, got, c.want)
+			}
 		}
 	}
 }

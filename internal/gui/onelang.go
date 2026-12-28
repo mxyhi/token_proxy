@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/jsascii"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/uilang"
@@ -195,7 +196,10 @@ func blockOf(src []byte, lang string) []byte {
 }
 
 // wordsOf is what the address name?l=lang answers: a words file in lang
-// alone, or for allWords every file's words in lang, handed to the page.
+// alone, or for allWords every file's words in lang, handed to the page. It is
+// ASCII, so that WebKit keeps it once: with a character above U+00FF it keeps
+// the words at two bytes a character beside the bytes as they came, 3.4 MB of
+// Chinese for the 1.8 MB of them in ASCII.
 func wordsOf(name, lang string) ([]byte, bool) {
 	if name != allWords {
 		b, err := fs.ReadFile(staticFS(), name)
@@ -206,7 +210,7 @@ func wordsOf(name, lang string) ([]byte, bool) {
 		if name == "i18n.js" && lang == "en" {
 			filtered = addEnglishBrandKeys(b, filtered)
 		}
-		return filtered, true
+		return jsascii.Escape(filtered), true
 	}
 	if lang == "en" {
 		return nil, false
@@ -225,7 +229,7 @@ func wordsOf(name, lang string) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return append(out, "});\n"...), true
+	return jsascii.Escape(append(out, "});\n"...)), true
 }
 
 // wordsFile is a script tag's own words file (pageFile).

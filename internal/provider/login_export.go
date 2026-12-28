@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
@@ -283,11 +284,12 @@ func sub2apiAccount(agent string, a exportAccount) map[string]any {
 // ExportRisk is said wherever an export is offered.
 const ExportRisk = "The file holds each account's live sign-in: whoever has it is signed in as that account. Keep it private and delete it when it has been imported. A ChatGPT sign-in can be renewed in one place only, so the first tool to renew it signs the other out."
 
-// WriteExport writes the files of res into dir (made 0700 when it is not
-// there), each 0600 and never over a file that is there: a name taken gets
-// -2, -3 … before its extension. It answers the paths written.
+// WriteExport writes the files of res into dir (made the user's alone when
+// it is not there), each the user's alone to read and never over a file
+// that is there: a name taken gets -2, -3 … before its extension. It
+// answers the paths written.
 func WriteExport(res ExportResult, dir string) ([]string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := appdir.MkdirPrivate(dir); err != nil {
 		return nil, err
 	}
 	var paths []string
@@ -299,21 +301,12 @@ func WriteExport(res ExportResult, dir string) ([]string, error) {
 			if i > 1 {
 				name = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
 			}
-			var fh *os.File
-			fh, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			err = appdir.WriteNew(name, f.Data)
 			if errors.Is(err, os.ErrExist) && i < 1000 {
 				continue
 			}
 			if err == nil {
-				_, err = fh.Write(f.Data)
-				if cerr := fh.Close(); err == nil {
-					err = cerr
-				}
-				if err != nil {
-					os.Remove(name)
-				} else {
-					paths = append(paths, name)
-				}
+				paths = append(paths, name)
 			}
 			break
 		}

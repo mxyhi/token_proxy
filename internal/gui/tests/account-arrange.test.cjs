@@ -38,10 +38,12 @@ function fixture() {
     if (url.pathname === "/api/providers") return json(providers);
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname === "/api/login/usage") return json(Object.fromEntries(logins.map((l, i) => [l.user, { windows: Array.from({ length: i % 3 + 1 }, () => ({ label: "Weekly", used: 10, limit: 100 })) }])));
-    // Window lifecycle notifications are not account edits.
-    if (["/api/update/using", "/api/page-away"].includes(url.pathname)) return json({});
+    // A page going from view sends a bodyless keepalive, not an edit; and
+    // the window says it is in use when it likes, a press or not
+    if (request.method() === "POST" && ["/api/page-away", "/api/update/using"].includes(url.pathname)) return route.fulfill({ status: 204 });
     if (request.method() === "POST" && url.pathname.startsWith("/api/")) {
       const body = request.postDataJSON();
+      assert(body && typeof body === "object" && !Array.isArray(body), `Expected a JSON object for ${url.pathname}`);
       f.posted.push({ action: url.pathname, body });
       if (url.pathname === "/api/agents/arrange") { state.settings.agentOrder = body.order; return json(state.settings); }
       const p = providers.providers.find(p => p.id === (body.id || body.agent));
@@ -69,6 +71,29 @@ function fixture() {
   };
   return f;
 }
+
+test("the page's own signals are not account-order mutations", async () => {
+  const f = fixture();
+  const post = async (where, body) => {
+    let response;
+    await f.route({
+      request: () => ({ url: () => "http://magpie.test" + where, method: () => "POST", postDataJSON: () => body }),
+      fulfill: (answer) => { response = answer; },
+    });
+    return response;
+  };
+  assert.deepEqual(await post("/api/page-away", null), { status: 204 });
+  assert.deepEqual(await post("/api/update/using", { open: true }), { status: 204 });
+  assert.deepEqual(f.posted, []);
+  await assert.rejects(post("/api/provider/arrange", null), /Expected a JSON object for \/api\/provider\/arrange/);
+  assert.deepEqual(f.posted, []);
+
+  const body = { order: ["gamma", "alpha", "beta"] };
+  const answer = await post("/api/agents/arrange", body);
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.json.agentOrder, body.order);
+  assert.deepEqual(f.posted, [{ action: "/api/agents/arrange", body }]);
+});
 
 const rows = page => page.locator(".accts [data-account-id]");
 const ids = page => rows(page).evaluateAll(rs => rs.map(r => r.dataset.accountId));

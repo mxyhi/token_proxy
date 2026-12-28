@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/settings"
@@ -210,9 +211,10 @@ func archiveRoutes(mux *http.ServeMux) {
 }
 
 // saveDownload writes what r reads to dir/<stem><ext>, or <stem>-2<ext>…
-// when that is there: whole, or not at all.
+// when that is there: whole, or not at all. It is the user's alone to
+// open: what is saved so is a chat, a request, the words to mask.
 func saveDownload(dir, stem, ext string, r io.Reader) (string, error) {
-	tmp, err := os.CreateTemp(dir, "."+stem+"-*.part")
+	tmp, err := appdir.CreateTemp(dir, "."+stem+"-*.part")
 	if err != nil {
 		return "", err
 	}

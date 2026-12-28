@@ -964,7 +964,9 @@ address, and that the page isn't magpie's, so what it says is the user's to
 check; only its Open posts /api/open, and Cancel or Escape opens nothing.
 A look-alike IDN host is named as its punycode; an address with a user
 name (vendor@elsewhere) or a javascript: one opens no dialog and nothing,
-and a plugin naming none shows no link.
+and a plugin naming none shows no link. magpie's own /go link, which opens
+unasked, and the addresses that only look like one are in
+`partners.test.cjs`.
 English and Chinese, 900 and 440 wide, Chromium and WebKit, with the API
 faked.
 
@@ -1791,7 +1793,8 @@ node --test internal/gui/tests/segs-press-redraw.test.cjs
 
 `segs-glide.test.cjs` records every thumb on Settings → General frame by
 frame while Lightweight mode is clicked. General is opened from another tab
-first (drawn while hidden): every thumb is under its option. A save whose
+first (drawn while hidden): every thumb is under its option, and those under
+Advanced once it is opened. A save whose
 answer comes back mid-glide, one answered at once, and one with the page
 drawn twice more on the way each move the clicked thumb one way only, never
 back, and end under the option, while every other thumb on the page doesn't
@@ -1803,6 +1806,15 @@ Chromium's CPU):
 
 ```sh
 node --test internal/gui/tests/segs-glide.test.cjs
+```
+
+`thumb-pressed.test.cjs` presses every tab of the header and every Theme in
+Settings for 0, 40 and 250ms: the thumb comes to rest at the same place. An
+option is drawn smaller while it is pressed, and the thumb was up to a pixel
+off after an ordinary press. Chromium and WebKit, English and Chinese:
+
+```sh
+node --test internal/gui/tests/thumb-pressed.test.cjs
 ```
 
 `thumb-reduced-motion.test.cjs` clicks the header's tabs, a switch in
@@ -1844,6 +1856,15 @@ the same. Settings → Update button says which version it is hidden for, with
 Show again, and turns it off for good; the version row still offers the
 restart. No click moves the page. Panel and window, English and Chinese.
 
+`phone-update-pill.test.cjs` measures magpie web's header on a phone (rigentei
+on X: the downloading pill pushed Settings off the edge): with the Update pill
+in every state, a plugin's page at work and Back beside it, at 320 to 768px,
+in every language, light and dark, and in light before `phonetop.js` has
+loaded, each button is inside the window, over no other and takes its tap. The
+pill at work is a ring with the percent, whose number is inside it up to 100%,
+whose words stay for a screen reader, and which doesn't turn under reduced
+motion; nothing in the header moves as the percent and the speed change.
+
 `update-download-percent.test.cjs` checks the Update pill while a failed
 update downloads again (inaction on Discord): with the size known and
 nothing in yet it says 0%, with no size "Downloading…", then the percent —
@@ -1870,6 +1891,40 @@ and folding back into it on close, the focus back on the row it came from;
 Duplicate and Add another opening a new editor with no sheet, cancelled back
 to the list; the search's Escape emptying it and never hiding the tray; in
 English and Chinese.
+
+`add-below.test.cjs` checks that the same catalog is under the Providers
+page's own list, reached by scrolling on (the owner: Partners were seen
+only behind Add provider): its heading, sections in the sheet's order with
+Partners first, Custom provider and Import… inside it, no second search
+and no sideways scroll; no partner counted or its news ended before its
+tile is scrolled to, each counted once then, not again when drawn again,
+and again on another visit to the page. A tile opens its editor with the
+page where it was and gets the focus back; the page's search narrows it,
+and it goes when nothing matches, while selecting, with the sheet open and
+with no provider added. Every language, at 1280px, 900px and 420px, in
+Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to see it fail,
+`BROWSER` narrows a run.
+
+`add-below-fold.test.cjs` checks that the catalog under the list folds by its
+head: open at first, only what comes after the partners folded, the choice
+kept over a reload and a redraw, with the focus on the head and no motion; a
+search, a sign-in under way and Add provider show it and leave the choice
+alone; the pressed head stays where it was, or the page shows its end where
+that would leave the window nearly blank. Every language, at 1280px, 900px
+and 420px, in Chromium and WebKit; `MAGPIE_ASSETS` selects older assets to
+see it fail, `BROWSER` narrows a run, `SHOTS` keeps screenshots.
+
+`add-glide.test.cjs` presses Add provider and follows the page down to that
+catalog, frame by frame, on a clock of its own, so a busy machine changes
+nothing: no sheet, never back, no leap, soft at both ends, under a second,
+and at rest with the catalog's head under the page's held one or at the
+page's end. A late frame is a pause; a wheel, a press or a scroll key takes
+over; a second press of the button leaves the way, frame by frame, as a
+single one's; a row that grows on the way is glided over; the partners' light waits for the landing; the next Tab is the
+catalog's; reduced motion goes there at once; a search with nothing to add
+is put away, or carried to the sheet when it finds no provider either.
+Every language, at 1280px, 900px and 420px, in both engines. A test about
+the add sheet opens it with `openAdd` (`reader.cjs`).
 
 `own-signin-remove.test.cjs` opens the Kiro subscription's accounts with
 kiro-cli's own sign-in behind one of magpie's, then alone and first: its
@@ -1969,7 +2024,7 @@ drawn with no page error. It cannot run an old engine, so syntax is judged
 by the parse, not by running it.
 
 `add-button.test.cjs` keeps the Providers page's "Add provider" filled in the
-theme accent at the top-right of `#pvHead`; clicking it swaps the page in
+theme accent at the top-right of `#pvHead`; the add sheet swaps the page in
 place (`.pv-adding`) to `#addSheet` with a "Back to added" button (`#pvBack`)
 at the leading edge so only one search box is ever on screen; a 0-match list
 search carries into the catalog search; opening and closing an editor keeps
@@ -1985,6 +2040,17 @@ or the provider whose editor is open, and its "Providers" closes it; the
 editor's head leads "‹ Providers" back to the list, or "‹ Add a provider"
 back to the sheet it was picked in; Back (Command-[ or Alt+←) closes the
 sheet; in both engines, every language, wide and narrow.
+
+`web-back.test.cjs` is a browser's own Back in magpie web (jimlee0824v2 on
+X: on Android it closed the installed web app at once): it closes a menu, a
+session's conversation, a request's page, the provider editor, a routing
+group's editor, Import and picking several before it goes to the page
+before, and only on the first page leaves; unsaved changes ask as on Escape,
+and Back on the question keeps them; Forward opens nothing; a reload keeps
+the page and the way back; `?view=…&tab=…` and a `#place` open as before; a
+list's scroll is where it was; a browser that passes over several entries at
+once still goes one step; and the app's own window adds no history and
+doesn't load webback.js; on a phone and at 1180px, both engines.
 
 `usage-ledger.test.cjs` opens the Usage page's Requests, a row per request
 from a faked `/api/usage/requests`: the columns, the model asked for, the
@@ -2138,7 +2204,9 @@ the account's $8.39 and its curve) show it once: one row with one balance
 and one curve, "+2 keys" beside the key with the keys on hover, and the
 head's sum counting the account once; a key with the same amount not found
 to be that account's, and another provider's keys, stay their own rows, and
-at 440px nothing is cut; in Chromium and WebKit, English and Chinese.
+at 440px nothing is cut; two that may be one account's (`maybeShared`, #4413)
+stay apart with no sum, and the account's balance is as the last of its keys
+read it; in Chromium and WebKit, English and Chinese.
 
 `upstream-status.test.cjs` checks the vendors' status pages on the
 Providers and Usage pages (#971): with Anthropic's page saying its API is
@@ -2728,6 +2796,16 @@ English and Chinese, Chromium and WebKit, API faked. Run it with:
 node --test internal/gui/tests/sessions-toolbar.test.cjs
 ```
 
+`sessions-head-widths.test.cjs` opens the Sessions head at 17 widths from
+360 to 1100px, an unfolded Galaxy Fold7's among them (jimlee0824v2 on X): the
+agents' tabs are all there or the menu stands in for them, whole; the search
+is wide enough to type in; nothing is cut, drawn over or past the page's
+edge. The web page under a finger and under a mouse, and the app's window,
+with the trash open and closed. Then the width goes up and down a pixel at a
+time across every switch: the choice is the same over several frames and
+never flips back. Chromium and WebKit, API faked; `MAGPIE_ASSETS` runs it on
+another copy of the assets.
+
 `routing-wb-refused.test.cjs` opens a request WorkBuddy refused "from an
 unapproved channel" (Codex's system prompt, #182) on the Routing page: the
 vendor's words are given without the hint the gateway adds, and the hint is
@@ -2770,6 +2848,11 @@ additional_tools item) and whose next member answered: the Routing page says
 it went on to the next and that the first doesn't rest, tagged "request not
 understood", in English and Chinese, never "an error another account
 wouldn't fix"; picking the request doesn't move the page. The API is faked.
+
+`routing-bun-not-ready.test.cjs` opens a group request and one of its own to
+a plugin's provider while magpie's Bun isn't there yet (#11615): the story
+says so, that the vendor was never reached and that the provider doesn't
+rest, in every language.
 
 `routing-proxy.test.cjs` opens a group request whose first member's proxy
 wasn't listening (#381: "proxyconnect tcp: … 127.0.0.1:1082: connection
@@ -4162,6 +4245,25 @@ Playwright's, ask `require("./playwright.cjs").installed("playwright/…")`.
 
 ```sh
 node --test internal/gui/tests/page-going.test.cjs internal/gui/tests/page-going-browser.test.cjs
+```
+
+## A ResizeObserver loop's notice isn't a page error
+
+A page whose size watch changes a size it watches makes WebKit log
+"ResizeObserver loop completed with undelivered notifications."; the rest is
+told at the next frame, and nothing is lost. Playwright gives it as a page
+error, so any test that asks for none went red on it now and then, in WebKit
+only (#9155). `playwright.cjs` leaves it out for every WebKit page
+(`page-loops.cjs`), so a test needs no filter of its own. A test about a page
+whose sizes must settle at once asks to be told, before it listens:
+
+```js
+const { loopNoticeCounts } = require("./page-loops.cjs");
+loopNoticeCounts(page);
+```
+
+```sh
+node --test internal/gui/tests/page-loops.test.cjs
 ```
 
 ## A page error no one listens for

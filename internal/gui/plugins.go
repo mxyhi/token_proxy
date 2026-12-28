@@ -138,6 +138,9 @@ type pluginEntryJSON struct {
 	// Malware is the advisory that calls the installed version malware:
 	// magpie switched it off, and the page says so (Stephen_Liam_ on X)
 	Malware *plugin.Malware `json:"malware,omitempty"`
+	// SafeFrom is the first version without the hole the installed one has:
+	// magpie sends the plugin nothing until it is updated (plugin.Unsafe)
+	SafeFrom string `json:"safeFrom,omitempty"`
 	// Package is the package installed from a git repository, which its
 	// own package.json names
 	Package string `json:"package,omitempty"`
@@ -430,6 +433,10 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		}
 		if m, ok := flagged[e.Spec]; ok {
 			j.Malware = &m
+		}
+		if why := plugin.Unsafe(e); why != nil && !e.Off {
+			j.SafeFrom = why.From
+			j.Error = why.Error()
 		}
 		if j.Providers == nil {
 			j.Providers = []string{}
@@ -871,7 +878,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		if plugin.MarketReading() {
 			out["stale"] = true
 		}
-		writeJSON(rw, out)
+		writeJSONSame(rw, r, out)
 	})
 	// the agents a suggested plugin adds that aren't installed here: the
 	// Agents page's Install another agent says Plugins has them
@@ -935,7 +942,7 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 				out["why"] = w
 			}
 		}
-		writeJSON(rw, out)
+		writeJSONSame(rw, r, out)
 	})
 	// the commit each installed git plugin's repository is at now (asked
 	// at most every ten minutes), by spec; one that didn't answer is left

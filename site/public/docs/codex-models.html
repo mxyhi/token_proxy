@@ -246,7 +246,7 @@ magpie codex effort high</pre></div>
       <tr><td><code>openai_base_url</code></td><td>The gateway’s address. A base URL of your own stays</td></tr>
       <tr><td><code>model_provider</code></td><td><code>"magpie"</code>, when magpie is the provider</td></tr>
       <tr><td><code>model_catalog_json</code></td><td>The path of the catalog file, <code>magpie-models.json</code>, when magpie is the provider</td></tr>
-      <tr><td><code>[model_providers.magpie]</code></td><td><code>name</code>, <code>base_url</code> (the gateway’s <code>/v1</code>), <code>wire_api = "responses"</code>, and the gateway’s key. Your vendor keys stay in magpie</td></tr>
+      <tr><td><code>[model_providers.magpie]</code></td><td><code>name</code>, <code>base_url</code> (the gateway’s <code>/v1</code>), <code>wire_api = "responses"</code>, the header Codex wants before it offers its image tool, and the gateway’s key. Your vendor keys stay in magpie</td></tr>
     </table></div>
     <div class="code"><span class="lang">~/.codex/config.toml</span><button class="copy" data-copy="ex-cx-toml">Copy</button><pre id="ex-cx-toml">model = "deepseek/deepseek-v4-pro"
 model_provider = "magpie"
@@ -255,8 +255,9 @@ model_catalog_json = "/Users/you/.codex/magpie-models.json"
 [model_providers.magpie]
 name = "magpie"
 base_url = "http://127.0.0.1:3425/v1"
-wire_api = "responses"</pre></div>
-    <p>That is the shape when magpie is the provider; the table also carries the gateway’s key and a header. Signed in to ChatGPT, only <code>openai_base_url</code> and <code>model</code> are set at the top. The <code>[model_providers.magpie]</code> table stays once written. A Codex thread keeps the provider it was started on, and a thread started on magpie can’t be opened again without it.</p>
+wire_api = "responses"
+http_headers = { "x-openai-actor-authorization" = "magpie" }</pre></div>
+    <p>That is the shape when magpie is the provider; the table also carries the gateway’s key. Signed in to ChatGPT, only <code>openai_base_url</code> and <code>model</code> are set at the top. The <code>[model_providers.magpie]</code> table stays once written. A Codex thread keeps the provider it was started on, and a thread started on magpie can’t be opened again without it.</p>
 
     <h3 id="restore">Going back to OpenAI’s models</h3>
     <p>Pick one of Codex’s own models on its row, or run <code>magpie codex default</code>. magpie takes <code>model_provider</code>, <code>model_catalog_json</code> and the base URL back out and puts back the provider and model you had. A provider of your own at the top stays. Threads started on magpie are moved back to the provider Codex is on, so Codex lists them, and a copy is kept in magpie’s trash.</p>

@@ -79,7 +79,11 @@ func ownMCP() []OwnMCP {
 func (s *Server) ownMCPList(w http.ResponseWriter, r *http.Request) {
 	// a gateway key held to some MCP servers is told of those alone
 	who := access.Caller(r.Context())
-	ss := slices.DeleteFunc(ownMCP(), func(o OwnMCP) bool { ok, _ := who.MCPServer(o.Name); return !ok })
+	ss := slices.DeleteFunc(ownMCP(), func(o OwnMCP) bool {
+		ok, _ := who.MCPServer(o.Name)
+		// nor is one told of the plugins' tools it is refused
+		return !ok || o.Path == ToolsMCPPath && !toolsGiven(r)
+	})
 	out := map[string]any{"servers": ss}
 	// told only to whom mcpProxy lends the sign-ins
 	if local(r) || sharedWith(r) {
@@ -183,7 +187,7 @@ func OwnToolDead(route, tool string) bool {
 		return !ok && provider.HeldSettings().Vision != "off"
 	case route == ImageMCPPath && tool == GenerateImageTool:
 		_, ok := drawer()
-		return !ok && settings.Shared().ImageGen != "off"
+		return !ok && settings.Ref().ImageGen != "off"
 	}
 	return false
 }
@@ -244,7 +248,7 @@ func OwnUnready(name string) string {
 		if _, ok := drawer(); ok {
 			return ""
 		}
-		if settings.Shared().ImageGen == "off" {
+		if settings.Ref().ImageGen == "off" {
 			return "Image generation is off in Settings › Models › Images: its tools say so until a model is picked there"
 		}
 		return "No model that draws images is set up yet: it draws once a provider with an image model is added, and says so until then"

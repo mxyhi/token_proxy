@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/labels"
 	"github.com/yetone/magpie/internal/lazyre"
@@ -1116,6 +1117,9 @@ func warmStart() {
 // warmAfter lets the window show its page before the history is read.
 var warmAfter = 3 * time.Second
 
+// holdRecounts is usage.HoldRecounts, watched by the warm-up's test.
+var holdRecounts = usage.HoldRecounts
+
 // warmHistory is the warm-up, when the indexes may be far behind
 // (warmDue). When they aren't, a page's first ask reads what it needs of
 // them, with no turn to wait for, as it does once a page has rested.
@@ -1124,6 +1128,8 @@ func warmHistory() {
 		coldTurns.over.Store(true)
 		return
 	}
+	// a new catalog's days are counted again after this, not beside it
+	defer holdRecounts()()
 	time.Sleep(warmAfter)
 	// with few readers, as nobody waits on it yet: after an update
 	// that reads every file again, it held every core (#1665)
@@ -1132,22 +1138,24 @@ func warmHistory() {
 }
 
 // warmSteps are the reads the warm-up makes before any page asks for them.
-// Each is for a page the window shows: the stats for Sessions and Usage ›
-// Sessions, the requests for Usage. Codex's effort, which no page draws,
-// isn't one of them (effortAsked). With both built-ins off there is
-// nothing to warm (royce on Discord: every built-in off, ~500 MB). With a
-// 250k-row ledger the warm-up for pages nobody could open took magpie to a
-// 374 MB peak footprint and held 145 MB two minutes after the start;
-// without it, 121 MB and 79 MB. Turned on later, a page's first ask reads
-// what it needs.
+// Each is for a page the window shows: the requests for Usage, the stats
+// for Sessions and Usage › Sessions. The requests come first: the stats
+// stay once they are counted, and were held beside the whole history's
+// calls, the most the warm-up holds at once. Codex's effort, which no
+// page draws, isn't one of them (effortAsked). With both built-ins off
+// there is nothing to warm (royce on Discord: every built-in off,
+// ~500 MB). With a 250k-row ledger the warm-up for pages nobody could open
+// took magpie to a 374 MB peak footprint and held 145 MB two minutes after
+// the start; without it, 121 MB and 79 MB. Turned on later, a page's first
+// ask reads what it needs.
 func warmSteps() []func() {
 	sess, use := pageShown("sessions"), pageShown("usage")
 	var steps []func()
-	if sess || use {
-		steps = append(steps, func() { warmStats(0, 30) })
-	}
 	if use {
 		steps = append(steps, func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) })
+	}
+	if sess || use {
+		steps = append(steps, func() { warmStats(0, 30) })
 	}
 	return steps
 }
@@ -1305,9 +1313,32 @@ func tightenGC() (undo func()) {
 		tightGC.Lock()
 		defer tightGC.Unlock()
 		if tightGC.n--; tightGC.n == 0 {
-			debug.SetGCPercent(tightGC.was)
+			debug.SetGCPercent(untightPercent(tightGC.steady, liveHeap(), tightGC.was))
 		}
 	})
+}
+
+// untightPercent is the GOGC the last tight read leaves on a live heap of
+// live bytes: steadyGCStart's for that heap, or was, what the first read
+// found, where it hasn't run. What the first found is a percent of the
+// heap of then. A first start's reads begin on 15 MB, a heap that may
+// double; put back on the 143 MB they left, it let the next collection
+// wait for 288 MB, which was the start's peak (#2278).
+func untightPercent(steady bool, live int64, was int) int {
+	if steady {
+		return steadyPercent(live)
+	}
+	return was
+}
+
+// liveHeap is what the last collection left, 0 before the first.
+func liveHeap() int64 {
+	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return int64(s[0].Value.Uint64())
 }
 
 // tightGCPercent is a tenth. Under a quarter, a first start's footprint
@@ -1355,10 +1386,7 @@ func retightenGC() {
 		tightGC.hooked = false
 		return
 	}
-	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	metrics.Read(s)
-	if s[0].Value.Kind() == metrics.KindUint64 {
-		live := int64(s[0].Value.Uint64())
+	if live := liveHeap(); live > 0 {
 		if tightGC.n > 0 {
 			debug.SetGCPercent(tightPercent(live, tightGC.was))
 		} else {
@@ -1455,8 +1483,15 @@ func agentLine(a *agent.Agent, launch, goos string) string {
 		if launch == "" {
 			launch = a.Bin
 		}
-		ps := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-		return "wsl.exe -d " + ps(a.WSL) + " -e sh -lc " + ps(`exec "${SHELL:-sh}" -lic `+shellQuote(launch))
+		// a double quote in it, as in a model's name or round a control
+		// character, would end the word it is in as PowerShell hands it to
+		// wsl.exe
+		run := proc.ShellQuote(launch)
+		if strings.Contains(run, `"`) {
+			return ""
+		}
+		ps := proc.PowerShellQuote
+		return "wsl.exe -d " + ps(a.WSL) + " -e sh -lc " + ps(`exec "${SHELL:-sh}" -lic `+run)
 	}
 	if launch != "" {
 		return launch
@@ -1467,9 +1502,9 @@ func agentLine(a *agent.Agent, launch, goos string) string {
 	}
 	if bin := a.BinPath(); bin != "" {
 		if goos == "windows" {
-			return "& '" + strings.ReplaceAll(bin, "'", "''") + "'"
+			return "& " + proc.PowerShellQuote(bin)
 		}
-		return shellQuote(bin)
+		return proc.ShellQuote(bin)
 	}
 	return ""
 }
@@ -1487,8 +1522,6 @@ var plainBin = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
 // agentTerminal is openTerminal, a var so a test opens no terminal.
 var agentTerminal = openTerminal
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // openTerminal runs a command in the chosen terminal, the shell left open
 // when the agent quits: on Windows and Linux as terminal_open.go says.
@@ -1525,7 +1558,7 @@ func openMacTerminal(command, label, choice string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp("", "magpie-resume-*.command")
+	f, err := appdir.CreateTemp("", "magpie-resume-*.command")
 	if err != nil {
 		return err
 	}

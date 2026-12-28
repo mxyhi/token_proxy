@@ -5,8 +5,8 @@
 // row's width and, in a small window, a line of its own running off the
 // page. The row now shows them as an MCP server's row does: the agents'
 // chips, those it is given to lit, each name (with its WSL distro) on the
-// chip's tooltip, all on the row's one line. A set for every agent shows
-// none, as before. The reporter's own agents and names; Chromium and
+// chip's tooltip, all on the row's one line. A set for every agent has them
+// all lit (wwmmoossyy on X). The reporter's own agents and names; Chromium and
 // WebKit, every language, wide and narrow; no backend, the API is faked.
 // MAGPIE_ASSETS selects older assets to see it fail; ARTIFACT_DIR keeps
 // Chinese screenshots from both engines and widths.
@@ -94,14 +94,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const sets = page.locator(`${view} .lib-set`);
         await sets.nth(2).waitFor();
 
-        // every part of each row on the one line of its switch, inside the
+        // every part of each row on the one line of its chevron, inside the
         // row: no part wraps under it or runs off the page
         for (let i = 0; i < 3; i++) {
           const parts = await sets.nth(i).evaluate((row) => {
-            const r = row.getBoundingClientRect(), sw = row.querySelector(":scope > .lib-switch").getBoundingClientRect();
+            const r = row.getBoundingClientRect(), chev = row.querySelector(":scope > .chev").getBoundingClientRect();
             return [...row.children].filter((c) => c.getBoundingClientRect().width > 0).map((c) => {
               const b = c.getBoundingClientRect();
-              return { cls: c.className, under: b.top >= sw.bottom, out: b.right > r.right + 0.5 || b.left < r.left - 0.5 };
+              return { cls: c.className, under: b.top >= chev.bottom, out: b.right > r.right + 0.5 || b.left < r.left - 0.5 };
             });
           });
           const bad = parts.filter((p) => p.under || p.out);
@@ -119,8 +119,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await sets.nth(1).locator(":scope > .lib-agents .ic").count(), agents.length, "an icon each");
         // CLAUDE全局规范: Claude Code's alone lit
         assert.deepEqual(await sets.nth(2).locator(":scope > .lib-agents .lib-ag[aria-pressed=\"true\"]").evaluateAll((cs) => cs.map((c) => c.dataset.agent)), ["claude"]);
-        // the Default, for every agent, shows none, as before
-        assert.equal(await sets.nth(0).locator(".lib-agents, .lib-tag").count(), 0, "a set for every agent shows no agents");
+        // the Default, for every agent, has them all lit
+        assert.equal(await sets.nth(0).locator(":scope > .lib-agents .lib-ag[data-agent][aria-pressed=\"true\"]").count(), agents.length, "a set for every agent has them all");
 
         if (process.env.ARTIFACT_DIR && lang === "zh") await page.locator(`${view} .lib-sets`).screenshot({ path: path.join(process.env.ARTIFACT_DIR, `instr-set-icons-${engine}-${width}.png`) });
 

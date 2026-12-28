@@ -47,7 +47,7 @@ func TestEveryBuildIsLean(t *testing.T) {
 		t.Errorf("found %d builds of magpie in the Makefile, want at least 7 (build, cli, build-release, install, release-cli, release-windows, release-linux)", n)
 	}
 	// The desktop app's release builds (packedassets, not nogui) link
-	// build/leandeps.sh's Wails and go-toast (TestNothingKeepsEveryMethod).
+	// build/leandeps.sh's Wails (TestNothingKeepsEveryMethod).
 	apps := 0
 	for _, l := range strings.Split(mk, "\n") {
 		if !main.MatchString(l) || !strings.Contains(l, "packedassets") || strings.Contains(l, "nogui") {
@@ -116,7 +116,8 @@ func TestLeanTagsKeepTracingOut(t *testing.T) {
 // kept by protobuf's MethodByName("Methods") before v1.36.12. In the
 // desktop app Wails' service binding and go-toast's text/template were
 // two more, ~9MB on Windows and macOS: its release builds link
-// build/leandeps.sh's copies, which leave them out. This links the
+// build/leandeps.sh's Wails, which leaves the first out, and every build
+// third_party/go-toast, which has no template. This links the
 // Windows CLI and app as a release does, and the Mac app on a Mac, and
 // fails on any reachable one. The Linux app isn't held to it: godbus
 // exports Wails' tray menu through reflect.
@@ -283,48 +284,38 @@ func TestGUIBindsNoServices(t *testing.T) {
 	}
 }
 
-// go-toast's copy writes the PowerShell script Windows' notifications fall
-// back to without text/template's Execute (build/leandeps.sh). This runs,
-// in the copy, its ExecuteScript beside the template it replaces.
-func TestLeanToastScriptSame(t *testing.T) {
-	modfile := leanModfile(t)
-	test := `package tmpl
-
-import (
-	"strings"
-	"testing"
-)
-
-func TestExecuteScriptSame(t *testing.T) {
-	for _, c := range []struct{ id, xml string }{
-		{"", ""},
-		{"magpie", "<toast><visual><binding template=\"ToastGeneric\"><text>q</text></binding></visual></toast>"},
-		{"a{{.XML}}b", "x {{.AppID}} 'q' \"$y\" 中文\n@\"\n"},
-		{"Windows App", "{{if .AppID}}{{end}}"},
-	} {
-		var want, got strings.Builder
-		if err := ScriptTemplate.Execute(&want, struct{ AppID, XML string }{c.id, c.xml}); err != nil {
-			t.Fatal(err)
-		}
-		if err := ExecuteScript(&got, c.id, c.xml); err != nil {
-			t.Fatal(err)
-		}
-		if got.String() != want.String() {
-			t.Errorf("%q %q:\n got %q\nwant %q", c.id, c.xml, got.String(), want.String())
-		}
-	}
-}
-`
-	dir := filepath.Dir(strings.TrimPrefix(modfile, "-modfile="))
-	if err := os.WriteFile(filepath.Join(dir, "go-toast", "tmpl", "magpie_same_test.go"), []byte(test), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("go", "test", "-count=1", modfile, "git.sr.ht/~jackmordaunt/go-toast/v2/tmpl")
-	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=-mod=readonly")
-	out, err := cmd.CombinedOutput()
+// go-toast wrote a notification's words into a PowerShell script and ran
+// it when Windows refused the toast, so a folder or an account named
+// $(calc) was run. Every build links third_party/go-toast, which starts no
+// program (TestDesktopNotificationToastRunsNothing runs it on Windows).
+func TestToastStartsNoProgram(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "-f", `{{with .Module}}{{if eq .Path "git.sr.ht/~jackmordaunt/go-toast/v2"}}{{.Replace.Path}} {{$.ImportPath}} {{join $.Imports ","}}{{end}}{{end}}`, "./internal/gui")
+	cmd.Env = append(os.Environ(), "GOOS=windows", "CGO_ENABLED=0", "GOPROXY=off", "GOWORK=off", "GOFLAGS=-mod=readonly")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		skipOffline(t, string(out))
-		t.Fatalf("go test in go-toast's copy: %v\n%s", err, out)
+		skipOffline(t, stderr.String())
+		t.Fatalf("go list: %v\n%s", err, stderr.String())
+	}
+	n := 0
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 {
+			continue
+		}
+		n++
+		if f[0] != "./third_party/go-toast" {
+			t.Errorf("%s is built from %s, not third_party/go-toast", f[1], f[0])
+		}
+		for _, imp := range strings.Split(strings.Join(f[2:], ""), ",") {
+			if imp == "os/exec" || imp == "text/template" || imp == "os" {
+				t.Errorf("%s imports %s: magpie's copy starts no program and writes no script (third_party/go-toast/MAGPIE.md)", f[1], imp)
+			}
+		}
+	}
+	if n == 0 {
+		t.Error("the Windows app links no go-toast: this test looks at nothing")
 	}
 }
 

@@ -94,8 +94,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // Work, for none yet: its row shows the agents switched on, unlit
         const chips = sets.nth(1).locator(":scope > .lib-agents .lib-ag[data-agent]");
         assert.deepEqual(await chips.evaluateAll((cs) => cs.map((c) => c.dataset.agent + ":" + c.getAttribute("aria-pressed"))), ["claude:false"]);
-        // the Default, for every agent, shows none, as before
-        assert.equal(await sets.nth(0).locator(".lib-agents").count(), 0, "a set for every agent shows no agents");
+        // the Default, for every agent, shows them all lit
+        assert.deepEqual(await sets.nth(0).locator(":scope > .lib-agents .lib-ag[data-agent]").evaluateAll((cs) => cs.map((c) => c.dataset.agent + ":" + c.getAttribute("aria-pressed"))), ["claude:true"], "a set for every agent shows them all lit");
 
         // Codex switched on: which of the two sets on it reads
         const row = (name) => page.locator(`${view} .lib-row:not(.lib-set)`).filter({ has: page.locator(":scope > .who > .name", { hasText: new RegExp("^" + name + "$") }) });

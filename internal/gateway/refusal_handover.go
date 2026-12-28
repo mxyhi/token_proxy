@@ -33,6 +33,7 @@ import (
 type refusalHandover struct {
 	proto   provider.Protocol
 	pending []byte // an event not yet whole
+	looked  int    // of pending, from its front: known to end no event (eventUnended)
 	spoke   bool   // the answer began: nothing is handed over any more
 	search  []byte // Responses: a hosted search and what follows, held until an answer
 	// With no next candidate, only a model overload may restart a
@@ -88,14 +89,20 @@ func (h *holdWriter) passOver(b []byte) {
 			o.spoke = true // the same byte and client-idle limits as held reasoning
 			break
 		}
-		p := o.pending
+		p, from := o.pending, o.looked
+		o.looked = 0
 		if len(p) > 0 && p[0] == ':' {
 			// A comment isn't an event for Codex's idle timeout. While
 			// searches wait, keepQuiet sends its own keepalive comments.
-			i := bytes.IndexByte(p, '\n')
+			i := bytes.IndexByte(p[from:], '\n')
 			if i < 0 {
+				o.looked = eventUnended(p)
+				if len(p) > holdMost {
+					o.spoke = true
+				}
 				break
 			}
+			i += from
 			if o.search != nil {
 				o.search = append(o.search, p[:i+1]...)
 			} else {
@@ -104,8 +111,9 @@ func (h *holdWriter) passOver(b []byte) {
 			o.pending = p[i+1:]
 			continue
 		}
-		end := eventEnd(p)
+		end := eventEndFrom(p, from)
 		if end < 0 {
+			o.looked = eventUnended(p)
 			if len(p) > holdMost {
 				o.spoke = true // no events to read: let it go as it comes
 			}
@@ -376,6 +384,7 @@ type splicedWriter struct {
 	off     int // added to each content block's or output item's index
 	seq     int // Responses: the next sequence_number
 	pending []byte
+	looked  int // of pending, from its front: known to end no event
 }
 
 func (s *splicedWriter) Header() http.Header { return s.w.Header() }
@@ -394,23 +403,27 @@ func (s *splicedWriter) Flush() {
 func (s *splicedWriter) Write(b []byte) (int, error) {
 	s.pending = append(s.pending, b...)
 	for {
-		p := s.pending
-		if len(p) > 0 && p[0] == ':' {
-			i := bytes.IndexByte(p, '\n')
+		p, from := s.pending, s.looked
+		s.looked = 0
+		if len(p) > 0 && p[0] == ':' && len(p) <= holdMost {
+			i := bytes.IndexByte(p[from:], '\n')
 			if i < 0 {
+				s.looked = eventUnended(p)
 				break
 			}
+			i += from
 			if _, err := s.w.Write(p[:i+1]); err != nil {
 				return 0, err
 			}
 			s.pending = p[i+1:]
 			continue
 		}
-		end := eventEnd(p)
+		end := eventEndFrom(p, from)
 		if end < 0 {
+			s.looked = eventUnended(p)
 			if len(p) > holdMost {
 				// not events: as it comes
-				s.pending = nil
+				s.pending, s.looked = nil, 0
 				if _, err := s.w.Write(p); err != nil {
 					return 0, err
 				}

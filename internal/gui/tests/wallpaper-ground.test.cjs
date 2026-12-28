@@ -22,6 +22,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { openAdd } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const bridge = path.resolve(__dirname, "../pagebridge.js");
@@ -111,6 +112,8 @@ const shot = async (page, name) => {
 async function open(browser, lang, width, wall, view) {
   const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
   const page = await ctx.newPage();
+  // as on a Mac: on Linux magpie draws no glass, wherever the test runs
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
   page.setDefaultTimeout(8000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [];
@@ -140,7 +143,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             assert.equal(await page.evaluate(() => document.querySelector("#view-providers .after-list").hidden), true, `${where}: no sticky foot bar over list`);
             // In Add mode, the sticky #addSheet > .row-head is transparent at top,
             // and once scrolled paints the page's --ground over the wallpaper
-            await page.locator("#addProvider").click();
+            await openAdd(page);
             await page.locator("#addSheet .tile").first().waitFor();
             if (width === 900 && lang === "en") {
               await page.locator("#addSheet .tile").first().hover();

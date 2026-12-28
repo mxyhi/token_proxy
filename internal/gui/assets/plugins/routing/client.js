@@ -270,6 +270,7 @@ function routingPage(part) {
     groupBar.append(b);
     return b;
   });
+  groupBar.hidden = true; // no words on them till the first requests come: renderHist shows it
   const actHead = el("div", "row-head"), actNote = el("span", "note");
   const acts = el("div", "list rt-acts");
   const actLabel = el("span", "label");
@@ -853,7 +854,7 @@ function routingPage(part) {
   const quota = (w, used, left, vars, model = "") => w.balance != null ? t(left, { n: balText(w), ...vars }) + lapses(w)
     : (w.usedWindow ? usedShort(w, model) + " " : "") + (w.limit > 0 ? quotaCount(w) + " · " : "") + t(quotaLeft ? left : used, { n: pct(share(w)), ...vars });
   const fill = (w) => Math.max(0, Math.min(100, share(w))) + "%";
-  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
+  const FAIL = { rate: "rate limited", credit: "out of credit", quota: "quota used up", other: "failed", auth: "sign-in required", canceled: "canceled", foreign: "another account's reasoning", floor: "reply too short", verify: "needs verification", refused: "refused (safety filter)", shape: "request not understood", sight: "images not taken", proxy: "proxy not reachable", unreached: "no reply from its host", offline: "network down", overloaded: "servers overloaded", local_capacity: "local plugin capacity", plugin_runtime: "Bun not ready", plugin_unsafe: "plugin update needed", effort: "reasoning effort not in its plan", overflow: "too long for its model", room: "reply limit didn't fit", slow: "slow to start", prompt: "agent's prompt turned away", restricted: "account restricted by the vendor", suspended: "suspended by the vendor" };
   // a refusal the vendor called a rate limit, resting as out of quota
   // until the time it named (Rest.Rate), says rate limited: WorkBuddy's
   // per-model "频率限制" read as the account's quota used up, its credits
@@ -1063,9 +1064,68 @@ function routingPage(part) {
   // key's), which Hide accounts leaves in sight (.own-name)
   const whoOwn = (w) => w.kind === "account" ? !!(w.who && accountNameOf(provById(w.provider), w.who))
     : w.kind === "key" && !!keyOf(provById(w.provider), keyRef(w))?.name;
+  // seatCls marks the element naming a seat alone; seatPart is that name
+  // as a part of a longer text (setTip, partsEl), for Hide accounts to take
+  // it for what it is: the user's own word, or an account (#2462)
+  const seatCls = (w) => whoOwn(w) ? " own-name" : w.kind === "account" ? " acct-raw" : "";
+  const seatPart = (w) => ({ text: whoShown(w), own: whoOwn(w), raw: w.kind === "account" && !whoOwn(w) });
   // where names one as a place a request went: the provider, and the
   // account or key when it has one and it isn't named as the provider
   const where = (w) => { const n = w.name || w.provider, s = w.kind !== "provider" && w.who && whoShown(w); return s && s !== n ? `${n} · ${s}` : n; };
+  // seatBits is a text in parts, the seats of the places named in it (where),
+  // in the order they stand there, each a part of its own
+  function seatBits(text, ...ws) {
+    const out = [];
+    for (const w of ws) {
+      const at = w ? where(w) : "", i = w && at !== (w.name || w.provider) ? text.indexOf(at) : -1;
+      if (i < 0) continue;
+      const s = seatPart(w), end = i + at.length;
+      out.push(text.slice(0, end - s.text.length), s);
+      text = text.slice(end);
+    }
+    return text ? [...out, text] : out;
+  }
+  const partsEl = (tag, cls, parts) => {
+    const e = el(tag, cls);
+    e.append(...partEls(parts));
+    return e;
+  };
+  // seatIn is a text naming w (who) as what to append: its account or key
+  // an element of its own, for the same
+  const seatIn = (text, w) => {
+    const s = w && w.kind !== "provider" ? seatPart(w) : null, i = s?.text ? text.indexOf(s.text) : -1;
+    return i < 0 ? [text] : partEls([text.slice(0, i), s, text.slice(i + s.text.length)]);
+  };
+  // seatsIn is a sentence in parts, every account and named key of ws in
+  // it, wherever it says one, a part of its own (the story's lines, #2462);
+  // not in a model's id, as the teamx of teamx/gpt-5 is a provider. One
+  // that is magpie's own word there (said: an account called 账号 in "the
+  // only account that can serve it", at `at` of the whole line) stays;
+  // seatsOf are those a request's sentences may name
+  const seatsOf = (r, ...ws) => [...new Set([...ws, ...r.order, ...(r.left || [])].filter(Boolean))];
+  function seatsIn(text, ws, line = text, at = 0) {
+    const seats = new Map(), out = [];
+    for (const w of ws) {
+      const s = w.kind === "provider" ? null : seatPart(w);
+      if (s?.text && (s.raw || s.own && !seats.has(s.text))) seats.set(s.text, s);
+    }
+    let from = 0;
+    for (let i = 0; seats.size && i < text.length; i++) {
+      if (/[A-Za-z0-9_]/.test(text[i - 1] || "")) continue;
+      let hit = null;
+      for (const [n, s] of seats) if (n.length > (hit?.text.length || 0) && text.startsWith(n, i) && !/[A-Za-z0-9_/]/.test(text[i + n.length] || "")) hit = s;
+      if (!hit) continue;
+      const n = hit.text, k = at + i;
+      out.push(text.slice(from, i), hit.raw ? { ...hit, said: () => window.magpieSays?.(line, k, n, document.body) } : hit);
+      from = i + n.length;
+      i = from - 1;
+    }
+    out.push(text.slice(from));
+    return out.filter((x) => x !== "");
+  }
+  // toldOf is a sentence about a request, about its member w, as the
+  // caption takes it (say)
+  const toldOf = (r, text, w) => text ? { parts: seatsCut(text, r, w).flatMap((x) => x.parts) } : null;
   // who names one in a sentence: a key by its provider too, as its name
   // or mask alone can't say which provider it is (#6982)
   const who = (w) => w.kind === "key" ? where(w) : whoOnly(w);
@@ -1524,7 +1584,7 @@ function routingPage(part) {
     const subOf = (id) => r.group.subs?.find((s) => s.id === id);
     const at = (w, v, i) => i < v.length ? "group/" + v[i] : `${w.provider}/${w.model}${w.fixed ? ":" + w.fixed : ""}#${pinOf(r, w)}`;
     // a member pinned to an account is said with it: ChatGPT (a@x)
-    const named = (w, v, i) => i < v.length ? subOf(v[i])?.name || v[i] : (w.name || w.provider) + (pinOf(r, w) && w.who ? ` (${w.who})` : "");
+    const named = (w, v, i) => i < v.length ? subOf(v[i])?.name || v[i] : (w.name || w.provider) + (pinOf(r, w) && w.who ? ` (${whoShown(w)})` : "");
     let g = r.group;
     for (let i = 0; i <= Math.max(fv.length, xv.length); i++) {
       const a = at(f, fv, i), b = at(x, xv, i);
@@ -1609,6 +1669,10 @@ function routingPage(part) {
       // a pause by folder (#1606) says the folder it read, or that none was said
       if (p.byFolder) out[out.length - 1] += " " + (p.folder ? t("The agent works in {folder}.", { folder: p.folder }) : t("The agent didn't say which folder it works in."));
     }
+    // a member kept for the rules that none sent this request to
+    for (const p of r.group?.ruleOnly || []) out.push(p.group
+      ? t("{model} takes only what a rule of {group} sends it, and none sent it this request, so it was left out.", { model: p.member, group: r.group?.subs?.find((s) => s.id === p.group)?.name || p.group })
+      : t("{model} takes only what a rule sends it, and none sent it this request, so it was left out.", { model: p.member }));
     const smart = (x) => !x.routing && (x.kind === "account" || x.known);
     // weighed with one known: its place among them is what Smart says
     const someKnown = (x) => weighedWith(r, x).some((y) => y !== x && y.known);
@@ -1815,7 +1879,7 @@ function routingPage(part) {
   // open in the next requests' lines with the same list.
   const memsOpen = new Set();
   function memFold(li, s, f, told) {
-    const b = el("button", "rt-memb", t(f.say, { n: f.n })), box = el("div", "rt-mems", f.list);
+    const b = el("button", "rt-memb", t(f.say, { n: f.n })), box = partsEl("div", "rt-mems", f.parts);
     b.type = "button";
     b.append(svg(CHEV, 11, 1.7));
     const draw = () => {
@@ -2104,7 +2168,7 @@ function routingPage(part) {
     const card = () => {
       const box = el("div", "rt-done");
       const model = w ? (tr.auto?.length ? `${w.model} → ${tr.auto[tr.auto.length - 1].model}` : w.model) : tr.model || "";
-      box.append(el("b", "who", w ? who(w) : idShown(tr.id)), el("span", "mdl", model || ""), el("span", "effort-of", tr.effort || ""));
+      box.append(el("b", "who" + (w && w.kind !== "key" ? seatCls(w) : ""), w ? who(w) : idShown(tr.id)), el("span", "mdl", model || ""), el("span", "effort-of", tr.effort || ""));
       const v = speedOf(r, tr.ms, tr.ttft, tr.firstText, tr.flow, tr.firstReasoning || 0, tr.reasoningHidden || false);
       const { prompt, read } = promptOf(r);
       for (const [value, label] of [
@@ -2126,7 +2190,7 @@ function routingPage(part) {
       }
       return box;
     };
-    return { text, card };
+    return { ...toldOf(r, text, w), card };
   }
   function tryWhy(r, i) {
     const tr = r.tries[i], said = trySaid(r, i);
@@ -2173,17 +2237,6 @@ function routingPage(part) {
       add("vendor", "Streaming", (tr.ms || 0) - tr.ttft);
     } else add("vendor", "Reading the reply", (tr.ms || 0) - head);
     return out;
-  }
-  // deciding: the ms a request waited on its group's classifier, and on
-  // those of the groups in it, before its first try; an answer given
-  // before for the same message took no asking (Classified.cached)
-  function deciding(r) {
-    let ms = 0;
-    for (const x of [r.rule, ...(r.nested || []).map((n) => n.rule)]) {
-      const c = x?.classified;
-      if (c && !c.cached && c.ms > 0) ms += c.ms;
-    }
-    return ms;
   }
   // why a run was claude -p, by gateway.claudePrint's code
   const ENTRY_WHY = {
@@ -2390,6 +2443,14 @@ function routingPage(part) {
       return r.tries[i + 1]
         ? t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
         : t("{who}: magpie's local plugin host had no free call slot, so the request never reached the vendor, and {agent} gets the local capacity error. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
+    if (tr.fail === "plugin_unsafe")
+      return r.tries[i + 1]
+        ? t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and it moves to the next candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
+        : t("{who}: a message sent to the installed version of its plugin can run commands on this computer, so magpie didn't send the request, and {agent} gets the error. Update the plugin on the Plugins page if magpie hasn't yet. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
+    if (tr.fail === "plugin_runtime")
+      return r.tries[i + 1]
+        ? t("{who}: Bun, which magpie's plugins run on, isn't on this computer yet, so the request never reached the vendor and moves to a non-plugin candidate. Nothing is wrong with {who}, so it doesn't rest.", { who: name })
+        : t("{who}: Bun, which magpie's plugins run on, isn't on this computer yet, so the request never reached the vendor, and {agent} gets the error. magpie downloads it by itself. Nothing is wrong with {who}, so it doesn't rest.", { who: name, agent });
     // the agent left while magpie waited to ask again (#1894): the
     // story ends there, not on a retry that never came
     if (tr.gone)
@@ -2621,6 +2682,7 @@ function routingPage(part) {
   const playing = new Map(); // the routes being played → the gen playing each
   let rp = null;            // a replay playing: see replay
   let day = "", days = [], past = [], pastCut = false; // a kept day looked at ("" for live), the days kept, its routes
+  let opened = 0; // the request another page opened here (openRoute) before the trace had it
   let tallies = null; // today's counts per account or key, from the history read (#3351); live only
   // the providers there are now, by their ids and the ids they had before
   // a rename, from the same read; null when it didn't say
@@ -2930,8 +2992,8 @@ function routingPage(part) {
   // on hover
   function show(c) {
     capLo = !!c.lo;
-    if (c.s.card) { cap.replaceChildren(c.s.card()); cap.title = c.s.text; }
-    else { cap.textContent = c.s; cap.removeAttribute("title"); }
+    if (c.s.card) { cap.replaceChildren(c.s.card()); setTip(cap, c.s.parts); }
+    else { cap.replaceChildren(...partEls(c.s.parts)); cap.removeAttribute("title"); }
     rerun(cap, "in", "rtin"); capAt = performance.now();
     if (capHold.h) capHeld();
   }
@@ -3876,7 +3938,7 @@ function routingPage(part) {
     const li = el("li"), b = el("b");
     b.append(icon(w.icon || (w.preset ? w.preset : "generic")));
     // a key's row is headed by its provider's name (prov), set in rebuild
-    const prov = el("span", "prov", ""), name = el("span", "who" + (whoOwn(w) ? " own-name" : ""), whoOnly(w));
+    const prov = el("span", "prov", ""), name = el("span", "who" + seatCls(w), whoOnly(w));
     // the provider's name heads the card; a row names what differs
     const sub = el("span", "", rowSub(w, false, false));
     b.append(prov, name, " ", sub, el("code", "mdl", w.fixed ? `${w.model}:${w.fixed}` : w.model));
@@ -4272,6 +4334,7 @@ function routingPage(part) {
       const nm = whoOnly(row.w);
       if (nm !== row.nameWas) row.nameEl.textContent = row.nameWas = nm;
       row.nameEl.classList.toggle("own-name", whoOwn(row.w));
+      row.nameEl.classList.toggle("acct-raw", row.w.kind === "account" && !whoOwn(row.w));
       setText(row.subEl, rowSub(row.w, !led && provsOf.get(whoOnly(row.w))?.size > 1, folded));
       row.li.classList.toggle("keyled", led);
     }
@@ -5570,11 +5633,12 @@ function routingPage(part) {
   // then an order member over a skipped one. A line naming two that share
   // the name (two accounts of one nickname on two providers: "A and A
   // renew…", #5646) gives each further time it says that name the next
-  // of them, each with its own logo, so it doesn't read as one.
-  function logoed(s, r, about) {
+  // of them, each with its own logo, so it doesn't read as one. cutAtNames is
+  // the line cut at those names, each { n, w }, the words between as they are.
+  function cutAtNames(s, r, about) {
     const word = /[A-Za-z0-9_]/;
     const apart = (i, n) => !word.test(s[i - 1] || "") && !word.test(s[i + n.length] || "");
-    const members = [...new Set([about, ...r.order, ...(r.left || [])].filter(Boolean))];
+    const members = seatsOf(r, about);
     let hit = null;
     for (const w of members) {
       for (const n of new Set([who(w), w.name].filter(Boolean))) {
@@ -5594,14 +5658,27 @@ function routingPage(part) {
     const out = [];
     let from = 0;
     for (const h of hits) {
-      const name = el("span", "rt-named");
-      name.append(icon(logoOf(h.w)), h.n);
-      out.push(s.slice(from, h.i), name);
+      out.push(s.slice(from, h.i), h);
       from = h.i + h.n.length;
     }
     out.push(s.slice(from));
     return out.filter((x) => x !== "");
   }
+  // seatsCut is that line cut so, each piece in parts (seatsIn)
+  const seatsCut = (s, r, about) => {
+    let at = 0;
+    return cutAtNames(s, r, about).map((x) => {
+      const n = x.w ? x.n : x, parts = seatsIn(n, x.w ? [x.w] : seatsOf(r, about), s, at);
+      at += n.length;
+      return { w: x.w, parts };
+    });
+  };
+  const logoed = (s, r, about) => seatsCut(s, r, about).flatMap(({ w, parts }) => {
+    if (!w) return partEls(parts);
+    const name = el("span", "rt-named");
+    name.append(icon(logoOf(w)), ...partEls(parts));
+    return [name];
+  });
 
   function renderSteps(r) {
     const items = [];
@@ -5633,7 +5710,7 @@ function routingPage(part) {
       if (tr.wire) items.push([t("Sent to the vendor as {model}", { model: tr.wire }), "aside wire-said"]);
       // where its time went, once it is done: the first try's has the
       // request's masking and its classifiers' wait before it
-      const dec = i === 0 ? deciding(r) : 0;
+      const dec = i === 0 ? decidingMs(r) : 0;
       const timed = i === 0 && (r.masking > 0 || dec > 0) ? { ...tr, masking: r.masking, deciding: dec } : tr;
       const when = tr.done && timeSaid(timed);
       if (when) items.push([when, "aside time", timed]);
@@ -5712,9 +5789,9 @@ function routingPage(part) {
       const { k, s, c, tr, w, f } = x;
       const li = el("li", c);
       li.dataset.k = k;
-      const told = (s) => /^(why|ok|bad|wait|aside)$/.test(c) ? logoed(s, r, w) : [s];
-      if (f) memFold(li, s + f.end, f, told);
-      else li.append(...told(s));
+      const said = (s) => /^(why|ok|bad|wait|aside)$/.test(c) ? logoed(s, r, w) : partEls(seatsIn(s, seatsOf(r, w)));
+      if (f) memFold(li, s + f.end, { ...f, parts: seatsIn(f.list, seatsOf(r, w)) }, said);
+      else li.append(...said(s));
       if (c === "aside kind") li.prepend(kindTag(r), " ");
       if (c === "aside stood") li.prepend(movedTag(r), " ");
       if (c === "swap") li.prepend(swapTag(tr), " ");
@@ -5864,29 +5941,13 @@ function routingPage(part) {
     stopPlays();
     cur = r;
     sync(true); renderAll();
-    say(affWhy(r, true) || ruleWhy(r, true) || firstWhy(r));
+    say(toldOf(r, affWhy(r, true) || ruleWhy(r, true) || firstWhy(r)));
   }
 
+  // names.js's routeOf looks among this window's routes first
+  window.liveRoute = (id) => routes.get(id);
   // o.context: opened to see its context window (the Usage page's
   // Context tab), which shows unfolded for it
-  // routeDeciding: how long a request waited on its groups' classifiers,
-  // for the Usage page's details, which split it out of "In magpie": its
-  // route read once, from this window's routes or the routing history
-  // routeOf: a request's route, for the Usage page's details, read once,
-  // from this window's routes or the routing history (null when neither
-  // has it): what a group's classifiers took, and the model its usage said
-  // it was counted against (counted), are kept there and not in the ledger
-  const read = new Map();
-  window.routeOf = (id, time) => {
-    const r = routes.get(id);
-    if (r) return Promise.resolve(r);
-    if (!read.has(id)) {
-      read.set(id, fetch("api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(String(time).slice(0, 10)))
-        .then((res) => res.ok ? res.json() : null).catch(() => null));
-    }
-    return read.get(id);
-  };
-  window.routeDeciding = (id, time) => window.routeOf(id, time).then((x) => x ? deciding(x) : 0);
   window.openRoute = async (id, time, o = {}) => {
     let r = routes.get(id);
     if (!r) {
@@ -5899,34 +5960,18 @@ function routingPage(part) {
     day = routes.has(id) ? "" : r.time.slice(0, 10);
     if (day) {
       await loadDays(day);
-      if (!past.some((x) => x.id === id)) past.push(r);
+      // the trace may have come meanwhile, with this one in it
+      if (routes.has(id)) { r = routes.get(id); day = ""; past = []; }
+      else if (!past.some((x) => x.id === id)) past.push(r);
     }
     if (!matchesPurpose(r)) purpose = [];
     offline("");
     window.show("routing");
     if (o.context) ctxFor = r.id;
     pick(r);
+    opened = day ? r.id : 0;
   };
 
-  // what a call was for when it isn't a turn of the conversation, as
-  // Codex names it (x-openai-subagent): its own guardian review of an
-  // approval, a thread's title, memories… — each on the model Codex picks
-  // for it, so a list of Luna calls under a Sol composer reads as it is.
-  // A web search is magpie's own, run for a model that can't search on the
-  // model it searches with (a DeepSeek chat showing GPT calls, #314)
-  const knownKind = (k) => Object.hasOwn(REQUEST_KINDS, k) ? REQUEST_KINDS[k] : null;
-  const kindName = (k) => knownKind(k) ? t(knownKind(k).name) : k;
-  window.kindName = kindName; // the Usage page's Requests say it too (#714)
-  // The catalog is generated from usage.PurposeKinds; unknown names stay literal.
-  const purposeOf = (kind) => !kind ? "unmarked" : knownKind(kind)?.purpose || "kind:" + kind;
-  const purposeOptions = (ids, selected) => [...new Set([...ids, ...(selected ? [selected] : [])])].sort().map((id) => {
-    const kind = id.slice(5);
-    return { v: id, name: id === "unmarked" ? t("Unmarked") : kindName(kind), note: id === "unmarked"
-      ? t("No purpose was recorded; this may be a conversation turn or an older record.")
-      : knownKind(kind) ? "" : t("Unrecognized request purpose") };
-  });
-  window.purposeOf = purposeOf;
-  window.purposeOptions = purposeOptions;
   // a Claude Code subagent's turn, Desktop's or a terminal's, names no kind
   // (Route.SubagentID): it is tagged and told as Codex's subagents are, its
   // purpose left unmarked as the ledger keeps it
@@ -5945,16 +5990,6 @@ function routingPage(part) {
     k.title = swapWhy(tr);
     return k;
   }
-  // ClinePass names a reply by its virtual model config
-  // (vmc/cw-glm-53-fallbacks, vmc/deepseek-v4p1-flash-1017-contributor-
-  // fallbacks): usage.ClineServing reads the model asked for in it, so a
-  // ClinePass reply marked swapped named another model's config and is said
-  // as any swap is, here and on the Usage page's Requests (leon38998 on
-  // Discord, 12-03); who answered is its Upstream tag
-  function swapWhy(tr) {
-    return t("The vendor was asked for {sent}, but its reply says {served} answered: likely another model. The same model under a dated name or spelled otherwise isn't marked.", { sent: tr.model, served: tr.served });
-  }
-  window.swapWhy = swapWhy; // the Usage page's Requests say it too
   // a try that asked a remote magpie for one of its routing groups: the
   // reply names the member the group routed to, which is the group
   // picking, not a swap — shown plain, as a model that answered
@@ -5963,8 +5998,6 @@ function routingPage(part) {
     k.title = routedWhy(tr);
     return k;
   }
-  const routedWhy = (tr) => t("{sent} is a routing group of the remote magpie, and it routed the request to {served}: the group picking one of its models, not the vendor swapping the model.", { sent: tr.model, served: tr.served });
-  window.routedWhy = routedWhy;
   // the provider an aggregator (OpenRouter …) said answered behind it:
   // DeepInfra, Novita… (leslie_luo on Discord)
   function upstreamTag(tr) {
@@ -6011,6 +6044,7 @@ function routingPage(part) {
       case "stand-in": return t("{agent} asked for {model}, which magpie doesn't serve; magpie served it on {to}, the model its config names.", v);
       case "codex-turn": return t("{agent} asked for {model} for a call of its own, which magpie doesn't serve; magpie served it on {to}, the model its last turn was answered on.", v);
       case "codex-follow": return t("{agent} asked for {model}, one of its own default models, for its memories, and its config names no model for them; magpie served it on {to}, the model of its conversation.", v);
+      case "codex-small": return t("{agent} asked for {model}, which no provider of its conversation serves; magpie served it on {to}, the stand-in set for Codex’s small model.", v);
       case "codex-suggestions": return t("{agent} asked for {model} to suggest prompts for its home page; magpie served it on {to}, the model set for Codex’s prompt suggestions.", v);
       case "dsh-compact": case "codex-compact": return t("{agent} asked for {model} to compact its conversation; magpie served it on {to}, the model set for its compaction.", v);
       case "dsh-compact-rested": return t("{agent} asked for {model} to compact its conversation, and its provider is out of its limit; magpie served it on {to}, the same model from another provider.", v);
@@ -6154,6 +6188,9 @@ function routingPage(part) {
     const from = f && seat(f) !== seat(w) ? "\n" + t("rerouted from {from}", { from: `${where(f)} · ${first.model || f.model}` }) : "";
     return head + `${where(w)} · ${tr.model || w.model}` + from + folder;
   }
+  // reqBits is that title in parts (setTip): the seat it went to, then the
+  // one it was rerouted from
+  const reqBits = (r, title, tr) => r.tries.length > 1 && tr ? seatBits(title, tried(r, tr), tried(r, r.tries[0])) : [title];
 
   // the requests the gateway keeps, newest first: pick one to see how it was routed
   // listed: the requests the list shows, newest first — the gateway's last
@@ -6200,7 +6237,7 @@ function routingPage(part) {
     cur = pinned || newest();
     if (day) pinned = cur;
     capQ = [];
-    if (cur) { sync(true); say(affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur)); }
+    if (cur) { sync(true); say(toldOf(cur, affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur))); }
     else empty();
     renderAll();
   }
@@ -6961,11 +6998,11 @@ function routingPage(part) {
     // first, so the model that answered stays readable (#1926,
     // hibaliqya-yonma: "ZCode …" was all the row had left of it)
     const sd = el("span", "said"), cut = how === "ok" || how === "moved" ? said.lastIndexOf(" · ") : -1;
-    if (cut > 0) sd.classList.add("split"), sd.append(el("span", "who", said.slice(0, cut)), el("span", "mdl", said.slice(cut)));
-    else sd.textContent = said;
+    const by = tr && tried(r, tr);
+    if (cut > 0) sd.classList.add("split"), sd.append(el("span", "who", ""), el("span", "mdl", said.slice(cut))), sd.firstChild.append(...seatIn(said.slice(0, cut), by));
+    else sd.append(...seatIn(said, by));
     // the logo of who answered before its name, as the request's story
     // has it (Jiabubu on Discord)
-    const by = tr && tried(r, tr);
     to.append(el("i"), ...(by ? [icon(logoOf(by))] : []), sd);
     if (tr?.effort) {
       const ef = el("span", "ef" + (tr.picked ? " picked" : ""));
@@ -7006,7 +7043,7 @@ function routingPage(part) {
     info.hidden = !metrics.length && !meta.length && !live.length;
     b.append(when, asked, to, info);
 
-    b.title = title;
+    setTip(b, reqBits(r, title, tr));
     return b;
   }
 
@@ -7711,7 +7748,7 @@ function routingPage(part) {
         if (w.model && providers?.providers?.some((x) => x.id === w.provider)) opens(b, "model", w.provider, t("Show {model} in {name}'s models", { model: w.model, name: w.name || w.provider }), w.model);
         name.append(b);
       }
-      else name.append(el("b", "", whoOnly(w)), el("span", "", planName(w.plan) || (w.kind === "key" ? t("API key") : "")));
+      else name.append(el("b", seatCls(w).trim(), whoOnly(w)), el("span", "", planName(w.plan) || (w.kind === "key" ? t("API key") : "")));
       let st, cls = "", asOf = "", carded = false, readError = "";
       const resting = a.rest && at(a.rest.until) > n, grid = winsBy.get(a);
       // its models resting alone, while the account answers its others:
@@ -8088,12 +8125,19 @@ function routingPage(part) {
   // out, the newest went without, and with requests coming every 90ms
   // the magpies looked to vanish at random (unscientific-9 on Discord).
   // One flying off has let go: it isn't counted.
-  const ALOFT = 8, SCROLLED = 300;
+  const ALOFT = 8, STAGE = 24, SCROLLED = 300;
   const aloft = new Set(); // the magpies carrying, the oldest first
+  const leaving = new Set();
   function bird(kind) {
     if (!shown()) return null;
     for (const b of aloft) if (!b.isConnected) aloft.delete(b);
     if (aloft.size >= ALOFT) away(aloft.values().next().value, true);
+    // A burst can fill the stage before the oldest fade's timer runs.
+    if (aloft.size + leaving.size >= STAGE) {
+      const old = leaving.values().next().value;
+      leaving.delete(old);
+      old.remove();
+    }
     const g = document.createElementNS(NS, "g");
     // with motion reduced the magpie doesn't fly or beat its wings: it fades
     // in where the dot is put and fades out (routing.css .calm)
@@ -8123,13 +8167,15 @@ function routingPage(part) {
     if (!b || b._off) return; // on its way already
     b._off = true;
     aloft.delete(b);
+    if (!b.isConnected) return;
+    leaving.add(b);
     // a calm one has been put down, not flown: it stays a while to be seen
     // one not kept is away at once: with its class a frame late, a frame
     // could show more than ALOFT carrying, the ones let go among them
     const wait = b.classList.contains("calm") && !now ? 700 : 0;
     if (wait) setTimeout(() => b.classList.add("away"), wait);
     else b.classList.add("away");
-    setTimeout(() => b.remove(), wait + 450);
+    setTimeout(() => { leaving.delete(b); b.remove(); }, wait + 450);
   }
   // coin: what a route of a routing group saved, floating up from its
   // agent as the answer comes home (the owner, 12-04: 一旦检测到这个路由行为
@@ -8183,9 +8229,9 @@ function routingPage(part) {
     cur = rp ? r : told() || r;
     if (!synced) sync();
     if (cur.id === r.id) {
-      say(affWhy(r, true) || ruleWhy(r, true) || firstWhy(r));
+      say(toldOf(r, affWhy(r, true) || ruleWhy(r, true) || firstWhy(r)));
       const aside = asides(r).find((s) => s);
-      if (aside) say(aside, true);
+      if (aside) say(toldOf(r, aside), true);
     }
     renderAll(true);
     const who = srcOf(r);
@@ -8283,7 +8329,7 @@ function routingPage(part) {
           row.li.classList.remove("tagged");
           tagFor.set(row.li, setTimeout(() => { if (!unlift) return row.li.classList.remove("lift"); unlift.unobserve(row.li); unlift.observe(row.li); }, 300));
         }, 1800));
-        say(tryWhy(r, i));
+        say(toldOf(r, tryWhy(r, i), tried(r, r.tries[i])));
         renderAll(true);
         dot.classList.add("back", "err");
         back = bird("res");
@@ -8326,6 +8372,7 @@ function routingPage(part) {
   // clears up after itself
   function stopPlays() {
     gen++; flying.clear(); holds.clear(); rests.clear(); playing.clear();
+    aloft.clear(); leaving.clear();
     for (const p of sky.querySelectorAll(".pkt, .rt-flier, .rt-coin")) p.remove();
     wake();
   }
@@ -8783,6 +8830,15 @@ function routingPage(part) {
         fresh = fresh.filter((id) => routes.has(id));
         if (moved.some((id) => routes.has(id))) numbers = false;
         if (routes.size !== had) numbers = false; // one gone: the list is another
+        // one opened from another page before this trace was read stands
+        // among its day's: the trace has it, so it stands among the live ones
+        // (the newest offered "Back to live", #5048)
+        if (opened && day && pinned?.id === opened && routes.has(opened)) {
+          day = ""; past = [];
+          pinned = opened === newest()?.id ? null : routes.get(opened);
+          numbers = false; // the list is another
+        }
+        opened = 0;
         const back = caught;
         caught = false;
         loaded = true;
@@ -8800,7 +8856,7 @@ function routingPage(part) {
           const asked = wanted && routes.get(wanted), r = pinned || asked || newest();
           if (wanted) { wanted = 0; params.delete("req"); history.replaceState(null, "", params.size ? "?" + params : location.pathname); }
           if (asked && asked.id !== newest().id) pinned = asked;
-          if (r) { cur = r; sync(true); say(affWhy(r, true) || ruleWhy(r, true) || firstWhy(r)); renderAll(); } else empty();
+          if (r) { cur = r; sync(true); say(toldOf(r, affWhy(r, true) || ruleWhy(r, true) || firstWhy(r))); renderAll(); } else empty();
           // the page's first frame came before the trace did, and found
           // nothing to fly: the requests under way fly now, not never
           if (seen && shown()) for (const u of underWay()) if (!playing.has(u.id)) play(u.id);
@@ -8815,7 +8871,7 @@ function routingPage(part) {
           else if (pinned && !day) {
             pinned = null;
             cur = newest();
-            if (cur) { sync(true); say(affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur)); }
+            if (cur) { sync(true); say(toldOf(cur, affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur))); }
           }
           // only replies' numbers moved: those numbers are painted where
           // they are shown, and nothing else is drawn again. With requests
@@ -8870,7 +8926,7 @@ function routingPage(part) {
     for (const s of stats.children) s.lastChild.textContent = t(s.dataset.label);
     hubText();
     // the caption said before, said again in these words: it was set as text
-    if (loaded) { if (cur) { sync(true); renderAll(); capQ = []; say(affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur)); } else empty(); }
+    if (loaded) { if (cur) { sync(true); renderAll(); capQ = []; say(toldOf(cur, affWhy(cur, true) || ruleWhy(cur, true) || firstWhy(cur))); } else empty(); }
     renderGroups();
     renderPanel();
   }
@@ -9416,7 +9472,7 @@ function routingPage(part) {
     const groupEffortsOf = (v) => Object.fromEntries(Object.entries(isObj(v) ? v : {}).filter(([id, l]) => id.startsWith("group/") && words.includes(l)));
     const group = (g) => ({ ...g, id: String(g.id ?? ""), name: typeof g.name === "string" && g.name ? g.name : String(g.id ?? ""), first: typeof g.first === "string" ? g.first : "",
       members: ids(g.members), memberInfo: objs(g.memberInfo), holds: ids(g.holds), offers: ids(g.offers), shared: ids(g.shared), patterns: objs(g.patterns),
-      match: opt(g.match, ids), matched: opt(g.matched, ids), off: opt(g.off, ids), fast: opt(g.fast, ids), ultra: opt(g.ultra, ids), standard: opt(g.standard, ids), levels: opt(g.levels, ids), weights: g.weights || g.weightTenths ? joinWeights(g.weights, g.weightTenths) : undefined, weightTenths: undefined, caps: opt(g.caps, capsOf), effortMaps: opt(g.effortMaps, effortMapsOf), groupEfforts: opt(g.groupEfforts, groupEffortsOf), keys: opt(g.keys, ids),
+      match: opt(g.match, ids), matched: opt(g.matched, ids), off: opt(g.off, ids), ruleOnly: opt(g.ruleOnly, ids), fast: opt(g.fast, ids), ultra: opt(g.ultra, ids), standard: opt(g.standard, ids), levels: opt(g.levels, ids), weights: g.weights || g.weightTenths ? joinWeights(g.weights, g.weightTenths) : undefined, weightTenths: undefined, caps: opt(g.caps, capsOf), effortMaps: opt(g.effortMaps, effortMapsOf), groupEfforts: opt(g.groupEfforts, groupEffortsOf), keys: opt(g.keys, ids),
       rules: opt(g.rules, (rs) => objs(rs).map(ruleIn).map((r) => ({ ...r, agents: opt(r.agents, ids), folders: opt(r.folders, ids), exceptFolders: opt(r.exceptFolders, ids), where: opt(r.where, objs) }))) });
     const refs = (v) => objs(v).filter((m) => typeof m.id === "string");
     return { ...x, groups: objs(x.groups).filter((g) => typeof g.id === "string" && g.id).map(group),
@@ -9431,7 +9487,7 @@ function routingPage(part) {
     // the lines and Hide plans are in that draw, not in one a moment later
     // that moves the page down (chen on Discord); a slow read is not
     // waited for
-    const first = !groups && view === "groups", merge = first && !window.mergeQuotas && quotaAllJS();
+    const first = !groups && (view === "groups" || window.pageComing === "groups"), merge = first && !window.mergeQuotas && quotaAllJS();
     let next;
     try { next = groupsFrom(await api("groups")); } catch { return; }
     const wait = first && !groups ? [merge, quotas == null && quotasLoading].filter(Boolean) : [];
@@ -9458,11 +9514,6 @@ function routingPage(part) {
   // what app.js asks before the reader leaves the page
   part.dirty = groupDirty;
   part.discard = () => { gEdit = null; renderGroups(); };
-  // inUse: a group refused removal, by the settings on it, each as its own
-  // row names it (provider.GroupInUse, #11568); any other error as it says
-  const inUse = (e) => e.why?.[0] !== "[" ? e.message : JSON.parse(e.why).map((g) =>
-    t("{name} is used by {places}: pick another model there first", { name: g.name,
-      places: g.places.map((p) => (p.agent ? p.agent + " " : "") + t(p.label)).join(t(", ")) })).join("\n");
   async function groupAction(action, body, ok, { keepEdit = false } = {}) {
     if (action === "delete" && !await confirmRemoval(groups?.groups.find((g) => g.id === body.id)?.name || body.id,
       "This routing group will no longer be available to agents.")) return;
@@ -9495,7 +9546,7 @@ function routingPage(part) {
       }
       if (ok) saidMoved(ok, groups.moved || []);
       load(); // the gateway's model list, the agents' pickers
-    } catch (e) { status(inUse(e), "err"); }
+    } catch (e) { status(e.message, "err"); }
   }
   // a member may be a model at an effort of its own, "provider/model:low" —
   // unless the whole is a model's own id (a :free, a :7b); see
@@ -9695,9 +9746,11 @@ function routingPage(part) {
     const own = new Set(named.map((id) => splitMember(id)[0]));
     return (groups?.models || []).filter((m) => !own.has(m.id) && res.some((r) => r(m))).map((m) => m.id);
   }
-  // held: what group g says of a model stays: it is a member, or one its
-  // patterns take that isn't here now, as provider.Group.holds has it
-  function held(id, g) {
+  // groupHolds: what group g says of a model stays: it is a member, or one its
+  // patterns take that isn't here now, as provider.Group.holds has it.
+  // Not called held: that is app.js's, what a click holds in its place, and
+  // heldOpens below reads it (routing-group-opens-down.test.cjs)
+  function groupHolds(id, g) {
     if (g.members.includes(id)) return true;
     if (!id || subOf(id) || isPattern(id) || splitMember(id)[0] !== id) return false;
     if ((groups?.models || []).some((m) => m.id === id) || g.members.some((m) => splitMember(m)[0] === id)) return false;
@@ -9713,7 +9766,7 @@ function routingPage(part) {
   const namedOf = (g) => (g.members || []).filter((x) => !(g.matched || []).includes(x));
   // savedOf: a group as groups/save takes it, as it is now: what a change
   // made outside the editor spreads its own over
-  const savedOf = (g) => ({ id: g.id, name: g.name, note: g.note || "", members: namedOf(g), match: g.match || [], routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", noReroute: !!g.noReroute, sink: !!g.sink, noSink: !!g.noSink, waitFull: !!g.waitFull, firstToken: g.firstToken || 0, patience: g.patience || 0, rules: g.rules || [], effort: g.effort || "", classifier: g.classifier || "", classifierMore: g.classifierMore || [], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, context: g.context || 0, compact: g.compact || 0, output: g.output || 0, levels: g.levels || [], family: g.family || "", fast: g.fast || [], ultra: g.ultra || [], speed: g.speed || "", standard: g.standard || [], off: g.off || [], weights: g.weights || {}, caps: g.caps || {}, effortMaps: g.effortMaps || {}, groupEfforts: g.groupEfforts || {}, accounts: g.accounts || [], unlists: !!g.unlists, listedAs: g.listedAs || "" });
+  const savedOf = (g) => ({ id: g.id, name: g.name, note: g.note || "", members: namedOf(g), match: g.match || [], routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", noReroute: !!g.noReroute, sink: !!g.sink, noSink: !!g.noSink, waitFull: !!g.waitFull, firstToken: g.firstToken || 0, patience: g.patience || 0, rules: g.rules || [], effort: g.effort || "", classifier: g.classifier || "", classifierMore: g.classifierMore || [], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, context: g.context || 0, compact: g.compact || 0, output: g.output || 0, levels: g.levels || [], family: g.family || "", fast: g.fast || [], ultra: g.ultra || [], speed: g.speed || "", standard: g.standard || [], off: g.off || [], ruleOnly: g.ruleOnly || [], weights: g.weights || {}, caps: g.caps || {}, effortMaps: g.effortMaps || {}, groupEfforts: g.groupEfforts || {}, accounts: g.accounts || [], unlists: !!g.unlists, listedAs: g.listedAs || "" });
   const fixedOf = (id) => subOf(id) ? "" : splitMember(id)[1];
   const fixedWords = (level) => t("{level} reasoning", { level: level.split("+").join(" / ") });
   // a routing group among a group's members: group/<id>
@@ -9729,7 +9782,7 @@ function routingPage(part) {
     return true;
   };
   // editDraftOf: the editor's draft of g as it is now
-  const editDraftOf = (g) => ({ name: g.name, note: g.note || "", listedAs: g.listedAs || "", members: [...g.members], match: [...(g.match || [])], matched: [...(g.matched || [])], fast: [...(g.fast || [])], ultra: [...(g.ultra || [])], speed: g.speed || "", standard: [...(g.standard || [])], off: [...(g.off || [])], weights: { ...(g.weights || {}) }, caps: { ...(g.caps || {}) }, effortMaps: Object.fromEntries(Object.entries(g.effortMaps || {}).map(([id, m]) => [id, { ...m }])), groupEfforts: { ...(g.groupEfforts || {}) }, accounts: [...(g.accounts || [])], keys: [...(g.keys || [])], redact: g.redact || "", routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", noReroute: !!g.noReroute, sink: sinkModeOf(g), waitFull: !!g.waitFull, unlists: !!g.unlists, firstToken: g.firstToken || 0, patience: g.patience || 0, context: g.context || 0, compact: g.compact || 0, output: g.output || 0, classifier: g.classifier || "", classifierMore: [...(g.classifierMore || [])], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, effort: g.effort || "", levels: [...(g.levels || [])], rules: (g.rules || []).map(ruleIn).map((r) => ({ ...r, ...(r.more?.length ? { more: [...r.more] } : {}), intent: r.intent || "", agents: [...(r.agents || [])], folders: [...(r.folders || [])], exceptFolders: [...(r.exceptFolders || [])], where: (r.where || []).map((c) => ({ ...c })), time: r.time ? { ...r.time, days: [...(r.time.days || [])] } : null })) });
+  const editDraftOf = (g) => ({ name: g.name, note: g.note || "", listedAs: g.listedAs || "", members: [...g.members], match: [...(g.match || [])], matched: [...(g.matched || [])], fast: [...(g.fast || [])], ultra: [...(g.ultra || [])], speed: g.speed || "", standard: [...(g.standard || [])], off: [...(g.off || [])], ruleOnly: [...(g.ruleOnly || [])], weights: { ...(g.weights || {}) }, caps: { ...(g.caps || {}) }, effortMaps: Object.fromEntries(Object.entries(g.effortMaps || {}).map(([id, m]) => [id, { ...m }])), groupEfforts: { ...(g.groupEfforts || {}) }, accounts: [...(g.accounts || [])], keys: [...(g.keys || [])], redact: g.redact || "", routing: g.routing || "", pick: g.pick || "", review: g.review || "", affinity: g.affinity || "", noReroute: !!g.noReroute, sink: sinkModeOf(g), waitFull: !!g.waitFull, unlists: !!g.unlists, firstToken: g.firstToken || 0, patience: g.patience || 0, context: g.context || 0, compact: g.compact || 0, output: g.output || 0, classifier: g.classifier || "", classifierMore: [...(g.classifierMore || [])], intentSure: g.intentSure ?? null, classifyPrompt: g.classifyPrompt || "", classifyImage: !!g.classifyImage, effort: g.effort || "", levels: [...(g.levels || [])], rules: (g.rules || []).map(ruleIn).map((r) => ({ ...r, ...(r.more?.length ? { more: [...r.more] } : {}), intent: r.intent || "", agents: [...(r.agents || [])], folders: [...(r.folders || [])], exceptFolders: [...(r.exceptFolders || [])], where: (r.where || []).map((c) => ({ ...c })), time: r.time ? { ...r.time, days: [...(r.time.days || [])] } : null })) });
   // offIn: the members of a group magpie found whose provider is switched
   // off (XYenon on Discord). magpie keeps them in the group so agents on it
   // aren't moved while one is off (#2671), but the gateway skips them, so a
@@ -11320,7 +11373,7 @@ function routingPage(part) {
     ["routing", "Routing"], ["affinity", "Stays"], ["noReroute", "Account gone"], ["unlists", "Model lists"], ["sink", "Rate limited"], ["waitFull", "Member at its limit"], ["firstToken", "Slow to start"], ["patience", "Every member busy"],
     ["context", "Context window"], ["compact", "Compact at"], ["effort", "Effort"], ["levels", "Levels", "list"], ["classifier", "Classifier"], ["classifierMore", "Classifier", "list"],
     ["classifyPrompt", "Classifier prompt"], ["classifyImage", "Images"], ["review", "Review"], ["accounts", "Accounts", "list"], ["keys", "Gateway keys", "list"],
-    ["redact", "Masking"], ["fast", "Fast", "list"], ["ultra", "Ultra", "list"], ["off", "Turned off", "list"], ["weights", "Weights", "list"], ["caps", "Requests at once", "list"], ["effortMaps", "Reasoning maps"], ["groupEfforts", "Reasoning of the groups in it", "list"],
+    ["redact", "Masking"], ["fast", "Fast", "list"], ["ultra", "Ultra", "list"], ["off", "Turned off", "list"], ["ruleOnly", "Only by rule", "list"], ["weights", "Weights", "list"], ["caps", "Requests at once", "list"], ["effortMaps", "Reasoning maps"], ["groupEfforts", "Reasoning of the groups in it", "list"],
     ["family", "Family"], ["template", "Template"]];
   // a field of a version as words; "" is not set. A list is a list of
   // words, [] when not set: a version comes from groups/history as Go
@@ -11333,7 +11386,7 @@ function routingPage(part) {
     // a member by its provider and model, its own reasoning and account
     // too: the same model on two accounts is two members
     const ml = (id) => memberLabel({}, id);
-    if (k === "members" || k === "off" || k === "fast" || k === "ultra" || k === "classifierMore") return xs.map(ml);
+    if (k === "members" || k === "off" || k === "ruleOnly" || k === "fast" || k === "ultra" || k === "classifierMore") return xs.map(ml);
     if (k === "classifier") return v ? ml(v) : "";
     if (k === "rules") return xs.filter((r) => r && typeof r === "object").map((r) => ruleLine(r, ml));
     // a member's cap on requests at once, by the member: one item each
@@ -11720,7 +11773,7 @@ function routingPage(part) {
     return { ...savedOf(of), name: g.name || of.name, members: g.members.filter((x) => !(of.matched || []).includes(x)), placed: g.members,
       routing, pick: routing === "manual" && has(of.pick) ? of.pick : "", review: has(of.review) ? of.review : "", sink: !!of.sink && sinkable(routing),
       rules: g.rules || [], classifier, classifierMore: classifier === (of.classifier || "") ? of.classifierMore || [] : [],
-      fast: (of.fast || []).filter(has), ultra: (of.ultra || []).filter(has), standard: (of.standard || []).filter(has), off: (of.off || []).filter(has), weights: keep(g.weights), caps: keep(of.caps), effortMaps: keep(of.effortMaps), groupEfforts: keep(of.groupEfforts) };
+      fast: (of.fast || []).filter(has), ultra: (of.ultra || []).filter(has), standard: (of.standard || []).filter(has), off: (of.off || []).filter(has), ruleOnly: (of.ruleOnly || []).filter(has), weights: keep(g.weights), caps: keep(of.caps), effortMaps: keep(of.effortMaps), groupEfforts: keep(of.groupEfforts) };
   }
   // editSmart: the draft in the editor, to change by hand before it is
   // saved; the box turns into it
@@ -11732,7 +11785,7 @@ function routingPage(part) {
       const b = smartSaved(of, g);
       gSmart = null;
       gSmartFlow = null;
-      gEdit = { id: of.id, was: "", draft: { ...editDraftOf(of), name: b.name, members: [...g.members], routing: b.routing, pick: b.pick, review: b.review, fast: b.fast, ultra: b.ultra, standard: b.standard, off: b.off, weights: b.weights, caps: b.caps, effortMaps: b.effortMaps, groupEfforts: b.groupEfforts, classifier: b.classifier, classifierMore: [...b.classifierMore], rules: editDraftOf({ ...of, rules: b.rules }).rules } };
+      gEdit = { id: of.id, was: "", draft: { ...editDraftOf(of), name: b.name, members: [...g.members], routing: b.routing, pick: b.pick, review: b.review, fast: b.fast, ultra: b.ultra, standard: b.standard, off: b.off, ruleOnly: b.ruleOnly, weights: b.weights, caps: b.caps, effortMaps: b.effortMaps, groupEfforts: b.groupEfforts, classifier: b.classifier, classifierMore: [...b.classifierMore], rules: editDraftOf({ ...of, rules: b.rules }).rules } };
       renderGroups();
       gList.querySelector(".rt-gedit input")?.focus({ preventScroll: true });
       return;
@@ -11914,7 +11967,7 @@ function routingPage(part) {
   };
   function planRow(g, r, i, routing, out, onRow) {
     const acct = planAccount(r), first = !isGroupPin(g.first) && sameAccount(acct, g.first);
-    const li = el("li", (i === 0 ? "on" : "") + (out || r.rest || r.paused ? " off" : ""));
+    const li = el("li", (i === 0 ? "on" : "") + (out || r.rest || r.paused || r.ruleOnly ? " off" : ""));
     li.dataset.k = (out ? "out:" : "") + (r.id || r.member + "|" + r.provider + "|" + (r.who || ""));
     // who serves it and its model; the account or key it goes out on
     const p = memberParts(g, r.member);
@@ -11923,9 +11976,10 @@ function routingPage(part) {
     // not the whole group (zysicyj on X: "路由组 · low" said resting while
     // only its first channel was)
     const inner = subOf(r.member) && r.provider ? " · " + (r.name || r.provider) + " · " + (modelOf(r.provider + "/" + r.model) ? modelName(modelOf(r.provider + "/" + r.model)) : r.model) : "";
-    const text = (p.pv ? p.pv + " · " : "") + p.mn + inner + (r.kind !== "provider" && r.who ? " · " + whoOnly(r) : "");
-    const name = el("span", "mn", text);
-    name.title = text;
+    const text = [(p.pv ? p.pv + " · " : "") + p.mn + inner];
+    if (r.kind !== "provider" && r.who) text.push(" · ", seatPart(r));
+    const name = partsEl("span", "mn", text);
+    setTip(name, text);
     const dot = el("span", "dot");
     li.append(dot, memberIcon(r.member), name);
     // signed out (signedOut), what it has left isn't known: no bar
@@ -11950,6 +12004,7 @@ function routingPage(part) {
       const d = r.after && !r.after.unread && inD(r.after.until);
       return r.after?.unread ? t("usage not known") : d ? t("used up · back in {d}", { d }) : t("paused");
     }
+    if (r.ruleOnly) return t("kept for its rules");
     if (r.rest) {
       const d = inD(r.rest.until);
       return r.rest.why === "rate" ? (d ? t("rate limited · back in {d}", { d }) : t("rate limited")) : (d ? t("resting · back in {d}", { d }) : t("resting"));
@@ -12297,7 +12352,7 @@ function routingPage(part) {
     return b;
   }
   async function pickDraftEffort(v, d, b) {
-    try { if (!prefs) await loadSettings(); } catch (e) { return status(e.message, "err"); }
+    try { if (!prefs) await loadPrefs(); } catch (e) { return status(e.message, "err"); }
     if (v === (prefs.groupDraftEffort || "")) return;
     await savePrefs({ ...prefsKeep(prefs), groupDraftEffort: v });
     if ((prefs.groupDraftEffort || "") !== v) return; // the save failed, and said so
@@ -12320,7 +12375,7 @@ function routingPage(part) {
     const at = el("span", "rt-gsmart-pick");
     at.style.display = "contents";
     if (!prefs) {
-      gDrafterRead ||= loadSettings().catch(() => {}).finally(() => {
+      gDrafterRead ||= loadPrefs().catch(() => {}).finally(() => {
         gDrafterRead = null;
         drafterAgain();
       });
@@ -12358,7 +12413,7 @@ function routingPage(part) {
   // the model the first draft will be made with
   async function pickDrafter(v, d) {
     if (d ? v === (d.picked || "") && !d.missing : prefs && v === (prefs.groupDraft || "") && prefs.groupDraft !== prefs.groupDraftMissing) return;
-    try { if (!prefs) await loadSettings(); } catch (e) { return status(e.message, "err"); }
+    try { if (!prefs) await loadPrefs(); } catch (e) { return status(e.message, "err"); }
     await savePrefs({ ...prefsKeep(prefs), groupDraft: v });
     if ((prefs.groupDraft || "") !== v) return; // the save failed, and said so
     if (!d) return drafterAgain();
@@ -13865,7 +13920,7 @@ function routingPage(part) {
         load(); // the gateway's model list, the agents' pickers
       } catch (e) {
         sync();
-        status(inUse(e), "err");
+        status(e.message, "err");
       }
     };
     bar.append(all, n, el("span", "grow"), rm, done);
@@ -14517,7 +14572,7 @@ function routingPage(part) {
     // whoever opened it, a draft has what the editor and Add read: a group
     // made from a model (newGroupWith) had no fast, and Add threw on it
     // and did nothing (悠悠哥 on Discord)
-    for (const k of ["members", "match", "matched", "fast", "ultra", "standard", "off", "rules", "accounts", "keys"]) if (!Array.isArray(d[k])) d[k] = [];
+    for (const k of ["members", "match", "matched", "fast", "ultra", "standard", "off", "ruleOnly", "levels", "rules", "accounts", "keys"]) if (!Array.isArray(d[k])) d[k] = [];
     if (typeof d.speed !== "string") d.speed = "";
     // a new group's masking starts as Settings › Privacy & Security says
     // (redactNewGroups; bxgz233 on X), whatever opened its editor
@@ -14571,6 +14626,7 @@ function routingPage(part) {
       // its box
       const smart = el("button", "text rt-gsmartbtn rt-gsmartedit");
       smart.type = "button";
+      smart.dataset.scrollEndsClear = "";
       smart.append(svg(SPARK, 13, 1.4), el("span", "", t("Smart edit")));
       smart.title = t("Say what to change and magpie drafts it from your models");
       smart.setAttribute("aria-label", t("Smart edit"));
@@ -14579,6 +14635,7 @@ function routingPage(part) {
       // History: the versions kept, to compare and go back to
       const hist = el("button", "text rt-gsmartbtn rt-ghistbtn");
       hist.type = "button";
+      hist.dataset.scrollEndsClear = "";
       hist.append(svg(HIST_ICON, 13, 1.4), el("span", "", t("History")));
       hist.title = t("Each version of {name} saved, to compare and go back to", { name: g.name });
       hist.onclick = (e) => { e.stopPropagation(); openHistory(g); };
@@ -14722,8 +14779,102 @@ function routingPage(part) {
     // a member's weight under By weight, and its share of the requests
     // among those on, as a provider's keys show theirs (app.js keyWeight)
     const weightOf = (id) => d.weights[id] || 1;
+    // a member kept for the rules (Group.RuleOnly, Yink88564391 on X: a
+    // cheap model for the errands a rule sends it, never what the rest
+    // falls to). Set from the ⋯ of a rule that names it or a right-click of
+    // the model, then marked on it there and on its own row; nothing is
+    // drawn while none is. By hand, the rules wait and it says nothing
+    const onlyByRule = (id) => d.routing !== "manual" && d.ruleOnly.includes(id);
+    const ruleNames = (id) => d.rules.some((r) => !r.pause && rUses(r).includes(id));
+    const setOnlyByRule = (id, on) => {
+      d.ruleOnly = [...d.ruleOnly.filter((x) => x !== id), ...(on ? [id] : [])];
+      draw(); drawRules();
+    };
+    const RULE_ONLY = "M2.5 3.35h11L9.5 8.05v3.3l-3 1.3V8.05z";
+    // it is said by a small mark: on the corner of its chip in a rule, after
+    // its name on its own row (Yink88564391 on X: a pill of words after the
+    // rule's models read as one more of them, and fell to the next line
+    // beside several). That no rule names it is a warning, so in words
+    const onlyByRuleBtn = (id) => {
+      const named = ruleNames(id);
+      const b = el("button", "rt-ronly " + (named ? "rt-omark" : "rt-cond on rt-fixed bad"), named ? "" : t("No rule names it"));
+      b.type = "button";
+      b.setAttribute("aria-haspopup", "menu");
+      if (named) {
+        b.append(svg(RULE_ONLY, 9, 1.9));
+        b.setAttribute("aria-label", `${memberName(id)}: ${t("Only by rule")}`);
+        b.title = t("Only by rule") + "\n" + t("Takes only the requests a rule sends it. For any other it is out of the group: not tried, not a fallback");
+      } else b.title = t("No rule names it, so nothing goes to it. Name it in a rule, or let it take any request");
+      b.onclick = (ev) => pickFrom("", b, ev, [
+        { value: "rule", label: t("Only by rule"), note: t("any other is never sent to it") },
+        { value: "", label: t("Any request"), note: t("a rule only puts it first") },
+      ], (v) => setOnlyByRule(id, !!v), "rule");
+      return b;
+    };
+    // modelMenu: what is about one model here, on a right-click of it (on:
+    // its chip in a rule, or its row) and on the keyboard's menu key or
+    // Shift+F10. Every act is also reached without it. acts are read as it
+    // opens; with none, in a box of text, or on words selected before (to
+    // copy a name), the system's own menu comes. back finds what to focus
+    // after an act picked from the keyboard, as the row or chip is drawn
+    // anew.
+    const modelMenu = (on, anchor, acts, back) => {
+      // read before the press: macOS selects the word a right-click is on
+      let copying = false;
+      on.addEventListener("pointerdown", (e) => {
+        const sel = getSelection();
+        copying = e.button === 2 && !sel.isCollapsed && sel.containsNode(e.target, true);
+      }, true);
+      const open = (e, at) => {
+        const items = (at && copying) || e.target.closest("input, textarea") ? [] : acts();
+        if (!items.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeAgentMenu();
+        openRowMenu(anchor, items.map((o) => ({ ...o, run: (ev) => {
+          o.run();
+          if (!ev.detail) back()?.focus({ preventScroll: true });
+        } })), at);
+      };
+      on.oncontextmenu = (e) => open(e, { x: e.clientX, y: e.clientY });
+      on.addEventListener("keydown", (e) => {
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) open(e);
+      });
+    };
+    // the choice as such a menu says it: ticked while it is on. A model no
+    // rule names can't be set so, as nothing would go to it then
+    const onlyByRuleItem = (id) => {
+      const on = onlyByRule(id), unnamed = !on && !ruleNames(id);
+      return { name: "Only by rule", icon: RULE_ONLY, ticked: on, off: unnamed, why: unnamed ? t("No rule names it") : "", run: () => setOnlyByRule(id, !on) };
+    };
+    // offInRule: whether u is sent nothing by a rule that names it, being
+    // switched off here, or a group switched off itself (provider.Group's
+    // routes; SUSTYuxiao in #1915, whose rules sent to models that were
+    // off, #2101). Not one whose provider is off, which its chip says
+    // (memberNote), nor a model a group in the group still has: the rule
+    // finds it there (provider.Member.In, #625). By hand, the rules wait.
+    const offInRule = (u) => {
+      const s = subOf(u);
+      if (d.routing === "manual" || notHere(u) || !(d.off.includes(u) || s?.disabled) || !s && !modelOf(u) && offOf(u)) return false;
+      const seen = new Set();
+      const has = (ids) => ids.some((id) => {
+        const in_ = subOf(id);
+        if (!in_ || in_.disabled || seen.has(id)) return false;
+        seen.add(id);
+        const to = routedMembers(in_);
+        return to.includes(u) || has(to);
+      });
+      return !!s || !has(d.members.filter((id) => !d.off.includes(id)));
+    };
+    // what each rule drawn says of the models it names, said again when one
+    // is switched: the rules aren't drawn again under the reader for it
+    let ruleHints = [];
+    // the members kept so that no rule names, as the rows last drew them:
+    // a rule changed or removed draws them again
+    let unruled = "";
+    const unruledNow = () => d.ruleOnly.filter((x) => onlyByRule(x) && !ruleNames(x)).join("\n");
     const memberWeight = (id, off) => {
-      const w = weightOf(id), total = d.members.filter((x) => !d.off.includes(x)).reduce((n, x) => n + weightOf(x), 0);
+      const w = weightOf(id), total = d.members.filter((x) => !d.off.includes(x) && !onlyByRule(x)).reduce((n, x) => n + weightOf(x), 0);
       const b = el("button", "rt-cond rt-fixed rt-weight" + (w !== 1 ? " on" : ""), off ? t("Weight {n}", { n: w }) : t("Weight {n} · {share}%", { n: w, share: Math.round(100 * w / (total || 1)) }));
       b.type = "button";
       b.title = t("Its share of the requests: a model weighing 3 takes three for every one a model weighing 1 takes");
@@ -14900,6 +15051,7 @@ function routingPage(part) {
       drawCaps();
       drawCtx();
       list.replaceChildren();
+      unruled = unruledNow();
       // a member that is a group of several providers draws a stack of
       // logos: then every member's logo gets the widest stack's room, so
       // the names line up, as on the groups' cards (#4549)
@@ -14920,6 +15072,10 @@ function routingPage(part) {
         const nm = el("span", "", memberName(id));
         nm.title = memberName(id);
         n.append(nm);
+        // kept for the rules, its name is marked; when no rule names it,
+        // the row says that further on, as nothing goes to it then
+        const only = onlyByRule(id) && onlyByRuleBtn(id);
+        if (only && ruleNames(id)) n.append(only);
         const out = (m || kept) && !s && memberOut(d.accounts, id);
         if (m || s) n.append(subOf(id) || makesOf(id, g) ? el("small", "", memberNote(id, g)) : providerNote(m.provider, m.providerName, [memberAccount(id)?.name, kindWord(id, g), out && t("not allowed in this group")]));
         else if (kept) n.append(providerNote(kept.provider, kept.name, [memberAccount(id)?.name, kindWord(id, g), out && t("not allowed in this group")]));
@@ -14942,7 +15098,11 @@ function routingPage(part) {
         sw.setAttribute("aria-label", memberName(id));
         sw.title = off ? t("Off: kept in its place, sent nothing. Click to switch it on") : t("On: requests may go to it. Click to switch it off and keep its place");
         sw.append(el("i"));
-        sw.onclick = () => { d.off = off ? d.off.filter((x) => x !== id) : [...d.off, id]; draw(); };
+        const flip = sw.onclick = () => {
+          d.off = off ? d.off.filter((x) => x !== id) : [...d.off, id];
+          draw();
+          for (const say of ruleHints) say(); // a rule that names it says so
+        };
         if (off) row.classList.add("muted");
         const lg = el("span", "lg");
         lg.append(memberIcon(id));
@@ -15000,6 +15160,7 @@ function routingPage(part) {
             d.ultra = d.ultra.map((x) => x === from ? to : x);
             d.standard = d.standard.map((x) => x === from ? to : x);
             d.off = d.off.map((x) => x === from ? to : x);
+            d.ruleOnly = d.ruleOnly.map((x) => x === from ? to : x);
             if (d.weights[from]) { d.weights[to] = d.weights[from]; delete d.weights[from]; }
             if (d.caps[from]) { d.caps[to] = d.caps[from]; delete d.caps[from]; }
             // a map goes with it while it follows the group; one fixed at
@@ -15165,9 +15326,10 @@ function routingPage(part) {
           }, set);
           row.append(hx);
         }
+        if (only && !ruleNames(id)) row.append(only);
         // its share by weight (#1910): a click edits it in place, Enter
         // or leaving it keeps it, Escape puts it back
-        if (d.routing === "weight") row.append(memberWeight(id, off));
+        if (d.routing === "weight") row.append(memberWeight(id, off || onlyByRule(id)));
         // its cap on requests at once in this group, once one is set or
         // asked for from Advanced (sloceanxc on X)
         if (d.caps[id] > 0) row.append(memberCap(id));
@@ -15181,6 +15343,16 @@ function routingPage(part) {
           row.title = skipsChatWords();
           n.append(el("small", "rt-nochat", t("chats skip it")));
         }
+        const remove = () => { d.members.splice(i, 1); rematch(); draw(); drawRules(); };
+        let at = i; // where it is after an act of its menu
+        const step = (to) => { at = to; moveMember(i, to); };
+        modelMenu(row, row.querySelector(".rt-mhandle"), () => [
+          ...(d.routing === "manual" ? [] : [onlyByRuleItem(id)]),
+          { name: off ? "Switch on" : "Switch off", icon: "M8 3.25v4.5M4.6 4.7a4.75 4.75 0 1 0 6.8 0", run: flip },
+          { name: "Move up", icon: MOVE_UP, sep: true, off: i === 0, run: () => step(i - 1) },
+          { name: "Move down", icon: MOVE_DOWN, off: i === d.members.length - 1, run: () => step(i + 1) },
+          ...(matched ? [] : [{ name: "Remove", icon: CROSS, sep: true, run: remove }]),
+        ], () => list.querySelector(`.rt-mhandle[data-at="${Math.min(at, d.members.length - 1)}"]`));
         if (matched) {
           // a pattern's: it follows the catalog, so it is switched off
           // rather than taken out — the pattern would find it again
@@ -15189,7 +15361,7 @@ function routingPage(part) {
           return;
         }
         const rm = el("button", "text", t("Remove"));
-        rm.onclick = () => { d.members.splice(i, 1); rematch(); draw(); drawRules(); };
+        rm.onclick = remove;
         row.append(rm);
         list.append(row);
       });
@@ -15359,12 +15531,13 @@ function routingPage(part) {
       o.matched = matchedBy(o.match, named);
       o.members = placed ? [...o.members.filter((x) => named.includes(x) || o.matched.includes(x)), ...o.matched.filter((x) => !o.members.includes(x))] : [...named, ...o.matched];
       // a rule keeps the group's models (held); it goes with its last
-      const kept = (x) => held(x, o);
+      const kept = (x) => groupHolds(x, o);
       o.rules = o.rules.filter((r) => { setUses(r, rUses(r).filter(kept)); return !!r.use; });
       o.fast = o.fast.filter(kept);
       o.ultra = o.ultra.filter((x) => o.fast.includes(x));
       o.standard = o.standard.filter(kept);
       o.off = o.off.filter(kept);
+      o.ruleOnly = o.ruleOnly.filter(kept);
     }
     const pbox = el("div", "fallback rt-pats");
     const plist = el("div", "fbl");
@@ -15502,7 +15675,7 @@ function routingPage(part) {
     // editor is open isn't in it (groupshare.Behind)
     if (gEdit && gEdit.sharedAt === undefined) gEdit.sharedAt = (g && groups?.links?.[g.id]?.version) || 0;
     const jumpTo = g && !g.auto ? (r) => jumpInGroup(g.id, planAccount(r), (r.kind !== "provider" && r.who ? whoOnly(r) : "") || r.name || r.provider) : null;
-    const gPlan = groupPlanBox(() => ({ id: idOf(), from: g?.id, pinnedSince: pinnedSince(), name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", first: firstNow(), off: d.off.filter((x) => held(x, d)), fast: d.fast.filter((x) => held(x, d)), speed: d.speed, standard: d.standard, weights: Object.fromEntries(Object.entries(d.weights).filter(([x]) => held(x, d))), accounts: d.accounts.filter((a) => accountPids().includes(a.slice(0, a.indexOf("/")))), rules: d.rules.filter((r) => r.pause && !bareRule(r) && !noAmount(r)).map(ruleOut) }), jumpTo, (res) => { planned = res; sayHint(); });
+    const gPlan = groupPlanBox(() => ({ id: idOf(), from: g?.id, pinnedSince: pinnedSince(), name: d.name.trim() || idOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", first: firstNow(), off: d.off.filter((x) => groupHolds(x, d)), ruleOnly: d.ruleOnly.filter((x) => groupHolds(x, d)), fast: d.fast.filter((x) => groupHolds(x, d)), speed: d.speed, standard: d.standard, weights: Object.fromEntries(Object.entries(d.weights).filter(([x]) => groupHolds(x, d))), accounts: d.accounts.filter((a) => accountPids().includes(a.slice(0, a.indexOf("/")))), rules: d.rules.filter((r) => r.pause && !bareRule(r) && !noAmount(r)).map(ruleOut) }), jumpTo, (res) => { planned = res; sayHint(); });
     planSoon = gPlan.soon;
     gPlanRefresh = gPlan.refresh;
     rw.append(routingSegs(withJS(GROUP_ROUTE_OPTS, d.routing).map(([id, n, js]) => [id, t(n), , js]), d.routing, (v) => { d.routing = v; sayHint(); drawFig(); draw(); drawRules(); drawSink(); drawWaitFull(); }), rHint, rFig, gPlan.box);
@@ -15749,7 +15922,7 @@ function routingPage(part) {
     // picked, since a reviewed answer can't stream
     const reviewBox = el("div", "rt-greview");
     drawReview = () => {
-      const on = (d.members.length > 1 || d.match.length) && held(d.review, d) ? d.review : "";
+      const on = (d.members.length > 1 || d.match.length) && groupHolds(d.review, d) ? d.review : "";
       const b = el("button", "rt-cond rt-greview-b" + (on ? " on" : ""));
       b.type = "button";
       if (on) b.append(memberIcon(on));
@@ -15933,6 +16106,7 @@ function routingPage(part) {
     const drawRules = () => {
       drawCtx(); // the members' windows changed with them
       rlist.replaceChildren();
+      ruleHints = [];
       // the rules drawn before are let go, not watched on while unseen
       condsSeen.disconnect();
       condsSeen.observe(rlist);
@@ -16431,8 +16605,27 @@ function routingPage(part) {
               pickFrom("member", b, ev, d.members.filter((id) => id === u || !uses.includes(id)).map((id) => { const s = subOf(id); return { value: id, label: memberName(id), note: memberNote(id), icon: s ? undefined : modelOf(id)?.icon, icons: s ? groupIcons(s) : undefined }; }),
                 (v) => { const next = rUses(r); next[k] = v; setUses(r, next); drawUse(); warn(); }, u);
             };
-            if (uses.length < 2) { ub.append(b); return; }
-            const w = el("span", "rt-c rt-ud");
+            // kept for the rules, it is marked on its corner, which takes
+            // no room in the line
+            const many = uses.length > 1, only = !r.pause && onlyByRule(u);
+            const w = many || only ? el("span", "rt-c") : b;
+            if (w !== b) w.append(b);
+            if (only) w.append(onlyByRuleBtn(u));
+            ub.append(w);
+            const without = () => { setUses(r, uses.filter((_, j) => j !== k)); drawUse(); warn(); };
+            let at = k; // where it is after an act of its menu
+            const step = (to) => { at = to; moveUse(k, to); };
+            // a pause is of its one model, so there is nothing to choose
+            modelMenu(w, b, () => r.pause ? [] : [
+              ...(d.routing === "manual" ? [] : [onlyByRuleItem(u)]),
+              ...(many ? [
+                { name: "Move earlier", icon: MOVE_UP, sep: true, off: k === 0, run: () => step(k - 1) },
+                { name: "Move later", icon: MOVE_DOWN, off: k === uses.length - 1, run: () => step(k + 1) },
+                { name: t("Remove {name} from this rule", { name: memberName(u) }), literal: true, icon: CROSS, sep: true, run: without },
+              ] : []),
+            ], () => { const all = rlist.children[i]?.querySelectorAll(".rt-uses .rt-model"); return all?.[Math.min(at, all.length - 1)]; });
+            if (!many) return;
+            w.classList.add("rt-ud");
             // a rule's models are put in order by dragging a chip, or by
             // Alt+arrows from the keyboard (imwritingbugs on X: reordered
             // only by removing them and adding them again), as its rules
@@ -16456,9 +16649,8 @@ function routingPage(part) {
             x.title = t("Remove {name} from this rule", { name: memberName(u) });
             x.setAttribute("aria-label", x.title);
             x.append(svg(CROSS, 8, 2));
-            x.onclick = (e) => { e.stopPropagation(); setUses(r, uses.filter((_, j) => j !== k)); drawUse(); warn(); ub.querySelector(".rt-model")?.focus({ preventScroll: true }); };
-            w.append(b, x);
-            ub.append(w);
+            x.onclick = (e) => { e.stopPropagation(); without(); ub.querySelector(".rt-model")?.focus({ preventScroll: true }); };
+            w.append(x);
           });
           const left = d.members.filter((id) => !uses.includes(id));
           if (r.pause || !left.length) return;
@@ -16479,13 +16671,20 @@ function routingPage(part) {
         // WebKit laid the page out with the others gone for a moment, and
         // the Save the reader was pressing moved from under the pointer
         const warn = () => {
+          if (unruled !== unruledNow()) draw(); // the rule names other models now
           drawAmount?.();
           need.hidden = !(refused.has(r) && bareRule(r));
           setText(need, need.hidden ? "" : t(r.pause ? "A pause needs hours, days, agents, folders or a token limit. Add one with its +, or remove the rule from its ⋯ menu" : "This rule has no condition. Add one with its +, or remove the rule from its ⋯ menu"));
           const bits = [], uses = rUses(r);
           if (r.pause) bits.push(t(r.after ? "left out of the group once they are used: not tried, not a fallback" : "left out of the group then: not tried, not a fallback"));
+          // those switched off, which the rule sends nothing: it still
+          // matches, and the request goes on from it (gateway applyRule)
+          const off = r.pause ? [] : uses.filter(offInRule);
+          if (off.length) bits.push(off.length < uses.length ? t("{models}: off, skipped by this rule", { models: off.map(memberName).join(t(", ")) })
+            : uses.length > 1 ? t("all are off, so this rule sends to none: the next matching rule decides, else the routing")
+              : t("it is off, so this rule sends it nothing: the next matching rule decides, else the routing"));
           // each model the rule names, by name when it names more than one
-          for (const u of r.pause ? [] : uses) {
+          for (const u of r.pause ? [] : uses.filter((x) => !off.includes(x))) {
             const m = infoOf(u), of = (s) => bits.push(uses.length > 1 ? `${memberName(u)}: ${s}` : s);
             if (r.images && m && m.ready && !m.images) of(t("it doesn't take images"));
             if (r.tokens && m?.context && m.context < r.tokens) of(t("it takes {n} tokens", { n: m.context.toLocaleString(intlLang()) }));
@@ -16497,6 +16696,7 @@ function routingPage(part) {
           setText(hint, bits.join(" · "));
         };
         warn();
+        ruleHints.push(warn);
         // what it does: send the turn there first, or keep the model out
         // of the group while the rule holds (John on Discord: a model
         // paused in its vendor's peak hours). Sending is the plain case and
@@ -16558,6 +16758,12 @@ function routingPage(part) {
             { name: "Move up", icon: MOVE_UP, off: i === 0, run: () => move(i - 1) },
             { name: "Move down", icon: MOVE_DOWN, off: i === d.rules.length - 1, run: () => move(i + 1) },
             ...(r.pause ? [] : [{ name: r.useEffort ? "Change its reasoning" : "Set its reasoning", icon: RULE_EFFORT, sep: true, run: (ev) => pickEffort(more, ev) }]),
+            // a model of it kept for the rules, or let take any request again
+            ...(r.pause || d.routing === "manual" ? [] : rUses(r).map((u) => {
+              const on = onlyByRule(u), many = rUses(r).length > 1;
+              // a rule may send to several: each has its own, by its name
+              return { name: many ? t(on ? "Let {model} take any request" : "Keep {model} for its rules", { model: memberName(u) }) : on ? "Let the model take any request" : "Keep the model for its rules", literal: many, icon: RULE_ONLY, run: () => setOnlyByRule(u, !on) };
+            })),
             r.pause
               ? { name: "Send to the model instead", icon: RULE_SEND, sep: true, run: () => setAct("send") }
               : { name: "Pause the model instead", icon: RULE_PAUSE, sep: true, run: () => setAct("pause") },
@@ -16570,6 +16776,7 @@ function routingPage(part) {
       });
       fitConds();
       drawClassifier();
+      if (unruled !== unruledNow()) draw(); // a rule is gone, or here again
       focusCond = null;
       focus?.();
     };
@@ -16802,7 +17009,6 @@ function routingPage(part) {
     // the levels agents are offered: those every model has, or ones the
     // group names (#295) — a model without the one asked is sent its
     // nearest, so one with few needn't take the rest from the others
-    if (!d.levels) d.levels = [];
     let own = d.levels.length > 0;
     const shared = g && d.members.join() === g.members.join() ? g.shared || [] : null; // as saved
     const lHint = el("div", "hint");
@@ -16921,7 +17127,7 @@ function routingPage(part) {
       if (own && !d.levels.length) return status(t("Pick a level to offer, or leave them to its models"), "warn");
       saveBtn.classList.add("busy");
       // refused, Add can be pressed again (busy, it takes no clicks)
-      groupAction("save", { id: idOf(), from: g?.id, pinnedSince: pinnedSince(), sharedAt: gEdit?.sharedAt, name: d.name.trim() || idOf(), note: (d.note || "").trim(), listedAs: listedOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", review: (d.members.length > 1 || d.match.length) && held(d.review, d) ? d.review : "", affinity: d.affinity, noReroute: d.affinity === "strict" && !!d.noReroute, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", waitFull: !!d.waitFull, firstToken: d.firstToken || 0, patience: d.patience || 0, rules: cleanRules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", classifierMore: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifierMore || [] : [], intentSure: d.intentSure ?? null, classifyPrompt: (d.classifyPrompt || "").trim(), classifyImage: !!d.classifyImage, context: d.context || 0, compact: d.compact || 0, output: d.output || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => held(x, d)), ultra: d.ultra.filter((x) => d.fast.includes(x) && held(x, d)), speed: d.speed, standard: d.standard.filter((x) => held(x, d) && !d.fast.includes(x)), off: d.off.filter((x) => held(x, d)), weights: Object.fromEntries(Object.entries(d.weights).filter(([x]) => held(x, d))), caps: Object.fromEntries(Object.entries(d.caps).filter(([x, n]) => held(x, d) && n > 0)), effortMaps: Object.fromEntries(Object.entries(d.effortMaps).filter(([x, m]) => held(x, d) && Object.keys(m).length)), groupEfforts: Object.fromEntries(Object.entries(d.groupEfforts).filter(([x, l]) => d.members.includes(x) && l)), accounts: d.accounts.filter((a) => accountPids().includes(a.slice(0, a.indexOf("/")))), keys: d.keys, redact: d.redact || (g || gEdit.masked ? "follow" : ""), unlists: !!d.unlists, template: d.template || "" }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }))
+      groupAction("save", { id: idOf(), from: g?.id, pinnedSince: pinnedSince(), sharedAt: gEdit?.sharedAt, name: d.name.trim() || idOf(), note: (d.note || "").trim(), listedAs: listedOf(), members: namedOf(d), placed: d.members, match: d.match, routing: d.routing, pick: d.pick || "", review: (d.members.length > 1 || d.match.length) && groupHolds(d.review, d) ? d.review : "", affinity: d.affinity, noReroute: d.affinity === "strict" && !!d.noReroute, sink: d.sink === "sink" && sinkable(d.routing), noSink: d.sink === "", waitFull: !!d.waitFull, firstToken: d.firstToken || 0, patience: d.patience || 0, rules: cleanRules, effort: d.effort, classifier: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifier : "", classifierMore: d.rules.some((r) => r.intent) || d.effort === "auto" ? d.classifierMore || [] : [], intentSure: d.intentSure ?? null, classifyPrompt: (d.classifyPrompt || "").trim(), classifyImage: !!d.classifyImage, context: d.context || 0, compact: d.compact || 0, output: d.output || 0, levels: own ? d.levels : [], family: g?.family || "", fast: d.fast.filter((x) => groupHolds(x, d)), ultra: d.ultra.filter((x) => d.fast.includes(x) && groupHolds(x, d)), speed: d.speed, standard: d.standard.filter((x) => groupHolds(x, d) && !d.fast.includes(x)), off: d.off.filter((x) => groupHolds(x, d)), ruleOnly: d.ruleOnly.filter((x) => groupHolds(x, d)), weights: Object.fromEntries(Object.entries(d.weights).filter(([x]) => groupHolds(x, d))), caps: Object.fromEntries(Object.entries(d.caps).filter(([x, n]) => groupHolds(x, d) && n > 0)), effortMaps: Object.fromEntries(Object.entries(d.effortMaps).filter(([x, m]) => groupHolds(x, d) && Object.keys(m).length)), groupEfforts: Object.fromEntries(Object.entries(d.groupEfforts).filter(([x, l]) => d.members.includes(x) && l)), accounts: d.accounts.filter((a) => accountPids().includes(a.slice(0, a.indexOf("/")))), keys: d.keys, redact: d.redact || (g || gEdit.masked ? "follow" : ""), unlists: !!d.unlists, template: d.template || "" }, t(g ? "{name} saved" : "{name} added", { name: d.name.trim() || idOf() }))
         .then(() => saveBtn.classList.remove("busy"));
     };
     // what goes wrong is said where it is seen, never a click that does nothing
@@ -16991,7 +17197,7 @@ function routingPage(part) {
       // the accounts this provider routes over are what nm says: on the
       // whole row, the Routing and Stays buttons inherited the list as
       // their own tip (#3785)
-      nm.title = p.who.join(", ");
+      setTip(nm, p.who.flatMap((text, i) => [i ? ", " : "", p.kind === "account" ? { text, own: p.own?.[i], raw: !p.own?.[i] } : text]));
       return row;
     }));
   }
@@ -17122,9 +17328,10 @@ function routingPage(part) {
   // a magpie://group link (groupView): the shared group's preview, once
   const askedShare = document.body.classList.contains("window") && params.get("shared");
   if (askedShare) { params.delete("shared"); history.replaceState(null, "", "?" + params); }
-  if (askedGroup) loadGroups().then(() => window.newGroupWith(askedGroup, ""));
-  else if (askedShare) loadGroups().then(() => openImport({ source: askedShare }));
-  else loadGroups();
+  // groupsRead: for one who reads this script to ask it about them (windowparts.js)
+  window.groupsRead = loadGroups();
+  if (askedGroup) groupsRead.then(() => window.newGroupWith(askedGroup, ""));
+  else if (askedShare) groupsRead.then(() => openImport({ source: askedShare }));
 
   // ---------- where the reader is, as requests come ----------
   // Every request redraws what is above the lists: the stage gains or
@@ -17272,9 +17479,10 @@ function routingPage(part) {
   // or key there
   function pSeat(r, tr) {
     const w = tr && tried(r, tr);
-    if (!w) return { key: r.provider || "?", name: r.provider || "?", sub: "" };
-    const sub = w.kind === "provider" ? "" : whoShown(w) || "";
-    return { key: w.provider || r.provider || "?", name: w.name || w.provider, sub };
+    if (!w) return { key: r.provider || "?", name: r.provider || "?" };
+    // sub: the account's or the key's name (seatPart)
+    const sub = w.kind === "provider" ? null : seatPart(w);
+    return { key: w.provider || r.provider || "?", name: w.name || w.provider, sub: sub?.text ? sub : null };
   }
   // pPlace keeps those on the stage that are still wanted where they are,
   // the newcomers taking the free places
@@ -17336,9 +17544,10 @@ function routingPage(part) {
       // kept whole; only the account after it gives way (Will, #feedback)
       const name = el("span", "ps-name");
       name.append(el("span", "ps-of", d.name));
-      if (d.sub) name.append(el("small", "", d.sub));
+      if (d.sub) name.append(shownEl("small", "", d.sub));
       fill(n.node, [el("i"), name]);
-      setAttr(n.node, "title", d.sub ? `${d.name} · ${d.sub}` : d.name);
+      n.node._tip = d.sub ? [d.name + " · ", d.sub] : null;
+      setAttr(n.node, "title", d.sub ? `${d.name} · ${d.sub.text}` : d.name);
       return n.node;
     }));
     for (const [k, n] of pNodes) if (!keep.has(k)) { n.wire.remove(); pNodes.delete(k); }
@@ -17616,6 +17825,15 @@ function routingPage(part) {
     }
     return box;
   }
+  // panelNames: the panel reads the providers once an account is drawn on
+  // its Routing tab, for the names the user gave them (#2462); a read that
+  // failed is tried again, not before half a minute
+  let namesAsked = 0;
+  function panelNames() {
+    if (mode !== "panel" || provList() || Date.now() - namesAsked < 3e4) return;
+    namesAsked = Date.now();
+    panelAccounts(true).then(() => { if (provList()) renderPanel(); });
+  }
   function panelRow(r) {
     const [, how, tr] = outcome(r);
     const w = tr && tried(r, tr);
@@ -17631,12 +17849,13 @@ function routingPage(part) {
     const to = el("span", "pr-to");
     to.append(el("i", "", "→"));
     const place = w ? where(w) : r.provider;
-    if (!r.done) to.append(el("span", "pr-where", w ? t("{who} is answering…", { who: place }) : waitWord(r)));
+    if (w?.kind === "account") panelNames();
+    if (!r.done) to.append(partsEl("span", "pr-where", w ? seatBits(t("{who} is answering…", { who: place }), w) : [waitWord(r)]));
     else if (noAnswer(how)) {
       const last = r.tries[r.tries.length - 1];
       to.append(el("span", "pr-where", last ? endWord(r, last) : `${r.status || ""} ${r.error || ""}`.trim()));
     } else {
-      to.append(el("span", "pr-where", place));
+      to.append(partsEl("span", "pr-where", seatBits(place, w)));
       const model = tr?.model || w?.model;
       if (model) to.append(el("span", "pr-m", model));
       if (tr?.swapped && tr.done) to.append(swapTag(tr, true));
@@ -17657,7 +17876,7 @@ function routingPage(part) {
     const line = el("span", "pr-line");
     line.append(to, el("span", "meta", meta.join(" · ")));
     b.append(asked, when, line);
-    b.title = reqTitle(r, how, tr);
+    setTip(b, reqBits(r, reqTitle(r, how, tr), tr));
     b.onclick = (e) => { api("window/main?view=routing&req=" + r.id, {}); e.currentTarget.blur(); };
     return b;
   }

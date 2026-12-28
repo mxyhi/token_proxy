@@ -8,7 +8,7 @@ import (
 // openCodeGoResponses reports whether p's Responses API is OpenCode Go's,
 // which serves normal inference but rejects Codex native compaction with
 // HTTP 400 "Context compaction is not enabled for this application." (#10561).
-func (p Provider) openCodeGoResponses() bool {
+func (p *Provider) openCodeGoResponses() bool {
 	return p.Account == nil && (p.Preset == "opencode-go" || openCodeGateway(p.Base(Responses)) == "go")
 }
 
@@ -19,15 +19,16 @@ func (p Provider) openCodeGoResponses() bool {
 // other relays of OpenAI's, OpenAI's own, a remote magpie), as do a
 // ChatGPT account and GitHub Copilot, whose GPT models answer on
 // Responses. A plugin must explicitly declare support for these items.
-func (p Provider) CarriesCompaction() bool {
+func (p *Provider) CarriesCompaction() bool {
 	if p.IsPlugin() {
 		return p.Account.plugin.Compaction && p.Base(Responses) != ""
 	}
 	if p.Account != nil {
 		return (p.Account.Agent == "codex" || p.Account.Agent == "copilot") && p.Base(Responses) != ""
 	}
-	// Mistral's and OpenCode Go's Responses APIs take no compaction item
-	return p.Base(Responses) != "" && !p.MistralResponses() && !p.openCodeGoResponses()
+	// Mistral's and OpenCode Go's Responses APIs take no compaction item;
+	// one asked at the Chat URL for a model alone is no URL the user gave
+	return p.Base(Responses) != "" && !p.declaredResponses && !p.MistralResponses() && !p.openCodeGoResponses()
 }
 
 // CompactsOn says whether a Codex compaction for model at p goes to it as
@@ -35,7 +36,7 @@ func (p Provider) CarriesCompaction() bool {
 // it, and model is asked on Responses there (Copilot's Claude models are
 // not). The gateway also asks whether the model fits Responses as it has
 // seen it answer (Server.compactsNatively).
-func (p Provider) CompactsOn(model string) bool {
+func (p *Provider) CompactsOn(model string) bool {
 	if !p.NativeCompaction || !p.CarriesCompaction() {
 		return false
 	}

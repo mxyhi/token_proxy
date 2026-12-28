@@ -44,7 +44,6 @@ var uncontained = map[string]struct {
 	"idle_memory.go armRelease":                   {1, "gives memory back"},
 	"image_mcp.go imageMCPKeepFile":               {1, "removes an image at its hour"},
 	"lan_reach.go lanUnreachable":                 {1, "dials an address"},
-	"loops.go end":                                {1, "waits"},
 	"loops.go endLoops":                           {1, "waits"},
 	"offline.go reachesNone":                      {1, "dials an address"},
 	"realtime.go end":                             {1, "closes a socket"},

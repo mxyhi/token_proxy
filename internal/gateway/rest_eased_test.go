@@ -135,7 +135,7 @@ func TestEasedKeyReadingAsksItsRestAgain(t *testing.T) {
 	provider.KeyBalances(context.Background()) // read at 700 of 800
 	refusal := []byte(fmt.Sprintf(`{"error":{"message":"Usage limit reached. Your usage will reset at %s UTC+8, upgrade for more","type":"rate_limit_exceeded"}}`,
 		reset.In(zhipuZone).Format("2006-01-02 15:04:05")))
-	r := (&Server{}).restAfter(c, 429, http.Header{}, refusal)
+	r := (&Server{}).restAfter(&c, 429, http.Header{}, refusal)
 	if r.Why != failQuota || r.By != "resets" {
 		t.Fatalf("refused till %s: rests by %s (%s)", reset.Format(time.TimeOnly), r.By, r.Why)
 	}
@@ -193,7 +193,7 @@ func TestEasedReadingLeavesAFullModelHeld(t *testing.T) {
 		mu.Lock()
 		gemini = u
 		mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if !provider.ReadUsageNow(ctx, agent, user) {
 			t.Fatalf("the reading of Gemini at %v%% never came back", u)

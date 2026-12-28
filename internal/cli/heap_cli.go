@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/ramuse"
 	fmt "github.com/yetone/magpie/internal/termsafe/termfmt"
@@ -57,20 +58,10 @@ func heapCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := appdir.WriteNew(file, prof); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%s is there already: name another file (magpie heap <file>)", file)
 		}
-		return err
-	}
-	if _, err := f.Write(prof); err != nil {
-		f.Close()
-		os.Remove(file)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(file)
 		return err
 	}
 	if abs, err := filepath.Abs(file); err == nil {
@@ -133,6 +124,9 @@ func heapSummary(st gateway.HeapStats) string {
 	fmt.Fprintf(&b, "  HeapSys     %s (idle %s, of it returned to the system %s)\n", bytesSize(st.HeapSys), bytesSize(st.HeapIdle), bytesSize(st.HeapReleased))
 	fmt.Fprintf(&b, "  StackSys    %s\n", bytesSize(st.StackSys))
 	fmt.Fprintf(&b, "  Sys         %s (all Go took from the system; a footprint far above it is outside Go)\n", bytesSize(st.Sys))
+	if st.ProfTable > 0 {
+		fmt.Fprintf(&b, "  samples     %s (what Go keeps to write this profile)\n", bytesSize(st.ProfTable))
+	}
 	fmt.Fprintf(&b, "  NumGC       %d\n", st.NumGC)
 	fmt.Fprintf(&b, "  goroutines  %d\n", st.Goroutines)
 	if st.RAM != nil {

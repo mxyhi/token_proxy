@@ -127,7 +127,7 @@ func searchFor(ctx context.Context) *CallFor {
 // can search for it. Never for magpie's own searcher request, which is
 // the provider's search.
 func magpieSearches(ctx context.Context, p provider.Provider) bool {
-	return !searching(ctx) && settings.Shared().SearchAll && canSearchFor(p)
+	return !searching(ctx) && settings.Ref().SearchAll && canSearchFor(p)
 }
 
 // searchesItself says whether the provider searches the web by itself when
@@ -390,7 +390,7 @@ func searchedForIt(ctx context.Context, p provider.Provider, from provider.Proto
 // themselves, with a small model of theirs, as searching needs no more.
 // An explicit "off" leaves only the search APIs.
 func searcher() (provider.Provider, string, bool) {
-	if settings.Shared().Searcher == "off" {
+	if settings.Ref().Searcher == "off" {
 		return provider.Provider{}, "", false
 	}
 	if p, m, why := chosenSearcher(); why == "" && p != nil {
@@ -563,7 +563,7 @@ const (
 // its small model, as when none is named. Nil when none is named or
 // provider search is explicitly off.
 func chosenSearcher() (*provider.Provider, string, string) {
-	return namedSearcher(settings.Shared().Searcher)
+	return namedSearcher(settings.Ref().Searcher)
 }
 
 // namedSearcher is chosenSearcher of v, a searcher as Settings writes it.
@@ -932,14 +932,14 @@ func (s *Server) webSearch(ctx context.Context, query string) (string, []Hit, er
 	if !searchServed() {
 		return "", nil, errSearchOff
 	}
-	if settings.Shared().Searcher == "off" {
+	if settings.Ref().Searcher == "off" {
 		if len(provider.SearchAPIs()) == 0 {
 			return "", nil, errNoSearcher
 		}
 		return s.apiSearch(ctx, query)
 	}
 	var errs []error
-	apiFirst := settings.Shared().SearchFirst == settings.SearchFirstAPI && len(provider.SearchAPIs()) > 0
+	apiFirst := settings.Ref().SearchFirst == settings.SearchFirstAPI && len(provider.SearchAPIs()) > 0
 	if apiFirst {
 		said, hits, err := s.apiSearch(ctx, query)
 		if err == nil {
@@ -1460,6 +1460,7 @@ func textCallRound(ask round) round {
 		}}
 		go func() {
 			defer close(out)
+			defer brokeOn(ctx.Done(), "a reply with calls in its text", out)
 			for ev := range in {
 				select {
 				case <-ctx.Done():
@@ -1520,6 +1521,7 @@ func (s *Server) searchReplyWith(w http.ResponseWriter, r *http.Request, from pr
 	events := make(chan Event, 16)
 	go func() {
 		defer close(events)
+		defer brokeOn(ctx.Done(), "a reply that may search", events)
 		s.searchRounds(ctx, &q, tool.Name, fetchT.Name, fetchFn, oneCallARound(p), first, ask, events)
 	}()
 	req.toldTo(r, p)
@@ -1667,6 +1669,11 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					defer func() {
+						if panicked("a page's fetch in a reply", recover()) {
+							results[i] = Part{Kind: ToolResult, CallID: c.ID, Text: "web_fetch: " + errBroke.Error(), IsError: true}
+						}
+					}()
 					defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
 					results[i] = Part{Kind: ToolResult, CallID: c.ID}
 					if n > rounds {
@@ -1698,6 +1705,11 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer func() {
+					if panicked("a search in a reply", recover()) {
+						results[i] = Part{Kind: ToolResult, CallID: c.ID, Text: "search failed: " + errBroke.Error(), IsError: true}
+					}
+				}()
 				// a model that searched has the values in what it says put
 				// back, and q's vendor was sent none of them
 				defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
@@ -1789,6 +1801,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 		go func() {
 			defer close(events)
 			defer res.Body.Close()
+			defer brokeOn(ctx.Done(), "a reply's stream", events)
 			dec := decoderFor(p, actual, q.Tools)
 			send := func(ev Event) error {
 				select {
@@ -1810,6 +1823,10 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 					told = time.Now()
 				}
 			})
+			// ended before events is closed, which it sends on, also where
+			// the decoder panics
+			stopKeep = sync.OnceFunc(stopKeep)
+			defer stopKeep()
 			err := readSSEAlive(rd, func(_, data string) error {
 				mu.Lock()
 				defer mu.Unlock()

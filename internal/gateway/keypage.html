@@ -576,7 +576,10 @@ function drawSetup() {
   const box = $("snip");
   box.replaceChildren();
   const k = $("withKey").checked ? key : PLACEHOLDER;
-  const m = model || "MODEL_ID";
+  // the plain name where the gateway serves this key the model by it: it
+  // still answers once another provider serves the model (keyPageChoices)
+  const mo = (data?.models || []).find((x) => x.id === model);
+  const m = (tab === "claude" ? mo?.claude : tab === "codex" ? mo?.codex : mo?.plain) || model || "MODEL_ID";
   const v1 = BASE + "/v1";
   const block = (file, text) => {
     const s = el("div", "snip");
@@ -596,9 +599,12 @@ function drawSetup() {
     block("~/.claude/settings.json", JSON.stringify({ env }, null, 2));
   } else if (tab === "codex") {
     $("tabNote").textContent = t("codexNote") + " " + t("pick");
+    // the header is what Codex gives its image tool for: without it the
+    // model is never offered image_gen (agent.codexProviderTable)
     block("~/.codex/config.toml", [
       "model = " + q(m), 'model_provider = "magpie"', "",
       "[model_providers.magpie]", 'name = "magpie"', "base_url = " + q(v1), 'wire_api = "responses"', "experimental_bearer_token = " + q(k),
+      'http_headers = { "x-openai-actor-authorization" = "magpie" }',
     ].join("\n"));
   } else if (tab === "magpie") {
     // another computer's magpie takes this one as a provider, Remote
@@ -616,7 +622,9 @@ function drawSetup() {
     block("", "curl " + v1 + "/chat/completions \\\n  -H " + sh("Authorization: Bearer " + k) + " \\\n  -H 'Content-Type: application/json' \\\n  -d " + sh(body));
   }
 }
-const sh = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
+// in '…' fish takes \' for a quote and \\ for one \, where sh doesn't: such a \
+// goes outside the quotes, as every ' does
+const sh = (s) => "'" + s.replace(/'|\\(?=['\\]|$)/g, "'\\$&'") + "'";
 
 function drawModels() {
   const box = $("models");

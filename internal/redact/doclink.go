@@ -3,6 +3,7 @@ package redact
 import (
 	"slices"
 	"strings"
+	"sync"
 )
 
 // A document's or a collaboration page's link is an address the agent and
@@ -70,9 +71,10 @@ func docURLExempt(s string, a, b int) bool {
 	if h, _, port := strings.Cut(host, ":"); port {
 		host = h
 	}
-	if !docHost(host) || apiHost(host) {
+	if !docHost(host) {
 		return false
 	}
+	api := apiHost(host)
 	// where the path starts: at the first / after the host, or at the ? or #
 	// of a link with no path
 	path := start + hostAt + tail
@@ -81,6 +83,9 @@ func docURLExempt(s string, a, b int) bool {
 	}
 	if a < path {
 		return false // the host's or the userinfo's: a credential may be there
+	}
+	if api && !larkDocAPI(host, u[path-start:]) {
+		return false
 	}
 	q, f := strings.IndexByte(u, '?'), strings.IndexByte(u, '#')
 	query, frag, regionEnd := -1, -1, end
@@ -98,7 +103,7 @@ func docURLExempt(s string, a, b int) bool {
 	}
 	if a < regionEnd {
 		// the path, but an API's or a webhook's
-		return b <= regionEnd && !apiPath(s[path:regionEnd])
+		return b <= regionEnd && (api || !apiPath(s[path:regionEnd]))
 	}
 	if frag >= 0 && a >= frag {
 		// the page's view, not a value: a heading's id, a block's; but a
@@ -124,16 +129,38 @@ func docURLExempt(s string, a, b int) bool {
 	for k > query+1 && s[k-1] != '&' {
 		k--
 	}
-	paramEnd := end
-	if amp := strings.IndexByte(s[k:], '&'); amp >= 0 {
-		paramEnd = k + amp
+	for first := true; ; first = false {
+		paramEnd := end
+		if amp := strings.IndexByte(s[k:end], '&'); amp >= 0 {
+			paramEnd = k + amp
+		}
+		eq := strings.IndexByte(s[k:paramEnd], '=')
+		if eq < 0 {
+			return false
+		}
+		value := k + eq + 1
+		if first && a < value {
+			return false
+		}
+		if name := s[k : value-1]; credentialQuery(name) && !(api && larkDocName(name) && larkDocID(s[value:paramEnd])) {
+			return false
+		}
+		if api && strings.EqualFold(s[k:value-1], "token") && !larkDocID(s[value:paramEnd]) {
+			return false
+		}
+		if b <= paramEnd {
+			return true
+		}
+		if paramEnd == end {
+			return false // past the link's end
+		}
+		// the span goes on over the next parameter, as the rule for a
+		// ?token= takes &obj_type=wiki with it: each is asked
+		k = paramEnd + 1
+		if b <= k {
+			return true
+		}
 	}
-	eq := strings.IndexByte(s[k:paramEnd], '=')
-	if eq < 0 {
-		return false
-	}
-	value := k + eq + 1
-	return a >= value && b <= paramEnd && !credentialQuery(s[k:value-1])
 }
 
 // credentialQuery says a link's query name holds a credential even on a
@@ -175,14 +202,21 @@ func docHost(h string) bool {
 
 // urlAround is the link s[a:b] is in: where it starts and ends, trimmed of
 // what a sentence or Markdown puts around it. ok is false where s[a:b] is
-// no part of a link's.
+// no part of a link's, and start is -1 with it where what s[a:b] is in goes
+// on for longer than a document's link does (urlReach): that is none of one,
+// and a page with thousands of finds in one such run would be walked from
+// end to end for each.
 func urlAround(s string, a, b int) (start, end int, ok bool) {
 	start, end = a, b
 	for start > 0 && !urlStop(s[start-1]) {
-		start--
+		if start--; a-start > urlReach {
+			return -1, 0, false
+		}
 	}
 	for end < len(s) && !urlStop(s[end]) {
-		end++
+		if end++; end-b > urlReach {
+			return -1, 0, false
+		}
 	}
 	for end > b && urlTrail(s[end-1]) {
 		end--
@@ -192,6 +226,10 @@ func urlAround(s string, a, b int) (start, end int, ok bool) {
 	}
 	return start, end, true
 }
+
+// urlReach is how far a link goes on either side of a find in it: the
+// longest of the docHosts' own, a signed one of a file, has some 3 KB.
+const urlReach = 4 << 10
 
 // urlStop says c ends a link: a space, a quote, a bracket, or a character
 // of a script that is no part of a link's (a Chinese full stop after one).
@@ -206,15 +244,22 @@ func urlTrail(c byte) bool {
 }
 
 // noDocLinks is found without the secrets of no format of their own that
-// sit in a document's or a collaboration page's link; what the user's own
+// sit in a document's or a collaboration page's link, or that are a Feishu
+// document's id: in a field named for one (larkDocField), or anywhere in a
+// text that has the document's own link too. What the user's own
 // rules and words, a plugin's and a vendor format's find stays. It is
 // asked after every other finder, so a value known from elsewhere in a
 // request is no placeholder in a link of it either.
 func noDocLinks(s string, found []span) []span {
+	linked := sync.OnceValue(func() map[string]bool { return larkLinkedDocs(s) })
 	return slices.DeleteFunc(found, func(f span) bool {
 		if f.by == ByWord || f.yours() || f.plugin() || f.kind != "SECRET" {
 			return false
 		}
-		return docURLExempt(s, f.start, f.end)
+		if docURLExempt(s, f.start, f.end) || larkDocField(s, f.start, f.end) {
+			return true
+		}
+		id := s[f.start:f.end]
+		return larkDocID(id) && linked()[id]
 	})
 }

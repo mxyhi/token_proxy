@@ -3,7 +3,8 @@ package provider
 // A plan bought with an API key — Zhipu's GLM Coding Plan (and Z.ai's),
 // Kimi Code, OpenCode Go, a Command Code plan, MiniMax's Coding (Token)
 // Plan, Ollama Cloud's included allowance, a Le Chat plan's month of Mistral
-// Vibe, Synthetic's subscription plans, StepFun's Step Plan, Volcengine Ark's
+// Vibe, Synthetic's subscription plans, a Fireworks Nexus plan, StepFun's
+// Step Plan, Volcengine Ark's
 // Coding and Agent Plans, Tencent Cloud's Token Plan 企业版 and Xiaomi
 // MiMo's Token Plans — has windows of allowance like a subscription's,
 // which the vendor tells to the key (StepFun only to a sign-in,
@@ -21,7 +22,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,6 +89,16 @@ func planQuotaSourceOf(p Provider) (planQuotaSource, bool) {
 			// Synthetic's subscription plans report their windows at /v2/quotas;
 			// a usage-based-only key has none and gets no card
 			return planQuotaSource{"https://api.synthetic.new/v2/quotas", true, readSyntheticPlan, false}, true
+		case "api.fireworks.ai":
+			// a Nexus plan's key is told its month and its short window
+			// (fireworks_plan.go); a pay-as-you-go key's wallet is its
+			// card (fireworksBalance). What the user set to be read for the
+			// provider, or typed for this key, is its card instead: a quota
+			// group may read this same plan
+			if _, typed := p.KeyOwnBalance(keyID(p.Key)); typed || hasQuotaGroups(p) || hasBalanceSource(p) {
+				continue
+			}
+			return planQuotaSource{fireworksAPI, true, nil, false}, true
 		}
 	}
 	return planQuotaSource{}, false
@@ -257,7 +267,7 @@ func zhipuBooster(ctx context.Context, root, key string) (QuotaWindow, bool) {
 		left = math.Round(total*pct) / 100
 	}
 	left = max(0, left)
-	return QuotaWindow{Name: "Booster pack", Balance: &left, Unit: "credits", Aside: true}, true
+	return QuotaWindow{Name: "Booster pack", Balance: &left, Unit: "credits", Aside: true, noShare: true}, true
 }
 
 // withZhipuBooster is ws, a GLM Coding Plan key's windows at
@@ -748,10 +758,9 @@ func readKimiCode(b []byte) (string, []QuotaWindow, error) {
 	num := func(v any) (float64, bool) {
 		switch x := v.(type) {
 		case float64:
-			return x, true
+			return x, isAmount(x)
 		case string:
-			f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-			return f, err == nil
+			return parseAmount(x)
 		}
 		return 0, false
 	}
@@ -904,7 +913,7 @@ func readKimiCode(b []byte) (string, []QuotaWindow, error) {
 				out[i].Credits = true
 			}
 		}
-		out = append(out, QuotaWindow{Name: "Extra usage", Balance: &left, Unit: unit, Aside: true})
+		out = append(out, QuotaWindow{Name: "Extra usage", Balance: &left, Unit: unit, Aside: true, noShare: true})
 	}
 	return "", out, nil
 }
@@ -1066,6 +1075,10 @@ func planKeyWindows(ctx context.Context, p Provider, src planQuotaSource, key st
 	}
 	if src.url == mistralBudgetURL {
 		plan, ws, err = mistralKeyWindows(ctx, src, key)
+		return plan, ws, false, err
+	}
+	if src.url == fireworksAPI {
+		plan, ws, err = nexusKeyWindows(ctx, key)
 		return plan, ws, false, err
 	}
 	plan, ws, err = planWindows(ctx, src, key)

@@ -194,8 +194,8 @@ func (s *Server) CheckPipeline(ctx context.Context, kind string) PipelineCheck {
 				if kind == PipelineSpeech {
 					c.Error = "Text to speech is off"
 				}
-			} else if speechEnded(api) {
-				c.Error = speechEndedSaid
+			} else {
+				c.Error = audioNone(api, c.Error)
 			}
 			return c
 		}
@@ -249,7 +249,7 @@ func (s *Server) checkSearch(ctx context.Context, c *PipelineCheck) {
 	for _, a := range provider.SearchAPIs() {
 		ones = append(ones, one{a.Name(), func(ctx context.Context) error { return s.checkSearchAPI(ctx, a, query) }})
 	}
-	if settings.Shared().Searcher != "off" {
+	if settings.Ref().Searcher != "off" {
 		if p, model, ok := searcher(); ok {
 			by := one{searcherName(p, model), func(ctx context.Context) error {
 				ctx, cancel := sideDeadline(context.WithValue(ctx, searchingKey{}, true), "search", searchTimeout, searchWaitMost)
@@ -257,7 +257,7 @@ func (s *Server) checkSearch(ctx context.Context, c *PipelineCheck) {
 				_, _, err := s.searchBy(ctx, p, model, query, searchEffort(p, model))
 				return err
 			}}
-			if settings.Shared().SearchFirst == settings.SearchFirstAPI {
+			if settings.Ref().SearchFirst == settings.SearchFirstAPI {
 				ones = append(ones, by)
 			} else {
 				ones = append([]one{by}, ones...)
@@ -273,7 +273,7 @@ func (s *Server) checkSearch(ctx context.Context, c *PipelineCheck) {
 	for i, o := range ones {
 		wg.Go(func() {
 			start := time.Now()
-			err := o.ask(ctx)
+			err := unbroken("a check of "+o.name, func() error { return o.ask(ctx) })
 			r := SearchCheck{Name: o.name, OK: err == nil, Millis: time.Since(start).Milliseconds()}
 			if err != nil {
 				r.Error = err.Error()

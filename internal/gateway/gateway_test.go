@@ -454,7 +454,9 @@ func TestWrongEndpoint(t *testing.T) {
 		{400, `{"type":"error","error":{"type":"ModelError","message":"Model grok-4.7 is not supported for format anthropic"}}`, true},
 		{400, `{"type":"error","error":{"type":"invalid_request_error","message":"Model does not support this protocol."}}`, true},
 		{400, "no model endpoints available given user constraints\n", true}, // Copilot's /v1/messages (#754)
-		{400, toolsOnChatRefused, true}, // a relay (#1308)
+		{400, toolsOnChatRefused, true},           // a relay (#1308)
+		{400, toolsConflictRefusal("high"), true}, // OpenAI's newer words (#2670)
+		{400, toolsConflictRefusal(""), true},
 		{400, agentRouterRefusal, true}, // in Chinese (#3766)
 		{400, agentRouterEscaped, true}, // escaped (#1669)
 		{400, `{"error":{"message":"模型 gpt-5.6-sol 不支持 /v1/chat/completions 接口"}}`, true}, // its first clause alone
@@ -468,6 +470,11 @@ func TestWrongEndpoint(t *testing.T) {
 		// sub2api's 403 for a group not let dispatch Messages (Sidrune AI,
 		// 11-20)
 		{403, sub2apiNoDispatch, true},
+		// ccodes.dev's 403 for a model it serves on Chat alone, and the one
+		// for a model the key's group lacks altogether (12-27)
+		{403, ccodesNoMessages, true},
+		{403, `{"error":{"message":"当前模型在这个分组不支持 /v1/messages；请改用 /v1/chat/completions"}}`, true}, // its words alone
+		{403, ccodesNotInGroup, false},
 		// new-api's words for a model no channel serves (written from
 		// memory, not from the report): the model, not the API
 		{400, `{"error":{"message":"当前分组 default 下对于模型 gone 无可用渠道"}}`, false},

@@ -271,7 +271,8 @@ type QuotaWindow struct {
 	// noShare is set on a window set aside whose used the plugin left
 	// out: its Used is 0 for want of a share said, not a reading at 0, so
 	// quota history keeps no line for it (#4825). The card still tells
-	// the row's text and routing still sets it aside.
+	// the row's text and routing still sets it aside. A wallet's row
+	// (Balance) has no share either.
 	noShare bool
 }
 
@@ -312,6 +313,10 @@ type SubscriptionQuota struct {
 	// account's balance with others (balance_shared.go): the name of the
 	// first of them, whose card shows it once for all
 	SharedBalance string `json:"sharedBalance,omitempty"`
+	// MaybeShared is set on a key whose Balance may be the same account's
+	// as another card's of the provider, about the same and nothing
+	// telling them apart yet (balance_shared.go): not to be added up
+	MaybeShared bool `json:"maybeShared,omitempty"`
 	// CreditsPool is set on each ChatGPT account whose Balance is its
 	// workspace's credits, another account of that workspace being signed
 	// in too (credits_pool.go): the name of the first of them, the same on
@@ -471,9 +476,9 @@ type SubscriptionQuota struct {
 	// In-process read order, separate from the vendor's ReadAt and never
 	// persisted: restarting starts a new sequence.
 	readSeq uint64
-	// wideBalance marks a balance that is the account's, not the key's
-	// own (balanceAccountWide)
-	wideBalance bool
+	// whose is what a key's balance query told of whose the balance is
+	// (balance_shared.go)
+	whose whoseBalance
 	// glmPlan marks a key's quota read from the GLM Coding Plan endpoint,
 	// including custom providers. Only these can share ZCode's allowance.
 	glmPlan bool
@@ -786,7 +791,7 @@ func SubscriptionUsageReading() bool {
 // visibleQuotas drops accounts removed from magpie since the last refresh.
 func visibleQuotas(all []SubscriptionQuota) []SubscriptionQuota {
 	hidden := map[string]bool{}
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	var chosen map[string]map[string]bool
@@ -935,7 +940,7 @@ func fetchUsage(ctx context.Context, pass *usagePass, soon func(out []Subscripti
 	defer cancel()
 	// each account asked through its own proxy, if it has one (#237)
 	proxies := map[string]string{}
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		proxies[p.ID] = p.Proxy
 	}
 	via := func(id string) context.Context { return netproxy.With(ctx0, proxies[id]) }
@@ -943,12 +948,12 @@ func fetchUsage(ctx context.Context, pass *usagePass, soon func(out []Subscripti
 	// and loginQuota ask each so)
 	viaLogin := func(id, user string) context.Context { return ViaLogin(ctx0, id, user) }
 	hidden := map[string]bool{}
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		hidden[p.ID] = p.Hidden || p.Off // switched off: not asked either
 	}
 	if r, ok := refreshing(ctx); ok {
 		// one card read again: the others not asked
-		for _, p := range storedFile().Providers {
+		for _, p := range storedProviders() {
 			hidden[p.ID] = hidden[p.ID] || p.ID != r.provider
 		}
 		for _, id := range []string{"claude", "cursor", "grok", "codex", "copilot", "kiro", "zcode", wbCN.id, wbAI.id, CommandCodePlanID, "qoder", QoderCNID, "zed", "devin", "factory", MiMoID, ChatGPTAPIID, "gemini", "antigravity"} {
@@ -1871,25 +1876,19 @@ func codexSpendWindow(u codexUsage) (QuotaWindow, bool) {
 		return QuotaWindow{}, false
 	}
 	l := u.SpendControl.IndividualLimit
-	limit, ok1 := finiteNumber(l.Limit)
-	used, ok2 := finiteNumber(l.Used)
+	limit, ok1 := number(l.Limit)
+	used, ok2 := number(l.Used)
 	if !ok1 || !ok2 || limit <= 0 || used < 0 {
 		return QuotaWindow{}, false
 	}
 	w := QuotaWindow{Name: CodexSpendLimit, Used: min(100, used/limit*100), Amount: used, Limit: limit, Unit: codexSpendUnit(l.Unit)}
-	if at, ok := finiteNumber(l.ResetAt); ok && at > 0 {
+	if at, ok := number(l.ResetAt); ok && at > 0 {
 		t := time.Unix(int64(at), 0)
 		w.ResetsAt = &t
-	} else if after, ok := finiteNumber(l.ResetAfter); ok && after > 0 {
+	} else if after, ok := number(l.ResetAfter); ok && after > 0 {
 		w.ResetSecs = int64(after)
 	}
 	return w, true
-}
-
-// finiteNumber is number, for a finite one only.
-func finiteNumber(v any) (float64, bool) {
-	n, ok := number(v)
-	return n, ok && !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
 // codexSpendUnit is a spend limit's unit as a window says it: "credit"

@@ -263,7 +263,7 @@ func SetSwitchOnly(id string, on bool) error {
 // Code configurations saved before the choice existed (#8542; Claude's,
 // xiaoyumuxi on Discord) had none, and keep #1907's automatic switch.
 // agy keeps its off-by-default choice (#1908).
-func (p Provider) AutoSwitchOn() bool {
+func (p *Provider) AutoSwitchOn() bool {
 	if slices.Contains(switchedAgents, p.ID) {
 		return !p.AutoSwitchSet || p.AutoSwitch
 	}
@@ -275,7 +275,7 @@ func (p Provider) AutoSwitchOn() bool {
 // the user turn it off here; outside it the switch is KeepLogin, and the
 // ordinary failover and sign-in rules are unchanged.
 func autoSwitchOn(agent string) bool {
-	for _, p := range storedFile().Providers {
+	for _, p := range storedProviders() {
 		if p.ID == agent {
 			return !p.SwitchOnly || p.AutoSwitchOn()
 		}
@@ -309,6 +309,48 @@ func SetAutoSwitch(id string, on bool) error {
 	}
 	p.AutoSwitch = on
 	return Save(*p)
+}
+
+// SwitchSoonest is the SwitchNext that moves the sign-in to the account
+// whose longest allowance resets soonest: what it has left is lost first.
+const SwitchSoonest = "soonest"
+
+// SetSwitchNext is which account magpie moves Codex's or Claude Code's
+// sign-in to when the one it is on is spent, under Only switch: "" the
+// next in the list's order, SwitchSoonest the one whose longest allowance
+// resets soonest (nidhogg1024 on X). Without Only switch the accounts'
+// Routing says which takes the requests, so it can't be set there.
+func SetSwitchNext(id, next string) error {
+	p, err := Find(id)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(switchedAgents, p.ID) || p.Account == nil || p.Account.Agent != p.ID {
+		return fmt.Errorf("magpie switches no sign-in of %s's by itself this way", p.Name)
+	}
+	if next != "" && next != SwitchSoonest {
+		return fmt.Errorf("unknown order %q: use %q, or none for the list's order", next, SwitchSoonest)
+	}
+	if next != "" && !p.SwitchOnly {
+		return fmt.Errorf("turn on \"Only switch %s's sign-in\" first: without it the accounts' Routing says which is used", loginAgentName(p.ID))
+	}
+	p.SwitchNext = next
+	return Save(*p)
+}
+
+// soonest says whether the sign-in is moved to the account whose longest
+// allowance resets soonest: only under SwitchOnly, whatever was chosen
+// before that was unticked.
+func (p *Provider) soonest() bool { return p.SwitchOnly && p.SwitchNext == SwitchSoonest }
+
+// switchesSoonest is soonest for agent's subscription.
+func switchesSoonest(agent string) bool {
+	for _, p := range storedProviders() {
+		if p.ID == agent {
+			return p.soonest()
+		}
+	}
+	return false
 }
 
 // SetRestartApp has magpie restart the Codex app's app-server when it

@@ -247,6 +247,9 @@ func TestBedrockBetas(t *testing.T) {
 type gptBedrock struct {
 	bedrock
 	responses bool
+	// refusal is its answer to tools with this effort on Chat, in place of
+	// toolsEffortRefusal
+	refusal func(effort string) string
 }
 
 const toolsEffortRefusal = `{"error":{"code":null,"message":"Amazon Bedrock: Function tools with reasoning_effort are not supported for global.openai.gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","param":null,"type":"invalid_request_error"}}`
@@ -264,6 +267,10 @@ func (b *gptBedrock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, tools := m["tools"]; tools && m["reasoning_effort"] != "none" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
+			if e, _ := m["reasoning_effort"].(string); b.refusal != nil {
+				io.WriteString(w, b.refusal(e))
+				return
+			}
 			io.WriteString(w, toolsEffortRefusal)
 			return
 		}

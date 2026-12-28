@@ -40,6 +40,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/lazyre"
 )
@@ -290,12 +291,8 @@ func writeOMBIndex(path string, put map[string]map[string]any, drop []string) er
 	if raw == nil {
 		// made private first, as OpenMausBot makes it: the write keeps
 		// the mode of the file it replaces
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := appdir.WriteNew(path, nil); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
-		}
-		if f != nil {
-			f.Close()
 		}
 	}
 	return edit.WriteAtomic(path, out.Bytes())

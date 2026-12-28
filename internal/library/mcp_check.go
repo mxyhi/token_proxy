@@ -21,11 +21,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/redirect"
 	"github.com/yetone/magpie/internal/tooldefaults"
 	"github.com/yetone/magpie/internal/wslrun"
 )
@@ -121,7 +123,55 @@ const checkAtOnce = 4
 
 const mcpProtocol = "2025-06-18"
 
-var checkClient = &http.Client{Transport: checkTransport()}
+// checkClient sends the requests to the servers with an address, the
+// hub's too. One that carries the user's own headers, or magpie's token, is
+// followed through a redirect at the server's own origin alone.
+var checkClient = &http.Client{Transport: checkTransport(), CheckRedirect: redirect.Unless(ownHeaders)}
+
+// ownHeaders says whether a request to a server holds more than what the
+// protocol has every client send: a key, whatever its header's name.
+func ownHeaders(h http.Header) bool {
+	for k := range h {
+		switch k = http.CanonicalHeaderKey(k); k {
+		case "Accept", "Content-Type", "User-Agent",
+			"Mcp-Session-Id", "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name":
+		default:
+			if !strings.HasPrefix(k, "Mcp-Param-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// errEndpoint is an SSE server's stream naming another origin to post to.
+var errEndpoint = errors.New("its event stream names another server to post to")
+
+// sseEndpoint is where the event stream res of the server at at says to
+// post to: at the server's own origin, or the one its stream was
+// redirected to, as the MCP SDKs have it. The user's headers go there with
+// each call, and so do the calls' arguments.
+func sseEndpoint(at string, res *http.Response, said string) (*url.URL, error) {
+	base, err := url.Parse(at)
+	if err != nil {
+		return nil, err
+	}
+	to, err := base.Parse(strings.TrimSpace(said))
+	if err != nil {
+		return nil, err
+	}
+	redirect.Secure(base, to)
+	if redirect.SameOrigin(base.Scheme, base.Host, to.Scheme, to.Host) {
+		return to, nil
+	}
+	if r := res.Request; r != nil && r.URL != nil {
+		redirect.Secure(r.URL, to)
+		if redirect.SameOrigin(r.URL.Scheme, r.URL.Host, to.Scheme, to.Host) {
+			return to, nil
+		}
+	}
+	return nil, fmt.Errorf("%w (%s://%s)", errEndpoint, to.Scheme, to.Host)
+}
 
 func checkTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
@@ -935,7 +985,7 @@ func checkStdioAt(ctx context.Context, s *Server, distro string) ServerHealth {
 // router, or Codex on magpie: mcp_run.go), it doesn't, and the page says
 // to keep it direct. A server that exits in the project folder too is h.
 func inProject(ctx context.Context, s *Server, h ServerHealth) ServerHealth {
-	dir, err := os.MkdirTemp("", "magpie-mcp-project-")
+	dir, err := appdir.MkdirTemp("", "magpie-mcp-project-")
 	if err != nil {
 		return h
 	}
@@ -1042,7 +1092,7 @@ func checkStdioIn(ctx context.Context, s *Server, distro, dir string) ServerHeal
 			var m rpcMsg
 			// a line that isn't JSON-RPC is a server logging to the wrong
 			// stream; agents pass over it too
-			if json.Unmarshal(sc.Bytes(), &m) != nil {
+			if m.read(sc.Bytes()) != nil {
 				continue
 			}
 			select {
@@ -1217,9 +1267,18 @@ func refused(res *http.Response) ServerHealth {
 }
 
 func statusHealth(res *http.Response) ServerHealth {
-	h := failed("http", res.Status)
+	h := failed("http", res.Status+pointsTo(res))
 	h.Code = res.StatusCode
 	return h
+}
+
+// pointsTo is what an answer's status is told with when it is a redirect
+// that wasn't followed: the address the server may have moved to.
+func pointsTo(res *http.Response) string {
+	if to := redirect.Where(res); to != "" {
+		return ": it redirects to " + to + ", where its headers and sign-in aren't sent"
+	}
+	return ""
 }
 
 // httpSession is a connection to a streamable HTTP server: its headers,
@@ -1535,7 +1594,7 @@ func replyOf(res *http.Response, id int, notes *callNotes, answer func(context.C
 				continue
 			}
 			var m rpcMsg
-			if json.Unmarshal([]byte(e.data), &m) != nil {
+			if m.view([]byte(e.data)) != nil {
 				continue
 			}
 			if m.is(id) {
@@ -1558,7 +1617,7 @@ func replyOf(res *http.Response, id int, notes *callNotes, answer func(context.C
 		return nil, err
 	}
 	var m rpcMsg
-	if err := json.Unmarshal(b, &m); err != nil {
+	if err := m.view(b); err != nil {
 		return nil, fmt.Errorf("not an MCP reply (%s): %s", ct, snippet(b))
 	}
 	return &m, nil
@@ -1658,8 +1717,7 @@ func checkSSE(ctx context.Context, s *Server) ServerHealth {
 			return *h
 		}
 		if e.name == "endpoint" {
-			base, _ := url.Parse(s.URL)
-			endpoint, err = base.Parse(strings.TrimSpace(e.data))
+			endpoint, err = sseEndpoint(s.URL, res, e.data)
 			if err != nil {
 				return failed("protocol", "endpoint: "+err.Error())
 			}
@@ -1699,7 +1757,7 @@ func checkSSE(ctx context.Context, s *Server) ServerHealth {
 				return nil, h
 			}
 			var m rpcMsg
-			if json.Unmarshal([]byte(e.data), &m) == nil && m.is(id) {
+			if m.view([]byte(e.data)) == nil && m.is(id) {
 				return &m, nil
 			}
 		}

@@ -30,12 +30,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
 )
@@ -383,17 +385,19 @@ func wbUnique() string {
 // wbWriteLikeApp writes b to p as the app does: a temp file beside it, in
 // p's mode (0600 when new), on the disk before it is renamed over p. The
 // mode is set after the create, which the umask would narrow (#9390: a
-// 0644 file left 0600 under umask 077), as steady.WriteFile sets its.
+// 0644 file left 0600 under umask 077), as steady.WriteFile sets its. On
+// Windows no mode says who may read it: it is the user's alone there.
 func wbWriteLikeApp(p string, b []byte) error {
 	mode := os.FileMode(0o600)
 	if fi, err := os.Stat(p); err == nil {
 		mode = fi.Mode().Perm()
 	}
-	tmp := filepath.Join(filepath.Dir(p), "."+filepath.Base(p)+"."+wbUnique()+".tmp")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	mine := mode&0o077 == 0 || runtime.GOOS == "windows"
+	f, err := appdir.CreateBeside(p, "."+filepath.Base(p)+"."+strconv.Itoa(os.Getpid())+".*.tmp", mine)
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	_, err = f.Write(b)
 	if err == nil {
 		err = f.Chmod(mode)

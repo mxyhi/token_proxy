@@ -7,12 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/groupshare"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // `magpie group token <id>` prints a share's management token, or writes
@@ -106,16 +106,14 @@ func TestGroupTokenCLI(t *testing.T) {
 	if out, err := run("token", "fast"); err != nil || out != tok+"\n" {
 		t.Fatalf("the token alone on stdout: %v", err)
 	}
-	file := filepath.Join(t.TempDir(), "token")
+	file := filepath.Join(testenv.OtherDrive(t), "token")
 	if out, err := run("token", "fast", "--out", file); err != nil || out != "" {
 		t.Fatalf("--out: %v, %d bytes on stdout", err, len(out))
 	}
 	if b, _ := os.ReadFile(file); string(b) != tok+"\n" {
 		t.Fatal("--out wrote something else")
 	}
-	if fi, _ := os.Stat(file); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
-		t.Fatalf("--out is %v, want 0600", fi.Mode())
-	}
+	testenv.OnlyMine(t, file)
 	if _, err := run("token", "fast", "--out", file); err == nil {
 		t.Fatal("--out wrote over a file")
 	}

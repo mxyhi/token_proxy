@@ -3,6 +3,11 @@
 // first page.
 let usageHidOpen = false; // the hidden agents shown under their line
 
+// the Codexes here before 0.163 or of no known version, said on the Context
+// tab (context.js) and over an agent's compacting (agentcompact.js): here,
+// as the tray panel has the second without the first's script
+window.codexHeld = (held) => t("{who}: the share needs Codex 0.163 or later; until it's updated magpie writes only async_compaction = true, at 65%", { who: held.map((r) => t({ app: "Codex app", ide: "Codex editor extension", wsl: "Codex in WSL" }[r.kind] || "Codex CLI") + (r.version ? " " + r.version : "")).join(", ") });
+
 // What was read back from the archive, by "<date>/<id>": the archive's
 // copy, or {busy} while it is read, or {error}.
 const archivedCalls = new Map();
@@ -781,17 +786,22 @@ function renderCosts() {
 // sharedBalances (keyCards): the keys magpie found to read one account's
 // balance (sharedBalance, the first one's name) as one card, the first's,
 // with the keys it stands for (sharedKeys): mimi on Discord, a site's three
-// keys each showing the account's $8.39 and its curve. Keys that read
-// their own, or another account's, stay each its own.
+// keys each showing the account's $8.39 and its curve. The balance is as
+// the last of them read it. Keys that read their own, or another account's,
+// stay each its own.
 function sharedBalances(list) {
   if (!list.some((q) => q.sharedBalance)) return list;
   const same = (a, b) => a.provider === b.provider && (a.from || "") === (b.from || "") && a.sharedBalance === b.sharedBalance;
+  // one read now before one kept from earlier (asOf), then the later
+  const at = (q) => Date.parse(q.readAt || q.asOf) || 0;
+  const newer = (a, b) => !a.asOf === !b.asOf ? at(a) > at(b) : !a.asOf;
   const out = [];
   for (const q of list) {
     if (!q.sharedBalance) { out.push(q); continue; }
     const of = list.filter((x) => x.sharedBalance && same(x, q));
     if (of[0] !== q) continue;
-    out.push(of.length > 1 ? { ...q, sharedKeys: of.map((x) => x.user) } : q);
+    const { balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked } = of.reduce((a, b) => newer(b, a) ? b : a);
+    out.push(of.length > 1 ? { ...q, balance, balanceSplit, balanceTrend, asOf, readAt, readError, readDeferred, readWhenAsked, sharedKeys: of.map((x) => x.user) } : q);
   }
   return out;
 }
@@ -862,8 +872,11 @@ function sharedKeysNote(q) {
   return s;
 }
 // keysSum: the keys' balances added up, written as theirs are ("$12.50"),
-// when each is one amount in the same currency; "" otherwise
+// when each is one amount in the same currency; "" otherwise, and when two
+// may be one account's and nothing tells yet (maybeShared, #4413): no sum
+// rather than one that may count the same money twice
 function keysSum(subs) {
+  if (subs.some((q) => q.maybeShared)) return "";
   let total = 0, unit = null;
   for (const q of subs) {
     const m = !q.error && !q.balanceParts?.length && (q.balance || "").match(/^([^\d-]*)(-?\d[\d,]*(?:\.\d+)?)(\D*)$/);
@@ -880,9 +893,9 @@ function keysSum(subs) {
 // card adds them, else the key in use's.
 function rowBalance(p) {
   if (p.account || featuresOff.has("usage")) return "";
-  const cards = sharedBalances((quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error));
+  const read = (quotas || []).filter((q) => q.provider === p.id && !q.from && q.balance && !q.error), cards = sharedBalances(read);
   if (cards.length < 2) return cards[0]?.balance || "";
-  const on = p.keyList?.find((k) => k.active), own = on && cards.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
+  const on = p.keyList?.find((k) => k.active), own = on && read.find((q) => q.key ? q.key === on.id : q.user === keyShown(on));
   return keysSum(cards) || own?.balance || "";
 }
 // markBalances puts it on the rows drawn, after the list or a read of
@@ -922,16 +935,16 @@ function quotaWho(q) {
     u.title = ks.text;
     out.push(u);
   } else if (q.alias) {
-    const a = el("span", "user quota-alias" + (q.named ? " own-name" : ""), q.alias);
+    const a = el("span", "user quota-alias" + (q.named ? " own-name" : q.alias !== q.seat ? " acct-raw" : ""), q.alias);
     a.title = q.user ? q.alias + " · " + q.user : q.alias;
     out.push(a);
     if (q.user) {
-      const u = el("span", "quota-of", q.user);
+      const u = el("span", "quota-of acct-raw", q.user);
       u.title = q.user;
       out.push(u);
     }
   } else if (q.user) {
-    const u = el("span", "user", q.user);
+    const u = el("span", "user" + (q.user !== q.name ? " acct-raw" : ""), q.user);
     u.title = q.user;
     out.push(u);
   }
@@ -1103,7 +1116,7 @@ function usageSorted(groups, id) {
   const cost = (g) => typeof g.cost === "number" && !(g.unpriced && !g.cost) ? g.cost : -1;
   const key = { tokens: (g) => usageTokens(g), cost, calls: (g) => g.calls || 0 }[by];
   return [...groups].sort((a, b) => {
-    if (by === "name") return !a.name - !b.name || name(a).localeCompare(name(b), intlLang(), { numeric: true, sensitivity: "base" });
+    if (by === "name") return !a.name - !b.name || byWords(name(a), name(b), { numeric: true, sensitivity: "base" });
     return key(b) - key(a) || usageTokens(b) - usageTokens(a) || (b.calls || 0) - (a.calls || 0);
   });
 }
@@ -1496,7 +1509,7 @@ function renderUsage() {
     // account Hide accounts hides
     // so is the name the user gave an account (Name is AccountShownOf)
     const own = id === "usageKeys" || id === "usageAccounts" && !!g.account && !!accountNameOf(provById(g.provider), g.account);
-    who.append(el("div", "name" + (g.name ? own ? " own-name" : "" : " faint"), g.name || t("account not recorded")));
+    who.append(el("div", "name" + (g.name ? own ? " own-name" : id === "usageAccounts" && g.account ? " acct-raw" : "" : " faint"), g.name || t("account not recorded")));
     const sub = [];
     if (g.sub) sub.push(g.provider === "session-unknown" && g.sub === "Local session" ? t("Local session") : g.sub);
     sub.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: g.calls }));
@@ -5686,9 +5699,6 @@ function renderUsageTab() {
 }
 
 const sessDays = () => SESS_RANGES.find(([id]) => id === sessRange)[2];
-// two answers are the same: with the tags api read them under (readTags in
-// app.js), only when they are one object
-const sameRead = (a, b) => a === b || !(readTags.has(a) && readTags.has(b)) && JSON.stringify(a) === JSON.stringify(b);
 // loadSessions reads the Sessions afresh. A first read under way for the
 // same range and filters is joined, not asked again: the page's open and
 // the window's first refresh each began one, five long reads and two
@@ -6915,13 +6925,15 @@ function lineUpBars(groups) {
   // every list's columns unset, then all read, then all set: a layout or
   // two for all of them, not one for each row
   for (const b of groups.flat()) {
-    b.classList.remove("us-stack");
+    b.classList.remove("us-stack", "us-under");
     for (const v of ["--us-num", "--us-cost", "--us-act"]) b.style.removeProperty(v);
   }
   const phone = document.body.classList.contains("web") && matchMedia(USAGE_PHONE).matches;
   const set = groups.map((boxes) => {
     const w = { num: 0, cost: 0, act: 0 }, rows = [];
+    let act = Infinity; // the first list's own, with another under it
     for (const b of boxes) {
+      if (b === boxes[1]) act = w.act;
       b.usW = b.offsetWidth;
       if (!b.usW) continue;
       const own = [...b.querySelectorAll(".row.us-bars")];
@@ -6933,12 +6945,23 @@ function lineUpBars(groups) {
         }
       }
     }
-    return { boxes, w, rows };
+    return { boxes, w, rows, act };
   }).filter((g) => g.rows.length);
   for (const { boxes, w } of set) for (const b of boxes) for (const k in w) b.style.setProperty("--us-" + k, Math.ceil(w[k]) + "px");
   // a row wider than its list has no room for its bar's 5em
-  for (const { boxes, rows } of set) {
-    if (phone || rows.some((r) => r.scrollWidth > r.clientWidth + 0.5)) for (const b of boxes) b.classList.add("us-stack");
+  const over = ({ rows }) => rows.some((r) => r.scrollWidth > r.clientWidth + 0.5);
+  for (const g of set) {
+    // the hidden rows opened under the Agents list bring a wide Unhide: where
+    // only that has no room it goes under their names, so opening them
+    // doesn't make each row above it taller (#2276)
+    if (!phone && g.act < g.w.act && over(g)) for (const b of g.boxes) {
+      b.style.setProperty("--us-act", Math.ceil(g.act) + "px");
+      b.classList.add("us-under");
+    }
+    if (phone || over(g)) for (const b of g.boxes) {
+      b.classList.remove("us-under");
+      b.classList.add("us-stack");
+    }
   }
 }
 

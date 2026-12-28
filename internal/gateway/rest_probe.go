@@ -73,7 +73,7 @@ var restProbes = struct {
 // the network, and long enough for the first ask to come before it ends.
 // A Retry-After the vendor sent with it is its word on when to ask again,
 // which a list asked sooner would go around.
-func probeable(c candidate, r Rest, header http.Header, now time.Time) bool {
+func probeable(c *candidate, r Rest, header http.Header, now time.Time) bool {
 	if c.p.Account != nil || r.Model != "" || r.Key != c.restKey() || !c.p.ListAsks() {
 		return false
 	}
@@ -258,8 +258,9 @@ func (s *Server) probeDue(ctx context.Context, asks *sync.WaitGroup, now time.Ti
 		asks.Add(1)
 		go func() {
 			defer asks.Done()
+			defer contained("the end of a look whether a provider still rests")
 			c, done := context.WithTimeout(ctx, restProbeWait)
-			err := listForProbe(c, pr.p)
+			err := unbroken("a look whether a provider still rests", func() error { return listForProbe(c, pr.p) })
 			done()
 			if ctx.Err() != nil {
 				return

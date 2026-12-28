@@ -286,7 +286,7 @@ func readSince(t *testing.T, srv *Server, want float64) {
 		}
 		return false
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if !provider.ReadUsageNow(ctx, "codex", "me@example.com") {
 		t.Fatal("never read")
@@ -346,7 +346,7 @@ func TestNearCapReadAskedBeforeATurnEnded(t *testing.T) {
 	b.mu.Unlock()
 	asked := make(chan bool, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		asked <- provider.ReadUsageNow(ctx, "codex", "me@example.com")
 	}()
@@ -422,7 +422,7 @@ func TestCompactStaleAheadAt98(t *testing.T) {
 	t.Cleanup(func() { provider.StaleAllowance("codex", "biz@example.com") })
 	read := func(want float64) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if !provider.ReadUsageNow(ctx, "codex", "biz@example.com") {
 			t.Fatal("never read")

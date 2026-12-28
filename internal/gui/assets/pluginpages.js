@@ -372,10 +372,12 @@
     // a reload of a plugin's page, or the one the window was left on,
     // comes back to it once its tab is there; the one left on not when
     // it is left out of the sidebar, as a built-in page (start.js's
-    // startWant, from the page the window started on)
-    if (view === startView && !opened) {
+    // startWant, from the page the window started on). Come before start.js
+    // has run, neither is there yet, and there is nothing to do: the page
+    // is among those start.js can open on, and it opens it (#11257)
+    if (view === (window.startView ?? view) && !opened) {
       opened = true;
-      if (pages.has(startWant)) show(startWant);
+      if (pages.has(window.startWant)) show(startWant);
     }
   }
   let opened = false;

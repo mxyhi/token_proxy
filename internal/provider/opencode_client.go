@@ -24,6 +24,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/uncpath"
 )
 
 // OpenCodeVersion is the oldest OpenCode release magpie says it is to
@@ -255,7 +256,7 @@ func OpenCodeSession(h http.Header, u string) {
 // sends it, which a model can still read back. A Zen free
 // model Go doesn't list stays one, for Zen's free tier asks it when Go
 // refuses it (RetryOpenCodeFreeOnZen).
-func (p Provider) OpenCodeFree(model string) bool {
+func (p *Provider) OpenCodeFree(model string) bool {
 	return p.IsOpenCode() && zenFreeModel(model) && !p.openCodeGoLists(model)
 }
 
@@ -272,7 +273,7 @@ func zenFreeModel(model string) bool {
 
 // openCodeGoLists says p is at OpenCode Go's gateway and models.dev's
 // opencode-go lists model.
-func (p Provider) openCodeGoLists(model string) bool {
+func (p *Provider) openCodeGoLists(model string) bool {
 	if !p.atOpenCodeGo() {
 		return false
 	}
@@ -281,7 +282,7 @@ func (p Provider) openCodeGoLists(model string) bool {
 }
 
 // atOpenCodeGo says p is at OpenCode Go's gateway, on one of its APIs.
-func (p Provider) atOpenCodeGo() bool {
+func (p *Provider) atOpenCodeGo() bool {
 	return slices.ContainsFunc([]string{p.Chat, p.Responses, p.Anthropic}, func(u string) bool { return openCodeGateway(u) == "go" })
 }
 
@@ -289,7 +290,7 @@ func (p Provider) atOpenCodeGo() bool {
 // Go's gateway: one models.dev's opencode-go prices at nothing on every
 // count (beam-free, hy4-flash-free), as Go's own list gives no monthly
 // usage for it. Go's windows don't count it (#7496).
-func (p Provider) openCodeGoFree(model string) bool {
+func (p *Provider) openCodeGoFree(model string) bool {
 	if !p.atOpenCodeGo() {
 		return false
 	}
@@ -482,11 +483,16 @@ func OpenCodeProject(dir string) string {
 }
 
 // openCodeLocalDir is dir with ~ for the home folder and its links
-// resolved, as far as they resolve.
+// resolved, as far as they resolve. A folder on a stranger's computer
+// isn't looked at, here or by openCodeRepository: dir is what a request
+// says, and Windows would send that computer the user's sign-in.
 func openCodeLocalDir(dir string) string {
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
 		home, _ := os.UserHomeDir()
 		dir = home + dir[1:]
+	}
+	if uncpath.Refusal(dir) != "" {
+		return dir
 	}
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		return real
@@ -508,6 +514,9 @@ var (
 // and that one's commondir), its root, and the remote OpenCode names it by
 // (origin, else the first one listed) as host/path, "" when none.
 func openCodeRepository(dir string) (root, remote string, ok bool) {
+	if uncpath.Refusal(dir) != "" {
+		return "", "", false
+	}
 	for d := dir; ; {
 		dotGit := filepath.Join(d, ".git")
 		if fi, err := os.Stat(dotGit); err == nil {

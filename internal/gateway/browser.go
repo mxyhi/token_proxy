@@ -406,6 +406,26 @@ func browserUploadRefusal(args json.RawMessage) string {
 	return ""
 }
 
+// browserAddressRefusal is why the address browser_navigate's or
+// browser_tabs's args name isn't opened in the browser: a file: address on
+// another computer, which Windows would sign the user in to (uncpath). An
+// address that isn't a string, which the extension would make one of, is
+// refused.
+func browserAddressRefusal(args json.RawMessage) string {
+	var a map[string]json.RawMessage
+	if json.Unmarshal(args, &a) != nil || a["url"] == nil {
+		return "" // no address: the extension says so
+	}
+	var url string
+	if json.Unmarshal(a["url"], &url) != nil {
+		return "url is a string: the address to open"
+	}
+	if why := uncpath.AddressOnWindows(url); why != "" {
+		return "Magpie Browser " + why
+	}
+	return ""
+}
+
 // call hands a tool call to the extension and waits for its MCP result.
 func (b *browserRelay) call(ctx context.Context, session, tool string, args json.RawMessage) (json.RawMessage, error) {
 	c := b.forSession(session)
@@ -502,6 +522,11 @@ var browserKeyCheck = 5 * time.Second
 // a browser has connected is ordered after that read, never beside it
 // (#5569).
 func (c *browserConn) watchKey(ctx context.Context, each time.Duration) {
+	defer func() {
+		if panicked("the look at a browser's key", recover()) {
+			c.drop() // nothing looks from here
+		}
+	}()
 	t := time.NewTicker(each)
 	defer t.Stop()
 	for {
@@ -553,7 +578,12 @@ func (s *Server) browserExtension(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	for {
-		_, data, err := ws.Read(ctx)
+		// a picture is most of a megabyte, read into a buffer of its size
+		_, rd, err := ws.Reader(ctx)
+		if err != nil {
+			return
+		}
+		data, err := readSized(rd, 0)
 		if err != nil {
 			return
 		}
@@ -564,7 +594,8 @@ func (s *Server) browserExtension(w http.ResponseWriter, r *http.Request) {
 			Version string          `json:"version"`
 			Agent   string          `json:"agent"`
 		}
-		if json.Unmarshal(data, &m) != nil {
+		// Result is data's own bytes, which nothing writes again
+		if decodeJSONView(data, &m) != nil {
 			continue
 		}
 		switch {
@@ -710,17 +741,22 @@ func (s *Server) browserToolCall(r *http.Request, name string, raw json.RawMessa
 			return said(toolResult("Calls now go to "+c.id+" ("+c.name()+"). browser_tabs lists its tabs.", false))
 		}
 	}
-	if p.Name == "browser_upload" {
-		if why := browserUploadRefusal(p.Arguments); why != "" {
-			return said(toolResult(why, true))
-		}
+	why := ""
+	switch p.Name {
+	case "browser_upload":
+		why = browserUploadRefusal(p.Arguments)
+	case "browser_navigate", "browser_tabs":
+		why = browserAddressRefusal(p.Arguments)
+	}
+	if why != "" {
+		return said(toolResult(why, true))
 	}
 	out, err := s.browser.call(r.Context(), session, p.Name, p.Arguments)
 	if err != nil {
 		return said(toolResult(err.Error(), true))
 	}
-	var result map[string]any
-	if json.Unmarshal(out, &result) != nil || result["content"] == nil {
+	result := browserResult(p.Name, out)
+	if result["content"] == nil {
 		return toolResult("Magpie Browser answered with something that isn't a tool result: update it (magpie's Library → Magpie Browser)", true)
 	}
 	// with two browsers connected, the list of tabs says whose they are
@@ -802,6 +838,53 @@ func browserReloadHow(c *browserConn) string {
 	return "it is reloaded on chrome://extensions (edge://extensions in Edge): magpie has put the new one in its folder already"
 }
 
+// browserResult is out, the extension's answer to tool, nil for one that
+// isn't an object, as encoding/json reads it. A screenshot's picture is
+// out's own bytes, not a copy of most of a megabyte; everything else is a
+// copy, for what is kept of a page doesn't keep the picture beside it.
+func browserResult(tool string, out json.RawMessage) (result map[string]any) {
+	var top map[string]json.RawMessage
+	var parts []map[string]json.RawMessage
+	if tool != "browser_screenshot" || decodeJSONView(out, &top) != nil ||
+		len(top["content"]) == 0 || top["content"][0] != '[' || decodeJSONView(top["content"], &parts) != nil {
+		if json.Unmarshal(out, &result) != nil {
+			return nil
+		}
+		return result
+	}
+	result = make(map[string]any, len(top))
+	for name, raw := range top {
+		if name != "content" {
+			result[name] = owned(raw)
+		}
+	}
+	content := make([]any, len(parts))
+	for i, p := range parts {
+		if p == nil {
+			continue // null
+		}
+		part := make(map[string]any, len(p))
+		for name, raw := range p {
+			var data string
+			if name == "data" && raw[0] == '"' && decodeJSONFacts(raw, &data) == nil {
+				part[name] = data
+				continue
+			}
+			part[name] = owned(raw)
+		}
+		content[i] = part
+	}
+	result["content"] = content
+	return result
+}
+
+// owned is raw, a valid JSON value, as encoding/json reads it, sharing
+// nothing with raw.
+func owned(raw json.RawMessage) (v any) {
+	json.Unmarshal(raw, &v)
+	return v
+}
+
 // browserPicture is a picture of session's window (base64), at size (nil
 // for the window's), or why there is none.
 func (s *Server) browserPicture(r *http.Request, session string, size json.RawMessage) (data, why string) {
@@ -813,7 +896,7 @@ func (s *Server) browserPicture(r *http.Request, session string, size json.RawMe
 		Content []struct{ Type, Data string }
 		IsError bool
 	}
-	if json.Unmarshal(out, &shot) == nil && !shot.IsError {
+	if decodeJSONFacts(out, &shot) == nil && !shot.IsError {
 		for _, c := range shot.Content {
 			if c.Type == "image" && c.Data != "" {
 				return c.Data, ""

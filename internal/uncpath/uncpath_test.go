@@ -108,3 +108,81 @@ func TestRefusalIsWindows(t *testing.T) {
 		t.Errorf("refused on Linux: %s", why)
 	}
 }
+
+func TestElsewhere(t *testing.T) {
+	was := GOOS
+	t.Cleanup(func() { GOOS = was })
+	GOOS = "windows"
+	for _, c := range []struct {
+		p    string
+		own  string
+		want bool
+	}{
+		{`C:\Users\me\x`, `C:\Users\me`, false},
+		{`notes\x.txt`, `C:\Users\me`, false},
+		{`\\?\C:\Users\me\x`, `C:\Users\me`, false},
+		{`\\evil.example\share\x`, `C:\Users\me`, true},
+		{`//nas/share/x`, `C:\Users\me`, true},
+		{`\\127.0.0.1\c$\x`, `C:\Users\me`, true},
+		{`\\.\pipe\x`, `C:\Users\me`, true},
+		{`\\.\pipe\x`, `\\.\pipe`, true},
+		{`\\?\GLOBALROOT\Device\Mup\evil.example\x`, `\\evil.example\x`, true},
+		{`\\nas\share\x`, `\\NAS\proj`, false},
+		{`\\?\UNC\nas\share\x`, `\\nas\proj`, false},
+		{`\\nas2\share\x`, `\\nas\proj`, true},
+		{`\\wsl$\Ubuntu\home\me\x`, `\\wsl.localhost\Ubuntu\home\me`, false},
+		{`\\evil.example\share\x`, ``, true},
+	} {
+		if got := Elsewhere(c.p, `D:\app`, c.own); got != c.want {
+			t.Errorf("Elsewhere(%s, %s) = %v", c.p, c.own, got)
+		}
+	}
+	GOOS = "linux"
+	if Elsewhere(`//evil.example/share/x`) {
+		t.Error("only Windows opens such a path so")
+	}
+}
+
+// The addresses are as Edge on Windows 11 parsed them: what it took for the
+// host is what its \\host\share would be signed in to.
+func TestAddressOnWindows(t *testing.T) {
+	t.Setenv("USERDNSDOMAIN", "")
+	for _, u := range []string{
+		"file://evil.example/share/x.html",
+		"FILE://evil.example/share",
+		"file:evil.example/share",
+		"file:/evil.example/share",
+		"file:////evil.example/share",
+		"file://///evil.example/share",
+		`file:\\evil.example\share`,
+		"file:///.//evil.example/share",
+		"file:///a/%2E%2e//evil.example/share",
+		"file://evil%2eexample/share",
+		"file://me@evil.example/share",
+		"file://evil.example@80/share",
+		"file://./UNC/evil.example/share",
+		"file://?/UNC/evil.example/share",
+		"file://C:evil.example/share",
+		"file://93.184.216.34/share",
+		"view-source:file://evil.example/x",
+		"View-Source: view-source:file://evil.example/x",
+		" \u00a0\ufefffile://evil.example/x",
+		"\x01file://evil.example/x",
+		"\tfi\tle:/\n/evil.example/share",
+	} {
+		if AddressOnWindows(u) == "" {
+			t.Errorf("%q is opened", u)
+		}
+	}
+	for _, u := range []string{
+		"", "evil.example", "https://evil.example/file://evil.example/x", "http://localhost:3000", "about:blank",
+		"files.example/a", "view-source:https://evil.example/",
+		"file:///C:/Users/me/a.html", "file://C:/a.html", "file:/c|/a.html", "file:C:/a//b.html", "file:///C:",
+		"file:///Users/me/a//b.html", "file:///home/me/../you/a.html", "file:///",
+		"file://localhost/a.html", "file://nas/share/a.html", "file://nas.local/share", "file://192.168.1.9/share",
+	} {
+		if why := AddressOnWindows(u); why != "" {
+			t.Errorf("%q: %s", u, why)
+		}
+	}
+}

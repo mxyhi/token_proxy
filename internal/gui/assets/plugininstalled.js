@@ -43,9 +43,33 @@ window.pmInstalled = function ({ es, st, everything, entryOf, kindOf, srcOf, nam
 // Draw Installed's body keeping the sticky filter bar (.pm-listhead.pm-bar)
 // in place across redraws while its pills/counts haven't changed, so
 // switching to Plugins never flashes the top bar (chen on Discord).
-let instBar = null, instBarKey = "", instFill = () => {};
+let instBar = null, instBarKey = "", instFill = () => {}, instAsk = null;
+
+// Check for updates, in that bar left of Origin, so it is in one place and
+// in sight however far the list is scrolled (chen on Discord). The bar stays
+// through a check, so what the button says changes in it (say): it isn't
+// disabled, which would take the keyboard off it, and never narrower than it
+// was, so the bar doesn't wrap another way for the word Checking…
+function instCheck() {
+  const b = el("button", "pm-check"), word = el("span");
+  b.type = "button";
+  b.append(word);
+  const say = ({ all, off, title, run }) => {
+    const spin = b.querySelector(".spin");
+    if (all !== !!spin) {
+      b.style.minWidth = all && b.offsetWidth ? Math.ceil(b.getBoundingClientRect().width) + "px" : "";
+      all ? b.prepend(el("span", "spin")) : spin.remove();
+    }
+    const says = all ? t("Checking…") : t("Check for updates");
+    if (word.textContent !== says) word.textContent = says;
+    b.title = title;
+    b.setAttribute("aria-disabled", String(off));
+    b.onclick = () => { if (!off) run(); };
+  };
+  return { b, say };
+}
 window.pmDrawInstalled = function (ctx) {
-  const { body, mine, failed, busy, held, checking, checked, checkedAt, upProg, idleAsk, setIdleAsk, inst, everything, entryOf, kindOf, srcOf, name, onNPM, isGit, newer, gitBehind, shownName, installedRow, ORDER, SOURCES, kindStrip, originButton, logo, act, checkUpdates, cload, drawBody, skeleton, lang, toDiscover } = ctx;
+  const { body, mine, own, failed, busy, held, checking, checked, checkedAt, upProg, idleAsk, setIdleAsk, inst, everything, entryOf, kindOf, srcOf, name, onNPM, isGit, newer, gitBehind, shownName, installedRow, ORDER, SOURCES, kindStrip, originButton, logo, act, checkUpdates, cload, drawBody, skeleton, lang, toDiscover } = ctx;
   const out = [];
   const sink = { append(...xs) { out.push(...xs); } };
   if (failed && !mine) {
@@ -60,7 +84,8 @@ window.pmDrawInstalled = function (ctx) {
     replaceKeeping(body, out);
     return;
   }
-  const es = mine.plugins || [];
+  // magpie's own that are installed come first (pluginown.js)
+  const es = [...own.map((l) => l.entry).filter(Boolean), ...(mine.plugins || [])];
   if (!es.length) {
     const none = el("div", "pm-none");
     none.append(logo("", true), el("b", "", t("No plugins yet")), el("p", "", t("Install a subscription or a middleware from Discover; a subscription signs in from here.")));
@@ -89,44 +114,62 @@ window.pmDrawInstalled = function (ctx) {
     // one switched off as malware stays in sight, not folded away
     const on = rows.filter((e) => !e.off || e.malware), off = rows.filter((e) => e.off && !e.malware);
     const apart = on.length > 0 && off.length > 0;
-    list.replaceChildren(...(apart ? on : rows).map(installedRow));
+    list.replaceChildren(...(apart ? on : rows).map((e) => e.builtin ? pmOwn.row(e) : installedRow(e)));
     offList.replaceChildren(...(apart ? off : []).map(installedRow));
     head.say(apart ? off.length : 0);
   };
   instFill = fill;
-  if (es.length > 1) {
-    const barKey = JSON.stringify([lang(), f.sig || "", sortOf("plugins")]);
+  const many = es.length > 1, asks = es.some((e) => !e.builtin && (onNPM(e.spec) || isGit(e.spec)));
+  if (many || asks) {
+    const barKey = JSON.stringify([lang(), f.sig || "", sortOf("plugins"), many, asks]);
     let h;
     if (instBar && instBar.isConnected && instBarKey === barKey) {
       h = instBar;
     } else {
       h = el("div", "row-head pm-listhead");
-      const strip = f.makeStrip(), pop = f.makePop();
-      h.append(...[strip, el("span", "grow"), pop, sortBy("plugins", NAME_SORTS, () => instFill())].filter(Boolean));
-      h.classList.toggle("pm-bar", !!(strip || pop));
+      const strip = many && f.makeStrip(), pop = many && f.makePop();
+      instAsk = asks ? instCheck() : null;
+      h.append(...[strip, el("span", "grow"), instAsk?.b, pop, many && sortBy("plugins", NAME_SORTS, () => instFill())].filter(Boolean));
+      h.classList.toggle("pm-bar", !!(strip || pop || asks));
       instBar = h;
       instBarKey = barKey;
     }
+    instAsk?.say({
+      all: checking === true, off: !!checking || busy.size > 0, run: () => checkUpdates(),
+      title: t("Ask npm now for each plugin's newest version") + (checked ? "\n" + t("Last checked {time}", { time: checkedAt() }) : ""),
+    });
     out.push(h);
   }
   fill();
   out.push(list, head.box, offList);
   if (f.none) out.push(f.none);
-  const foot = el("div", "pm-foot");
-  foot.append(el("span", "", mine.bun ? t("Plugins run on Bun {v}", { v: mine.bunVersion }) : ""), el("span", "grow"));
-  if (es.some((e) => onNPM(e.spec) || isGit(e.spec))) {
-    const all = checking === true;
-    const c = el("button", "text pm-check" + (all ? " busy" : ""));
-    if (all) c.append(el("span", "spin"));
-    c.append(el("span", "", all ? t("Checking…") : t("Check for updates")));
-    c.title = t("Ask npm now for each plugin's newest version") + (checked ? "\n" + t("Last checked {time}", { time: checkedAt() }) : "");
-    c.disabled = checking || busy.size > 0;
-    c.onclick = () => checkUpdates();
-    foot.append(c);
+  if (mine.bun) {
+    const foot = el("div", "pm-foot");
+    foot.append(el("span", "", t("Plugins run on Bun {v}", { v: mine.bunVersion })));
+    out.push(foot);
   }
-  out.push(foot);
   pmLeftovers(sink, mine, logo, act, busy, held);
   replaceKeeping(body, out);
+};
+
+// pmAgentLine is a row's line on the agent its plugin adds, as the Agents
+// page lists it, or why it isn't there
+window.pmAgentLine = function (a) {
+  const d = el("div", "sub pm-mw");
+  if (a.error) {
+    d.textContent = t("Agent didn't load: {error}", { error: a.error });
+    d.classList.add("bad");
+    d.title = a.error;
+    return d;
+  }
+  // not found here, so Agents has no row (zzZ): say so, and the plugin's notice
+  if (a.missing) {
+    d.classList.add("pm-clash");
+    d.textContent = d.title = [t("{name} isn't in Agents: magpie doesn't find it in {path}", { name: a.name, path: a.looks || "~" }), a.notice].filter(Boolean).join(" ");
+    return d;
+  }
+  d.textContent = d.title = t("Adds {name} to Agents", { name: a.name });
+  return d;
 };
 
 // Plugins switched off fold below the ones on, as Providers' do (swang20201

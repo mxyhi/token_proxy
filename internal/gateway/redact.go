@@ -341,7 +341,7 @@ func maskedAsOf(ctx context.Context) string {
 // there was something to mask, so it masks again.
 func maskedBefore(r *http.Request) (string, bool) {
 	c := callerOf(r)
-	if c.maskedAs == "" || MaskRoute(strings.TrimSpace(settings.Shared().RedactRouteTo)) {
+	if c.maskedAs == "" || MaskRoute(strings.TrimSpace(settings.Ref().RedactRouteTo)) {
 		return "", false
 	}
 	fp := ownMaskedAs(r.Context())
@@ -401,7 +401,18 @@ func ownMaskedAs(ctx context.Context) string {
 		// it (off masked nothing, on may have masked by the defaults)
 		return ""
 	}
-	fp := masking.Fingerprint(settings.Shared())
+	if st := settings.Ref(); masking.WantedIn(st) {
+		return maskedUnder(st)
+	}
+	return ""
+}
+
+// maskedUnder is ownMaskedAs by the settings st. Not inlined: Fingerprint takes the
+// settings by value, 4 KB on the stack of every request, masked or not.
+//
+//go:noinline
+func maskedUnder(st *settings.Settings) string {
+	fp := masking.Fingerprint(*st)
 	if fp == "" {
 		return ""
 	}
@@ -423,7 +434,7 @@ func redactionWantedFor(ctx context.Context) bool {
 }
 
 func redactionWanted() bool {
-	return masking.Wanted(settings.Shared())
+	return masking.WantedIn(settings.Ref())
 }
 
 // maskedQuery masks a web search's query, as the settings say, before it
@@ -564,8 +575,8 @@ func maskedFor(ctx context.Context, p provider.Provider, model string, isGroup b
 func maskedRoute(p provider.Provider, model string, isGroup bool, ms []provider.Member) string {
 	var ids []string
 	add := func(ms []provider.Member) {
-		for _, m := range ms {
-			ids = append(ids, m.Provider.ID)
+		for i := range ms {
+			ids = append(ids, ms[i].Provider.ID)
 		}
 	}
 	if !isGroup {
@@ -642,7 +653,7 @@ func maskRouteFor(r *http.Request, h maskHits) string {
 	if h.n == 0 || !isAgentTurn(r) {
 		return ""
 	}
-	to := strings.TrimSpace(settings.Shared().RedactRouteTo)
+	to := strings.TrimSpace(settings.Ref().RedactRouteTo)
 	if !MaskRoute(to) {
 		return ""
 	}
@@ -661,7 +672,7 @@ func maskRouteFor(r *http.Request, h maskHits) string {
 // model is set that can take it, so nobody else's turn is masked twice.
 // A turn held back (redact.Block) is left to be held back there.
 func codexMaskRoute(r *http.Request, rest string, body []byte) string {
-	if rest != "/responses" || !MaskRoute(settings.Shared().RedactRouteTo) {
+	if rest != "/responses" || !MaskRoute(settings.Ref().RedactRouteTo) {
 		return ""
 	}
 	// one the user set to go unmasked goes there as written anyway

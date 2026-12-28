@@ -1479,7 +1479,7 @@ type streamConn struct {
 // progress or log line goes to the call it is about (mcp_hub_notes.go).
 func (c *streamConn) read(b []byte, changed func()) {
 	var m rpcMsg
-	if json.Unmarshal(b, &m) != nil {
+	if m.read(b) != nil {
 		// a line that isn't JSON-RPC is a server logging to the wrong
 		// stream; agents pass over it too
 		return
@@ -1648,8 +1648,7 @@ func dialSSE(ctx context.Context, s *Server, changed func()) (*streamConn, error
 			return nil, errors.New("its event stream ended")
 		}
 		if e.name == "endpoint" {
-			base, _ := url.Parse(s.URL)
-			if endpoint, err = base.Parse(strings.TrimSpace(e.data)); err != nil {
+			if endpoint, err = sseEndpoint(s.URL, res, e.data); err != nil {
 				res.Body.Close()
 				cancel()
 				return nil, errors.New("endpoint: " + err.Error())

@@ -51,9 +51,7 @@ function serve(lang, st, ctl) {
 // control is named by the nearest id above it: two off|on controls whose
 // parent has none (Full window's and Codex async's, in .compact-at) were
 // one name, and one's thumb was read as the other's (#2683)
-// A closed Advanced fold can keep layout boxes for its children. They
-// are not drawn and their thumbs need no position until the fold opens.
-const THUMBS = `[...document.querySelectorAll("#setPage-general .segs")].filter((s) => s.checkVisibility()).map((s) => {
+const THUMBS = `[...document.querySelectorAll("#setPage-general .segs")].filter((s) => s.offsetParent && !s.closest("details:not([open])")).map((s) => {
   const th = s.querySelector(":scope > .thumb"), on = s.querySelector(":scope > .on"), b = s.getBoundingClientRect();
   const r = th?.getBoundingClientRect(), o = on?.getBoundingClientRect();
   return { id: s.parentElement.id || s.parentElement.closest("[id]")?.id + " " + s.dataset.kind, x: r ? r.left - b.left : -1, w: r ? r.width : -1, ox: o ? o.left - b.left : -1, ow: o ? o.width : -1 };
@@ -147,6 +145,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#setTab-general").click();
         await page.locator("#lightweightSegs .opt").first().waitFor();
         await underPicks(page, "General shown from another tab");
+        // the ones in the fold, drawn while it was closed (#9144)
+        const advanced = page.locator("#setPage-general details").filter({ has: page.locator("#idNamesSegs") }).locator(":scope > summary");
+        await advanced.click();
+        await page.locator("#idNamesSegs .opt").first().waitFor();
+        await underPicks(page, "Advanced opened");
+        await advanced.click();
 
         const opt = (i) => page.locator("#lightweightSegs .opt").nth(i);
         const scroll = () => page.evaluate(() => document.querySelector("#view-settings").scrollTop);

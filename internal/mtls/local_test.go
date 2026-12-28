@@ -12,6 +12,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // The local CA may name only this computer: localhost, its hostname
@@ -62,9 +64,7 @@ func TestLocalCAConstrained(t *testing.T) {
 		len(ca.PermittedIPRanges) != len(LocalIPRanges) || !slices.Equal(ca.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}) {
 		t.Fatalf("local CA: %+v", ca)
 	}
-	if fi, err := os.Stat(st.localCAKeyFile()); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("key file: %v %v", fi, err)
-	}
+	testenv.OnlyMine(t, st.localCAKeyFile())
 	again, _, err := st.LocalCA()
 	if err != nil || !again.Equal(ca) {
 		t.Fatal("LocalCA made another CA")

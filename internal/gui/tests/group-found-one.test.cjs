@@ -107,6 +107,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await more.evaluate((d) => d.open), false, "Advanced starts folded");
         const sum = more.locator("summary");
         assert.equal((await sum.textContent()).trim(), w.adv);
+        // wheeled there, as the reader would: the page puts back a scroll
+        // it didn't see a reader make, and Playwright's own scroll at the
+        // click then read as the fold moving the page (#8633)
         await reach(page, sum);
         const at = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((e) => e.scrollTop).map((e) => [e.id || e.className, e.scrollTop]).join(";"));
         const before = await at();

@@ -69,9 +69,8 @@ type tuneAsync struct {
 // background compaction starts at: the fewest tokens (a compaction in the
 // background keeps no one waiting, so the wait the advice weighs doesn't
 // count), rounded down, so it starts no later than that. ok is false
-// where it would start no sooner than the foreground does, at the lesser
-// of the limit now and 90% of the window (codex-rs ModelInfo
-// auto_compact_token_limit), and where the window isn't known.
+// where it would start no sooner than the foreground does
+// (codexcat.NormalAt), and where the window isn't known.
 func codexAsyncAt(r *tune.Compaction) (percent, value int, ok bool) {
 	if r == nil || r.Window <= 0 {
 		return 0, 0, false
@@ -81,12 +80,8 @@ func codexAsyncAt(r *tune.Compaction) (percent, value int, ok bool) {
 		v = r.Cheapest
 	}
 	percent = max(1, min(100, v*100/r.Window))
-	value = r.Window * percent / 100
-	fg := r.Window * 9 / 10
-	if r.Current > 0 {
-		fg = min(fg, r.Current)
-	}
-	return percent, value, value < fg
+	value = codexcat.AsyncAt(r.Window, percent)
+	return percent, value, value < codexcat.NormalAt(r.Window, r.Current)
 }
 
 type tuneOwn struct {
@@ -423,7 +418,7 @@ func pricedWeights(st settings.Settings) tune.Weigh {
 		w := tune.WeightsFor(model)
 		if strings.Contains(model, "/") {
 			if p, m, ok := provider.Resolve(provider.ClaudeRead(model)); ok {
-				if pr, ok := provider.EffectivePriceIn(st, p.ID, m); ok && pr.Input > 0 && pr.Output > 0 && pr.CacheRead > 0 && pr.CacheWrite > 0 {
+				if pr, ok := provider.EffectivePriceIn(&st, p.ID, m); ok && pr.Input > 0 && pr.Output > 0 && pr.CacheRead > 0 && pr.CacheWrite > 0 {
 					w = tune.Weights{Read: pr.CacheRead / pr.Input, Write: pr.CacheWrite / pr.Input,
 						Write1h: pr.OneHour() / pr.Input, Out: pr.Output / pr.Input}
 				}
@@ -485,14 +480,14 @@ func codexWindow(calls tune.Calls, st settings.Settings, entries []provider.Entr
 			unknown = true
 		default:
 			window = max(window, e.Context, p)
-			if n := provider.CompactSetIn(st, e.ID, find); n > 0 {
+			if n := provider.CompactSetIn(&st, e.ID, find); n > 0 {
 				at := min(e.Context, n)
 				apart = append(apart, tuneOwn{Model: e.ID, Value: at})
 				held = max(held, at)
 				continue
 			}
 			at := codexcat.Working(st, e.ID, e.Context)
-			if n := provider.CompactFor(st, e, find); n > 0 {
+			if n := provider.CompactFor(&st, e, find); n > 0 {
 				at = min(e.Context, n)
 			}
 			told, moved = max(told, at), true

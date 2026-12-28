@@ -204,12 +204,24 @@ func (v *stopFacts) stop() string {
 // stream told whole on one became a completed reply that said nothing,
 // which the agent took as its turn's end and didn't ask again (#1933).
 func replyEnds(proto provider.Protocol, data, stop string) bool {
+	return typeEnds(proto, typeIn(proto, data), data, stop)
+}
+
+// typeIn is the type an event of proto says, "" for an API whose events say
+// none. What asks more than one thing of an event's type reads it once.
+func typeIn(proto provider.Protocol, data string) string {
+	if proto == provider.Anthropic || proto == provider.Responses {
+		return eventType(data)
+	}
+	return ""
+}
+
+// typeEnds is replyEnds with t, the event's typeIn, read already.
+func typeEnds(proto provider.Protocol, t, data, stop string) bool {
 	switch {
 	case proto == provider.Anthropic:
-		t := eventType(data)
 		return t == "message_stop" || t == "error" || t == "message_delta" && stop != ""
 	case proto == provider.Responses:
-		t := eventType(data)
 		return t == "error" || strings.HasPrefix(t, "response.") && (lastEvent(t) || stop != "")
 	case geminiKin(proto):
 		return stop != "" || geminiEnds([]byte(data))

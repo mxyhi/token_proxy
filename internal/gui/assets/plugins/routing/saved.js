@@ -418,6 +418,9 @@
       if (was) window.fit?.();
       return;
     }
+    // its styles are read late in the panel
+    const css = window.panelStyle?.("plugins/routing/shared.css");
+    if (css) return void css.then(drawPanel, () => {});
     if (!strip) {
       stripBox = el("div", "sv-box sv-stripbox");
       stripBox.dataset.feature = "routing groups";

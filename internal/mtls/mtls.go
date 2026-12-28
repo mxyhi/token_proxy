@@ -37,6 +37,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yetone/magpie/internal/appdir"
 )
 
 // Store is the CA kept in Dir: ca.pem, ca-key.pem and clients.json, the
@@ -404,7 +406,7 @@ func Export(iss Issued, dir string) (string, error) {
 			}
 		}
 	}
-	if err := os.MkdirAll(out, 0o700); err != nil {
+	if err := appdir.MkdirPrivate(out); err != nil {
 		return "", err
 	}
 	for _, f := range []struct {
@@ -435,9 +437,10 @@ func pemOf(typ string, der []byte) []byte {
 func WriteFile(path string, b []byte, mode os.FileMode) error { return writeFile(path, b, mode) }
 
 // writeFile writes b to path through a temp file renamed over it, so a
-// reader never sees half of one.
+// reader never sees half of one. A private one (a key) is its user's alone
+// on Windows too, where the mode says nothing.
 func writeFile(path string, b []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	tmp, err := appdir.CreateBeside(path, "."+filepath.Base(path)+".*", mode&0o077 == 0)
 	if err != nil {
 		return err
 	}

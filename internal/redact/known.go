@@ -438,6 +438,11 @@ func (o Options) coversModelSource(s string, i int, k knownValue, src knownSourc
 		// on X)
 		return false
 	}
+	if sc < ruleFound && src.kind == "SECRET" && fileMode(k.v) {
+		// a listing's mode, as modelTakes lets go: a magpie before it
+		// had drwxr-xr-x@ masked in every ls -la (DeepStock, #11458)
+		return false
+	}
 	return true
 }
 
@@ -605,8 +610,16 @@ func knownSpans(s string, o Options) []span {
 				if scored && sc < ruleFound && k.kind == "SECRET" && codeName(k.v) && !credentialAt(s, i) {
 					continue
 				}
+				if scored && sc < ruleFound && k.kind == "SECRET" && fileMode(k.v) {
+					continue
+				}
 			}
 			if best != nil && len(k.v) <= len(best.v) || !standsAlone(pick.kind, s, i, i+len(k.v)) {
+				continue
+			}
+			if pick.kind == "PASSWORD" && pick.by != knownByYours && pick.by != knownByPlugin && namedFile(s, i, i+len(k.v)) {
+				// 2026.xlsx of 密码2026.xlsx, which a magpie before
+				// passwordAt had taken for the password
 				continue
 			}
 			if pick.cat == "" && pick.by != knownByPlugin && pick.by != knownByYours && packageAt(s, i, i+len(k.v)) {

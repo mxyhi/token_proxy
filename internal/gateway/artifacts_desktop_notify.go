@@ -24,7 +24,7 @@ func ShowDesktopOSNotification(title, body string) error {
 }
 
 func showOSNotification(title, body string) error {
-	title, body = notifyText(title, 256), notifyText(body, 1024)
+	title, body = NotifyWords(title, body)
 	if title == "" && body == "" {
 		return errors.New("notification title or body is required")
 	}
@@ -35,6 +35,12 @@ func showOSNotification(title, body string) error {
 		return err
 	}
 	return runDesktopNotifyCommand(cmd)
+}
+
+// NotifyWords is what a notification says of a title and body of any
+// length: Windows refuses a toast past 5 KB.
+func NotifyWords(title, body string) (string, string) {
+	return notifyText(title, 256), notifyText(body, 1024)
 }
 
 // notifyText is s as a notification says it: no NUL, which no command takes,

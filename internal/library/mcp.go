@@ -23,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/claudelock"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filememo"
@@ -2379,12 +2380,7 @@ func (f *mcpFile) putEntry(s *Server, o ordered) error {
 		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 			return err
 		}
-		if nf, err := os.OpenFile(f.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-			_, werr := nf.WriteString("{}\n")
-			if err := errors.Join(werr, nf.Close()); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrExist) {
+		if err := appdir.WriteNew(f.Path, []byte("{}\n")); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
 	}

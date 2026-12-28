@@ -190,7 +190,10 @@ window.setFind = function () {
   const none = $("#setNone"), typed = $("#setQ").value.trim();
   none.hidden = any && !near;
   none.classList.toggle("set-near", near);
-  none.textContent = near ? t("Settings related to “{q}”", { q: typed }) : t("No setting matches “{q}”", { q: typed });
+  // written only when it says something else: a write is a change in the view,
+  // which searches again (app.js), every frame for as long as words are typed
+  const line = near ? t("Settings related to “{q}”", { q: typed }) : t("No setting matches “{q}”", { q: typed });
+  if (none.textContent !== line) none.textContent = line;
 };
 
 // a place's words: its English and the reader's language, lower case
@@ -236,6 +239,8 @@ const USE_TABS = [["usage", "Overview", "allowances quota"], ["requests", "Reque
 const PROV_FIELDS = [["Models", "model"], ["Accounts", "keys", (p) => p.account || p.keyList?.length], ["API key", "token", (p) => !p.account && !p.keyList?.length],
   ["Endpoints", "base url address", (p) => !p.account], ["Proxy"], ["Fallback"], ["Context window"], ["Max output", "tokens", (p) => !p.account],
   ["Concurrency"], ["Requests per minute", "rpm rate limit"], ["Price rate"], ["Free for me"], ["Headers", "", (p) => !p.account], ["Extra body", "", (p) => !p.account]];
+
+let groupsAsked = false; // Routing's script, for its groups (places)
 
 // every place on the other pages: { page, key, name, sub, own, of, open }.
 // own is the place's own words, of its parent's (a group's or a provider's
@@ -338,6 +343,11 @@ function places() {
     }
   }
   // the routing groups, read by their page (plugins/routing/client.js)
+  // and once that is here, when no page of its was opened yet (windowparts.js)
+  if (pageOn("groups") && !window.routingFind && window.routingRead && !groupsAsked) {
+    groupsAsked = true;
+    routingRead().then(() => setQuery && setFind(), () => { groupsAsked = false; });
+  }
   const gs = pageOn("groups") && window.routingFind?.();
   for (const g of gs?.groups || []) {
     const of = (g.name + " " + g.id + " " + (g.note || "")).toLowerCase();

@@ -35,7 +35,7 @@ func signedOutBehind(order []Weighed, i int) bool {
 
 // signedOutNow is whether c's account is marked signed out as this is read,
 // not as the request's plan found it.
-func signedOutNow(c candidate) bool { return provider.SignedOut()(c.p) }
+func signedOutNow(c *candidate) bool { return provider.SignedOut().Out(&c.p) }
 
 // signedOutLast is cands with cands[i], about to be asked, behind all those
 // after it, when its account was signed out since the request was planned
@@ -52,7 +52,7 @@ func signedOutLast(cands []candidate, i int, behind map[string]bool) ([]candidat
 	c := cands[i]
 	seat := c.laneSeat() + "|" + c.model
 	signedOut := provider.SignedOut()
-	if behind[seat] || !signedOut(c.p) || !slices.ContainsFunc(cands[i+1:], func(m candidate) bool { return !signedOut(m.p) }) {
+	if behind[seat] || !signedOut.Out(&c.p) || !someOf(cands[i+1:], func(m *candidate) bool { return !signedOut.Out(&m.p) }) {
 		return cands, false
 	}
 	behind[seat] = true
@@ -62,7 +62,7 @@ func signedOutLast(cands []candidate, i int, behind map[string]bool) ([]candidat
 // saidSignedOut is a route's order with c's rows marked signed out, for the
 // log and the Routing page to say why it was passed over (signedOutLast). A
 // new slice, as the plan's own is shared.
-func saidSignedOut(order []Weighed, c candidate) []Weighed {
+func saidSignedOut(order []Weighed, c *candidate) []Weighed {
 	order = slices.Clone(order)
 	for i, w := range order {
 		if w.ID == c.rest && w.Model == c.model {
@@ -78,14 +78,14 @@ func saidSignedOut(order []Weighed, c candidate) []Weighed {
 // signedOutReply's local 401), or a plugin's 502 that marked it, the
 // host's answer to a renewal its plugin says was refused
 // (X-Magpie-Sign-In: expired).
-func signedOutRefused(c candidate, status int) bool {
+func signedOutRefused(c *candidate, status int) bool {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 	case status == http.StatusBadGateway && c.p.IsPlugin():
 	default:
 		return false
 	}
-	return provider.SignedOut()(c.p)
+	return provider.SignedOut().Out(&c.p)
 }
 
 // signedOutReply is the 401 a request is answered with when its account
@@ -160,4 +160,58 @@ func heldAtCap(left []Weighed) []Weighed {
 		}
 	}
 	return held
+}
+
+// refusedForGood is whether c's refusal, a 401 or its sign-in's gone
+// (signInLost, failAuth), stands however often it is asked, until the user
+// signs its account in again or gives it another key: an account marked so
+// (outForGood), or a key's own 401. Not an account whose sign-in is renewed
+// for the next request (noteSignIn: a token expired, or revoked and
+// refreshed) or whose refresh got no answer: those aren't marked. A Remote
+// magpie's 401 may be one of its own accounts', which it may renew; it says
+// itself when asking again won't help.
+func refusedForGood(c *candidate, hw *holdWriter, signInLost bool) bool {
+	switch {
+	case c.p.Account != nil:
+		return signInLost && outForGood(c)
+	case c.p.IsRemoteMagpie():
+		return hw.noRetry
+	}
+	return keysOwn401(c, hw.code())
+}
+
+// keysOwn401 is whether status is the vendor refusing c's key: not an Azure
+// subscription suspended over a key that worked, nor Vertex AI, whose token
+// magpie makes anew from the service account.
+func keysOwn401(c *candidate, status int) bool {
+	return status == http.StatusUnauthorized && c.p.Account == nil && !c.p.IsRemoteMagpie() && !c.p.IsVertex() && !azureSuspended(c, status)
+}
+
+// outForGood is whether c, asked or not, can't answer until the user mends
+// it: its account is marked signed out, as its row says, or its key rests
+// from a 401.
+func outForGood(c *candidate) bool {
+	if a := c.p.Account; a != nil {
+		if a.Agent == "claude" {
+			return provider.ClaudeAccountSignedOut(a.User)
+		}
+		return signedOutNow(c)
+	}
+	r, resting := c.resting()
+	return resting && keysOwn401(c, r.Status)
+}
+
+// noRetryUnsigned tells the agent not to send again a request every one
+// asked refused for good (refusedForGood), none of left, those resting and
+// not asked, being able to answer either (zhao_jiaxi_3261 on X: Claude Code
+// sent one 21 times to an account signed out). It sends a 401 again when
+// its key is magpie's, as it would after its own sign-in is renewed; X-Should-Retry
+// stops it, and the SDKs.
+func noRetryUnsigned(w http.ResponseWriter, left []candidate) {
+	for i := range left {
+		if !outForGood(&left[i]) {
+			return
+		}
+	}
+	w.Header().Set("X-Should-Retry", "false")
 }

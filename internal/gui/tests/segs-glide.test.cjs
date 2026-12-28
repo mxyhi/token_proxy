@@ -147,9 +147,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await underPicks(page, "General shown from another tab");
         // the ones in the fold, drawn while it was closed (#9144)
         const advanced = page.locator("#setPage-general details").filter({ has: page.locator("#idNamesSegs") }).locator(":scope > summary");
+        await reveal(page, advanced);
         await advanced.click();
         await page.locator("#idNamesSegs .opt").first().waitFor();
         await underPicks(page, "Advanced opened");
+        await reveal(page, advanced);
         await advanced.click();
 
         const opt = (i) => page.locator("#lightweightSegs .opt").nth(i);

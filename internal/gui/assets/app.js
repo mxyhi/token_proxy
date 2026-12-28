@@ -3107,14 +3107,15 @@ function dragAgent(e, handle, row) {
 // the end, and a card taller than the view (kokodayoxie on X: a provider
 // with long information) took the page on into that room for as long as
 // it was held at the edge
-function dragScroll(list) {
+function dragScroll(list, y0) {
   let scroll = list.parentElement;
   while (scroll && !/(auto|scroll)/.test(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
   scroll ||= document.scrollingElement;
-  const bounds = scroll.getBoundingClientRect(), edge = 36, end = scroll.scrollHeight - scroll.clientHeight;
-  // an edge scrolls once the pointer has left it
-  let up = false, down = false;
-  const view = scroll.classList?.contains("view") ? scroll : null;
+  const bounds = scroll.getBoundingClientRect(), edge = 36, top = bounds.top + edge, bottom = bounds.bottom - edge;
+  const end = scroll.scrollHeight - scroll.clientHeight, view = scroll.classList?.contains("view") ? scroll : null;
+  // A quick drag can reach the edge before the first frame. Count the
+  // press too, so only a drag that started at that edge must leave it.
+  let up = y0 >= top, down = y0 <= bottom;
   const by = (px) => {
     const top = Math.max(0, Math.min(end, scroll.scrollTop + px));
     if (Math.abs(top - scroll.scrollTop) < .01) return false;
@@ -3137,10 +3138,10 @@ function dragScroll(list) {
     backToReader(view);
   };
   return { scroll, scroll0: scroll.scrollTop, by, drop, speedAt: (y) => {
-    if (y >= bounds.top + edge) up = true;
-    if (y <= bounds.bottom - edge) down = true;
-    return up && y < bounds.top + edge ? -Math.min(1, (bounds.top + edge - y) / edge)
-      : down && y > bounds.bottom - edge ? Math.min(1, (y - bounds.bottom + edge) / edge) : 0;
+    up ||= y >= top;
+    down ||= y <= bottom;
+    return up && y < top ? Math.max(-1, (y - top) / edge)
+      : down && y > bottom ? Math.min(1, (y - bottom) / edge) : 0;
   } };
 }
 // dragListen: a drag's listeners (letting go saves; Escape, blur, resize cancel).
@@ -3177,7 +3178,7 @@ function dragRows(e, handle, row, list, rows, commit, start = () => {}, idle = (
   if (from < 0) return false;
   const base = () => list.getBoundingClientRect().top - list.scrollTop - rows[0].offsetTop;
   const lift = rows[0].getBoundingClientRect().top - base() - rows[0].offsetTop, grab = e.clientY - row.getBoundingClientRect().top;
-  const { by, drop, speedAt } = dragScroll(list);
+  const { by, drop, speedAt } = dragScroll(list, e.clientY);
   let dragging = false, ended = false, to = from, y = e.clientY, frame = 0, lastTime = 0;
   const y0 = y, x0 = e.clientX, t0 = performance.now(), pointer = e.pointerId;
   // letting go paints where it is let go (still): it scrolls nothing more
@@ -3266,7 +3267,7 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
     return at;
   });
   const orderTo = (to) => { const o = cards.map((_, i) => i); o.splice(to, 0, ...o.splice(from, 1)); return o; };
-  const { scroll, scroll0, by, drop, speedAt } = dragScroll(list);
+  const { scroll, scroll0, by, drop, speedAt } = dragScroll(list, e.clientY);
   let dragging = false, ended = false, to = from, x = e.clientX, y = e.clientY, frame = 0, lastTime = 0, slot = null;
   const x0 = x, y0 = y, t0 = performance.now(), pointer = e.pointerId;
   const r0 = rects[from], box = list.getBoundingClientRect();

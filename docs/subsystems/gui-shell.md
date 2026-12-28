@@ -335,6 +335,11 @@ Their styles use those classes rather than `:has()`. Proxy grips keep
 `old-webkit.test.cjs`, `library-bring-in-pinned.test.cjs` and the provider
 sorting tests cover these paths.
 
+`dragScroll` takes the pointer's starting height for rows, cards and
+provider groups. A drag from the middle to an edge in one frame scrolls
+the list. A press already at that edge must still leave it before it can
+scroll there (`account-arrange.test.cjs`, `usage-drag-long.test.cjs`).
+
 ### Room for the agent's model list
 
 `openAgentModels` in [`app.js`](../../internal/gui/assets/app.js) measures

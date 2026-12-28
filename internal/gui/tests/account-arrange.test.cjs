@@ -235,7 +235,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const a = await point(rows(page).first());
     const bounds = await page.locator(".ebody").boundingBox();
     await page.mouse.move(a.x, a.y); await page.mouse.down();
-    await page.mouse.move(a.x, bounds.y + bounds.height - 5, { steps: 20 });
+    // WebKit may deliver all intermediate moves before the first paint.
+    await page.mouse.move(a.x, bounds.y + bounds.height - 5);
     await page.locator(".acc.dragging").waitFor();
     await page.waitForFunction(() => document.querySelector(".ebody").scrollTop > 100);
     assert(await page.evaluate(() => { const row = document.querySelector(".acc.dragging"); renderProviders(); return row === document.querySelector(".acc.dragging") && accountRenderPending; }));

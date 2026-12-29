@@ -24,10 +24,18 @@ window.nextWarmTime = function (ats) {
   return at;
 };
 
-// renderWarmAt draws a daily warm-up's row for app.js's renderSettings
-// (modDraw): Off, or its times of day (#1260), On at 06:00, + a time a
+window.renderWarmSchedules = function (s, keep) {
+  renderWarmQuiet(s);
+  renderWarmAt($("#warmAtSegs"), $("#warmAtSub"), warmTimes(s.codexWarmAts, s.codexWarmAt), s.codexWarmup, "",
+    (v) => savePrefs({ ...keep, codexWarmAts: v, codexWarmAt: v[0] || "" }));
+  renderWarmAt($("#claudeWarmAtSegs"), $("#claudeWarmAtSub"), warmTimes(s.claudeWarmAts, s.claudeWarmAt), s.claudeWarmup, t("Sent through Claude Code."),
+    (v) => savePrefs({ ...keep, claudeWarmAts: v, claudeWarmAt: v[0] || "" }));
+};
+
+// renderWarmAt draws a daily warm-up's row:
+// Off, or its times of day (#1260), On at 06:00, + a time a
 // window after the last, × one away; save gets the list
-window.renderWarmAt = function (box, sub, ats, onReset, via, save) {
+function renderWarmAt(box, sub, ats, onReset, via, save) {
   // the purpose on the line; the fine print, too long for it, in the
   // title: what is left be, and how it goes with the warm-up on reset
   const what = ats.length > 1 ? t("Starts each account's 5-hour window at each of these times every day")
@@ -66,12 +74,12 @@ window.renderWarmAt = function (box, sub, ats, onReset, via, save) {
     box.append(list, add);
   }
   box.append(segs([["off", t("Off")], ["on", t("On")]], ats.length ? "on" : "off", (v) => save(v === "on" ? (ats.length ? ats : ["06:00"]) : [])));
-};
+}
 
 // renderWarmQuiet draws, under a warm-up on reset that is on, the hours it
 // starts nothing in (fysly on X: a five-hour window started at three in the
 // morning is over by eight): Off, or from when to when, On at 01:00 to 06:00
-window.renderWarmQuiet = function (s) {
+function renderWarmQuiet(s) {
   for (const [id, key, on] of [["warmQuiet", "codexWarmQuiet", s.codexWarmup], ["claudeWarmQuiet", "claudeWarmQuiet", s.claudeWarmup]]) {
     const row = $(`#${id}Row`), box = row.lastElementChild;
     const span = s[key] || "", ends = span ? span.split("-") : [];
@@ -99,7 +107,7 @@ window.renderWarmQuiet = function (s) {
     }
     box.append(segs([["off", t("Off")], ["on", t("On")]], span ? "on" : "off", (v) => save(v === "on" ? span || "01:00-06:00" : "")));
   }
-};
+}
 
 window.autoResetOwnPaint = function (s) {
   warmAtOwnPaint(s);

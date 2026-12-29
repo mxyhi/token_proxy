@@ -15,6 +15,7 @@ import (
 // including failures excluded by the older unknown-failure-only switch.
 func TestRestAllOffFailures(t *testing.T) {
 	fresh(t)
+	forgetSinks(t) // a 429 in an earlier test can outlive its rest
 	s := New()
 	c := candidate{p: provider.Provider{ID: "relay", Key: "k", RestCap: provider.RestCapAllOff}, model: "m", rest: "relay"}
 	for _, tc := range []struct {

@@ -71,6 +71,10 @@ type Model struct {
 	// says the same, or a routing group containing one; false for a regular
 	// third-party Chat upstream (#934).
 	ChatPDF bool `json:",omitempty"`
+	// ChatOffice, on a model of another magpie's list, is whether that magpie
+	// safely accepts inline Office/OpenDocument files as Chat Completions file
+	// parts for this model (magpie_chat_office), mirroring ChatPDF.
+	ChatOffice bool `json:",omitempty"`
 	// Interactions, on a model of a Copilot account's list, is set when
 	// the list names it on Google's Interactions API ("/interactions" in
 	// its supported_endpoints), where the gateway asks an Interactions
@@ -121,6 +125,11 @@ type Model struct {
 	// user named on it (provider.Entry.LevelsNamed): Codex is offered no
 	// Persistent beside them, nor Ultra without max (codexcat.Levels).
 	LevelsNamed bool `json:"-"`
+	// PersistentToo is set on an OpenAI model that has Codex's Persistent
+	// at OpenAI, at an account that serves it without the level (Copilot's
+	// GPT-6.3 Astra): Codex is offered it there too, and the gateway asks
+	// the model's strongest level for it (provider.persistentStandIn).
+	PersistentToo bool `json:"-"`
 	// Compact is where the user has Codex compact a conversation on this
 	// model (#876), its own or its provider's (settings.ModelCompacts), or
 	// Context itself when that is a window the user typed (#1809,

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,13 +183,27 @@ func ollamaChatBody(req ollamaRequest, generate, stream bool) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// ollamaOpen is a tool call of the last assistant message with no result
+// yet.
+type ollamaOpen struct {
+	inOpen
+	id, name string
+}
+
+func (c *ollamaOpen) keys() (k [3]foundBy) {
+	k[0] = keyOfID(c.id)
+	if c.name != "" {
+		k[1] = keyOfName(c.name)
+	}
+	return k
+}
+
 // ollamaMessages are Ollama's messages in Chat Completions' shape. A tool
 // call gets an id when it has none (Ollama's have none before 0.12.x),
 // and a tool's result is matched to its call by the id it names, else by
 // the tool's name, else in order.
 func ollamaMessages(in []ollamaMessage) ([]map[string]any, error) {
-	type call struct{ id, name string }
-	var open []call
+	var open openList[*ollamaOpen]
 	out := make([]map[string]any, 0, len(in))
 	for i, m := range in {
 		role := strings.ToLower(m.Role)
@@ -203,7 +219,7 @@ func ollamaMessages(in []ollamaMessage) ([]map[string]any, error) {
 			}
 			if len(m.ToolCalls) > 0 {
 				calls := make([]map[string]any, 0, len(m.ToolCalls))
-				open = open[:0]
+				open = openList[*ollamaOpen]{}
 				for j, tc := range m.ToolCalls {
 					id := tc.ID
 					if id == "" {
@@ -220,7 +236,7 @@ func ollamaMessages(in []ollamaMessage) ([]map[string]any, error) {
 					}
 					calls = append(calls, map[string]any{"id": id, "type": "function",
 						"function": map[string]any{"name": tc.Function.Name, "arguments": args}})
-					open = append(open, call{id, tc.Function.Name})
+					open.add(&ollamaOpen{id: id, name: tc.Function.Name})
 				}
 				msg["tool_calls"] = calls
 				if m.Content == "" {
@@ -230,19 +246,19 @@ func ollamaMessages(in []ollamaMessage) ([]map[string]any, error) {
 			out = append(out, msg)
 		case "tool":
 			id := m.ToolCallID
-			pick := -1
-			for j, c := range open {
-				if id != "" && c.id == id || id == "" && m.ToolName != "" && c.name == m.ToolName {
-					pick = j
-					break
-				}
+			var pick *ollamaOpen
+			switch {
+			case id != "":
+				pick = open.find(keyOfID(id))
+			case m.ToolName != "":
+				pick = open.find(keyOfName(m.ToolName))
 			}
-			if pick < 0 && id == "" && len(open) > 0 {
-				pick = 0
+			if pick == nil && id == "" {
+				pick = open.first()
 			}
-			if pick >= 0 {
-				id = open[pick].id
-				open = append(open[:pick], open[pick+1:]...)
+			if pick != nil {
+				id = pick.id
+				open.drop(pick)
 			}
 			if id == "" {
 				return nil, fmt.Errorf("messages[%d]: a tool result with no tool call before it", i)
@@ -315,12 +331,18 @@ type ollamaWriter struct {
 	done    bool
 
 	content, thinking strings.Builder
-	calls             []*ollamaToolCall
-	args              []strings.Builder
+	calls             map[int]*ollamaCallSoFar // by the index the reply gives each
+	nextCall          int                      // the index of a call that comes without one
 	finishReason      string
 	promptTokens      int
 	outputTokens      int
 	firstToken        time.Time
+}
+
+// ollamaCallSoFar is a tool call as a reply's chunks fill it in.
+type ollamaCallSoFar struct {
+	ollamaToolCall
+	args strings.Builder
 }
 
 func (o *ollamaWriter) Header() http.Header { return o.header }
@@ -413,21 +435,25 @@ func (o *ollamaWriter) chunk(c gjson.Result) {
 		think = ""
 	}
 	for _, tc := range d.Get("tool_calls").Array() {
-		i := len(o.calls)
+		i := o.nextCall
 		if idx := tc.Get("index"); idx.Exists() {
 			i = int(idx.Int())
 		}
-		for len(o.calls) <= i {
-			o.calls = append(o.calls, &ollamaToolCall{})
-			o.args = append(o.args, strings.Builder{})
+		c := o.calls[i]
+		if c == nil {
+			if o.calls == nil {
+				o.calls = map[int]*ollamaCallSoFar{}
+			}
+			c = &ollamaCallSoFar{}
+			o.calls[i], o.nextCall = c, max(o.nextCall, i+1)
 		}
 		if id := tc.Get("id").String(); id != "" {
-			o.calls[i].ID = id
+			c.ID = id
 		}
 		if n := tc.Get("function.name").String(); n != "" {
-			o.calls[i].Function.Name = n
+			c.Function.Name = n
 		}
-		o.args[i].WriteString(tc.Get("function.arguments").String())
+		c.args.WriteString(tc.Get("function.arguments").String())
 	}
 	if f := ch.Get("finish_reason").String(); f != "" {
 		o.finishReason = f
@@ -487,16 +513,17 @@ func (o *ollamaWriter) part(text, think string, calls []ollamaToolCall, done boo
 // toolCalls are the calls the reply made, their arguments as objects.
 func (o *ollamaWriter) toolCalls() []ollamaToolCall {
 	var out []ollamaToolCall
-	for i, c := range o.calls {
+	for _, i := range slices.Sorted(maps.Keys(o.calls)) {
+		c := o.calls[i]
 		if c.Function.Name == "" {
 			continue
 		}
-		tc := *c
-		tc.Function.Index = i
+		tc := c.ollamaToolCall
+		tc.Function.Index = len(out)
 		if tc.ID == "" {
-			tc.ID = fmt.Sprintf("call_%d", i)
+			tc.ID = fmt.Sprintf("call_%d", len(out))
 		}
-		args := strings.TrimSpace(o.args[i].String())
+		args := strings.TrimSpace(c.args.String())
 		if args == "" || !json.Valid([]byte(args)) {
 			if args != "" {
 				// what a model wrote that isn't JSON is kept, as a string

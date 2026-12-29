@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,7 +47,13 @@ const searchRounds = 6
 // round, the batches seen there.
 const heldSearchRounds = 5 * searchRounds
 
-// searchLimitNote answers a search asked for past the rounds.
+// lookupsMost is how many searches and pages one reply gets of magpie at
+// most, whatever its rounds: a round's calls run at once, each asked of
+// the user's own accounts, and a reply may hold tens of thousands.
+const lookupsMost = 100
+
+// searchLimitNote answers a search asked for past the rounds, or past
+// lookupsMost.
 const searchLimitNote = "No more searches: answer with what was found."
 
 // searchSpentLine is added to the instructions of a provider that hands
@@ -55,10 +62,11 @@ const searchSpentLine = "The web searches for this turn are spent. Answer the re
 
 // oneCallARound says p holds its model's turn live across the calls it
 // asks for and hands them on one a round, the rest of a batch held until
-// each is answered: agy-cli, whose agy runs a reply's parallel calls one
-// by one through its MCP server (#7264).
+// each is answered: agy-cli and agy-tui, whose agy runs a reply's parallel
+// calls one by one through its MCP server (#7264, #11256).
 func oneCallARound(p provider.Provider) bool {
-	return p.PluginProvider() == "agy-cli"
+	id := p.PluginProvider()
+	return id == "agy-cli" || id == "agy-tui"
 }
 
 // searchTimeout is how long a search's vendor has to answer; a model's
@@ -901,14 +909,30 @@ func searcherCand(p provider.Provider) (smallCand, bool) {
 	return smallReadyOf(p, keptSmallCands(p, "search", keep), provider.Anthropic)
 }
 
+// freeToolName is name, or name, sep and the first number from 2, whichever
+// no tool of the client's has. The names are put in a set before the
+// numbers are tried: looked for among all the tools at each number, the name
+// of a request with 50,000 tools named web_search_2, web_search_3 and on
+// took 5 s to find.
+func freeToolName(tools []Tool, name, sep string) string {
+	if !slices.ContainsFunc(tools, func(t Tool) bool { return t.Name == name }) {
+		return name
+	}
+	taken := make(map[string]bool, len(tools))
+	for i := range tools {
+		taken[tools[i].Name] = true
+	}
+	for n := 2; ; n++ {
+		if free := name + sep + strconv.Itoa(n); !taken[free] {
+			return free
+		}
+	}
+}
+
 // searchTool is the tool a model that can't search is given, under a name
 // the client's own tools leave free.
 func searchTool(tools []Tool) Tool {
-	name := "web_search"
-	for n := 2; slices.ContainsFunc(tools, func(t Tool) bool { return t.Name == name }); n++ {
-		name = fmt.Sprintf("web_search_%d", n)
-	}
-	return Tool{Name: name,
+	return Tool{Name: freeToolName(tools, "web_search", "_"),
 		Description: "Search the web for current information: news, releases, documentation, prices, anything after your training or that you are unsure of. Returns what the pages found say, with their URLs. Cite the URLs you use.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"What to search for"}},"required":["query"]}`)}
 }
@@ -1563,6 +1587,7 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 		return name != "" && (name == tool || name == fetchName) || q.Advisor != "" && name == advisorTool
 	}
 	advised := 0 // the advisor's calls so far
+	looked := 0  // the searches and pages asked for so far
 	for n := 1; ; n++ {
 		var col collector
 		mine, theirs, gap := false, false, said
@@ -1665,6 +1690,10 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 				results[i] = lateMaskedResult(ctx, results[i])
 				continue
 			}
+			if looked++; n > rounds || looked > lookupsMost {
+				results[i] = Part{Kind: ToolResult, CallID: c.ID, Text: searchLimitNote, IsError: true}
+				continue
+			}
 			if c.Name == fetchName && fetchName != "" && fetchFn != nil {
 				wg.Add(1)
 				go func() {
@@ -1676,10 +1705,6 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 					}()
 					defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
 					results[i] = Part{Kind: ToolResult, CallID: c.ID}
-					if n > rounds {
-						results[i].Text, results[i].IsError = searchLimitNote, true
-						return
-					}
 					var a fetchArgs
 					if err := json.Unmarshal(c.Args, &a); err != nil {
 						results[i].Text, results[i].IsError = "web_fetch: invalid arguments", true
@@ -1714,10 +1739,6 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 				// back, and q's vendor was sent none of them
 				defer func() { results[i] = lateMaskedResult(ctx, results[i]) }()
 				results[i] = Part{Kind: ToolResult, CallID: c.ID}
-				if n > rounds {
-					results[i].Text, results[i].IsError = searchLimitNote, true
-					return
-				}
 				var a struct {
 					Query string `json:"query"`
 				}
@@ -1771,6 +1792,7 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool, fetchName s
 // askTranslated is a round for a provider asked on to.
 func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model string, in http.Header, reply http.Header) round {
 	first := true
+	var has replyKept // of every round: each is kept for the next
 	return func(ctx context.Context, req *Request) (<-chan Event, int, string) {
 		q := *req
 		q.Stream = true
@@ -1802,7 +1824,7 @@ func (s *Server) askTranslated(p provider.Provider, to provider.Protocol, model 
 			defer close(events)
 			defer res.Body.Close()
 			defer brokeOn(ctx.Done(), "a reply's stream", events)
-			dec := decoderFor(p, actual, q.Tools)
+			dec := has.of(decoderFor(p, actual, q.Tools))
 			send := func(ev Event) error {
 				select {
 				case events <- ev:

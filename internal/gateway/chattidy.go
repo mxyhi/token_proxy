@@ -130,6 +130,7 @@ type chatTidy struct {
 	unnamed   map[[2]int]*unnamedCall // the calls no fragment has named yet, held
 	object    bool                    // a chunk with no object is given one: Copilot's stream
 	dropBlank bool                    // drop the SSE blank separator line after a dropped magpie_search-only chunk
+	places    *relayPlaces
 }
 
 var (
@@ -390,6 +391,9 @@ func (t *chatTidy) line(line []byte) []byte {
 		chunk["usage"], usageMended = tidyUsage(raw)
 	}
 	var choices []map[string]json.RawMessage
+	if t.places.tooMany(bytesStr(chunk["choices"])) {
+		return nil
+	}
 	if decodeJSON(chunk["choices"], &choices) != nil {
 		choices = nil
 		if !usageMended && !objectMended && !searchMended {
@@ -435,6 +439,9 @@ func (t *chatTidy) line(line []byte) []byte {
 			}
 		}
 		if calls, ok := delta["tool_calls"]; ok {
+			if t.places.tooMany(bytesStr(calls)) {
+				return nil
+			}
 			if t.indexes == nil {
 				t.indexes = streamCallIndexes{}
 			}
@@ -446,6 +453,7 @@ func (t *chatTidy) line(line []byte) []byte {
 				t.called = map[int]bool{}
 			}
 			t.called[choice] = true
+			t.places.saw(len(t.called))
 			if kept, chg := t.nameless(choice, calls); chg {
 				if kept == nil {
 					delete(delta, "tool_calls")
@@ -726,6 +734,7 @@ func (t *chatTidy) nameless(choice int, raw json.RawMessage) (json.RawMessage, b
 			t.seen = map[[2]int]bool{}
 		}
 		t.seen[key] = true
+		t.places.saw(len(t.seen))
 		var fn map[string]json.RawMessage
 		var name json.RawMessage
 		var has bool
@@ -1592,26 +1601,36 @@ func rawToolsPaired(body []byte) (paired, ok bool) {
 // assistant messages into the first, as joinSplitCalls does for the
 // translations (#1275): the second message's calls follow the first's,
 // its text and thinking join the first's where both are strings, and
-// stand in for the first's when that has none.
+// stand in for the first's when that has none. A turn may be split over
+// any number of them, so the text joined so far is neither copied nor
+// looked through again for each.
 func joinSplitChatCalls(msgs []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
+	type joined struct {
+		text growing
+		some bool // it says something
+	}
+	var texts [2]joined // of the message out ends with
 	for _, m := range msgs {
 		n := len(out)
 		if n == 0 || m["role"] != "assistant" || out[n-1]["role"] != "assistant" || len(chatCalls(out[n-1])) == 0 || len(chatCalls(m)) == 0 {
 			out = append(out, m)
+			texts = [2]joined{}
 			continue
 		}
 		prev := out[n-1]
 		prev["tool_calls"] = append(chatCalls(prev), chatCalls(m)...)
-		for _, k := range []string{"content", "reasoning_content"} {
+		for i, k := range []string{"content", "reasoning_content"} {
 			was, isText := prev[k].(string)
 			add, _ := m[k].(string)
 			if strings.TrimSpace(add) == "" || prev[k] != nil && !isText {
 				continue
 			}
-			if strings.TrimSpace(was) != "" {
-				add = was + "\n\n" + add
+			t := &texts[i]
+			if t.some || strings.TrimSpace(was) != "" {
+				add = t.text.add(was, "\n\n", add)
 			}
+			t.some = true
 			prev[k] = add
 		}
 	}

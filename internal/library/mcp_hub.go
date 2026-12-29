@@ -925,6 +925,10 @@ type backend struct {
 	// router: the server is another magpie's router, whose event stream
 	// says when its tools change (watch); watching, it is open now
 	router, watching bool
+	// changes is how often the server said its tools changed, and hearing,
+	// a goroutine is asking for them (hear)
+	changes int
+	hearing bool
 	// listing is closed when the list being asked for now is in (tools):
 	// every other list waits for it, not asking the server again; gaveUp,
 	// it ended with its caller, not with the server's answer
@@ -1009,13 +1013,6 @@ func (b *backend) said() serverSays {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.says
-}
-
-// relist forgets the tools the server listed: it said they changed.
-func (b *backend) relist() {
-	b.mu.Lock()
-	b.listed = false
-	b.mu.Unlock()
 }
 
 // use and done count the calls using the server; it is ended hubIdle after
@@ -1174,7 +1171,7 @@ func (b *backend) listAll(ctx context.Context) ([]map[string]json.RawMessage, er
 	if err != nil {
 		return nil, err
 	}
-	var all []map[string]json.RawMessage
+	all := toolsHeld{left: toolsLeft{server: b.s.Name}}
 	cursor := ""
 	for page := 0; page < maxToolPages; page++ {
 		var params any
@@ -1191,20 +1188,16 @@ func (b *backend) listAll(ctx context.Context) ([]map[string]json.RawMessage, er
 			}
 			return nil, errors.New("tools/list: " + m.Error.Message)
 		}
-		var r struct {
-			Tools      []map[string]json.RawMessage `json:"tools"`
-			NextCursor string                       `json:"nextCursor"`
-		}
-		if err := json.Unmarshal(m.Result, &r); err != nil {
+		tools, next, err := toolsPageOf(m.Result)
+		if err != nil {
 			return nil, errors.New("tools/list: " + err.Error())
 		}
-		all = append(all, r.Tools...)
-		if r.NextCursor == "" || r.NextCursor == cursor {
+		if !all.add(tools) || next == "" || next == cursor {
 			break
 		}
-		cursor = r.NextCursor
+		cursor = next
 	}
-	return all, nil
+	return all.tools, nil
 }
 
 // call runs one tool, with meta as its _meta when there is one, and is its
@@ -1468,6 +1461,7 @@ type streamConn struct {
 	stopped func()
 	once    sync.Once
 	says    serverSays
+	asked   serverAsks
 	// md: a command of the versions with no initialize, told what magpie
 	// is with each request (mcp_modern.go)
 	md *modern
@@ -1489,7 +1483,7 @@ func (c *streamConn) read(b []byte, changed func()) {
 	case m.Method != "" && len(id) > 0 && string(id) != "null":
 		// on a stream every reply shares, a question is the one call's
 		// waiting then
-		answerServer(&m, c.w.lone, c.send)
+		c.asked.answer(&m, c.w.lone, c.send)
 	case m.Method == "notifications/tools/list_changed":
 		changed()
 	case m.Method == "notifications/progress":
@@ -1588,7 +1582,7 @@ func dialStdio(s *Server, changed func()) (*streamConn, error) {
 	go func() {
 		before(exited)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 64*1024), 16<<20)
+		sc.Buffer(make([]byte, 64*1024), messageMost)
 		for sc.Scan() {
 			c.read(sc.Bytes(), changed)
 		}

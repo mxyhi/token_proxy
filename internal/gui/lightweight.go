@@ -446,14 +446,22 @@ func (h *host) reopenMain() {
 // Show has returned, and not at all if the flag is gone by then.
 const spaceSettle = 500 * time.Millisecond
 
+// isFullscreen is whether w is full screen; a variable for the tests, as a
+// locked Mac lets no window go there.
+var isFullscreen = (*application.WebviewWindow).IsFullscreen
+
 // showHere shows w and makes it key on the Space the user is on, wherever it
 // was last; on the main thread. It moves only while being shown: left on,
 // activating magpie in any way (the Dock, Command-Tab) would pull the open
 // window off its own Space onto the user's (#1252). Without focus, it is
 // shown and left behind the app the user is in (a restart by itself),
 // asking nothing of the user (showQuietly).
+//
+// A full-screen window is never moved: it is a Space of its own, which
+// would be left behind blank as the window came onto the user's (zzstar101
+// on X). Shown where it is, it takes the user there, as the Dock icon does.
 func showHere(w *application.WebviewWindow, focus bool) {
-	setMovesToActiveSpace(w, true)
+	setMovesToActiveSpace(w, !isFullscreen(w))
 	if focus {
 		showWebview(w)
 		w.Focus()
@@ -504,6 +512,7 @@ func (h *host) placeAt(w *application.WebviewWindow) (maximise bool) {
 	screensNow() // as they are now, not as the last display change left them
 	// where it was left, on a screen there now (putBack)
 	put := h.putBack(w)
+	defer func() { h.noteOpened(w, put) }()
 	if runtime.GOOS == "linux" || w.IsMaximised() {
 		return false
 	}
@@ -512,7 +521,7 @@ func (h *host) placeAt(w *application.WebviewWindow) (maximise bool) {
 	fw, fh, fitted := fitRoom(wd, ht, sw, sh)
 	if fitted && runtime.GOOS == "windows" {
 		w.SetSize(fw, fh)
-		if !put || !h.putBack(w) {
+		if put = put && h.putBack(w); !put {
 			w.Center()
 		}
 		fitted = false
@@ -530,45 +539,60 @@ func (h *host) putBack(w *application.WebviewWindow) bool {
 		return false // an unreadable file is no place known
 	}
 	wd, ht := w.Size()
-	x, y, ok := openAt(s.WindowAt, wd, ht, workAreas(h.app.Screen.GetAll()))
+	x, y, ok := openAt(s.WindowAt, wd, ht, mainAreas(h.app))
 	if ok {
 		w.SetPosition(x, y)
 	}
 	return ok
 }
 
-// keepAt keeps where the main window has been moved to (settleAt): only a
-// window placed and shown (placeMain), up, and not maximised, full screen
-// or minimised, which are the screen's place and not one the user gave it
-// (Windows puts a minimised window at -32000, -32000).
-func (h *host) keepAt(w *application.WebviewWindow) {
-	if h.placed.Load() != w || !keepsPlace(runtime.GOOS, os.Getenv) || w.IsFullscreen() || w.IsMinimised() || w.IsMaximised() || !w.IsVisible() {
-		return
-	}
-	if wd, _ := w.Size(); wd == 0 {
-		return // let go by lightweight mode
+// noteOpened notes the place the main window opens at, not shown yet (put:
+// where it was left), so that one the system gave it isn't kept over the
+// one the user did (systemPlace); on the main thread. With none kept there
+// is nothing to write over, and its place is kept as any other. On Linux
+// the window manager places the window as it is shown.
+func (h *host) noteOpened(w *application.WebviewWindow, put bool) {
+	if s, err := settings.LoadChecked(); err == nil && len(s.WindowAt) != 2 {
+		put = true
 	}
 	x, y := w.Position()
+	areas := mainAreas(h.app)
+	h.systemMu.Lock()
+	defer h.systemMu.Unlock()
+	h.system.opened(put, runtime.GOOS != "linux", x, y, areas)
+}
+
+// keepAt keeps where the main window has been moved to (settleAt): only a
+// window placed and shown (placeMain), up, and not full screen or
+// minimised, which is no place the user gave it (Windows puts a minimised
+// window at -32000, -32000); nor one the system gave it, and of a maximised
+// window the screen only (systemPlace).
+func (h *host) keepAt(w *application.WebviewWindow) {
+	if h.placed.Load() != w || !keepsPlace(runtime.GOOS, os.Getenv) || w.IsFullscreen() || w.IsMinimised() || !w.IsVisible() {
+		return
+	}
+	now, maximised := area{}, w.IsMaximised()
+	if now.w, now.h = w.Size(); now.w == 0 {
+		return // let go by lightweight mode
+	}
+	now.x, now.y = w.Position()
+	areas := mainAreas(h.app)
 	s, err := settings.LoadChecked()
 	if err != nil {
 		return // unreadable: left as it is, not written over
 	}
-	if settleAt(&s, x, y) {
+	wd, ht := now.w, now.h
+	if maximised {
+		wd, ht = openSize(s.Window, 0, 0) // the size it restores to
+	}
+	h.systemMu.Lock()
+	x, y, ok := h.system.keep(s.WindowAt, wd, ht, now, maximised, areas)
+	h.systemMu.Unlock()
+	if ok && settleAt(&s, x, y) {
 		if err := settings.Save(s); err != nil {
 			log.Println("window: keeping its place:", err)
 		}
 	}
-}
-
-// workAreas is the screens' work areas as openAt takes them.
-func workAreas(screens []*application.Screen) []area {
-	var out []area
-	for _, sc := range screens {
-		if sc != nil && sc.WorkArea.Width > 0 && sc.WorkArea.Height > 0 {
-			out = append(out, area{sc.WorkArea.X, sc.WorkArea.Y, sc.WorkArea.Width, sc.WorkArea.Height})
-		}
-	}
-	return out
 }
 
 // mainRoom is the work area of the screen the main window is on, in the

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // Codex offers custom tools on Responses (exec in code mode, apply_patch):
@@ -46,10 +47,10 @@ func hasCustomTool(body []byte) bool {
 	if !ok {
 		return false
 	}
-	if customIn(tools) {
+	if customIn(tools, namespacesDeep) {
 		return true
 	}
-	return anyInputItem(body, func(it []byte) bool { return customIn(memberOrNil(it, "tools")) })
+	return anyInputItem(body, func(it []byte) bool { return customIn(memberOrNil(it, "tools"), namespacesDeep) })
 }
 
 // customToolScans counts the bodies hasCustomTool read past its first
@@ -58,14 +59,14 @@ func hasCustomTool(body []byte) bool {
 var customToolScans atomic.Int64
 
 // customIn reports whether raw, a valid JSON value, is a list of tools
-// with a custom one, a namespace's included.
-func customIn(raw []byte) (found bool) {
-	if len(raw) == 0 || raw[0] != '[' {
+// with a custom one, a namespace's included, deep namespaces down.
+func customIn(raw []byte, deep int) (found bool) {
+	if deep < 0 || len(raw) == 0 || raw[0] != '[' {
 		return false
 	}
 	eachElement(raw, func(t []byte) bool {
 		typ, _ := stringBytes(memberOrNil(t, "type"))
-		found = string(typ) == "custom" || string(typ) == "namespace" && customIn(memberOrNil(t, "tools"))
+		found = string(typ) == "custom" || string(typ) == "namespace" && customIn(memberOrNil(t, "tools"), deep-1)
 		return !found
 	})
 	return found
@@ -85,7 +86,7 @@ func customsIn(named map[string]nsTool, body []byte) map[string]nsTool {
 		return named
 	}
 	raw, found, ok := topMember(body, "tools")
-	if !found || !ok || !customIn(raw) {
+	if !found || !ok || !customIn(raw, namespacesDeep) {
 		return named
 	}
 	var tools []rTool
@@ -107,7 +108,7 @@ func customsIn(named map[string]nsTool, body []byte) map[string]nsTool {
 			add(t.Name, nsTool{Name: t.Name, Custom: true})
 		case "namespace":
 			for _, nt := range t.Tools {
-				if nt.Type == "custom" && t.Name != "" && t.Name != liteNamespace {
+				if nt.Type == "custom" && t.Name != "" && t.Name != liteNamespace && provider.NameBack(t.Name, nt.Name) {
 					add(flatName(t.Name, nt.Name), nsTool{Namespace: t.Name, Name: nt.Name, Custom: true})
 				}
 			}

@@ -197,6 +197,7 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 			h.Set(k, v)
 		}
 	}
+	notAPage(h)
 	if sse {
 		h.Set("Cache-Control", "no-cache")
 		h.Set("X-Accel-Buffering", "no")
@@ -219,7 +220,7 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 				out = fill.write(out)
 			}
 			if _, werr := w.Write(out); werr != nil {
-				return res.StatusCode, "", true
+				return res.StatusCode, notTaken(p.Name, werr), true
 			}
 			if sse && f != nil {
 				f.Flush()
@@ -229,6 +230,14 @@ func (s *Server) relayAsSent(w http.ResponseWriter, r *http.Request, p provider.
 			rerr = err
 			break
 		}
+	}
+	if !sse && rerr == errWholeTooLong {
+		// half a JSON body is no reply, as relay has it
+		msg := cutMidReply(p.Name, rerr)
+		if hw := holdOf(w); hw != nil && hw.failWhole(proto, msg) {
+			return http.StatusBadGateway, msg, true
+		}
+		return res.StatusCode, msg, true
 	}
 	if fill != nil {
 		w.Write(fill.flush())

@@ -284,9 +284,11 @@ func codexAskPublished() string {
 // so tests can fake it.
 var codexCLIVersion = proc.Version
 
-// newerVersion is the later of two versions, a when b isn't one.
+// newerVersion is the later of two versions, a when b isn't one, or isn't
+// one of a release's shape: b may be what a request says of its client, and
+// what is kept of it goes in the headers of every request after it.
 func newerVersion(a, b string) string {
-	if b = claudeSemverRE.FindString(b); b != "" && (a == "" || compareClaudeVersion(b, a) > 0) {
+	if b = claudeSemverRE.FindString(b); codexReleaseRe.MatchString(b) && (a == "" || compareClaudeVersion(b, a) > 0) {
 		return b
 	}
 	return a
@@ -1410,6 +1412,7 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	// and one the user said serves Fast (#8107) is offered it, on the
 	// entry its vendor lists it under too
 	m.FastOffered = e.Group == "" && e.Provider != nil && FastOffered(*e.Provider, e.Model)
+	m.PersistentToo = e.Group == "" && persistentStandIn(*e.Provider, e.Model)
 	// another magpie offers the tiers its own Codex is offered on the
 	// model, and is sent the one Codex asks for as it is (#1234); a
 	// provider plugin, those it says its vendor serves the model at, and
@@ -1427,6 +1430,8 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 			}
 			fast = fast || CanFast(mb.Provider, mb.Model)
 			ultrafast = ultrafast || UltraOn(mb.Provider, mb.Model, ultra())
+			// an auto group of Copilot's Astra and another account's alone
+			m.PersistentToo = m.PersistentToo || persistentStandIn(mb.Provider, mb.Model)
 		}
 		// a group with another member that has a fast mode (an OpenAI or
 		// Anthropic key's, a relay's GPT, Cursor's, a plugin's) is offered

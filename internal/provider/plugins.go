@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -595,8 +596,13 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 // said nothing of. An embedding ({"text": false}) and a TTS (audio alone)
 // are not, and stay out of every chat list, as the catalog's own lists
 // leave them out (textModel), #3279. Nothing is guessed from its id: a
-// plugin that says nothing of its outputs keeps every model it lists.
+// plugin that says nothing of its outputs keeps every model it lists. One
+// its plugin says serves embeddings or rerank (m.Serves, #10417) isn't
+// either, whatever it says of its outputs.
 func pluginTalks(m plugin.Model) bool {
+	if m.Serves != "" {
+		return false
+	}
 	if !m.OutputsSaid {
 		return true
 	}
@@ -610,8 +616,9 @@ func pluginTalks(m plugin.Model) bool {
 // id says (ElevenLabs' eleven_multilingual_v2, #8663); one that gives
 // audio beside something else, or says it gives no audio, is never one
 // because its id has "tts" in it, so a chat model that also speaks stays
-// a chat model. A model said nothing of is judged by its id
-// (catalog.ServesOf), as before.
+// a chat model. One the plugin says serves embeddings or rerank
+// (m.Serves, #10417) is that kind's, whatever its id says. A model said
+// nothing of is judged by its id (catalog.ServesOf), as before.
 func PluginServing(p Provider, model string) (kind string, found bool) {
 	if !p.IsPlugin() {
 		return "", false
@@ -633,6 +640,9 @@ func PluginServing(p Provider, model string) (kind string, found bool) {
 	if !ok {
 		return "", false
 	}
+	if m.Serves != "" {
+		return m.Serves, true
+	}
 	kind = catalog.ServesOf(m.ID)
 	if m.OutputsSaid {
 		if len(m.Outputs) == 1 && m.Outputs[0] == "audio" {
@@ -643,6 +653,31 @@ func PluginServing(p Provider, model string) (kind string, found bool) {
 		}
 	}
 	return kind, true
+}
+
+// PluginRetrievalModels are the embedding or rerank models, kind's, that
+// p's plugin lists, by the ids p lists them by: a plugin's chat list
+// leaves them out, as they give no text (pluginTalks, #3279), so they are
+// read from its own list, as AudioModelsWithAvailable reads the speech
+// ones (#10417). Each is judged as ServesOf judges it: by what its
+// plugin says, then by its id.
+func (p *Provider) PluginRetrievalModels(kind string) []catalog.Model {
+	if !p.IsPlugin() {
+		return nil
+	}
+	ms := p.Account.plugin.Models
+	if cur, ok := PluginOf(p.ID); ok {
+		ms = cur.Models
+	}
+	var out []catalog.Model
+	for _, m := range ms {
+		id := p.ListedModelID(m.ID)
+		if p.ServesOf(id) != kind {
+			continue
+		}
+		out = append(out, catalog.Model{ID: id, Name: cmp.Or(m.Name, id), Serves: kind})
+	}
+	return out
 }
 
 // pluginPrice is m's price as its plugin gives it (m.Cost), if it gives

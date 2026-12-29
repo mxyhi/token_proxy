@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -38,12 +37,7 @@ func TestModelNamedLimitRestsTheModelNotTheKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
-			restingUntil.Lock()
-			restingUntil.m, restingUntil.note = map[string]time.Time{}, map[string]Rest{}
-			restingUntil.Unlock()
-			routed.Lock()
-			routed.failures = map[string]int{}
-			routed.Unlock()
+			forgetSinks(t)
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Model string `json:"model"`
@@ -95,9 +89,7 @@ func TestModelNamedLimitRestsTheModelNotTheKey(t *testing.T) {
 
 // A limit that names no model is the key's: it rests whole, as before.
 func TestLimitNamingNoModelRestsTheKey(t *testing.T) {
-	restingUntil.Lock()
-	restingUntil.m, restingUntil.note = map[string]time.Time{}, map[string]Rest{}
-	restingUntil.Unlock()
+	forgetSinks(t)
 	s := &Server{}
 	c := candidate{p: provider.Provider{ID: "relay", Key: "k-one"}, model: "gpt-4o", rest: "relay"}
 	r := s.restAfter(&c, 429, http.Header{}, []byte(anthropicOrgRate))

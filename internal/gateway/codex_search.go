@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -293,11 +294,7 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 			s.record(c)
 			continue
 		}
-		for k, vs := range res.Header {
-			if !hopHeader(k) {
-				w.Header()[k] = vs
-			}
-		}
+		passHead(w, res.Header, hopHeader)
 		w.WriteHeader(res.StatusCode)
 		io.Copy(w, res.Body)
 		res.Body.Close()
@@ -319,16 +316,21 @@ func (s *Server) alphaSearchHere(w http.ResponseWriter, r *http.Request, q alpha
 		if text == "" {
 			continue
 		}
+		words := []string{text}
 		for _, d := range x.Domains {
 			if d = strings.TrimSpace(d); d != "" {
-				text += " site:" + d
+				words = append(words, "site:"+d)
 			}
 		}
-		queries = append(queries, text)
+		queries = append(queries, strings.Join(words, " "))
 	}
 	if len(queries) == 0 {
 		writeJSON(w, http.StatusOK, alphaSearchReply{Output: note + "magpie can only search the web for " + q.Model + ": give web.run a search_query. Opening, clicking or finding in a page goes to the ChatGPT backend, for a ChatGPT account's model in magpie."})
 		return
+	}
+	if n := len(queries); n > lookupsMost {
+		note += fmt.Sprintf("magpie searched for the first %d of these %d queries.\n\n", lookupsMost, n)
+		queries = queries[:lookupsMost]
 	}
 	ctx := withWebAccess(context.WithValue(r.Context(), searchForKey{}, &CallFor{Agent: callerOf(r).agent, Model: q.Model}), q.Settings.ExternalWebAccess)
 	ctx = withAdviseFor(ctx, r.Header)

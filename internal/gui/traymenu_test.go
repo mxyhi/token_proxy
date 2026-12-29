@@ -50,7 +50,7 @@ func TestTrayMenuLabels(t *testing.T) {
 		}
 	}
 	de := trayMenuLabels("de", "0.1.500", "0.1.501", false)
-	if de != (trayLabels{"TPX öffnen", "Zugangspunkt pausieren", "Version 0.1.500", "Zum Aktualisieren auf 0.1.501 neu starten", "TPX beenden"}) {
+	if de != (trayLabels{"TPX öffnen", "Ressourcensparmodus", "Zugangspunkt pausieren", "Version 0.1.500", "Zum Aktualisieren auf 0.1.501 neu starten", "TPX beenden"}) {
 		t.Errorf("de: %+v", de)
 	}
 	for lang, want := range map[string]string{"de": "en", "ko": "en", "en": "en", "zh": "zh", "zh-TW": "zh"} {
@@ -59,23 +59,23 @@ func TestTrayMenuLabels(t *testing.T) {
 		}
 	}
 	zh := trayMenuLabels("zh", "0.1.500", "", false)
-	if zh != (trayLabels{"打开 TPX", "暂停网关", "版本 0.1.500", "重启 TPX", "退出 TPX"}) {
+	if zh != (trayLabels{"打开 TPX", "轻量模式", "暂停网关", "版本 0.1.500", "重启 TPX", "退出 TPX"}) {
 		t.Errorf("zh: %+v", zh)
 	}
-	if tw := trayMenuLabels("zh-TW", "0.1.500", "0.1.501", false); tw != (trayLabels{"開啟 TPX", "暫停閘道", "版本 0.1.500", "重新啟動以更新到 0.1.501", "結束 TPX"}) {
+	if tw := trayMenuLabels("zh-TW", "0.1.500", "0.1.501", false); tw != (trayLabels{"開啟 TPX", "輕量模式", "暫停閘道", "版本 0.1.500", "重新啟動以更新到 0.1.501", "結束 TPX"}) {
 		t.Errorf("zh-TW: %+v", tw)
 	}
-	if ja := trayMenuLabels("ja", "0.1.500", "", false); ja != (trayLabels{"TPX を開く", "ゲートウェイを一時停止", "バージョン 0.1.500", "TPX を再起動", "TPX を終了"}) {
+	if ja := trayMenuLabels("ja", "0.1.500", "", false); ja != (trayLabels{"TPX を開く", "軽量モード", "ゲートウェイを一時停止", "バージョン 0.1.500", "TPX を再起動", "TPX を終了"}) {
 		t.Errorf("ja: %+v", ja)
 	}
-	if ko := trayMenuLabels("ko", "0.1.500", "0.1.501", false); ko != (trayLabels{"TPX 열기", "게이트웨이 일시 중지", "버전 0.1.500", "재시작하여 0.1.501 버전으로 업데이트", "TPX 종료"}) {
+	if ko := trayMenuLabels("ko", "0.1.500", "0.1.501", false); ko != (trayLabels{"TPX 열기", "경량 모드", "게이트웨이 일시 중지", "버전 0.1.500", "재시작하여 0.1.501 버전으로 업데이트", "TPX 종료"}) {
 		t.Errorf("ko: %+v", ko)
 	}
 	if l := trayMenuLabels("zh", "0.1.500", "0.1.501", false); l.restart != "重启以更新到 0.1.501" {
 		t.Errorf("zh restart: %q", l.restart)
 	}
 	en := trayMenuLabels("en", "0.1.500", "0.1.501", false)
-	if en != (trayLabels{"Open TPX", "Pause Gateway", "Version 0.1.500", "Restart to Update to 0.1.501", "Quit TPX"}) {
+	if en != (trayLabels{"Open TPX", "Lightweight mode", "Pause Gateway", "Version 0.1.500", "Restart to Update to 0.1.501", "Quit TPX"}) {
 		t.Errorf("en: %+v", en)
 	}
 	// paused, the menu's line resumes the gateway (me2seeks on X)

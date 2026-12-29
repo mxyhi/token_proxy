@@ -725,41 +725,47 @@ func (b *promptBuilder) splitSkills(text, role string) string {
 	return b.splitSkillsBlock(b.splitSkillsList(text, role), role)
 }
 
-// splitSkillsBlock takes an <available_skills> block, and the paragraph
-// leading it, out of a text.
+// splitSkillsBlock takes the <available_skills> blocks, each with the
+// paragraph leading it, out of a text. One after the other, not each in a
+// call of its own: a caller's text may hold as many as fit in a request.
 func (b *promptBuilder) splitSkillsBlock(text, role string) string {
-	if !strings.Contains(text, "<available_skills>") {
+	var rest strings.Builder
+	for strings.Contains(text, "<available_skills>") {
+		m := skillsBlock.FindStringIndex(text)
+		if m == nil {
+			break
+		}
+		at := m[0]
+		n := strings.Index(text[at:], skillsBlockEnd)
+		if n < 0 {
+			break
+		}
+		end := at + n + len(skillsBlockEnd)
+		// the paragraph before the block, when it is about the skills
+		before := strings.TrimRight(text[:at], "\n")
+		lead := 0
+		if p := strings.LastIndex(before, "\n\n"); p >= 0 {
+			lead = p + 2
+		}
+		if strings.HasPrefix(before[lead:], skillsBlockLead) {
+			at = lead
+		}
+		b.add(PartSkills, "skills", "skills", tokensOf(text[at:end]), txt(role, text[at:end]))
+		head := strings.TrimRight(text[:at], "\n")
+		text = strings.TrimLeft(text[end:], "\n")
+		if head != "" {
+			rest.WriteString(head)
+			if text == "" {
+				break
+			}
+			rest.WriteString("\n\n")
+		}
+	}
+	if rest.Len() == 0 {
 		return text
 	}
-	m := skillsBlock.FindStringIndex(text)
-	if m == nil {
-		return text
-	}
-	at := m[0]
-	n := strings.Index(text[at:], skillsBlockEnd)
-	if n < 0 {
-		return text
-	}
-	end := at + n + len(skillsBlockEnd)
-	// the paragraph before the block, when it is about the skills
-	before := strings.TrimRight(text[:at], "\n")
-	lead := 0
-	if p := strings.LastIndex(before, "\n\n"); p >= 0 {
-		lead = p + 2
-	}
-	if strings.HasPrefix(before[lead:], skillsBlockLead) {
-		at = lead
-	}
-	b.add(PartSkills, "skills", "skills", tokensOf(text[at:end]), txt(role, text[at:end]))
-	head := strings.TrimRight(text[:at], "\n")
-	tail := strings.TrimLeft(text[end:], "\n")
-	switch {
-	case head == "":
-		return b.splitSkillsBlock(tail, role)
-	case tail == "":
-		return head
-	}
-	return head + "\n\n" + b.splitSkillsBlock(tail, role)
+	rest.WriteString(text)
+	return rest.String()
 }
 
 // splitSkillsList takes Claude Code's list of skills out of a text.
@@ -1749,7 +1755,11 @@ func (b *promptBuilder) responses(body []byte) bool {
 	})
 }
 
-func (b *promptBuilder) responsesTool(t json.RawMessage) {
+func (b *promptBuilder) responsesTool(t json.RawMessage) { b.responsesToolIn(t, false) }
+
+// responsesToolIn is responsesTool for a tool that is in Codex's functions
+// already, where another namespace of that name counts as any other does.
+func (b *promptBuilder) responsesToolIn(t json.RawMessage, inside bool) {
 	var d struct {
 		Type     string            `json:"type"`
 		Name     string            `json:"name"`
@@ -1769,9 +1779,9 @@ func (b *promptBuilder) responsesTool(t json.RawMessage) {
 	if d.Type == "namespace" || len(d.Tools) > 0 {
 		// a namespace of tools: Codex's own functions one by one, any other
 		// as one, as an MCP server's
-		if name == "functions" {
+		if name == "functions" && !inside {
 			for _, x := range d.Tools {
-				b.responsesTool(x)
+				b.responsesToolIn(x, true)
 			}
 			return
 		}

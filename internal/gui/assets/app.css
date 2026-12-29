@@ -986,13 +986,9 @@ body.window .row .ic { width: 22px; height: 22px; }
    and held at the top it sat 4.4px over the row's middle (selenoskia on
    X, 11-30: 「设置中选项文本有的垂直居中，有的是歪的」;
    settings-name-centre.test.cjs). */
-:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > :is(.ic, .pm-logo) { align-self: flex-start; }
-/* its two :has() side by side, never one on an :is() that holds the other:
-   WebKit then took 1.8 s to put a list of 5,000 rows on the page, any list,
-   and 0.4 s this way (has-in-has.test.cjs) */
-:is(.row.stat:has(> :is(.ic, .pm-logo, .ag-handle)), .row:has(> .who > .sub:not(:empty), > .who.with-models):has(> :is(.ic, .pm-logo, .ag-handle))) > .who { align-self: flex-start; }
-.row:not(.stat):has(> .who > .sub:not(:empty), > .who.with-models) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
-:is(.row.stat, .row:has(> .who > .sub:not(:empty), > .who.with-models)) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
+.row:is(.stat, .with-lines) > :is(.ic, .pm-logo), .row.with-icon:is(.stat, .with-lines) > .who { align-self: flex-start; }
+.row.with-lines:not(.stat) > :is(.ic, .pm-logo) { margin-top: 4.75px; margin-bottom: -4.75px; }
+.row:is(.stat, .with-lines) > .ag-handle { align-self: flex-start; margin-top: calc(1.75px + var(--who-top, 0px)); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--muted); }
 .empty-state b { display: block; color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); margin-bottom: 4px; }
 
@@ -1470,7 +1466,9 @@ body.panel .row.pref.flash { border-radius: 10px; }
 .subscription-usage.slim .subscription-head > :is(.us-handle, .ic) { grid-area: 1 / 1; margin-left: -3px; }
 .subscription-usage.slim .subscription-head > b { grid-area: 1 / 2; }
 .subscription-usage.slim .subscription-head > .quota-acct-fold { grid-area: 1 / 3; }
-.subscription-usage.slim .subscription-account:has(> .quota-every) { flex-wrap: wrap; row-gap: 0; }
+@supports selector(:has(> *)) {
+  .subscription-usage.slim .subscription-account:has(> .quota-every) { flex-wrap: wrap; row-gap: 0; }
+}
 .subscription-usage.slim .subscription-head > .quota-more { margin: -2px 0 -4px -7px; max-width: calc(100% + 7px); }
 .subscription-usage.slim .subscription-head > .us-more { position: absolute; grid-area: auto; top: 1px; right: 18px; margin: 0; }
 @media (hover: none) {
@@ -2551,8 +2549,9 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
    widest (sessLineUp); the rows were a subgrid of the card once, the way
    Safari 16 crashed sizing (#3731, #3955) */
 .sess-bars { display: flex; flex-direction: column; gap: 1px; }
-.sess-bar { display: grid; grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) 4.2em; align-items: center; gap: 10px; height: 26px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; color: var(--fg-2); font: inherit; font-size: 12px; text-align: left; cursor: default; }
-.sess-bars.tools > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto) 2.8em; }
+.sess-bar { display: grid; grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto); align-items: center; gap: 10px; height: 26px; padding: 0 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; color: var(--fg-2); font: inherit; font-size: 12px; text-align: left; cursor: default; }
+.sess-bars.no-cost > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto); }
+.sess-bars.tools > .sess-bar { grid-template-columns: minmax(0, var(--sb0, max-content)) minmax(5em, 1fr) var(--sb2, auto) var(--sb3, auto) var(--sb4, auto); }
 .sess-bars.fit > .sess-bar, .sess-skills.fit .line { width: max-content; }
 .sess-bar:not(.away):hover { background: var(--pill); }
 .sess-bar.on { background: var(--pill); color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
@@ -2560,8 +2559,8 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-bar .track { height: var(--px6); border-radius: 3px; background: var(--pill); overflow: hidden; }
 .sess-bar.on .track, .sess-bar:not(.away):hover .track { background: var(--card); }
 .sess-bar .track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); opacity: .75; }
-.sess-bar .v { font-variant-numeric: tabular-nums; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); }
-.sess-bar .c { font-variant-numeric: tabular-nums; color: var(--green); text-align: right; font-size: 11.5px; font-weight: calc(400 + var(--ui-shift, 0)); }
+.sess-bar .v { font-variant-numeric: tabular-nums; color: var(--fg-2); font-weight: calc(400 + var(--ui-shift, 0)); white-space: nowrap; }
+.sess-bar .c { font-variant-numeric: tabular-nums; color: var(--green); text-align: right; font-size: 11.5px; font-weight: calc(400 + var(--ui-shift, 0)); white-space: nowrap; }
 .sess-hours { display: grid; grid-template-columns: auto repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 10px; color: var(--muted); }
 .sess-hours i { height: 14px; border-radius: 2.5px; min-width: 0; }
 .sess-hours i:hover { outline: 1px solid var(--fg-2); outline-offset: -1px; }
@@ -2585,7 +2584,7 @@ body .sess-pick.model-btn > .ic { width: 14px; height: 14px; } /* body: over a w
 .sess-bar.tool .n span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .sess-bar.tool .track i { opacity: .85; }
 .sess-bar.tool .s { font-size: 11px; color: var(--muted); white-space: nowrap; }
-.sess-bar.tool .p { font-size: 11px; color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.sess-bar.tool .p { font-size: 11px; color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sess-card .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .sess-tools-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .sess-mix { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px; margin-top: 6px; }
@@ -4231,10 +4230,12 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
 /* Safari before 15.4 has no :focus-visible and drops the rule above whole */
 @supports not selector(:focus-visible) {
   .accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):not(.open):not(:focus) { padding: 0; box-shadow: none; background: none; }
+  .accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):focus { margin-inline: -7px; }
 }
 /* opened or focused, one gets its edge outside the room it had: the row
    isn't laid out again and the pill stays under the pointer (#11289) */
-.accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):is(.open, :focus-visible) { margin-inline: -7px; }
+.accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set).open { margin-inline: -7px; }
+.accts.keys .acc > :is(.alane, .acap, .aspend, .abal):not(.set):focus-visible { margin-inline: -7px; }
 .accts.keys .acc > .key-acts { flex: none; display: flex; align-items: center; gap: 9px; margin-left: auto; }
 /* grants of credit that expire, several on a key: the pill wraps at its
    amounts rather than run past the row */
@@ -4313,27 +4314,30 @@ body.masked .acc .plan.mono { background: transparent; padding-inline: 4px; }
   #gatewayKeys [data-key] > .amodels:not(.set) { flex: none; min-width: 0; max-width: none; }
   #gatewayKeys [data-key]:not(:hover) > .amodels:not(.set, .open, .asked, :focus-visible), #gatewayKeys [data-key] > .amodels:not(.set, .open, .asked, :focus-visible, .fits) { max-width: 0; padding: 0; margin-left: -9px; box-shadow: none; }
   #gatewayKeys [data-key] > .amodels.asked { opacity: 1; }
-  /* they come before the set badges and the tags, which stay together and
-     where they are: among them, "3 sessions at once" slid 330px to the left */
-  body:not(.web) #gatewayKeys .acc:not(:has(> .key-limit, > .key-spend)) > .grow ~ :not(.amodels:not(.set)) { order: 1; }
   /* a row with a limit or a spend line wraps: its ⋯ keeps the end of the
      first line, and these badges the free end of that text's last line, on
      a line of no height (the row's padding takes back the gap). On a line
      of their own they left it empty at rest, or grew the row on hover */
   #gatewayKeys .acc.with-limit { padding-right: 39px; }
   #gatewayKeys .acc.with-limit > .gw-key-more { position: absolute; top: 5px; right: 8px; }
-  #gatewayKeys .acc:has(> .key-limit, > .key-spend) { padding-bottom: 2px; }
   #gatewayKeys .acc > :is(.key-limit, .key-spend) { flex-basis: calc(100% + 31px); margin-right: -31px; }
-  #gatewayKeys .acc:has(> .key-limit, > .key-spend)::after { content: ""; flex: 1 0 0px; }
-  #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set) { order: 1; margin-block: -22px 2px; }
-  /* one there is no room for lies over the text while it has the keyboard
-     or its menu is open; the inner shadow is its ground */
-  #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set, .fits):is(.open, .asked, :focus-visible) { position: absolute; right: 39px; bottom: 4px; margin: 0; box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 20px var(--pop-bg); }
   /* one or two set badges are whole while the masked key can give way, to
      its first letters; more of them share with it */
   #gatewayKeys .acc > .plan { min-width: 44px; }
   #gatewayKeys .acc.with-limit > .plan { flex: 100000 0 44px; max-width: max-content; }
-  #gatewayKeys .acc:not(:has(> .amodels.set ~ .amodels.set ~ .amodels.set)) > .plan { flex-shrink: 100000; }
+  @supports selector(:has(> *)) {
+    /* they come before the set badges and the tags, which stay together and
+       where they are: among them, "3 sessions at once" slid 330px to the left */
+    body:not(.web) #gatewayKeys .acc:not(:has(> .key-limit, > .key-spend)) > .grow ~ :not(.amodels:not(.set)) { order: 1; }
+    #gatewayKeys .acc:has(> .key-limit, > .key-spend) { padding-bottom: 2px; }
+    #gatewayKeys .acc:has(> .key-limit, > .key-spend)::after { content: ""; flex: 1 0 0px; }
+    #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set) { order: 1; margin-block: -22px 2px; }
+    /* one there is no room for lies over the text while it has the keyboard
+       or its menu is open; the inner shadow is its ground */
+    #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set, .fits):is(.open, .asked) { position: absolute; right: 39px; bottom: 4px; margin: 0; box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 20px var(--pop-bg); }
+    #gatewayKeys .acc:has(> .key-limit, > .key-spend) > .amodels:not(.set, .fits):focus-visible { position: absolute; right: 39px; bottom: 4px; margin: 0; box-shadow: inset 0 0 0 1px var(--line), inset 0 0 0 20px var(--pop-bg); }
+    #gatewayKeys .acc:not(:has(> .amodels.set ~ .amodels.set ~ .amodels.set)) > .plan { flex-shrink: 100000; }
+  }
 }
 /* the key's name gives way last: "Work" was "W…" beside a whole masked key.
    The phone page has the name on a line of its own */
@@ -5599,7 +5603,9 @@ body:is(.mac, .web) .msheet { --msheet-pad: 24px; }
 .editor .mname .msys textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .editor .mname label.tick { gap: 4px; }
 /* a level the model's API has no word for (modellimits.js), saying so */
-.editor .mname label.tick:has(> :disabled) { color: var(--muted); cursor: default; }
+@supports selector(:has(> *)) {
+  .editor .mname label.tick:has(> :disabled) { color: var(--muted); cursor: default; }
+}
 .editor .mname label.tick > .hint { margin: 0; color: inherit; }
 .mname .text { flex: none; padding: calc(2px + var(--trim, 0px)) 7px; font-size: 11.5px; }
 
@@ -6101,6 +6107,7 @@ input.words.remote-key { width: 160px; }
 .warm-at.times > :not(.warm-times) { flex: none; }
 .warm-at .warm-times { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; min-width: 0; }
 .warm-at .warm-time { display: inline-flex; align-items: center; gap: 2px; }
+.warm-at .warm-time.span { gap: 6px; color: var(--muted); }
 /* Saved actions keep the fields' height so the clicked row's scroll anchor
    does not move when the inputs are replaced. */
 .bark-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; min-height: var(--field-h, 27px); max-width: 100%; }
@@ -6115,8 +6122,10 @@ input.words.remote-key { width: 160px; }
 :where(#view-settings) .row.pref > .who > .sub { width: 0; min-width: 100%; }
 :where(#view-settings .row.pref) > :is(.segs, .compact-at, [id$=Segs]) { max-width: 100%; margin-left: auto; }
 :where(#view-settings) .row.pref .segs { max-width: 100%; flex-wrap: wrap; }
-:where(#view-settings) .row.pref > .val:where(:not(:has(code))) { max-width: 100%; }
-:where(#view-settings) .row.pref > .val:where(:has(> .segs)) { flex-wrap: wrap; row-gap: 6px; }
+@supports selector(:has(> *)) {
+  :where(#view-settings) .row.pref > .val:where(:not(:has(code))) { max-width: 100%; }
+  :where(#view-settings) .row.pref > .val:where(:has(> .segs)) { flex-wrap: wrap; row-gap: 6px; }
+}
 :where(#view-settings) .row.pref > .rule-add > .rule-match { flex-basis: 100px; }
 #contextCapVal > div { flex-wrap: wrap; }
 :where(#view-settings) .row.pref .compact-at { flex-wrap: wrap; justify-content: flex-end; }
@@ -6511,7 +6520,9 @@ body.panel .modal { padding: 16px 12px; }
      to .prefs .val's 60% of it, four choices wrapped beside an empty half
      (rigentei on X). One too long for that too fills each of its lines, so
      none ends in a hole; on one line there is nothing to grow into. */
-  body.web .prefs .row.pref > .val:has(> .segs) { max-width: 100%; flex-wrap: wrap; row-gap: 6px; }
+  @supports selector(:has(> *)) {
+    body.web .prefs .row.pref > .val:has(> .segs) { max-width: 100%; flex-wrap: wrap; row-gap: 6px; }
+  }
   body.web .row.pref .segs > .opt { flex: 1 1 auto; }
   /* what is typed beside a strip goes under it, not off the card */
   body.web .prefs .row.pref .compact-at { flex-wrap: wrap; }

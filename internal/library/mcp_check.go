@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -424,7 +423,14 @@ func checkServer(ctx context.Context, s *Server, own ownSignIns) ServerHealth {
 	return h
 }
 
+// detailMost is how much of what went wrong is kept and shown: it may be
+// the server's own words, and those as long as a message.
+const detailMost = 4 << 10
+
 func failed(why, detail string) ServerHealth {
+	if len(detail) > detailMost {
+		detail = strings.ToValidUTF8(detail[:detailMost], "") + "…"
+	}
 	return ServerHealth{State: "error", Why: why, Detail: detail}
 }
 
@@ -649,22 +655,23 @@ func toolsOf(m *rpcMsg) (ServerHealth, string) {
 		}
 		return failed("protocol", "tools/list: "+m.Error.Message), ""
 	}
-	var r struct {
-		Tools []struct {
+	tools, next, err := toolsPageOf(m.Result)
+	if err != nil {
+		return failed("protocol", "tools/list: "+err.Error()), ""
+	}
+	h := ServerHealth{State: "ok", Tools: len(tools)}
+	for _, raw := range tools {
+		if len(h.ToolList) == maxToolList {
+			break
+		}
+		var t struct {
 			Name        string          `json:"name"`
 			Title       string          `json:"title"`
 			Description string          `json:"description"`
 			InputSchema json.RawMessage `json:"inputSchema"`
-		} `json:"tools"`
-		NextCursor string `json:"nextCursor"`
-	}
-	if err := json.Unmarshal(m.Result, &r); err != nil {
-		return failed("protocol", "tools/list: "+err.Error()), ""
-	}
-	h := ServerHealth{State: "ok", Tools: len(r.Tools)}
-	for _, t := range r.Tools {
-		if len(h.ToolList) == maxToolList {
-			break
+		}
+		if err := json.Unmarshal(raw, &t); err != nil {
+			return failed("protocol", "tools/list: "+err.Error()), ""
 		}
 		d := toolDesc(t.Description)
 		if d == "" {
@@ -672,7 +679,7 @@ func toolsOf(m *rpcMsg) (ServerHealth, string) {
 		}
 		h.ToolList = append(h.ToolList, Tool{Name: clip(t.Name, maxToolName), Description: d, Takes: tooldefaults.Parse(t.InputSchema)})
 	}
-	return h, r.NextCursor
+	return h, next
 }
 
 // listTools asks for the server's tools, a page at a time while it names
@@ -680,7 +687,7 @@ func toolsOf(m *rpcMsg) (ServerHealth, string) {
 // to its id. A page after the first that is refused ends the list there.
 func listTools(ctx context.Context, ask func(id int, req []byte) (*rpcMsg, *ServerHealth)) ServerHealth {
 	var all ServerHealth
-	cursor := ""
+	cursor, read := "", 0
 	for page := 0; page < maxToolPages; page++ {
 		stepTo(ctx, "tools/list")
 		var params any
@@ -706,7 +713,8 @@ func listTools(ctx context.Context, ask func(id int, req []byte) (*rpcMsg, *Serv
 				all.ToolList = append(all.ToolList, t)
 			}
 		}
-		if next == "" || next == cursor {
+		read += len(m.Result)
+		if next == "" || next == cursor || read >= toolsMostHeld || all.Tools >= toolsMost {
 			break
 		}
 		cursor = next
@@ -748,10 +756,15 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tail) last() string {
+// text is all of the end kept.
+func (t *tail) text() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	lines := strings.Split(strings.TrimSpace(string(t.buf)), "\n")
+	return string(t.buf)
+}
+
+func (t *tail) last() string {
+	lines := strings.Split(strings.TrimSpace(t.text()), "\n")
 	l := strings.TrimSpace(lines[len(lines)-1])
 	if len(l) > 300 {
 		l = l[:300] + "…"
@@ -1087,7 +1100,7 @@ func checkStdioIn(ctx context.Context, s *Server, distro, dir string) ServerHeal
 		defer close(read)
 		before(exited)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 64*1024), 16<<20)
+		sc.Buffer(make([]byte, 64*1024), messageMost)
 		for sc.Scan() {
 			var m rpcMsg
 			// a line that isn't JSON-RPC is a server logging to the wrong
@@ -1302,6 +1315,8 @@ type httpSession struct {
 	// hub: the session is the hub's, which says it answers what it asks
 	// of the agents (hubInitParamsAt)
 	hub bool
+	// asked is what the server asks of magpie, being answered
+	asked serverAsks
 	// md: the server speaks only versions with no initialize, and has no
 	// session (mcp_modern.go); params are its tools' arguments it takes
 	// as headers too, by tool (x-mcp-header)
@@ -1424,7 +1439,7 @@ func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *
 		c.session = sid
 		c.mu.Unlock()
 	}
-	m, err := replyOf(res, id, notesOf(ctx), c.answerer(ctx))
+	m, err := replyOf(res, id, notesOf(ctx), &c.asked, c.answerer(ctx))
 	if err != nil {
 		if ctx.Err() != nil {
 			h := timedOut(ctx)
@@ -1455,10 +1470,17 @@ func errorBody(res *http.Response) *rpcMsg {
 // HTTP client of its versions must; the others' are kept, for a call's
 // headers (streamable-http.mdx, "Custom Headers from Tool Parameters").
 func (c *httpSession) headerTools(body []byte, result json.RawMessage) json.RawMessage {
-	var r map[string]json.RawMessage
-	var tools []json.RawMessage
-	if json.Unmarshal(result, &r) != nil || json.Unmarshal(r["tools"], &tools) != nil {
+	tools, next, err := toolsPageOf(result)
+	if err != nil {
 		return result
+	}
+	r := membersOf(result, toolMembersMost)
+	if r == nil {
+		// as many members as no page has: the ones that are read
+		r = map[string]json.RawMessage{}
+		if next != "" {
+			r["nextCursor"], _ = json.Marshal(next)
+		}
 	}
 	var asked struct {
 		Params struct {
@@ -1468,9 +1490,15 @@ func (c *httpSession) headerTools(body []byte, result json.RawMessage) json.RawM
 	_ = json.Unmarshal(body, &asked)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if asked.Params.Cursor == "" || c.params == nil {
-		c.params = map[string][]headerParam{}
+	// a map of its own, as a call on its way reads the one before (post)
+	params, held := map[string][]headerParam{}, 0
+	if asked.Params.Cursor != "" {
+		for name, hp := range c.params {
+			params[name] = hp
+			held += headersSize(name, hp)
+		}
 	}
+	left := toolsLeft{server: c.s.Name}
 	kept := make([]json.RawMessage, 0, len(tools))
 	for _, t := range tools {
 		var tool struct {
@@ -1479,15 +1507,21 @@ func (c *httpSession) headerTools(body []byte, result json.RawMessage) json.RawM
 		}
 		_ = json.Unmarshal(t, &tool)
 		hp, err := headerParamsOf(tool.Schema)
+		size := headersSize(tool.Name, hp)
+		if err == nil && held+size > headersMostHeld {
+			err = errors.New("the tools before it take as many arguments as headers as are kept")
+		}
 		if err != nil {
-			log.Printf("library: %s's tool %s is left out: %v", c.s.Name, tool.Name, err)
+			left.out(tool.Name, err)
 			continue
 		}
 		if len(hp) > 0 {
-			c.params[tool.Name] = hp
+			params[tool.Name] = hp
+			held += size
 		}
 		kept = append(kept, t)
 	}
+	c.params = params
 	r["tools"], _ = json.Marshal(kept)
 	out, err := json.Marshal(r)
 	if err != nil {
@@ -1584,7 +1618,7 @@ func endSession(u string, hdr http.Header, session string) {
 
 // replyOf is the reply to id in a response: its JSON body, or the event
 // stream's message that carries it.
-func replyOf(res *http.Response, id int, notes *callNotes, answer func(context.Context, []byte) error) (*rpcMsg, error) {
+func replyOf(res *http.Response, id int, notes *callNotes, asked *serverAsks, answer func(context.Context, []byte) error) (*rpcMsg, error) {
 	ct := res.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "text/event-stream") {
 		done := make(chan struct{})
@@ -1607,12 +1641,12 @@ func replyOf(res *http.Response, id int, notes *callNotes, answer func(context.C
 			if m.Method != "" && len(m.ID) > 0 && string(m.ID) != "null" {
 				// a question on this request's stream: of its call, POSTed
 				// back (mcp_hub_notes.go)
-				answerServer(&m, func() *callNotes { return notes }, answer)
+				asked.answer(&m, func() *callNotes { return notes }, answer)
 			}
 		}
 		return nil, errors.New("the event stream ended without a reply")
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	b, err := io.ReadAll(io.LimitReader(res.Body, messageMost))
 	if err != nil {
 		return nil, err
 	}
@@ -1633,22 +1667,28 @@ func snippet(b []byte) string {
 
 type sseEvent struct{ name, data string }
 
-// sseEvents reads an event stream's events until it ends.
-// done ends the reading once the events are no longer wanted.
+// messageMost is how long one message of a server's may be: a line of a
+// command's output, a reply's body, an event of a stream.
+const messageMost = 16 << 20
+
+// sseEvents reads an event stream's events until it ends, or one is longer
+// than messageMost over all its lines: a server could send the lines of one
+// without end. done ends the reading once the events are no longer wanted.
 func sseEvents(r io.Reader, done <-chan struct{}) <-chan sseEvent {
 	out := make(chan sseEvent)
 	go func() {
 		defer close(out)
 		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 16<<20)
+		sc.Buffer(make([]byte, 64*1024), messageMost)
 		var e sseEvent
-		var data []string
+		// data is the event's data lines, each ended with a \n
+		var data []byte
 		for sc.Scan() {
 			l := strings.TrimSuffix(sc.Text(), "\r")
 			switch {
 			case l == "":
 				if len(data) > 0 {
-					e.data = strings.Join(data, "\n")
+					e.data = string(data[:len(data)-1])
 					select {
 					case out <- e:
 					case <-done:
@@ -1659,7 +1699,11 @@ func sseEvents(r io.Reader, done <-chan struct{}) <-chan sseEvent {
 			case strings.HasPrefix(l, "event:"):
 				e.name = strings.TrimSpace(l[6:])
 			case strings.HasPrefix(l, "data:"):
-				data = append(data, strings.TrimPrefix(l[5:], " "))
+				l = strings.TrimPrefix(l[5:], " ")
+				if len(data)+len(l) > messageMost {
+					return
+				}
+				data = append(append(data, l...), '\n')
 			}
 		}
 	}()

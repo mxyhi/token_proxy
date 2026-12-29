@@ -238,6 +238,7 @@ func (s *Server) writeCodexHeld(w http.ResponseWriter, r *http.Request, h codexH
 			w.Header()[k] = vs
 		}
 		w.Header().Set("Content-Type", cmp.Or(h.ctype, "application/json"))
+		notAPage(w.Header())
 		w.WriteHeader(h.status)
 		w.Write(h.body)
 	}

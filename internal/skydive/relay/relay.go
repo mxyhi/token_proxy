@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/netguard"
+	"github.com/yetone/magpie/internal/skydive/contain"
 )
 
 const (
@@ -87,15 +88,15 @@ var ErrNoAddress = errors.New("the answer names no address to carry to")
 
 // Relay is one session's.
 type Relay struct {
-	o       Options
-	ctx     context.Context
-	cancel  context.CancelFunc
-	doors   []*door
-	start   time.Time
-	last    atomic.Int64 // when the client's last packet came, since start
-	once    sync.Once
-	wg      sync.WaitGroup // packet readers and writers
-	watcher sync.WaitGroup // watch can itself call end, which waits for wg
+	o      Options
+	ctx    context.Context
+	cancel context.CancelFunc
+	doors  []*door
+	start  time.Time
+	last   atomic.Int64 // when the client's last packet came, since start
+	once   sync.Once
+	wg     sync.WaitGroup // packet readers and writers
+	all    sync.WaitGroup // includes watch and any panic cleanup
 
 	mu       sync.Mutex
 	carried  map[string]*[2]atomic.Int64 // by far.String: out, in
@@ -238,10 +239,13 @@ func Open(answer string, o Options) (string, *Relay, error) {
 		}
 		return "", nil, failed
 	}
+	// Keep the packet group open if the first reader fails during startup.
+	r.wg.Add(1)
 	for _, d := range r.doors {
-		r.wg.Go(func() { r.serve(d) })
+		r.packet(func() { r.serve(d) })
 	}
-	r.watcher.Go(r.watch)
+	r.goes(r.watch)
+	r.wg.Done()
 	return strings.Join(out, "\n"), r, nil
 }
 
@@ -310,7 +314,7 @@ func (r *Relay) serve(d *door) {
 		if q == nil && len(d.flows) < maxFlows {
 			q = make(chan []byte, queued)
 			d.flows[src] = q
-			r.wg.Go(func() { r.carry(d, src, q) })
+			r.packet(func() { r.carry(d, src, q) })
 		}
 		d.mu.Unlock()
 		if q == nil {
@@ -343,7 +347,7 @@ func (r *Relay) carry(d *door, src netip.AddrPort, q chan []byte) {
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	defer conn.Close()
 	defer end()
-	r.wg.Go(func() {
+	r.packet(func() {
 		defer end()
 		if err := r.back(ctx, d, src, conn, &count[1]); err != nil && ctx.Err() == nil {
 			r.failed(d.to, err)
@@ -470,7 +474,27 @@ func (r *Relay) watch() {
 // Close ends the relay, and returns once nothing of it is left.
 func (r *Relay) Close() {
 	r.end("closed")
-	r.watcher.Wait()
+	r.all.Wait()
+}
+
+// Leave the packet group before goes handles a panic: end waits for the
+// last packet to be counted, so it must not wait for its own caller.
+func (r *Relay) packet(do func()) {
+	r.wg.Add(1)
+	r.goes(func() {
+		defer r.wg.Done()
+		do()
+	})
+}
+
+// goes starts do, which Close waits for. It ends the relay when it
+// panics, and nothing else.
+func (r *Relay) goes(do func()) {
+	r.all.Go(func() {
+		if contain.Try("a relay", do) {
+			contain.Try("a relay's end", func() { r.end("it broke") })
+		}
+	})
 }
 
 func (r *Relay) end(why string) {

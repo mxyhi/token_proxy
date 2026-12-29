@@ -395,6 +395,12 @@ type Request struct {
 	// rather than attachmentText. Third-party Chat upstreams stay on
 	// attachmentText since their file part support is uneven (#934).
 	pdfOn bool
+	// officeOn is set on a Chat Completions request built for a plugin model
+	// known to take Office document input (takesOffice, chatOfficeOn): an
+	// inline Office file the user gave goes to it as a Chat file part
+	// (chatOfficePart) rather than attachmentText. Third-party Chat upstreams
+	// and PDF-only plugins stay on attachmentText (#934).
+	officeOn bool
 	// serverBlocks is set on a request built for DeepSeek's own Anthropic
 	// API (isDeepSeekOwnAnthropic): the search and fetch blocks its server
 	// tools wrote in an earlier round (ServerBlock) go back to it as they
@@ -652,7 +658,7 @@ type Request struct {
 	// back with their original value kind (gemini_free_objects.go, #7363,
 	// #9073). nil once the reply comes from Gemini's own API or Code Assist,
 	// which are sent the schema whole.
-	Free map[string][]freeArgPath
+	Free map[string]*freePaths
 }
 
 // nsTool is a tool as a Responses client knows it: by its namespace and its

@@ -114,9 +114,9 @@ func (b *Bridge) pair(e *end, s *sctp.Stream) {
 	both.Add(2)
 	c.from[0].Add(1)
 	c.from[1].Add(1)
-	b.wg.Go(func() { defer both.Done(); defer c.from[0].Done(); b.tell(ch, true) })
-	b.wg.Go(func() { defer both.Done(); defer c.from[1].Done(); b.tell(ch, false) })
-	b.wg.Go(func() {
+	b.goes(func() { defer both.Done(); defer c.from[0].Done(); b.tell(ch, true) })
+	b.goes(func() { defer both.Done(); defer c.from[1].Done(); b.tell(ch, false) })
+	b.goes(func() {
 		both.Wait()
 		c.mu.Lock()
 		if c.on[id] == ch {
@@ -136,7 +136,7 @@ func (b *Bridge) tell(ch *channel, up bool) {
 	}
 	defer to.Close()
 	stream := func(l iter.Seq[[]byte]) {
-		b.wg.Go(func() {
+		b.goes(func() {
 			for p := range l {
 				for from.BufferedAmount() > aside {
 					if !pause(b.ctx, 5*time.Millisecond) {
@@ -149,7 +149,7 @@ func (b *Bridge) tell(ch *channel, up bool) {
 			}
 		})
 	}
-	buf := make([]byte, 64<<10)
+	buf, acked := make([]byte, 64<<10), false
 	for {
 		n, kind, err := from.ReadSCTP(buf)
 		if errors.Is(err, io.ErrShortBuffer) && len(buf) < maxMessage {
@@ -165,7 +165,8 @@ func (b *Bridge) tell(ch *channel, up bool) {
 			ch.opened(p)
 			// What the client says goes after this in order either way, so
 			// it needn't wait for ChatGPT to say the channel is open.
-			if up && len(p) >= 12 && p[0] == dcepOpen && p[1] == 0 {
+			if up && !acked && len(p) >= 12 && p[0] == dcepOpen && p[1] == 0 {
+				acked = true
 				ch.told.Store(true)
 				if _, err := from.WriteSCTP([]byte{dcepAck}, kind); err != nil {
 					return
@@ -176,10 +177,8 @@ func (b *Bridge) tell(ch *channel, up bool) {
 		case sctp.PayloadTypeWebRTCString, sctp.PayloadTypeWebRTCBinary:
 			if b.o.Message != nil {
 				on, back := b.o.Message(Message{Up: up, Channel: ch.name(), Text: kind == sctp.PayloadTypeWebRTCString, Data: append([]byte(nil), p...), Stream: stream})
-				if len(back) > 0 {
-					if _, err := from.WriteSCTP(back, kind); err != nil {
-						return
-					}
+				if len(back) > 0 && !b.answer(from, back, kind) {
+					return
 				}
 				if p = on; len(p) == 0 {
 					continue
@@ -195,6 +194,19 @@ func (b *Bridge) tell(ch *channel, up bool) {
 			return
 		}
 	}
+}
+
+// answer writes back to the end that said something, once it has taken most
+// of what it was told before: nothing more of its is read until then, so one
+// that takes nothing can't have answers pile up here.
+func (b *Bridge) answer(to *sctp.Stream, back []byte, kind sctp.PayloadProtocolIdentifier) bool {
+	for to.BufferedAmount() > behind {
+		if !pause(b.ctx, 5*time.Millisecond) {
+			return false
+		}
+	}
+	_, err := to.WriteSCTP(back, kind)
+	return err == nil
 }
 
 // say tells the client msg on each channel, as if the model's side had.

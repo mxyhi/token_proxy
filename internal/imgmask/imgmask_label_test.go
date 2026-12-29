@@ -214,7 +214,7 @@ func TestMaskShortValueRealReaders(t *testing.T) {
 			for _, size := range []float64{14, 16} {
 				purge()
 				data, _ := card(t, size, sshCard...)
-				lines, img, err := read(e, data)
+				lines, img, err := readOnce(e, data)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -258,9 +258,14 @@ func TestMaskShortValueRealReaders(t *testing.T) {
 					t.Errorf("%vpx: Mask's image isn't the card with %s drawn in the password's box", size, ph)
 				}
 
+				// Vision sometimes reads "PassWord" next to a placeholder.
+				// Check the label's pixels too, excluding the colon.
+				_, labels := card(t, size, append(sshCard[:3:3], "Password")...)
+				original := decoded64(t, data)
 				for _, suffix := range readSuffixes {
 					ph := "{{SECRET_" + suffix + "}}"
-					after, _ := readText(t, e, decoded64(t, drawn(ph)))
+					masked := decoded64(t, drawn(ph))
+					after, _ := readText(t, e, masked)
 					if near(alike(after), alike(strings.Trim(ph, "{}"))) > 2 {
 						t.Errorf("%vpx: %s isn't read in the masked image:\n%s", size, ph, after)
 					}
@@ -270,6 +275,14 @@ func TestMaskShortValueRealReaders(t *testing.T) {
 						}
 					}
 					for _, v := range []string{"Password", "User", "root", "Protocol"} {
+						if v == "Password" && e.Name() == "Vision" {
+							if !same(masked, original, labels[3][0].Box) {
+								t.Errorf("%vpx: label pixels changed", size)
+							}
+							if strings.Contains(strings.ToLower(after), strings.ToLower(v)) {
+								continue
+							}
+						}
 						if !strings.Contains(after, v) {
 							t.Errorf("%vpx, %s: %q isn't read any more:\n%s", size, ph, v, after)
 						}

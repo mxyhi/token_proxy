@@ -54,11 +54,12 @@ func CodexToolName(name string) string {
 }
 
 // CodexToolNamesBack maps each name of declared that CodexToolName
-// changes back to the name the agent declared; nil when none changes.
+// changes back to the name the agent declared, but for one too long to be
+// given back (NameBack); nil when there is none.
 func CodexToolNamesBack(declared []string) map[string]string {
 	var back map[string]string
 	for _, n := range declared {
-		if c := CodexToolName(n); c != n {
+		if c := CodexToolName(n); c != n && NameBack(n) {
 			if back == nil {
 				back = map[string]string{}
 			}
@@ -92,6 +93,8 @@ func CodexToolNames(body []byte) []byte {
 
 // codexNamesBad reports whether body names a tool the backend refuses,
 // read where codexToolNames reads it, without decoding the conversation.
+// Namespaces deep in one another are left to codexToolNames: finding a
+// tool's type and its tools reads all that is in it, at each level.
 func codexNamesBad(body []byte) bool {
 	bad := false
 	name := func(v gjson.Result) {
@@ -99,8 +102,15 @@ func codexNamesBad(body []byte) bool {
 			bad = true
 		}
 	}
+	deep := 0
 	var tools func(ts gjson.Result)
 	tools = func(ts gjson.Result) {
+		deep++
+		defer func() { deep-- }()
+		if deep > 4 {
+			bad = true
+			return
+		}
 		ts.ForEach(func(_, t gjson.Result) bool {
 			switch t.Get("type").String() {
 			case "function", "custom":

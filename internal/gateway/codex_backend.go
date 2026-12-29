@@ -80,8 +80,11 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// the pool's accounts and their model lists say they are this Codex, or
-	// newer: the backend serves a model only to a client that knows it
-	provider.SawCodexClient(r.Header)
+	// newer: the backend serves a model only to a client that knows it. A
+	// key's that was given to someone else speaks for its own turn alone
+	if ownersClient(access.Caller(r.Context())) {
+		provider.SawCodexClient(r.Header)
+	}
 	rest := strings.TrimPrefix(r.URL.Path, CodexPath)
 	// a turn of Codex's own is read to codexBodyLimit, one for a magpie
 	// model held to the limit of every other route once it is named
@@ -275,6 +278,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 			// a compaction another provider sealed: the sign-in can't
 			// read it, and nothing here can compact it but its writer
 			if cp, foreign := foreignToSignin(body); foreign {
+				hideName(r.Context(), cp.Who)
 				writeError(w, provider.Responses, 400, checkpointError(model, cp))
 				return
 			}
@@ -366,6 +370,7 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// on codex-auto-review answered 400 invalid_encrypted_content)
 		if cp, foreign := foreignToSignin(body); foreign {
 			if !compactionAside(kind, model) {
+				hideName(r.Context(), cp.Who)
 				writeError(w, provider.Responses, 400, checkpointError(model, cp))
 				return
 			}
@@ -1024,6 +1029,7 @@ func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model
 	c.capped = h
 	ws := toldTo(withKey(ctx), barredOf([]candidate{c}, &c.p, false, provider.Responses, nil))
 	if cp, ok := checkpointOf(body); ok && sealed {
+		hideName(ctx, cp.Who)
 		msg, back := checkpointCappedError(model, cp, ws, now)
 		return msg, back, true
 	}
@@ -1147,6 +1153,7 @@ func sealedCompact(r *http.Request, model string, body []byte) (writer *provider
 	// writer gone it answers with the reason, for one on and serving the
 	// seal's model its answer is checkpointNotRouted — its own words for a
 	// healthy writer (native_compaction.go)
+	hideName(r.Context(), cp.Who)
 	why, _ := checkpointGone(model, "account", cp)
 	healthy, _ := checkpointNotRouted(model, "")
 	if why != healthy {
@@ -1934,11 +1941,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			hw.over = &refusalHandover{proto: provider.Responses, seq: -1, overloadOnly: true}
 			out = hw
 		}
-		for k, vs := range res.Header {
-			if !hopHeader(k) {
-				out.Header()[k] = vs
-			}
-		}
+		passHead(out, res.Header, hopHeader)
 		// the model the backend ran it on, said only when it isn't the
 		// one magpie sent: one magpie moved the turn to is no flag on
 		// the account (backendMovedTo)
@@ -3073,6 +3076,7 @@ func (s *Server) codexModels(w http.ResponseWriter, r *http.Request) {
 	if deny != nil {
 		// a sign-in to renew is Codex's to see
 		w.Header().Set("Content-Type", deny.Header.Get("Content-Type"))
+		notAPage(w.Header())
 		w.WriteHeader(deny.StatusCode)
 		w.Write(denyBody)
 		return
@@ -4281,6 +4285,29 @@ func boundCallIDs(body []byte) []byte {
 	return nb
 }
 
+// longToolID finds a tool call's id, or the id its result answers, longer
+// than BoundCallID leaves one, in a Chat or Messages request.
+var longToolID = lazyre.New(`"(?:id|tool_call_id|tool_use_id)"\s*:\s*"[^"]{65,}"`)
+
+// checkedIDs is a request of proto with its ids as an upstream that checks
+// them as OpenAI's Responses API does takes them. A relay asked on Chat or
+// Messages may ask OpenAI on Responses itself, and passes its refusal back
+// in the same words: LiteLLM's "OpenAIException - … Invalid
+// 'input[312].call_id': string too long. Expected a string with maximum
+// length 64, but got a string with length 88 instead." on every turn after
+// a group had moved to it from a model with longer ids (AllenLiu on
+// Discord). There the ids are the calls' own and those their results
+// answer, bound alike.
+func checkedIDs(proto provider.Protocol, body []byte) []byte {
+	if proto == provider.Responses {
+		return plainItemIDs(boundCallIDs(body))
+	}
+	if !longToolID.Match(body) {
+		return body
+	}
+	return mapCallIDs(proto, body, provider.BoundCallID, nil)
+}
+
 // openaiOnly are the parts of a Responses request Codex sends only to a
 // provider named "OpenAI": its built-in one (signed in, through
 // openai_base_url), or CC Switch's table so named for remote compaction.
@@ -4692,7 +4719,7 @@ func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byt
 		local = localSummary(body, fmt.Sprintf("%s answered %d to the summary request: %s", who, rec.status, msg))
 		rec, res, err = &recorder{header: http.Header{}, status: 200}, compactResult{}, nil
 	}
-	if local == "" && (err != nil && strings.HasSuffix(err.Error(), errEndedShort.Error()) || summaryEndedShort(rec)) {
+	if local == "" && (rec.status >= 400 && bodyHas(rec.body.Bytes(), tooLongToHold) || err != nil && strings.HasSuffix(err.Error(), errEndedShort.Error()) || summaryEndedShort(rec)) {
 		// nobody left, and the last one's stream broke off before its end
 		// (#2274): the words before the cut are no summary, and Codex,
 		// told a 502, asked the same huge summary over, three times, until
@@ -4701,7 +4728,8 @@ func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byt
 		// 502 saying so (summaryEndedShort), the same cut. The summary is
 		// magpie's own, as when no model can be asked at all; the summary
 		// as text isn't tried, the cut was in what the model wrote, not in
-		// what it was asked
+		// what it was asked. One that went on past what is held (recorder)
+		// is no summary either, nor one the try's hold gave up on (holdWriter)
 		compactLocally()
 	}
 	if rec.status >= 400 {
@@ -5234,12 +5262,14 @@ func answeredWith(out []compactOutput) string {
 		return " (it answered with nothing)"
 	}
 	var kinds []string
+	seen := map[string]bool{}
 	for _, o := range out {
 		k := cmp.Or(o.Type, "an untyped item")
 		if o.Name != "" {
 			k += " " + o.Name
 		}
-		if !slices.Contains(kinds, k) {
+		if !seen[k] {
+			seen[k] = true
 			kinds = append(kinds, k)
 		}
 	}
@@ -5306,13 +5336,34 @@ func compactReply(b []byte) (compactResult, error) {
 	return res, nil
 }
 
-// recorder keeps a reply for a second look.
+// recorder keeps a reply for a second look, wholeMost of it at most: one
+// longer is answered as the 502 it is given up on with, and no more of it is
+// taken. A stream handed on as it comes may be five times that (relayMost).
 type recorder struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
+	over   bool // past wholeMost: status and body are the refusal's
 }
 
-func (r *recorder) Header() http.Header         { return r.header }
-func (r *recorder) WriteHeader(status int)      { r.status = status }
-func (r *recorder) Write(b []byte) (int, error) { return r.body.Write(b) }
+func (r *recorder) Header() http.Header { return r.header }
+
+func (r *recorder) WriteHeader(status int) {
+	if !r.over {
+		r.status = status
+	}
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	if r.over {
+		return 0, errWholeTooLong
+	}
+	if int64(r.body.Len()+len(b)) > wholeMost {
+		// the room the reply took goes back with it
+		r.body = bytes.Buffer{}
+		writeError(r, provider.Responses, http.StatusBadGateway, errWholeTooLong.Error())
+		r.over = true
+		return 0, errWholeTooLong
+	}
+	return r.body.Write(b)
+}

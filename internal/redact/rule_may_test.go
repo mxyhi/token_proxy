@@ -34,7 +34,7 @@ func TestRuleMayHoldsForEveryMatch(t *testing.T) {
 	}
 	matched := map[string]int{}
 	for _, r := range rules {
-		if r.may == nil || r.re == nil {
+		if r.may == nil && r.spots == nil || r.re == nil {
 			continue
 		}
 		re := r.re.Regexp()
@@ -43,7 +43,7 @@ func TestRuleMayHoldsForEveryMatch(t *testing.T) {
 				continue
 			}
 			matched[r.kind]++
-			if !r.may(s) {
+			if !r.can(s) {
 				t.Errorf("%s matches %q, and its may skips it", r.kind, s)
 			}
 		}
@@ -67,13 +67,13 @@ func TestRulesWithNoWordSkipPlainText(t *testing.T) {
 		switch r.kind {
 		case "PHONE", "ID_CARD", "BANK_CARD", "MAC", "IBAN":
 		case "SECRET":
-			if !r.field || len(r.markers) == 0 {
+			if !r.field || r.ahead > 0 {
 				continue
 			}
 		default:
 			continue
 		}
-		if r.may == nil || r.may(prose) {
+		if r.may == nil && r.spots == nil || r.can(prose) {
 			t.Errorf("%s (%.40q) reads %q, which it can't match", r.kind, r.re.Regexp().String(), prose)
 		}
 		skips[r.kind] = true

@@ -37,7 +37,7 @@ func agyResume(cwd, run string) string {
 		return run
 	}
 	if runtime.GOOS == "windows" {
-		return "Set-Location -LiteralPath '" + cwd + "'; " + run
+		return "Set-Location -LiteralPath '" + filepath.FromSlash(cwd) + "'; " + run
 	}
 	return "cd '" + cwd + "' && " + run
 }
@@ -51,7 +51,7 @@ func TestAgySessions(t *testing.T) {
 		t.Fatalf("want 3 agy sessions, got %d", n)
 	}
 	two := find(t, ss, "agy", agyTwoTurns)
-	if two.Title != "Hello from the fake." || two.Cwd != "/work/proj" {
+	if two.Title != "Hello from the fake." || two.Cwd != filepath.FromSlash("/work/proj") {
 		t.Fatalf("two turns: title %q cwd %q", two.Title, two.Cwd)
 	}
 	if !two.Start.Equal(at("2026-10-25T09:46:59Z")) || !two.Last.Equal(at("2026-10-25T09:48:56Z")) {
@@ -120,6 +120,23 @@ func TestAgyTitleLater(t *testing.T) {
 	db.Close()
 	if s := find(t, List(0), "agy", agyRead); s.Title != "Reading a.txt" {
 		t.Fatalf("title after agy renamed it: %q", s.Title)
+	}
+}
+
+// #8088: a row agy writes over in place, within a clock tick of a read,
+// is read again (TestAgySubagentFolded read such a row as the one it had
+// read, 6 runs of 50).
+func TestAgyRowWrittenWithinATick(t *testing.T) {
+	for _, wal := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rollback", true: "wal"}[wal], func(t *testing.T) {
+			dir := putAgy(t)
+			writtenWithinATick(t, filepath.Join(dir, "conversation_summaries.db"), wal,
+				func(db *sql.DB, title string) error {
+					_, err := db.Exec(`UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?`, title, agyRead)
+					return err
+				},
+				func() string { return agySummariesOf(dir)[agyRead].Title })
+		})
 	}
 }
 
@@ -233,7 +250,7 @@ func TestAgyRowOnly(t *testing.T) {
 		t.Fatalf("want 4 agy sessions, got %d", n)
 	}
 	s := find(t, ss, "agy", id)
-	if s.Title != "Older talk" || s.Cwd != "/work/old" || !s.Last.Equal(at("2026-10-12T04:41:53.5Z")) || !s.Tokens.zero() {
+	if s.Title != "Older talk" || s.Cwd != filepath.FromSlash("/work/old") || !s.Last.Equal(at("2026-10-12T04:41:53.5Z")) || !s.Tokens.zero() {
 		t.Fatalf("row only: %+v", s)
 	}
 	if want := agyResume("/work/old", "agy --conversation "+id); s.Resume != want {

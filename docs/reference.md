@@ -2583,6 +2583,7 @@ magpie group opus-anywhere              # one group, its models in order
 magpie group set opus-anywhere models+=openrouter/anthropic/claude-opus-5.5 routing=usage
 magpie group set opus-anywhere models-=copilot/claude-opus-5.5
 magpie group set opus-anywhere routing=weight weight=claude/claude-opus-5-5=3,copilot/claude-opus-5.5=1
+magpie group add "Autopilot" routing=dynamic goal=balanced floor=workhorse exclude='ollama/*'
 magpie group copy opus-anywhere "Opus test"  # the same models, routing and rules, to change on its own
 magpie group rm opus-anywhere           # refused while a setting names it; one magpie found is hidden, magpie group restore <id> brings it back
 magpie claude group/opus-anywhere       # use it
@@ -2998,6 +2999,99 @@ each of these groups ordered by the share used.
   model, else the model list's. The Routing page says why the first went
   first: "Composer 2.5's 200K context window is the smallest that holds
   this request".
+- **Dynamic** (routing groups only): as each new turn begins, the group's
+  classifier rates how hard it is (0 to 3) and what kind of task it is,
+  and the turn goes to the member that fits it best by speed, health,
+  quota pace and what the vendor has cached of the conversation, at a
+  reasoning effort picked for it. magpie sorts the members into three
+  tiers, Frontier, Workhorse and Fast, from what the model list says of
+  them: their prices, reasoning and size, never a fixed list of models.
+  The group needs a classifier; picking Dynamic in the editor picks a
+  small one, which you can change. If the classifier fails or is slow,
+  magpie judges the turn itself and the turn goes on. The agent's tool
+  calls stay on the turn's model, which moves on when the conversation
+  outgrows its context window. Under **Dynamic policy** in the group's
+  editor, or with `magpie group set`:
+  - **Objective** (`goal=balanced|quality|saver|speed`): Balanced weighs
+    fit, speed, quota and health alike; Quality first prefers the
+    stronger models and moves up sooner for coding, debugging and design;
+    Quota saver keeps to free and cheap models and a warm cache unless the
+    turn needs Frontier; Speed first goes by the time to the first token
+    and how fast the model writes.
+  - **Minimum tier** (`floor=auto|fast|workhorse|frontier`): the lowest
+    tier a turn of yours goes to.
+  - **Auto-escalate** (`escalate=on|off`, on by default): the next turn
+    goes a tier up, with more reasoning, after a turn that looped, or
+    when the classifier reads in your message that the last answer didn't
+    work or should be thought again (more readily after a turn you
+    stopped).
+  - **Side-call offload** (`offload=on|off`, on by default): compaction,
+    titles and small subagents go to Fast without asking the classifier.
+
+  The group's rules wait while it is on Dynamic, and are kept for when it
+  isn't. A provider's own accounts and a gateway key's routing can't be
+  Dynamic. In the app, click **New group ▾ → Dynamic routing group** to create
+  one with **All models** pre-selected (no manual model picking required) and
+  an optional **Model blocklist** (`exclude`) to keep specific models or entire
+  providers (such as `ollama/*`) out of the pool — or switch to **Selected
+  models** to curate a fixed pool. From the CLI, omitting `models=` on
+  `routing=dynamic` defaults to `*` (every chat model), and
+  `magpie group template dynamic` creates a ready-made pool. The Routing page
+  says how the classifier rated the turn and which tier it went to, and lists
+  the top candidates.
+
+  **Dynamic routing configuration examples:**
+
+  ```sh
+  # 1. Zero-config pool of all chat models (no models= needed; auto-picks classifier)
+  magpie group add "Autopilot" routing=dynamic
+  magpie group autopilot                             # inspect live frontier / workhorse / fast lanes
+  magpie claude group/autopilot                      # use in Claude Code (or pick in any agent)
+
+  # 2. All chat models with a model/provider blocklist, Quota saver goal and Workhorse floor
+  magpie group add "Autopilot" routing=dynamic goal=saver floor=workhorse \
+    exclude='ollama/*,openai/gpt-3.5-turbo'
+
+  # 3. Curated pool with a nested group and primary + fallback classifiers
+  magpie group add "Smart coder" \
+    models=group/opus-anywhere,codex/gpt-6-astra,deepseek/deepseek-v4-flash \
+    routing=dynamic goal=quality \
+    classifier=typesafe/jev-latest,deepseek/deepseek-v4-flash
+
+  # 4. Tune policy guardrails and blocklist at any time
+  magpie group set autopilot goal=speed floor=auto escalate=on offload=on
+  magpie group set autopilot exclude+='*:free'       # append to blocklist (exclude-= removes)
+  magpie group set autopilot stays=strict            # lock established sessions onto their chosen model
+  ```
+
+  In `~/.config/magpie/providers.json` (inside `"groups"`):
+
+  ```json
+  {
+    "id": "autopilot",
+    "name": "Autopilot",
+    "members": [],
+    "match": ["*"],
+    "exclude": ["ollama/*", "openai/gpt-3.5-turbo"],
+    "routing": "dynamic",
+    "classifier": "typesafe/jev-latest",
+    "classifierMore": ["deepseek/deepseek-v4-flash"],
+    "dynamic": {
+      "goal": "saver",
+      "floor": "workhorse"
+    }
+  }
+  ```
+
+  `"exclude"` accepts exact `provider/model` IDs as well as glob (`ollama/*`,
+  `*:free`), `re:`, or `free:` patterns. For a curated pool, list models or
+  nested groups in `"members"` (e.g.
+  `["group/opus-anywhere", "codex/gpt-6-astra", "deepseek/deepseek-v4-flash"]`)
+  instead of or alongside `"match"`. Inside `"dynamic"`, omitted fields use
+  their defaults (`"goal": "balanced"`, auto floor, `"noEscalate": false`,
+  `"noOffload": false`); set `"noEscalate": true` or `"noOffload": true` to
+  turn auto-escalation or side-call offload off. When all four are at their
+  defaults, magpie omits `"dynamic"` altogether.
 
 The routings besides Quota first are the built-in plugin `rotation` (Routing
 strategies in Plugins › Built-in). It stays on while a provider or group is

@@ -111,9 +111,9 @@ for (const engine of ["chromium", "webkit"]) {
     const browser = await (engine === "webkit" ? webkit : chromium).launch();
     t.after(() => browser.close());
     for (const heard of HEARD) for (const lang of LANGS) for (const width of [420, 1000]) for (const name of ["usage", "routing"]) for (const visit of ["opened", "opened again"]) {
-      await t.test(`${name}, ${visit}, wheels ${heard}, ${lang}, ${width}px`, async (t) => {
+      await t.test(`${name}, ${visit}, wheels ${heard}, ${lang}, ${width}px`, async (st) => {
         const ctx = await browser.newContext({ viewport: { width, height: 600 }, reducedMotion: "reduce" });
-        t.after(() => ctx.close());
+        st.after(() => ctx.close());
         const p = await ctx.newPage();
         p.setDefaultTimeout(8000);
         p.setDefaultNavigationTimeout(60000);
@@ -136,7 +136,8 @@ for (const engine of ["chromium", "webkit"]) {
           assert.equal(await p.evaluate(() => localStorage.getItem("magpie.unheardWheels")), "1", "wheels the page never heard are learned");
         }
         const view = p.locator("#view-" + name);
-        // opened again: what it drew the first time is there while it reads again
+        // At 420px Usage and Routing are in More (#8144).
+        // Opened again: what it drew the first time is there while it reads again
         if (visit === "opened again") {
           await openPage(p, name);
           await p.waitForTimeout(1000);
@@ -147,7 +148,6 @@ for (const engine of ["chromium", "webkit"]) {
         gate.wait = new Promise((ok) => { release = ok; });
         gate.on = true;
         await openPage(p, name);
-        await view.waitFor();
         await p.waitForTimeout(150);
         // every frame's place, and how far what was under the pointer the
         // frame before has moved on the screen since

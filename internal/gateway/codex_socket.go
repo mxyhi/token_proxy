@@ -93,6 +93,10 @@ var codexSocketDial = 30 * time.Second
 // for headers before the reply is handed on.
 const codexSocketPrelude = 8
 
+// codexHeadersMost is the longest object of headers taken from a frame, a
+// tenth of what Go's client reads of an HTTP reply's.
+const codexHeadersMost = 1 << 20
+
 type socketShun struct {
 	until time.Time
 	why   string
@@ -658,7 +662,7 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 		}
 		return nil, errCodexSocketFallBack
 	}
-	c.SetReadLimit(-1)
+	c.SetReadLimit(int64(eventMost))
 	header := http.Header{}
 	for k, vs := range hs.Header {
 		switch http.CanonicalHeaderKey(k) {
@@ -715,6 +719,11 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		// again on a later one they would put back what a reply since
 		// changed (codex_cookies.go)
 		header.Del("Set-Cookie")
+		// so were the account's windows: said again they are the usage of
+		// when the socket was opened, up to codexKeepAge ago, and a week
+		// reset since then was back at its old share on the card
+		// (zyh6036 on X). The turn's own event says them
+		dropLimitHeaders(header)
 		if m := topGet(msg, "model").String(); !strings.EqualFold(m, k.model) {
 			// the handshake named the model its first turn ran on: said
 			// of a turn on another, it reads as that turn moved to the
@@ -726,10 +735,21 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		}
 	}
 	body := &codexSocketBody{ctx: req.Context(), k: k, shape: shape}
+	if shape != nil {
+		if body.kept = shape.size(); body.kept > codexKeptMost {
+			body.forget()
+		}
+	}
 	for i := range codexSocketPrelude {
 		frame, err := body.frame()
 		if i == 0 && err == nil && trace != nil && trace.GotFirstResponseByte != nil {
 			trace.GotFirstResponseByte()
+		}
+		if pastHolding(err) {
+			// asked again, it would be as long: handed on as the reply's
+			// end, as HTTP's is, which nothing asks again
+			body.err = err
+			break
 		}
 		if err != nil {
 			body.Close()
@@ -744,7 +764,11 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		case "codex.rate_limits":
 			codexLimitHeaders(header, frame)
 		case "codex.response.metadata":
-			topGet(frame, "headers").ForEach(func(k, v gjson.Result) bool {
+			said := topGet(frame, "headers")
+			if len(said.Raw) > codexHeadersMost {
+				break
+			}
+			said.ForEach(func(k, v gjson.Result) bool {
 				if header.Get(k.String()) == "" {
 					header.Set(k.String(), v.String())
 				}
@@ -778,6 +802,10 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 			body.Close()
 			codexDeltaIgnored(k)
 			return nil, errCodexSocketAgain
+		}
+		if len(body.pending)+len(frame) > eventMost {
+			body.err = errEventTooLong
+			break
 		}
 		body.pending = append(body.pending, sseEvent(kind, frame)...)
 		if kind != "codex.rate_limits" && kind != "codex.response.metadata" {
@@ -862,7 +890,11 @@ func codexSocketError(req *http.Request, header http.Header, frame []byte, copil
 	}
 	h := header.Clone()
 	for _, path := range []string{"headers", "error.headers"} {
-		gjson.GetBytes(frame, path).ForEach(func(k, v gjson.Result) bool {
+		said := gjson.GetBytes(frame, path)
+		if len(said.Raw) > codexHeadersMost {
+			continue
+		}
+		said.ForEach(func(k, v gjson.Result) bool {
 			h.Set(k.String(), v.String())
 			return true
 		})
@@ -885,6 +917,27 @@ func codexSocketError(req *http.Request, header http.Header, frame []byte, copil
 		ContentLength: int64(len(b)),
 		Request:       req,
 	}, false
+}
+
+// dropLimitHeaders takes from h what it says of the account's usage: the
+// windows of every limit family (x-codex-primary-used-percent,
+// x-<limit>-secondary-reset-at, …), the credits and the plan.
+func dropLimitHeaders(h http.Header) {
+	for k := range h {
+		l := strings.ToLower(k)
+		if !strings.HasPrefix(l, "x-") {
+			continue
+		}
+		if strings.Contains(l, "-primary-") || strings.Contains(l, "-secondary-") || strings.HasSuffix(l, "-limit-name") ||
+			strings.HasPrefix(l, "x-codex-credits-") {
+			delete(h, k)
+			continue
+		}
+		switch l {
+		case "x-codex-plan-type", "x-codex-active-limit", "x-codex-promo-message", "x-codex-rate-limit-reached-type":
+			delete(h, k)
+		}
+	}
 }
 
 // codexLimitHeaders tells a codex.rate_limits event in the x-codex-*
@@ -967,6 +1020,7 @@ type codexSocketBody struct {
 	ctx    context.Context
 	k      *codexKept
 	shape  *codexTurnShape // nil: the socket isn't kept after the turn
+	kept   int             // about the bytes noted for the next turn (codexKeptMost)
 	output []itemSum
 	// sealed: which of output are reasoning items (codexKept.sealed)
 	sealed []bool
@@ -984,6 +1038,13 @@ type codexSocketBody struct {
 	closed  atomic.Bool
 }
 
+// forget lets go of what was noted of the reply: its socket isn't kept
+// after the turn, and the conversation's next one goes whole.
+func (b *codexSocketBody) forget() {
+	b.shape = nil
+	b.output, b.sealed, b.relayed, b.shapes, b.turnless, b.said = nil, nil, nil, nil, nil, nil
+}
+
 // frame is the socket's next frame, nil for one the reply leaves out.
 func (b *codexSocketBody) frame() ([]byte, error) {
 	if b.done {
@@ -999,6 +1060,9 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 		if b.closed.Load() {
 			return nil, io.ErrClosedPipe
 		}
+		if errors.Is(err, websocket.ErrMessageTooBig) {
+			return nil, errEventTooLong
+		}
 		return nil, fmt.Errorf("codex websocket: %w", err)
 	}
 	if typ != websocket.MessageText {
@@ -1013,19 +1077,29 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 			if sum, ok := codexReplyItem(data); ok {
 				it := topGet(data, "item")
 				relayed, _ := codexRelayedItem([]byte(it.Raw))
+				shape := codexShapeOf([]byte(it.Raw))
+				if b.kept += shape.size(); b.kept > codexKeptMost {
+					b.forget()
+					break
+				}
 				b.output = append(b.output, sum)
 				b.sealed = append(b.sealed, it.Get("type").String() == "reasoning")
 				b.relayed = append(b.relayed, relayed)
-				b.shapes = append(b.shapes, codexShapeOf([]byte(it.Raw)))
+				b.shapes = append(b.shapes, shape)
 				b.turnless = append(b.turnless, codexTurnlessItem([]byte(it.Raw)))
 				b.said = append(b.said, codexSaidOf([]byte(it.Raw)))
 			} else {
-				b.shape = nil
+				b.forget()
 			}
 		}
 	case "response.completed":
 		b.done = true
-		if id := topGet(data, "response").Get("id").String(); id != "" && b.shape != nil {
+		// the id's own bytes: cut from the event it would keep all of it
+		id := strings.Clone(topGet(data, "response").Get("id").String())
+		if b.kept += len(id); b.kept > codexKeptMost {
+			b.forget()
+		}
+		if id != "" && b.shape != nil {
 			// kept for the conversation's next turn, which may carry on
 			// from this one
 			b.k.fields, b.k.input = b.shape.fields, b.shape.sums

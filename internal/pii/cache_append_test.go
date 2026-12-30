@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/yetone/magpie/internal/redact"
@@ -34,8 +35,31 @@ func readBack(t *testing.T, p string, max int) map[[32]byte][]redact.Found {
 	b := &backend{cache: newLRU(max), disk: new(diskState), path: func() string { return p }}
 	b.loadCache()
 	out := map[[32]byte][]redact.Found{}
-	b.cache.oldestFirst(func(en *entry) { out[en.k] = en.fs })
+	b.cache.oldestFirst(func(en entry) { out[en.k] = en.fs })
 	return out
+}
+
+// What the cache holds before its file is read stays: it is newer than
+// the file's answer for the same text.
+func TestCacheFileKeepsWhatIsHeld(t *testing.T) {
+	b, p := diskBackend(t, 100)
+	putN(b, 0, 10)
+	if err := b.saveCache(); err != nil {
+		t.Fatal(err)
+	}
+	now := []redact.Found{{Start: 1, End: 4, Label: "private_url", Score: 0.5}}
+	c := &backend{cache: newLRU(100), disk: new(diskState), path: func() string { return p }}
+	c.cache.put(sumOf("text 3"), now)
+	c.cache.put(sumOf("text 4"), nil)
+	c.loadCache()
+	for i, want := range map[int][]redact.Found{3: now, 4: nil, 5: foundFor(5)} {
+		if fs, ok := c.cache.get(sumOf(fmt.Sprint("text ", i))); !ok || !slices.Equal(fs, want) {
+			t.Errorf("text %d has %v (%v), want %v", i, fs, ok, want)
+		}
+	}
+	if c.cache.len() != 10 {
+		t.Errorf("%d entries, want 10", c.cache.len())
+	}
 }
 
 // A write after the first adds only what was learnt since to the end of
@@ -176,6 +200,87 @@ func TestCacheFileWrittenWholeWhenFull(t *testing.T) {
 		if _, ok := got[sumOf(fmt.Sprint("text ", i))]; !ok {
 			t.Fatalf("the newest answers aren't all read back: text %d is missing", i)
 		}
+	}
+}
+
+// A start reads the end of the file, as many answers as the cache holds.
+// The texts of a conversation still going are asked for with every request,
+// never learnt again, so they stood at the file's beginning and the next
+// start read all of them anew with the model.
+func TestCacheFileKeepsWhatIsInUse(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		b, p := diskBackend(t, 100)
+		putN(b, 0, 20)
+		wrote := 20
+		for i := 20; i < 620; i += 5 {
+			putN(b, i, i+5)
+			putN(b, 10, 20) // read once more, with the same finds
+			b.cache.mu.Lock()
+			for j := range 10 {
+				if _, ok := b.cache.get(sumOf(fmt.Sprint("text ", j))); !ok {
+					t.Fatalf("restart %v: text %d, in use, left the cache at %d", restart, j, i)
+				}
+			}
+			wrote += len(b.cache.fresh)
+			b.cache.mu.Unlock()
+			if err := b.saveCache(); err != nil {
+				t.Fatal(err)
+			}
+			got := readBack(t, p, 100)
+			for j := range 20 {
+				if _, ok := got[sumOf(fmt.Sprint("text ", j))]; !ok {
+					t.Fatalf("restart %v: at %d texts the next start doesn't know text %d, in use all along", restart, i+5, j)
+				}
+			}
+			if restart {
+				b = &backend{cache: newLRU(100), disk: new(diskState), path: func() string { return p }}
+				b.loadCache()
+			}
+		}
+		// 620 texts learnt, and the 20 in use once more for every 50 the
+		// file grew by at most
+		if wrote > 620+20*620/40 {
+			t.Errorf("restart %v: %d answers were written for 620 texts", restart, wrote)
+		}
+	}
+}
+
+// What is asked for again isn't written again while the file's end is near.
+func TestCacheFileNotWrittenForReuse(t *testing.T) {
+	b, p := diskBackend(t, 1000)
+	putN(b, 0, 1000)
+	if err := b.saveCache(); err != nil {
+		t.Fatal(err)
+	}
+	next := &backend{cache: newLRU(1000), disk: new(diskState), path: func() string { return p }}
+	next.loadCache()
+	for _, b := range []*backend{b, next} {
+		b.cache.mu.Lock()
+		for i := 600; i < 1000; i++ {
+			b.cache.get(sumOf(fmt.Sprint("text ", i)))
+		}
+		if n := len(b.cache.fresh); n > 0 {
+			t.Errorf("%d answers the file holds are written to it again", n)
+		}
+		b.cache.mu.Unlock()
+	}
+
+	// a new answer for an old text is written, and once
+	next.cache.mu.Lock()
+	for i := range 10 {
+		next.cache.put(sumOf(fmt.Sprint("text ", i)), nil)
+	}
+	next.cache.mu.Unlock()
+	if err := next.saveCache(); err != nil {
+		t.Fatal(err)
+	}
+	next.cache.mu.Lock()
+	defer next.cache.mu.Unlock()
+	for i := range 10 {
+		next.cache.get(sumOf(fmt.Sprint("text ", i)))
+	}
+	if n := len(next.cache.fresh); n > 0 {
+		t.Errorf("%d answers just written are written again", n)
 	}
 }
 

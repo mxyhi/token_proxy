@@ -19,6 +19,8 @@ PR 测试和正式版的安装器检查都会运行 `node --test internal/gui/te
 
 更新源固定为本仓库 GitHub 正式版，不使用上游官网及尝鲜/每日/每周频道。原有频道设置保留在磁盘，但不决定 fork 的更新；设置页隐藏这些无效选项。代理、下载镜像、检查间隔、自动下载与空闲重启设置仍然生效。构建证明必须直接从 GitHub API 读取，网络错误或限流会停止本次更新，可稍后重试。
 
+macOS 更新解包后会检查应用声明的最低系统版本；系统过旧时保留当前安装。Token Proxy 不读取 Magpie 发布清单中的旧系统版本回退表，也不会为旧系统安装 Magpie 的包。`TestTokenProxyReleaseUsesOnlyItsOwnAssets` 覆盖旧系统仍只读取本仓库更新源，`macos_test.go` 覆盖安装前的系统版本检查。
+
 ## 安装与升级
 
 macOS/Linux 需要 `curl` 和 `jq`（macOS 可用 `brew install jq`，Debian/Ubuntu 可用 `sudo apt install curl jq`）。运行：

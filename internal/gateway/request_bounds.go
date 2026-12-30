@@ -88,6 +88,15 @@ func (s *Server) bodyLimitOf() int64 {
 	return defaultBodyLimit
 }
 
+// prevMost is the most bytes of a conversation r names by its last response
+// (previousResponse), the limit r's own body has.
+func (s *Server) prevMost(r *http.Request) int64 {
+	if strings.HasPrefix(r.URL.Path, CodexPath+"/") {
+		return s.codexLimitOf()
+	}
+	return s.bodyLimitOf()
+}
+
 type requestLimits struct {
 	body        int64
 	readTimeout time.Duration
@@ -119,7 +128,7 @@ func (s *Server) readRequestBody(w http.ResponseWriter, r *http.Request, from pr
 		writeError(w, from, status, err.Error())
 		return nil, false
 	}
-	if err := bodyRoom.take(r.Context(), int64(len(body))); err != nil {
+	if err := bodyRoom.take(r.Context(), bodyCost(body)); err != nil {
 		writeError(w, from, http.StatusServiceUnavailable, err.Error())
 		return nil, false
 	}
@@ -295,7 +304,11 @@ func readBoundedRequestBody(w http.ResponseWriter, r *http.Request, limits reque
 	}
 	// text that isn't, as U+FFFD, before anything routes or forwards it
 	// (textBody, laincatx on X)
-	return textBody(r.Header, body), 0, nil
+	body = textBody(r.Header, body)
+	if err := tooManyValues(body, valuesMostOf(r)); err != nil {
+		return reject(http.StatusRequestEntityTooLarge, err)
+	}
+	return body, 0, nil
 }
 
 // sizedReadFirst is the most readSized sets aside before a byte has come:

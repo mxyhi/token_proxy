@@ -539,11 +539,92 @@ func TestGenerationResultWaitsOnAVideoByItsID(t *testing.T) {
 	}
 }
 
+// A video's id is what the model wrote: it is asked after as one part of
+// the path, never as another of the gateway's routes with magpie's key.
+func TestGenerationResultIDIsOnePartOfThePath(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	c := start(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != gateway.ImageMCPPath {
+			mu.Lock()
+			asked = append(asked, r.RequestURI)
+			mu.Unlock()
+		}
+		http.NotFound(w, r)
+	}), t.TempDir())
+	for id, want := range map[string]string{
+		"video_x/../../magpie/quotas": "/v1/videos/video_x%2F..%2F..%2Fmagpie%2Fquotas",
+		"video_x?model=y#z":           "/v1/videos/video_x%3Fmodel=y%23z",
+		"video_x\x01y":                "/v1/videos/video_x%01y",
+	} {
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		r := c.call("tools/call", map[string]any{"name": "generation_result", "arguments": map[string]any{"id": id}})
+		mu.Lock()
+		if r["isError"] != true || len(asked) != 1 || asked[0] != want {
+			t.Errorf("%q: asked %q, want %q: %v", id, asked, want, r)
+		}
+		mu.Unlock()
+	}
+}
+
 func TestGenerateVideoRefusesWhatIsNotAVideo(t *testing.T) {
 	c := startVideo(t, &vgw{content: []byte("<html>not a video</html>")}, t.TempDir())
 	r := film(c, map[string]any{"prompt": "x"})
 	if r["isError"] != true || !strings.Contains(text(r), "isn't a video") {
 		t.Fatalf("%v", r)
+	}
+}
+
+// zhenghaojia1 on X: their relay's model takes aspect_ratio and no size; the
+// tool dropped the first without a word. Fields of the vendor's own go to
+// /v1/videos as they are, and no size goes unless one is given.
+func TestGenerateVideoSendsTheVendorsOwnFields(t *testing.T) {
+	g := &vgw{}
+	c := startVideo(t, g, t.TempDir())
+	for _, c2 := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"prompt": "x"}, `{"prompt":"x"}`},
+		{map[string]any{"prompt": "x", "size": nil, "vendor_params": map[string]any{"aspect_ratio": "9:16", "cfg": 7}}, `{"aspect_ratio":"9:16","cfg":7,"prompt":"x"}`},
+		{map[string]any{"prompt": "x", "aspect_ratio": "9:16", "wait_for_previous": true}, `{"aspect_ratio":"9:16","prompt":"x"}`},
+	} {
+		n := len(g.body)
+		if r := film(c, c2.args); r["isError"] == true || len(g.body) <= n || g.body[n] != c2.want {
+			t.Errorf("%v: asked %v, want %s (%v)", c2.args, g.body[n:], c2.want, r["isError"])
+		}
+	}
+	n := len(g.body)
+	if r := film(c, map[string]any{"prompt": "x", "vendor_params": map[string]any{"size": "1280x720"}}); r["isError"] != true || !strings.Contains(text(r), "vendor_params can't hold size") || len(g.body) != n {
+		t.Errorf("a size in vendor_params: %v", r)
+	}
+}
+
+// The same for generate_image and /v1/images/generations (#11907).
+func TestGenerateImageSendsTheVendorsOwnFields(t *testing.T) {
+	g := &gw{}
+	c := start(t, g, t.TempDir())
+	draw := func(args map[string]any) map[string]any {
+		return c.call("tools/call", map[string]any{"name": "generate_image", "arguments": args})
+	}
+	for _, c2 := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"prompt": "x"}, `{"n":1,"prompt":"x","response_format":"b64_json"}`},
+		{map[string]any{"prompt": "x", "vendor_params": map[string]any{"negative_prompt": "text", "cfg": 7}}, `{"cfg":7,"n":1,"negative_prompt":"text","prompt":"x","response_format":"b64_json"}`},
+		{map[string]any{"prompt": "x", "seed": 42, "wait_for_previous": true}, `{"n":1,"prompt":"x","response_format":"b64_json","seed":42}`},
+	} {
+		n := len(g.body)
+		if r := draw(c2.args); r["isError"] == true || len(g.body) != n+1 || g.body[n] != c2.want {
+			t.Errorf("%v: asked %v, want %s (%v)", c2.args, g.body[n:], c2.want, r["isError"])
+		}
+	}
+	n := len(g.body)
+	if r := draw(map[string]any{"prompt": "x", "vendor_params": map[string]any{"size": "16:9"}}); r["isError"] != true || !strings.Contains(text(r), "vendor_params can't hold size") || len(g.body) != n {
+		t.Errorf("a size in vendor_params: %v", r)
 	}
 }
 

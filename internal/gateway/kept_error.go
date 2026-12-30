@@ -129,7 +129,7 @@ func writeKeptError(w http.ResponseWriter, proto, upstream provider.Protocol, p 
 		}
 	}
 	if h, held := w.(*holdWriter); status == http.StatusRequestEntityTooLarge && (!held || !h.hold) {
-		if !strings.Contains(text, requestBytesHint) {
+		if !strings.Contains(text, requestBytesHint) && !strings.Contains(text, valuesHint) {
 			text += " — " + requestBytesHint
 		}
 	}
@@ -141,6 +141,7 @@ func writeKeptError(w http.ResponseWriter, proto, upstream provider.Protocol, p 
 		ct = "application/json"
 	}
 	w.Header().Set("Content-Type", ct)
+	notAPage(w.Header()) // "text/html; json" has json in it too
 	w.WriteHeader(status)
 	w.Write(out)
 	return status, true

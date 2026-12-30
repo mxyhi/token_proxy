@@ -31,6 +31,11 @@ func tokenProxyForTest(t *testing.T) {
 
 func TestTokenProxyReleaseUsesOnlyItsOwnAssets(t *testing.T) {
 	tokenProxyForTest(t)
+	// An older Mac must still use the fork's release and proof. Its app's
+	// minimum macOS is checked at Stage, never by asking Magpie's feed.
+	oldMacOS := appMacOS
+	appMacOS = func() string { return "12.7.6" }
+	t.Cleanup(func() { appMacOS = oldMacOS })
 	before := settings.Load()
 	t.Cleanup(func() { settings.Save(before) })
 	const digest = "sha256:" + attestedSums

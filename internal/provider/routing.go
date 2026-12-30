@@ -102,10 +102,10 @@ var pluginRouting = lazyre.New(`^[A-Za-z0-9._-]+/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 func PluginRouting(routing string) bool { return pluginRouting.MatchString(routing) }
 
 // GroupRouting says whether routing is one a routing group can be routed
-// by besides Smart (""): a built-in one, Manual, or a plugin's.
+// by besides Smart (""): a built-in one, Manual, Dynamic, or a plugin's.
 func GroupRouting(routing string) bool {
 	switch routing {
-	case Ordered, Rotate, LeastUsed, Pace, Weighted, FreeFirst, Fastest, Cheapest, Drain, PaceDrain, FreeExpiring, FreeCheapest, SmallFirst, Manual:
+	case Ordered, Rotate, LeastUsed, Pace, Weighted, FreeFirst, Fastest, Cheapest, Drain, PaceDrain, FreeExpiring, FreeCheapest, SmallFirst, Manual, Dynamic:
 		return true
 	}
 	return PluginRouting(routing)
@@ -568,6 +568,11 @@ type Limit struct {
 	// (Antigravity's "Gemini · 7 days"), which hold the account at its
 	// caps only (capLimits): routing goes on by the model's own window
 	pool []Limit
+	// beside is the account's windows of listed models a plugin shows and
+	// sets aside, its own estimate of a free model's tokens (WorkBuddy
+	// AI's): on each window alike, for FreeEnds alone. They tell when a
+	// free model's quota is lost, never how much is used.
+	beside []Limit
 	// aside is set on a window set aside for routing (QuotaWindow.Aside)
 	// that a cap the user set on it while it counted still holds the
 	// account at (WindowCaps.own); it rides in pool, never in the
@@ -927,6 +932,26 @@ func (a Allowance) LostAt(model string, now time.Time) time.Time {
 	}
 	if capped && budget {
 		return longer
+	}
+	return first
+}
+
+// FreeEnds is when the tokens of model, one that costs nothing at the
+// account, are lost by the plugin's own estimate of its window, which it
+// shows and sets aside: at the window's reset, or a whole window from now
+// where none is open, as the next request opens it. Zero when it tells no
+// such window. It is for the order free quota is spent in (issenn on
+// Discord), never a word on what is used up.
+func (a Allowance) FreeEnds(model string, now time.Time) time.Time {
+	if len(a) == 0 || len(a[0].beside) == 0 { // alike on every window
+		return time.Time{}
+	}
+	model = strings.ToLower(model)
+	var first time.Time
+	for _, l := range a[0].beside {
+		if l.applies(model) {
+			first = sooner(first, l.renewing(now, time.Time{}).Resets)
+		}
 	}
 	return first
 }
@@ -2160,6 +2185,15 @@ func allowanceOf(ws []QuotaWindow, now time.Time) Allowance {
 			Amount: w.Amount, Of: w.Limit, Unit: w.Unit, extra: w.Extra, Free: w.Free}.paced(w)
 		for i := range a {
 			a[i].pool = append(a[i].pool, al)
+		}
+	}
+	for _, w := range ws {
+		if !w.Aside || w.Text || w.Model != "" || w.models == nil {
+			continue
+		}
+		b := Limit{Used: w.Used, Span: w.Span, Name: w.Name, Resets: resets(w), matches: w.matches, aside: true}
+		for i := range a {
+			a[i].beside = append(a[i].beside, b)
 		}
 	}
 	return a

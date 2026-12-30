@@ -31,9 +31,11 @@ type bodyRoomT struct {
 	why   string
 	sized bool
 	held  int64
-	// by is what each request being served holds, by its context, so a
-	// body read twice in one request takes its room once
-	by    map[context.Context]int64
+	// by is what each request being served holds, by its context's Done,
+	// which a context made of it with a value shares: a body read twice in
+	// one request, or grown on its way (previousResponse), takes its room
+	// once
+	by    map[<-chan struct{}]int64
 	queue []*bodyWaiter
 }
 
@@ -89,9 +91,10 @@ func (e *bodyFull) Error() string {
 // take holds n bytes of room for the request ctx belongs to until ctx is
 // done, waiting its turn for it. A request takes it on its Content-Length
 // before its body is read, so the ones waiting don't hold theirs, and
-// again on the body read, which only adds what that is over the first. A
-// ctx that is never done (a caller's own) takes nothing, since nothing
-// would give it back.
+// again on the body read, for what that is over the first: a compressed
+// body, or one of many small values (bodyCost). It waits for that ahead of
+// the ones holding nothing. A ctx that is never done (a caller's own) takes
+// nothing, since nothing would give it back.
 func (b *bodyRoomT) take(ctx context.Context, n int64) error {
 	if n < bodyRoomFree || ctx.Done() == nil {
 		return nil
@@ -101,18 +104,19 @@ func (b *bodyRoomT) take(ctx context.Context, n int64) error {
 		b.sized = true
 		b.room, b.why = bodyRoomSize()
 	}
-	if h, ok := b.by[ctx]; ok || b.room <= 0 {
-		if ok && n > h {
-			// the body read is bigger than its request said, a compressed
-			// one: it holds what it is, let in already
-			b.held += n - h
-			b.by[ctx] = n
-		}
+	if b.room <= 0 || b.by[ctx.Done()] >= n {
 		b.mu.Unlock()
 		return nil
 	}
 	w := &bodyWaiter{ctx: ctx, n: n, in: make(chan struct{})}
-	b.queue = append(b.queue, w)
+	at := len(b.queue)
+	if b.by[ctx.Done()] > 0 {
+		at = 0
+		for at < len(b.queue) && b.by[b.queue[at].ctx.Done()] > 0 {
+			at++
+		}
+	}
+	b.queue = slices.Insert(b.queue, at, w)
 	b.letIn()
 	held, room, why := b.held, b.room, b.why
 	b.mu.Unlock()
@@ -150,19 +154,25 @@ func (b *bodyRoomT) take(ctx context.Context, n int64) error {
 }
 
 // letIn lets in, in order, each waiter there is room for: one bigger than
-// the room when nothing is held. b.mu is held.
+// the room when nothing is held but by requests that wait for more, which
+// would wait for each other. b.mu is held.
 func (b *bodyRoomT) letIn() {
 	for len(b.queue) > 0 {
 		w := b.queue[0]
-		if b.held > 0 && b.held+w.n > b.room {
+		serving := b.held
+		for _, q := range b.queue {
+			serving -= b.by[q.ctx.Done()]
+		}
+		mine := b.by[w.ctx.Done()]
+		if serving > 0 && b.held-mine+w.n > b.room {
 			return
 		}
 		b.queue = b.queue[1:]
 		if b.by == nil {
-			b.by = map[context.Context]int64{}
+			b.by = map[<-chan struct{}]int64{}
 		}
-		b.held += w.n
-		b.by[w.ctx] = w.n
+		b.held += w.n - mine
+		b.by[w.ctx.Done()] = w.n
 		close(w.in)
 		ctx := w.ctx
 		context.AfterFunc(ctx, func() { b.give(ctx) })
@@ -173,7 +183,7 @@ func (b *bodyRoomT) letIn() {
 func (b *bodyRoomT) give(ctx context.Context) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.held -= b.by[ctx]
-	delete(b.by, ctx)
+	b.held -= b.by[ctx.Done()]
+	delete(b.by, ctx.Done())
 	b.letIn()
 }

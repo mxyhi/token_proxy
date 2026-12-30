@@ -514,6 +514,12 @@ func hubWordIn(w string, words []string, text string) bool {
 	if hubNonASCII(w) {
 		return strings.Contains(text, w)
 	}
+	// A short ASCII word can only match a whole word: prefixes need four
+	// letters and a shortened -ation stem still has at least five. Avoid
+	// rechecking every description's suffixes for each such query word.
+	if len(w) < 4 {
+		return slices.Contains(words, w)
+	}
 	stem := hubWordStem(w)
 	for _, x := range words {
 		if x == w || len(w) >= 4 && strings.HasPrefix(x, w) || len(x) >= 4 && strings.HasPrefix(w, x) || hubWordStem(x) == stem {

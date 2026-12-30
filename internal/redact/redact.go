@@ -356,7 +356,7 @@ var rules = append([]rule{
 	{kind: "ID_CARD", re: lazyre.New(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, may: digitRun(17), ok: chineseID, at: orderIDAt, cat: catPersonal},
 	{kind: "PHONE", re: lazyre.New(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, may: digitRun(11), at: phoneAt, cat: catPersonal},
 	{kind: "BANK_CARD", re: lazyre.New(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, may: spacedDigits(12), ok: luhn, at: orderIDAt, cat: catPersonal},
-}, append(moreRules, cryptoRules...)...)
+}, slices.Concat(moreRules, cryptoRules, hookRules)...)
 
 // The rules below have no word to look for, so each ran its pattern
 // over every text a request has: on a Claude Code turn, 1,307 strings too
@@ -1142,6 +1142,7 @@ func makeRoom() {
 		delete(values, p)
 		delete(shapes, p)
 		delete(used, p)
+		delete(homes, p)
 	}
 	if len(sources) > 0 {
 		live := make(map[string]struct{}, len(values))
@@ -1461,7 +1462,7 @@ func wholeWord(s string, a, b int) bool {
 	last, _ := utf8.DecodeLastRuneInString(s[a:b])
 	if wordRune(first) && a > 0 {
 		r, n := utf8.DecodeLastRuneInString(s[:a])
-		if wordRune(r) {
+		if wordRune(r) && !afterEscape(s, a) {
 			return false
 		}
 		if unicode.IsDigit(first) && r == '.' {
@@ -1668,11 +1669,18 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	// a document's or a collaboration page's link is an address, not a
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
-	found = noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
+	found = notSecrets(s, found)
+	found = quotedSpans(raw, found, o, escaped)
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
 	return apply(raw, found, put, o)
+}
+
+// notSecrets is found without the ids, numbers, links and code that only
+// look like a value.
+func notSecrets(s string, found []span) []span {
+	return noAnchors(s, noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found)))))
 }
 
 // ruleSpans are what the rules, magpie's and the user's own, find in s,
@@ -1730,6 +1738,7 @@ func ruleSpans(s string, o Options) []span {
 			}
 		}
 		if o.Secrets {
+			found = append(found, vendorKeySpans(s)...)     // vendorkeys.go
 			found = append(found, harSpans(s)...)           // har.go
 			found = append(found, markedSpans(s, lower)...) // marked.go
 			found = append(found, boldSpans(s)...)          // boldlabel.go
@@ -2496,6 +2505,9 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 		}
 		b.WriteString(s[last:f.start])
 		h.Placeholder = put(f.kind, v)
+		if o.sent {
+			noteHome(h.Placeholder, homeOf(s, f.start, v))
+		}
 		if f.bare {
 			b.WriteString(`"` + h.Placeholder + `"`)
 		} else {
@@ -2691,7 +2703,13 @@ func Restore(s string, escaped bool) string { return restore(nil, s, escaped, ni
 // remembered (putback.go): a turn the vendor signs goes back with its
 // placeholder there, and nowhere else.
 func restore(g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
-	out, backs := restoreNoting(g, s, escaped, put, unresolved, true)
+	return restoreText(nil, g, s, escaped, put, unresolved)
+}
+
+// restoreText is restore for a piece of a text an answer shows, readied in
+// in (shown.reader).
+func restoreText(in *shown, g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
+	out, backs := restoreIn(in, g, s, escaped, put, unresolved, true)
 	if len(backs) > 0 {
 		t := trail{json: escaped, whole: true}
 		rememberPutBack(t.contexts(out, backs, nil))
@@ -2702,18 +2720,26 @@ func restore(g *given, s string, escaped bool, put map[string]int, unresolved *i
 // restoreNoting is restore, with where in what it gives back each value
 // was put back when note is set.
 func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
+	return restoreIn(nil, g, s, escaped, put, unresolved, note)
+}
+
+// restoreIn is restoreNoting that leaves each placeholder in the address of
+// a picture as it is (image_address.go). in, when it isn't nil, has read all
+// of what it gives back once it does.
+func restoreIn(in *shown, g *given, s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
 	mu.RLock()
 	defer mu.RUnlock()
 	if unresolved != nil {
 		*unresolved += unresolvedIn(g, s)
 	}
 	if len(values) == 0 {
+		in.feed(s)
 		return s, nil
 	}
 	var shaped []putBack
 	if note && len(shapes) > 0 {
 		got := map[string]int{}
-		s = restoreShapes(s, got)
+		s = restoreShapesIn(in, s, got)
 		for f, n := range got {
 			if put != nil {
 				put[f] += n
@@ -2721,9 +2747,10 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		}
 		shaped = shapeBacks(s, got)
 	} else {
-		s = restoreShapes(s, put)
+		s = restoreShapesIn(in, s, put)
 	}
 	if !mayPlace(s) {
+		in.feed(s)
 		return s, shaped
 	}
 	var backs []putBack
@@ -2736,7 +2763,7 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		}
 	}
 	var b strings.Builder
-	last := 0
+	last, fed := 0, 0
 	for _, m := range placeholderBody.FindAllStringIndex(s, -1) {
 		a, z := m[0], m[1]
 		if a >= 2 && s[a-2] == '%' && s[a-1] == '7' && (s[a] == 'B' || s[a] == 'b') && a+1 < z && isLetter(s[a+1]) {
@@ -2753,6 +2780,13 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 		a, z, enc := braces(s, a, z)
 		if a < last {
 			continue
+		}
+		if in != nil {
+			in.feed(s[fed:max(a, fed)])
+			fed = max(a, fed)
+			if in.hot(p) {
+				continue
+			}
 		}
 		if put != nil {
 			put[p]++
@@ -2775,8 +2809,10 @@ func restoreNoting(g *given, s string, escaped bool, put map[string]int, unresol
 			v = jsonEscape(v)
 		}
 		b.WriteString(v)
-		last = z
+		in.feed(v)
+		last, fed = z, z
 	}
+	in.feed(s[fed:])
 	if last == 0 {
 		return s, shaped
 	}

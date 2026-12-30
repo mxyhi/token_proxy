@@ -69,6 +69,14 @@ When a sign-in uses the user's own OAuth app and neither the resource nor its 40
 
 ## Verification
 
+Short ASCII query words (fewer than four letters) match whole words only.
+`hubWordIn` checks those directly: prefix matching needs four letters, and a
+shortened action stem is at least five. This preserves the ranking and
+multilingual rules while avoiding repeated suffix scans over every tool
+description. `TestHubShortWordsMatchWholeWords` covers those boundaries;
+`TestHubManyWordsAreCheap` keeps the existing end-to-end time limit, and
+`BenchmarkHubShortWordScan` measures the short-word scan.
+
 ```sh
 go test -tags nogui ./internal/gui -run 'TestHubOpen|TestHubNote|TestHubAllTools|TestHubCode|TestServerRouterFromRow'
 go test -tags nogui ./internal/library -run 'TestReconnect|TestSkillSource|TestHub|TestRunDirect|TestFakeMCPServer|TestCheck|TestPluginTools|TestRemoteMagpieRouter|TestRemoteMagpieMCP|TestRemoteAgent|TestForgetRemote|TestRemoteSkills|TestCarriedServerIsNoBridge|TestRouterRelays|TestRouterDropped|TestHubThatReachesItselfEnds|TestHubLoopThroughAnotherEnds|TestRouterSessionSaysEachCallsRouters'

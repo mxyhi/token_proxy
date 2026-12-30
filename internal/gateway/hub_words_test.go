@@ -7,6 +7,42 @@ import (
 	"testing"
 )
 
+func TestHubShortWordsMatchWholeWords(t *testing.T) {
+	for _, c := range []struct {
+		word, text string
+		want       bool
+	}{
+		{"go", "go", true}, {"go", "gone", false},
+		{"cat", "cat", true}, {"cat", "catalog", false},
+		{"ate", "create", false}, {"at", "creation", false},
+		{"repo", "repository", true}, {"creation", "create", true},
+		{"图", "截图", true}, {"é", "café", true},
+	} {
+		if got := hubWordIn(c.word, hubWords(c.text), c.text); got != c.want {
+			t.Errorf("%q in %q = %v, want %v", c.word, c.text, got, c.want)
+		}
+	}
+}
+
+func BenchmarkHubShortWordScan(b *testing.B) {
+	var text strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&text, "word%d creates ", i)
+	}
+	desc := text.String()
+	words := hubWords(desc)
+	b.ResetTimer()
+	for b.Loop() {
+		for first := 'a'; first <= 'z'; first++ {
+			for second := 'a'; second <= 'z'; second++ {
+				if hubWordIn(string([]rune{first, second}), words, desc) {
+					b.Fatal("a two-letter query matched a longer word")
+				}
+			}
+		}
+	}
+}
+
 // A request of a few hundred bytes doesn't keep a core busy for seconds.
 // What is near a wrong name is told from the tools' names, but every
 // description was read again for each word of it (1.6 s for 255 bytes over

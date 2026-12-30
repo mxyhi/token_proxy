@@ -380,7 +380,7 @@ func (o Options) coversUnsourcedKind(kind string) bool {
 // model's score and secret checks.
 func (o Options) pickKnown(s string, i int, k knownValue, srcs []knownSource, sourced bool) (knownPick, bool) {
 	if !sourced {
-		if !o.coversUnsourcedKind(k.kind) {
+		if !o.coversUnsourcedKind(k.kind) || k.kind == "PASSWORD" && !passwordAt(s, i, i+len(k.v)) {
 			return knownPick{}, false
 		}
 		by := knownByUnknown
@@ -404,6 +404,11 @@ func (o Options) pickKnown(s string, i int, k knownValue, srcs []knownSource, so
 			active = o.coversModelSource(s, i, k, src)
 		}
 		if !active {
+			continue
+		}
+		// Discard an old false hit before ranking: another finder may
+		// explicitly mask this same value under a different label.
+		if src.kind == "PASSWORD" && src.by != knownByYours && src.by != knownByPlugin && !passwordAt(s, i, i+len(k.v)) {
 			continue
 		}
 		p := knownPick{v: k.v, kind: src.kind, cat: src.cat, rank: o.knownRank(src.kind), by: src.by, score: src.score}
@@ -617,11 +622,6 @@ func knownSpans(s string, o Options) []span {
 			if best != nil && len(k.v) <= len(best.v) || !standsAlone(pick.kind, s, i, i+len(k.v)) {
 				continue
 			}
-			if pick.kind == "PASSWORD" && pick.by != knownByYours && pick.by != knownByPlugin && namedFile(s, i, i+len(k.v)) {
-				// 2026.xlsx of 密码2026.xlsx, which a magpie before
-				// passwordAt had taken for the password
-				continue
-			}
 			if pick.cat == "" && pick.by != knownByPlugin && pick.by != knownByYours && packageAt(s, i, i+len(k.v)) {
 				// the module an import loads, a manifest's dependency:
 				// what masked it before had taken a package's name for a
@@ -650,7 +650,7 @@ func knownSpans(s string, o Options) []span {
 // the user's took are also in the middle of a hash).
 func standsAlone(kind, s string, a, b int) bool {
 	before, after := byte(0), byte(0)
-	if a > 0 {
+	if a > 0 && !afterEscape(s, a) {
 		before = s[a-1]
 	}
 	if b < len(s) {

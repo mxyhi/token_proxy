@@ -32,6 +32,9 @@ type BlockedError struct {
 }
 
 func (e *BlockedError) Error() string {
+	if errors.As(e.Err, new(*Held)) {
+		return e.Err.Error() + "; magpie stays on the version it has"
+	}
 	site := Site
 	if TokenProxy {
 		site = ManualReleases
@@ -229,6 +232,7 @@ type Blocked struct {
 	Version string    `json:"version"`
 	Error   string    `json:"error"`
 	Policy  bool      `json:"policy,omitempty"` // application control (Smart App Control)
+	Held    *Held     `json:"held,omitempty"`   // it needs a newer macOS (Stage)
 	At      time.Time `json:"at"`
 }
 
@@ -241,6 +245,7 @@ func NoteBlocked(version string, err error) Blocked {
 	var be *BlockedError
 	if errors.As(err, &be) {
 		b.Error, b.Policy = be.Err.Error(), be.Policy()
+		errors.As(be.Err, &b.Held)
 	}
 	if data, merr := json.Marshal(b); merr == nil {
 		os.MkdirAll(filepath.Dir(blockedFile()), 0o755)
@@ -250,15 +255,16 @@ func NoteBlocked(version string, err error) Blocked {
 }
 
 // ReadBlocked is the version noted as refused here, while it is newer
-// than current; once current has caught up (put in by hand), the note
-// goes.
+// than current; once current has caught up (put in by hand), or the Mac
+// has the macOS it needs, the note goes.
 func ReadBlocked(current string) *Blocked {
 	data, err := os.ReadFile(blockedFile())
 	if err != nil {
 		return nil
 	}
 	var b Blocked
-	if json.Unmarshal(data, &b) != nil || b.Version == "" || !Newer(b.Version, current) {
+	if json.Unmarshal(data, &b) != nil || b.Version == "" || !Newer(b.Version, current) ||
+		b.Held != nil && !olderMacOS(thisMacOS(), b.Held.Needs) {
 		os.Remove(blockedFile())
 		return nil
 	}

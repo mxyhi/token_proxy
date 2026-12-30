@@ -616,7 +616,7 @@ function renderAgents() {
     const wide = (f) => f.label === "model" || f.label === "large" || f.label === "executor" || f.label === "planner";
     // a field with nothing to pick and nothing set isn't drawn (#1499)
     const none = (f) => (f.key === "effort" || toggled(f) || f.label === "subagents" || f.label === "gateway" || f.label === SUB_EFFORT || f.label === SUB_MODEL || f.label === AUTO_MODE || f.label === ADVISOR || f.label === MEMORIES || f.label === COMPACT_MODEL || f.label === "sign-in" || f.key === "small" || asideAccount(a, f)) && !f.options.length && !f.value;
-    const shownFields = a.fields.filter((f) => !(subLine(a) && f.key.startsWith("subagent")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
+    const shownFields = a.fields.filter((f) => !f.wire && !(subLine(a) && f.key.startsWith("subagent")) && !grouped(a, f) && !none(f) && !codexOwnSub(a, f) && !codexRowed(a, f) && !hermesBot(f) && !ompAdvisorKey(f) && !protocolField(f));
     const tiers = tierMenu(a);
     if (tiers) shownFields.push(tiers);
     const sorted = shownFields.sort((x, y) => wide(y) - wide(x) || extra(x) - extra(y));
@@ -689,7 +689,7 @@ function renderAgents() {
       };
     } else if (mode === "panel") {
       sum = el("span", "ag-sum");
-      const main = sorted.find((f) => !extra(f) && !f.menu && !effortOf(f));
+      const main = sorted.find((f) => !extra(f) && !f.menu && !effortOf(f)) || a.fields.find((f) => f.wire && f.value);
       const opt = main && optionFor(main, main.value);
       // the model in words, its logo coming in beside them on hover
       const v = el("span", "v" + (main?.value ? "" : " empty"));
@@ -1776,7 +1776,8 @@ function sheet(box, open, done) {
 
 // startField: the field an agent's model is picked in (#1582)
 function startField(a) {
-  return a.fields.find((f) => f.key === "model" && f.options.length) || connectField(a);
+  const f = a.fields.find((f) => f.key === "model" && f.options.length) || connectField(a);
+  return f?.wire ? null : f;
 }
 
 // startButton picks the model an agent starts on, from the row (#834)
@@ -2418,6 +2419,11 @@ function connectPanel(a, { fields, fieldBtn }) {
       // and the next line lay over the button
       parts.unshift(w, line(keepChatGPT(a), alwaysMagpie(a)));
     }
+    // Always magpie pressed there: the notice is gone, so where it stood
+    // says what it is on now, with the way back (Wangalan167673 on X)
+    else if (a.fields.find((f) => f.key === "login")?.value === "gateway") {
+      parts.unshift(line(t("{agent} stays on magpie: nothing switches at the limit or the reset.", { agent: a.name })), line(loginButton(a, t("ChatGPT, magpie at the limit"), "switch")));
+    }
     if (a.appBack) {
       const w = line(el("span", "ag-dot"), el("span", "", appBackSaid(a)));
       w.classList.add("ag-warn", "ag-app-back");
@@ -2521,7 +2527,7 @@ function connectPanel(a, { fields, fieldBtn }) {
   // what a new session starts on: optional, the agent's own last pick
   // unset; Codex's is the very value its /model picks, so one choice
   // the model it starts on is on the row; what goes with it here
-  if (fields && !a.fields.every((f) => f.wire)) {
+  if (fields) {
     // each setting named, as the tray panel's opened rows name them
     for (const b of fields.querySelectorAll(":scope > .field")) {
       const f = a.fields.find((x) => x.key === b.dataset.key);
@@ -13708,33 +13714,6 @@ async function startImport(agent, accessOnly = false) {
   document.querySelector(".signing.import textarea")?.focus();
 }
 
-// the readings in: the open editor's accounts drawn again, not the page
-// and the editor around them (#5310); the focus kept on the same control
-// of the same account (by its first class: a refresh pressed is busy), as
-// the readings add controls before it. A question asked over the editor
-// (confirmAsk: Codex's Sign out, a reset) is left up: both ways out of it
-// draw the editor, with the readings, again (#3943)
-function redrawAccounts(agent) {
-  const p = provById(editing);
-  if (p?.account?.agent !== agent || confirmAsk?.isConnected || $(".editor .rename-in, .editor input:focus, .signing.import textarea:focus")) return;
-  const old = !accountArranging && !providerArranging && $("#modal:not(.out) .editor .accts:not(.keys)");
-  if (!old) return renderProviders(true);
-  const f = document.activeElement, id = old.contains(f) && f.closest(".acc")?.dataset.accountId;
-  const same = (l) => [...(l.querySelector(`[data-account-id="${CSS.escape(id)}"]`)?.getElementsByTagName(f.tagName) || [])].filter((x) => x.classList[0] == f.classList[0]);
-  const at = id ? same(old).indexOf(f) : -1, list = renderAccounts(p.account, p), body = old.closest(".ebody"), top = body?.scrollTop;
-  // one still to come keeps its bars: the loading bird may be on them
-  window.skelKeep?.(old, list);
-  old.replaceWith(list);
-  // the place kept, as a full draw keeps it: the focus taken out moved it (scroll anchoring)
-  if (body) body.scrollTop = top;
-  fieldInputs(list.parentElement.previousElementSibling, list);
-  // given back, not pressed: what was pressed stays held where it was
-  modalRefocus = true;
-  same(list)[at]?.focus(NO_SCROLL);
-  modalRefocus = false;
-  holdModal();
-}
-
 // quotaError says why an allowance can't be read, the raw error in the tooltip.
 // SIGN_IN_GONE: a read saying the sign-in is gone (signInGone)
 const SIGN_IN_GONE = /sign-in has (expired|lapsed)|sign in again/i;
@@ -14033,7 +14012,23 @@ function appendGroupRate(parent, p, key) {
   badge.title = t("Relay group rate");
   parent.append(badge);
 }
-function keyOf(p, id) { return id ? p?.keyList?.find((k) => k.id === id) : undefined; }
+// keyPlace: where the key of that id is in p's list, -1 for none, by an
+// index made once for the list. Routing asks for every key of every
+// request it draws, and with hundreds of keys each looked through the
+// whole list (#3164). A key that isn't where the index has it (a drag
+// reorders the list in place) is looked for, and the index made again.
+const keyPlaces = new WeakMap(); // keyList → key id → place
+function keyPlace(p, id) {
+  const ks = id && p?.keyList;
+  if (!ks) return -1;
+  let at = keyPlaces.get(ks);
+  if (!at) keyPlaces.set(ks, at = new Map(ks.map((k, i) => [k.id, i])));
+  if (ks[at.get(id)]?.id === id) return at.get(id);
+  const i = ks.findIndex((k) => k.id === id);
+  if (i >= 0) keyPlaces.delete(ks);
+  return i;
+}
+function keyOf(p, id) { return p?.keyList?.[keyPlace(p, id)]; }
 // shownOf: an account's user, or with key a key's id, of the provider
 // pid; kept, what the record kept, for a key no longer listed
 function shownOf(pid, user, key, kept) {
@@ -14430,7 +14425,7 @@ function quotaText(w) {
   // started again at its reset since it was read: unknown, never "100% left"
   if (w.notReadSince) return t("Reset {when}, not read since", { when: resetClock(new Date(w.notReadSince)) });
   // a Text row's display is said in the reader's language (the image row's "Used up" and "Unknown", #6160)
-  if (quotaNoShare(w)) return t(w.display || "No allowance reported");
+  if (quotaNoShare(w)) return quotaWord(w.display || "No allowance reported");
   const used = to100(w.used);
   const n = quotaLeft ? 100 - used : used;
   const pct = t(quotaLeft ? "{n} left" : "{n} used", { n: (Number.isInteger(n) ? n : n.toFixed(1)) + "%" });
@@ -15736,7 +15731,13 @@ let quotaHist = []; // each account's windows over time, for the curves (#651)
 // that read last comes back at once, however soon again (?open=1, usage.go).
 const QUOTAS_OPEN_GAP = 30e3;
 let quotasAskedAt = -Infinity;
+// usageOff: the Usage page's Refresh every is Off (renderUsageEvery keeps
+// it), so allowances are read when the reader presses a refresh and at no
+// other time: what the page shows by itself is what was read last
+// (?kept=1, usage.go), in the window and the tray panel (VIDDsys39 on X).
+const usageOff = () => { try { return localStorage.getItem("magpie.usageEvery") === "0"; } catch { return false; } };
 function quotasOpened() {
+  if (usageOff()) return loadQuotas();
   const bg = mode === "panel" && state?.settings?.quotaEvery && state.settings.quotaReads !== "asked";
   return loadQuotas(bg ? "open" : performance.now() - quotasAskedAt >= QUOTAS_OPEN_GAP);
 }
@@ -15764,7 +15765,7 @@ function loadQuotas(asked, again) {
       // the curves come on their own: the allowances now never wait for
       // them (a remote magpie's history can take seconds; #3192)
       loadQuotaHist();
-      return api("usage/quotas" + (asked ? "?asked=1" + (asked === "all" ? "&all=1" : asked === "open" ? "&open=1" : "") : ""), undefined, (h) => { reading = h.get("X-Magpie-Reading") === "1"; });
+      return api("usage/quotas" + (asked ? "?asked=1" + ({ all: "&all=1", open: "&open=1" }[asked] || "") : usageOff() ? "?kept=1" : ""), undefined, (h) => { reading = h.get("X-Magpie-Reading") === "1"; });
     })
     .then((q) => {
       // an answer that isn't a list of cards is a read that failed: what
@@ -19226,7 +19227,7 @@ function chooseFont(key, value) {
   fontDrafts[key] = { value, revision };
   window.desktopFonts.apply(fontChoices(prefs));
   renderFonts(prefs);
-  return savePrefs({ ...prefsKeep(prefs), [key]: value }).finally(() => {
+  return savePrefs({}, { [key]: value }).finally(() => {
     if (fontDrafts[key]?.revision === revision) delete fontDrafts[key];
     window.desktopFonts.apply(fontChoices(prefs));
     renderFonts(prefs);
@@ -21179,6 +21180,8 @@ const MASK_ACT_SUB = {
 // last 30s at once (#3469); an older one may be stale, so it waits (#4057).
 let updateBusy = false, updateLast = null;
 const updateSeq = new WeakMap(), seqOf = (r) => updateSeq.get(r) || 0;
+// a newer version this Mac's macOS is too old for: none comes until it is newer
+const heldBack = (h) => t("Up to date for macOS {have} · {v} needs macOS {needs} or newer", { have: h.have, v: h.version, needs: h.needs });
 
 async function renderUpdate(r, u) {
   const seq = seqOf(r);
@@ -21327,8 +21330,9 @@ async function renderUpdate(r, u) {
       // Stable's and Daily's say the newest out (ylspcm on X); newer than
       // the channel's, that nothing comes until it passes (realfxw on X)
       sub.textContent = t(u.ahead ? "Newer than {c}'s {d}; it updates once {c} passes it" : u.channel == "daily" ? "Up to date on Daily" : u.channel ? "Up to date on Stable" : "Up to date", { c: t(u.channel == "daily" ? "Daily" : "Stable"), d: u.latest }) + (u.newest ? " · " + t("{v} is out on Every version", { v: u.newest }) : "");
-      if (u.ahead) sub.classList.add("wraps");
-      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({ ...prefsKeep(prefs), updateChannel: "" }));
+      if (u.held) sub.textContent = heldBack(u.held);
+      if (u.ahead || u.held) sub.classList.add("wraps");
+      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({}, { updateChannel: "" }));
       btn(t("Check"), check);
       break;
     case "error":
@@ -21348,15 +21352,9 @@ async function renderUpdate(r, u) {
       if (u.latest) page();
       break;
     case "blocked": {
-      // the new version didn't start here (#894): why, and what to do
-      const b = u.blocked || {};
-      sub.textContent = b.policy
-        ? t("{v} didn't start on this computer: Windows' Smart App Control (or another app control policy) blocked the new version, which isn't signed. magpie stays on {cur}. Download it and run it yourself, or turn Smart App Control off and check again", { v: u.latest || b.version, cur: u.current })
-        : t("{v} didn't start on this computer, so magpie stays on {cur}", { v: u.latest || b.version, cur: u.current }) + (b.error ? " · " + b.error : "");
-      sub.title = b.error || u.error || "";
-      sub.classList.add("wraps");
-      if (u.url) btn(t("Download"), open);
-      btn(t("Check"), check);
+      // the new version didn't start here (#894), in versionrow.js
+      const at = seqOf(r);
+      import("./versionrow.js").then(() => r.isConnected && seqOf(r) === at && blockedRow(r, u, btn, check, open), statusErr);
       break;
     }
     case "": // not asked yet: with automatic updates off, only this asks
@@ -21440,10 +21438,17 @@ function prefsKeep(s) {
 // savePrefs sends what the page was drawn with (prefsBase) and the choice
 // made on it. Saves go one after another, each with the choices before it:
 // two quick ones (a theme, then a language) undid each other. The page is
-// drawn again once the last is in.
-let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0;
-function savePrefs(body) {
-  const change = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k])));
+// drawn again once the last is in, but not for a theme alone (prefsDraw):
+// the page and its picker show it already, and drawing every page of
+// Settings again held up its fade. sure is a choice made elsewhere, not on
+// what the page was drawn with.
+let prefsBase = {}, prefsQueue = Promise.resolve(), prefsQueued = 0, prefsDraw = false;
+function savePrefs(body, sure = {}) {
+  const change = { ...Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(prefsBase[k]))), ...sure };
+  // the rows' keep is prefsBase itself: the next choice is made on this one,
+  // so a switch set back before its save has answered is sent too
+  Object.assign(prefsBase, change);
+  if (Object.keys(change) + "" !== "theme") prefsDraw = true;
   prefsQueued++;
   // a save waiting its turn counts as under way
   prefsQueue = writingPrefs(prefsQueue.catch(() => {}).then(async () => {
@@ -21456,14 +21461,16 @@ function savePrefs(body) {
       if (state) state.settings = prefs;
       await wordsFor(prefs.lang); // a language just picked
     } catch (e) {
-      failed = true;
+      failed = prefsDraw = true;
       statusErr(e);
     }
     if (--prefsQueued) return;
     // what is saved, a choice that failed put back
+    const draw = prefsDraw || prefs.theme !== themePicked, but = (s) => JSON.stringify({ ...s, theme: 0 });
     themePicked = null;
+    prefsDraw = false;
     const spoke = applyPrefs(prefs);
-    renderSettings();
+    if (draw || but(rowsOf) !== but(prefs)) renderSettings(); else rowsOf = prefs;
     if (spoke) { renderAgents(); providers = null; usage = null; }
     if (!failed) status(t("Saved"), "ok", 1500);
   }));
@@ -22028,7 +22035,7 @@ function syncURL() {
   if (view === "settings") q.set("tab", setShown); else q.delete("tab");
   q.delete("q"); // Plugins' q is looked for once (start.js)
   const s = q.size ? "?" + q : location.pathname;
-  if (s !== location.search) history.replaceState(null, "", s);
+  if (s !== location.search) history.replaceState(history.state, "", s); // webback.js's note of where the entry is stays
 }
 if (mode === "window") for (const b of $("#nav").querySelectorAll("button[data-view]")) {
   // beside the sidebar the selection goes as the finger comes down, as the

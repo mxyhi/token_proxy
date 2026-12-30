@@ -44,8 +44,9 @@ var (
 var keyPrefixes = []string{"sk-ant-api03-", "sk-ant-oat01-", "sk-ant-admin01-", "sk-proj-", "sk-svcacct-", "sk-or-v1-", "github_pat_"}
 
 // keyHead is the start of v that names its kind and stays as it is: one of
-// keyPrefixes, or up to four letters and the '-' or '_' after them (sk-,
-// ghp_, xoxb-), or AWS's AKIA and ASIA. A head without its separator could
+// keyPrefixes, a vendor's (nvapi-, lsv2_pt_; vendorkeys.go), or up to four
+// letters and the '-' or '_' after them (sk-, ghp_, xoxb-), or AWS's AKIA
+// and ASIA. A head without its separator could
 // be the key's own random letters, which stay with the user.
 func keyHead(v string) string {
 	for _, p := range keyPrefixes {
@@ -55,6 +56,9 @@ func keyHead(v string) string {
 	}
 	if strings.HasPrefix(v, "AKIA") || strings.HasPrefix(v, "ASIA") {
 		return v[:4]
+	}
+	if h := vendorHead(v); h != "" {
+		return h
 	}
 	for i := 0; i < len(v) && i <= 4; i++ {
 		c := v[i]
@@ -232,26 +236,41 @@ func shapedWith(shape func(string, string) (string, bool), kind, v string) strin
 // by chance in any case, as a placeholder's 8 of its hash are not
 // (canonical). A key's made-up form is put back only as written: a key's
 // case is part of it.
-func restoreShapes(s string, put map[string]int) string {
-	s = putShapes(s, exactShapes.in(s, false), put)
+func restoreShapes(s string, put map[string]int) string { return restoreShapesIn(nil, s, put) }
+
+// restoreShapesIn is restoreShapes that leaves each made-up form in the
+// address of a picture as it is, as restoreIn does. in is read, not fed.
+func restoreShapesIn(in *shown, s string, put map[string]int) string {
+	s = putShapes(in, s, exactShapes.in(s, false), put)
 	if foldShapes.all == nil {
 		return s
 	}
-	return putShapes(s, foldShapes.in(lowerASCII(s), false), put)
+	return putShapes(in, s, foldShapes.in(lowerASCII(s), false), put)
 }
 
 // putShapes is s with the made-up keys at put back, counted in put where
 // put isn't nil.
-func putShapes(s string, at []shapeAt, put map[string]int) string {
+func putShapes(in *shown, s string, at []shapeAt, put map[string]int) string {
+	if len(at) == 0 {
+		return s
+	}
+	in = in.again()
 	var b strings.Builder
-	last := 0
+	last, fed := 0, 0
 	for _, p := range at {
 		if p.a < last || shapes[p.f] == "IP" && !wholeAddr(s, p.a, p.z) {
 			continue
 		}
+		if in != nil {
+			in.feed(s[fed:max(p.a, fed)])
+			if fed = max(p.a, fed); in.hot(p.f) {
+				continue
+			}
+		}
 		b.WriteString(s[last:p.a])
 		b.WriteString(values[p.f])
-		last = p.z
+		in.feed(values[p.f])
+		last, fed = p.z, p.z
 		if put != nil {
 			put[p.f]++
 		}
@@ -271,9 +290,9 @@ func foldStandIn(kind string) bool { return kind == "USERNAME" || kind == "IP" }
 // where a letter, a digit, '-' or '_' is against it, or a dot before it
 // or before a letter or digit after it, which make it a piece of another
 // name (public-ip-kvxqmrtz.lan); a port, a path or a full stop may
-// follow it.
+// follow it, and the n of a \n before it is no letter of a name.
 func wholeAddr(s string, a, z int) bool {
-	return !(a > 0 && (nameByte(s[a-1]) || s[a-1] == '.') || z < len(s) && nameByte(s[z]) ||
+	return !(a > 0 && (nameByte(s[a-1]) || s[a-1] == '.') && !afterEscape(s, a) || z < len(s) && nameByte(s[z]) ||
 		z+1 < len(s) && s[z] == '.' && nameByte(s[z+1]))
 }
 

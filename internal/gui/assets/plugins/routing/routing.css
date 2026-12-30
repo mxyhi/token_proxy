@@ -180,7 +180,7 @@
    Read after the seat was drawn, they come in rather than appear */
 .rt-accts li.rt-far:not(.rt-farhead) { cursor: default; }
 .rt-accts li.rt-far:not(.rt-farhead) .n { margin-left: auto; white-space: nowrap; }
-.rt-accts li.rt-far b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-accts li.rt-far b { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .rt-accts li.rt-far.in { animation: rtfarin .2s cubic-bezier(.23, 1, .32, 1); }
 @keyframes rtfarin { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes rtfarfade { from { opacity: 0; } }
@@ -1326,7 +1326,7 @@ body:not(.side-nav) #view-groups .rt-gedit > .ehead { top: calc(var(--rt-ghead, 
    row and asked under Advanced for the member picked there */
 .rt-gedit .fbrow .rt-mcap { font-variant-numeric: tabular-nums; }
 .rt-gedit .rt-gcaps input.rt-cap-in { width: 12ch; flex: none; height: 28px; font-size: 12.5px; padding: 0 8px; }
-.rt-gcaps-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.rt-gcaps-n { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 /* a member's own Test (#4540): a dot after the word says what its model
    answered, as a model chip's does on the Providers page (green, a red
    cross, amber queued), and its title gives the time or the error. The word
@@ -1908,7 +1908,7 @@ body.linux #view-gallery .rt-gal-head::before { -webkit-backdrop-filter: none; b
 .rt-gal-detail h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: calc(600 + var(--ui-shift, 0)); line-height: 1.35; overflow-wrap: anywhere; }
 .rt-gal-detail .by { margin-top: -6px; white-space: normal; }
 .rt-gal-detail .about { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; max-width: 72ch; }
-.rt-gal-how { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 12.5px; }
+.rt-gal-how { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; font-size: 12.5px; }
 .rt-gal-how dt { color: var(--muted); }
 .rt-gal-how dd { margin: 0; }
 /* the classifier beside its label: where the column is narrow, "picked by magpie" goes under it */
@@ -2065,3 +2065,18 @@ button.rt-gal-sub[aria-expanded="true"] svg { transform: rotate(90deg); }
    hairline over it */
 .rt-depth-menu .pm-item[role="menuitemcheckbox"] { position: relative; margin-top: 9px; }
 .rt-depth-menu .pm-item[role="menuitemcheckbox"]::before { content: ""; position: absolute; left: 8px; right: 8px; top: -5px; height: 1px; background: var(--line); pointer-events: none; }
+/* Dynamic routing: live virtual lanes on group card and policy controls in editor */
+.rt-dynlanes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 3px; font-size: 11.5px; white-space: normal; overflow: visible; }
+.rt-dynlane { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; color: var(--fg-2); }
+.rt-dynlane .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.rt-dynlane.workhorse .dot { background: var(--ok, #22c55e); }
+.rt-dynlane.fast .dot { background: var(--muted); }
+.rt-dynlane.resting { opacity: .65; }
+.rt-dynlane.resting .dot { background: var(--warn, #d97706); }
+.rt-dynlane .tier { flex: none; color: var(--muted); }
+.rt-dynlane .mdl { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.rt-dynbox { display: flex; flex-direction: column; gap: 8px; }
+.rt-dynbox[hidden], .rt-dynlab[hidden] { display: none; }
+.rt-dynrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.rt-dynrow > small { min-width: 84px; font-size: 11.5px; color: var(--muted); }
+.rt-allbtn[hidden] { display: none; }

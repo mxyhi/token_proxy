@@ -1071,6 +1071,13 @@ that app by (`clientapp.Remember` into `client-apps.json` beside the
 settings; an unreadable file is left alone), until the user gives one:
 each field the user set wins (`namedClients`;
 `TestFoundAppIsTheClientsLook`, `TestPruneIconsKeepsClientIcons`).
+An agent in a WSL distro is in the ledger too, by the id its MCP calls
+through magpie are logged under (`codex@wsl:Ubuntu`), though
+`agent.Clients` leaves the distros unasked: it is named as its row on the
+Agents page is and drawn as its kind, *Codex · WSL Ubuntu*
+(`usage.ShownBy`, through `usageapi.lookOf` and `usage.ShownAgent`;
+CyberCaius on Discord: the Agent filter had bare ids beside a blank box;
+`TestWSLAgentsAreNamedAndDrawn`, `TestShownAgent`).
 The stats' `keys` name these sessions too (`MergeExternalStats`), since
 Usage › Sessions lists only the keys it is given (linkaww on Discord: a
 Docker magpie in gateway mode listed almost none;
@@ -2645,6 +2652,19 @@ writes rebuilt the whole ledger, and the app grew to 85 GB. Verification:
 `TestCodexModelEffort*` in `codex_effort_shared_test.go` (the codex-only
 answer equals the whole ledger's), and `sessions-overview-once.test.cjs`.
 
+The Overview asks `/api/usage` for `sessions=0` on open and refresh
+(#11900). For gateway calls alone and with `via=all`, that reply has
+`sessions: null` but keeps `sessionCount` and the other figures. The
+cached summary and ordinary replies keep their rows. See
+`TestUsageRouteViaAllIncludesDirectSessionCalls` and
+`usage-refresh-flight.test.cjs`.
+
+The Requests page asks `/api/usage/requests` for `chart=0` when only the
+page of rows changes (`light` in `loadLedger`, #11900): `series` and `by`,
+the same on every page and most of the reply, come back `null`, and it
+keeps those it shows. Any other read, the timer's too, has them again. See
+`TestRequestsPageWithoutItsChart` and `usage-ledger-page-light.test.cjs`.
+
 The same holds for every long read the Usage page makes (`readOnce`):
 the sessions, their stats and the Overview's `/api/usage`. A Sessions
 first read under way is joined, not started again (`loadSessions`), so
@@ -3456,6 +3476,12 @@ in [reference.md](../reference.md); the code is
   compared with each new walk, so the same files give the same list, and
   one that grew makes one source new. The list is shared and only read
   (`TestCallSourceListFollowsItsFiles`).
+  The walk is one `OneListing` hold, so one probe vouches for every
+  agent's folder instead of one each (`TestListCallSourcesProbesOnce`).
+  A probe is waited for 100 ms at most (`probeWait`), and once one was
+  given up, not at all until a word comes in time again; the walk lists
+  every folder meanwhile, which takes a few ms (#11900, zhdovelie: a busy
+  Mac's Requests page waited a second for each of two probes).
 - **Turns.** Reads take turns, one at a time beside 16 waiting
   (`FeedReadContext`, `takeTurn`); one more is a 503 with `Retry-After: 1`,
   and one whose reader goes while it waits reads nothing and is answered

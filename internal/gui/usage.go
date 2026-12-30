@@ -208,12 +208,17 @@ func usageUnread(rw http.ResponseWriter, err error) bool {
 func usageRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/usage", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		// the days and hours of the reader's zone, which the page names
-		p, zone := periodOf(r.URL.Query().Get("period")), usageapi.ZoneOf(r)
-		if r.URL.Query().Get("via") == "all" {
-			writeJSON(rw, usageStateAll(p, zone))
-			return
+		q := r.URL.Query()
+		page := usageState
+		if q.Get("via") == "all" {
+			page = usageStateAll
 		}
-		writeJSON(rw, usageState(p, zone))
+		out := page(periodOf(q.Get("period")), usageapi.ZoneOf(r))
+		if q.Get("sessions") == "0" {
+			// Only this reply: leave the cached summary and its count alone.
+			out.Sessions = nil
+		}
+		writeJSON(rw, out)
 	}))
 	// the providers a deleted one's calls can be merged into: those there
 	// are now and shown, by name
@@ -300,6 +305,11 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		labelRequests(&l)
 		titleRequests(&l)
+		if q.Get("chart") == "0" {
+			// another page of what the reader shows already: its chart and
+			// rankings, most of the reply, are the same and it keeps them
+			l.Series, l.By = nil, nil
+		}
 		writeJSON(rw, usageapi.LedgerHere{Ledger: l, Remotes: remotes})
 	}))
 	// the MCP tool calls magpie saw over a period (24h, 7d, 30d), by server
@@ -420,9 +430,14 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// &open=1 is the tray panel's Allowances opened: with the background
 	// refresh on (provider.QuotaEvery), what it read last comes back at
 	// once, and no vendor is asked (Axel Burks on Discord).
+	// ?kept=1 is the Usage page with its Refresh every at Off: what was
+	// read last, and nothing is read for it (provider.LeftUnread).
 	mux.HandleFunc("GET /api/usage/quotas", func(rw http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if q := r.URL.Query(); q.Get("open") != "" && provider.QuotaEvery() > 0 {
+		kept := r.URL.Query().Get("kept") != ""
+		if q := r.URL.Query(); kept {
+			ctx = provider.LeftUnread(ctx)
+		} else if q.Get("open") != "" && provider.QuotaEvery() > 0 {
 			ctx = provider.KeptOnly(ctx)
 		} else if q.Get("asked") != "" {
 			if q.Get("all") != "" {
@@ -434,7 +449,9 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		// its cards are looked at now, and it asks again while a read is
 		// under way (X-Magpie-Reading)
-		provider.UsageSeen()
+		if !kept {
+			provider.UsageSeen()
+		}
 		ctx, cancel := context.WithTimeout(provider.InParts(ctx), 12*time.Second)
 		defer cancel()
 		// a WorkBuddy (China) account's card says how its daily check-in

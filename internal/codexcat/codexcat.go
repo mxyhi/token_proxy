@@ -1250,6 +1250,17 @@ func ServiceTiers(ms []catalog.Model) map[string][]tier {
 	return out
 }
 
+// TierIDs are the ids of ts, tiers ServiceTiers gave.
+func TierIDs(ts []any) []string {
+	ids := make([]string, 0, len(ts))
+	for _, t := range ts {
+		if t, ok := t.(tier); ok {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
 // Order ranks entries — Codex's own, as the backend gives them, and
 // magpie's from Entries — in the order the user put them in (#855): Codex
 // lists its models by priority, lowest first. The ones at names go first,
@@ -1952,6 +1963,16 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 		Stamp(e)
 	} else if _, ok := e["multi_agent_version"]; !ok && m.AgentsV2 {
 		e["multi_agent_version"] = "v2"
+	}
+	// the tool search, whatever the vendor's entry says of it: the gateway
+	// runs it for every such model itself (searchAsFunction). Told there is
+	// none, Codex writes every MCP server's tools out in each request, and
+	// for a tool_mode of code_mode_only all of them into exec's description
+	// (CyberCaius on Discord: 482 tools, 267K tokens of a 272K window). A
+	// sub2api and a LiteLLM say false of a model they know little of. One
+	// of Codex's own models is as Codex's entry says it.
+	if _, own := OwnSlug(m); !own {
+		e["supports_search_tool"] = true
 	}
 	AutoReview(e, autoReview)
 	if autoReview == settings.CodexAutoReviewSession {

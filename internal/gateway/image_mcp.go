@@ -89,6 +89,7 @@ func ImageToolProps(images string) map[string]any {
 		"complexity":       map[string]any{"type": "string", "description": "low, medium or high: how much detail GPT Image 2.6 and later put in (default high)."},
 		"background":       map[string]any{"type": "string", "description": "transparent, opaque or auto, for models that take it."},
 		"resolution":       map[string]any{"type": "string", "enum": []string{"1K", "2K", "4K", "auto"}, "description": "How large to draw: 1K, 2K or 4K on the long side, with size's aspect ratio, for models that take it; auto for the model's own. Default: the user's setting."},
+		vendorArg:          map[string]any{"type": "object", "description": "Fields of the model vendor's own, sent to it as they are, for what the other arguments don't cover, such as {\"negative_prompt\": \"text\", \"seed\": 42}, or {\"output_format\": \"gif\", \"frame_count\": 9} for a model that draws GIFs: only those the user asks for or the vendor's docs name."},
 	}
 }
 
@@ -99,10 +100,95 @@ func VideoToolProps(image, images string) map[string]any {
 	return map[string]any{
 		"prompt":           map[string]any{"type": "string", "description": "What happens in the video: the subject, its motion, the camera."},
 		"seconds":          map[string]any{"type": "integer", "minimum": 1, "maximum": 15, "description": "Length in whole seconds (1-15). Default: the model's (about 8)."},
-		"size":             map[string]any{"type": "string", "description": "An aspect ratio (16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3) or WIDTHxHEIGHT (1280x720; its shorter side picks 480p, 720p or 1080p). Default: the model's."},
+		"size":             map[string]any{"type": "string", "description": "An aspect ratio (16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3) or WIDTHxHEIGHT (1280x720; its shorter side picks 480p, 720p or 1080p). Default: the model's. Leave it out unless a shape is asked for: some vendors refuse it."},
 		"image":            map[string]any{"type": "string", "description": "An image to animate, the video's first frame: " + image + "."},
 		"reference_images": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Images the video's subjects are drawn from: " + images + "."},
+		vendorArg:          map[string]any{"type": "object", "description": "Fields of the model vendor's own, sent to it as they are, for what the other arguments don't cover, such as {\"aspect_ratio\": \"16:9\"}: only those the user asks for or the vendor's docs name. For a model that takes aspect_ratio and no size, put it here and leave size out."},
 	}
+}
+
+// vendorArg is generate_image's and generate_video's argument for the
+// fields of a vendor's own.
+const vendorArg = "vendor_params"
+
+// videoVendorFields are the vendors' own names for what a video is to be,
+// which an agent also writes beside generate_video's arguments rather than
+// in vendor_params (zhenghaojia1 on X: a relay's model takes aspect_ratio,
+// and the tool dropped it without a word). Any other name beside them isn't
+// sent: agents put words of their own in a call (Gemini CLI's
+// wait_for_previous), which a vendor may refuse.
+var videoVendorFields = []string{"aspect_ratio", "ratio", "resolution", "duration", "fps", "seed", "mode", "negative_prompt", "watermark", "generate_audio", "enable_audio"}
+
+// imageVendorFields are those of an image. output_format is OpenAI's: a
+// GIF is asked for with it, and frame_count and frame_duration_ms.
+var imageVendorFields = []string{"aspect_ratio", "seed", "negative_prompt", "watermark", "prompt_extend", "output_format", "output_compression", "moderation", "style", "frame_count", "frame_duration_ms"}
+
+// VideoVendorParams is the vendor's own fields that generate_video's
+// arguments raw give, as the videos API takes them beside its own
+// (filming.Extra).
+func VideoVendorParams(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	return vendorParams(raw, videoVendorFields, `{"aspect_ratio": "16:9"}`, func(k string) error {
+		if slices.Contains(filmingRead, k) {
+			return fmt.Errorf("%s can't hold %s: %s takes prompt, seconds, size, image and reference_images as arguments of their own", vendorArg, k, GenerateVideoTool)
+		}
+		return nil
+	})
+}
+
+// ImageVendorParams is VideoVendorParams for generate_image and the images
+// API (drawing.Extra). output_format, which that API reads itself, is no
+// argument of the tool's and is taken here.
+func ImageVendorParams(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	return vendorParams(raw, imageVendorFields, `{"negative_prompt": "text", "seed": 42}`, func(k string) error {
+		switch {
+		case k == "stream" || k == "partial_images" || k == "response_format":
+			return fmt.Errorf("%s can't hold %s: %s saves the finished images", vendorArg, k, GenerateImageTool)
+		case k != "output_format" && slices.Contains(drawingRead, k):
+			return fmt.Errorf("%s can't hold %s: %s takes prompt, size, n, reference_images, quality, complexity, background and resolution as arguments of their own", vendorArg, k, GenerateImageTool)
+		}
+		return nil
+	})
+}
+
+// vendorParams is the vendor's own fields that a tool's arguments raw
+// give: those of vendor_params, and those in beside that were written next
+// to the other arguments. One that is null isn't sent. vendor_params may be
+// the object or its JSON as text, as some models write an object; like is
+// one, for the error. What the API reads itself is refused there (refused,
+// asked with the name in lower case): the call would name it twice.
+func vendorParams(raw json.RawMessage, beside []string, like string, refused func(k string) error) (map[string]json.RawMessage, error) {
+	var all, own map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	given := all[vendorArg]
+	var text string
+	if json.Unmarshal(given, &text) == nil {
+		given = json.RawMessage(text)
+	}
+	if len(bytes.TrimSpace(given)) > 0 {
+		if err := json.Unmarshal(given, &own); err != nil {
+			return nil, errors.New(vendorArg + ` is a JSON object of the vendor's own fields, such as ` + like)
+		}
+	}
+	params := map[string]json.RawMessage{}
+	put := func(k string, v json.RawMessage) {
+		if v = bytes.TrimSpace(v); len(v) > 0 && string(v) != "null" {
+			params[k] = v
+		}
+	}
+	for _, k := range beside {
+		put(k, all[k])
+	}
+	for k, v := range own {
+		if string(bytes.TrimSpace(v)) != "null" {
+			if err := refused(strings.ToLower(k)); err != nil {
+				return nil, err
+			}
+		}
+		put(k, v)
+	}
+	return params, nil
 }
 
 // ResultToolProps is generation_result's arguments.
@@ -361,7 +447,14 @@ func (s *Server) imageDraw(r *http.Request, raw json.RawMessage, base string) (*
 	if err != nil {
 		return nil, toolResult(err.Error(), true)
 	}
+	own, err := ImageVendorParams(raw)
+	if err != nil {
+		return nil, toolResult(err.Error(), true)
+	}
 	req := map[string]any{"prompt": a.Prompt, "n": max(1, min(a.N, maxDrawings)), "response_format": "b64_json"}
+	for k, v := range own {
+		req[k] = v
+	}
 	// a model named goes to the images API named, so a gateway key's
 	// models hold it there (#882)
 	if strings.TrimSpace(a.Model) != "" {
@@ -488,7 +581,7 @@ func (s *Server) imageMCPDrawn(rec *replyRecorder, key, base, tier string) map[s
 		if sniffed := http.DetectContentType(img); strings.HasPrefix(sniffed, "image/") {
 			mt = sniffed
 		}
-		if !strings.HasPrefix(mt, "image/") {
+		if mt = typeSaid(mt, img); !strings.HasPrefix(mt, "image/") {
 			mt = "image/png"
 		}
 		pixels = append(pixels, PixelsOf(img))
@@ -657,7 +750,16 @@ func (s *Server) imageMCPFilm(r *http.Request, raw json.RawMessage) map[string]a
 	if strings.TrimSpace(a.Prompt) == "" {
 		return toolResult(GenerateVideoTool+" needs a prompt", true)
 	}
+	own, err := VideoVendorParams(raw)
+	if err != nil {
+		return toolResult(err.Error(), true)
+	}
 	req := map[string]any{"prompt": a.Prompt}
+	size := len(a.Prompt)
+	for k, v := range own {
+		req[k] = v
+		size += len(v)
+	}
 	if strings.TrimSpace(a.Model) != "" {
 		ref, err := mediaModelFor(r, GenerateVideoTool, a.Model)
 		if err != nil {
@@ -684,7 +786,6 @@ func (s *Server) imageMCPFilm(r *http.Request, raw json.RawMessage) map[string]a
 	if a.Size != "" {
 		req["size"] = a.Size
 	}
-	size := len(a.Prompt)
 	if a.Image != "" {
 		src, err := mcpImageSrc(r, strings.TrimSpace(a.Image), GenerateVideoTool)
 		if err != nil {
@@ -864,6 +965,19 @@ func (s *Server) imageMCPAwait(r *http.Request, j *imageJob) map[string]any {
 		"Don't ask for it again: call %s with id %q to wait for it and get it.\n", int(time.Since(j.started)/time.Second), GenerationResultTool, j.id), false), PendingMeta, j.id)
 }
 
+// onlyPixels says a browser that opens a file of this type on its own shows
+// a picture or plays a video and runs nothing in it. The type is a vendor's
+// word where the bytes don't say, so what isn't listed is taken for a page.
+func onlyPixels(mt string) bool {
+	switch mt {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
+		"image/bmp", "image/heic", "image/heif", "image/tiff", "image/x-icon",
+		"video/mp4":
+		return true
+	}
+	return false
+}
+
 // imageMCPKeepFile keeps img for an hour, for key, and is its file's name
 // with the token that opens it (?t=, imageFileToken).
 func (s *Server) imageMCPKeepFile(img []byte, mt, key string) string {
@@ -1011,10 +1125,11 @@ func (s *Server) imageMCPFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", f.mime)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	if strings.HasPrefix(f.mime, "image/svg") {
-		// a vendor's SVG opened on its own runs nothing: script in it
-		// would be on the gateway's own origin, which a local page may
-		// ask without a key (as the GUI's SVG icons are served)
+	if !onlyPixels(f.mime) {
+		// a vendor's SVG, or anything not known to be pixels alone, runs
+		// nothing opened on its own: script in it would be on the
+		// gateway's own origin, which a local page may ask without a key
+		// (as the GUI's SVG icons are served)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	}
 	// ranges, which a player asks a video in (Safari only plays an MP4

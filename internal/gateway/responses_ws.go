@@ -91,6 +91,8 @@ type clientSockets struct {
 	m       map[*responsesSocket]bool
 	closing bool
 	done    chan struct{} // closed when the last one ends while closing
+	held    int64         // what they hold together (responses_ws_room.go)
+	keeping int64         // counts the conversations kept, for their order
 }
 
 func (cs *clientSockets) add(s *responsesSocket) bool {
@@ -115,6 +117,10 @@ func (cs *clientSockets) ending() bool {
 func (cs *clientSockets) remove(s *responsesSocket) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if cs.m[s] {
+		cs.held -= s.inFlight + s.kept
+		s.inFlight, s.kept = 0, 0
+	}
 	delete(cs.m, s)
 	if cs.closing && len(cs.m) == 0 && cs.done != nil {
 		close(cs.done)
@@ -170,8 +176,15 @@ type responsesSocket struct {
 	live context.Context    // the socket's, for writes (send)
 	gone context.CancelFunc // ends live and every turn's context
 
+	most int64 // the largest request it takes, a conversation too
+
 	writeMu sync.Mutex
-	turns   []heldTurn // the newest last
+	turns   []heldTurn // the newest last; under mu, and a turn's own while turning
+
+	// counted in the room the sockets share, under its lock: the frames
+	// being read, waiting and answered, and turns
+	inFlight, kept int64
+	keptAt         int64
 
 	// the turn state the last reply said, and the turn it is for
 	// (client_metadata.turn_id): Codex continues a turn on its socket by
@@ -223,12 +236,12 @@ func (s *Server) serveResponsesSocket(w http.ResponseWriter, r *http.Request) bo
 		return true
 	}
 	// a turn on a new socket is the conversation whole (codexBodyLimit)
-	most := int64(defaultBodyLimit)
+	most := s.bodyLimitOf()
 	if strings.HasPrefix(r.URL.Path, CodexPath+"/") {
 		most = s.codexLimitOf()
 	}
 	c.SetReadLimit(most)
-	sock := &responsesSocket{s: s, o: o, path: r.URL.Path, c: c, ctx: o.ctx, reasoned: reasonedSaid}
+	sock := &responsesSocket{s: s, o: o, path: r.URL.Path, c: c, ctx: o.ctx, most: most, reasoned: reasonedSaid}
 	if !s.sockets.add(sock) {
 		c.Close(websocket.StatusGoingAway, "magpie is restarting")
 		return true
@@ -255,6 +268,7 @@ func (rs *responsesSocket) goingAway() {
 
 type socketMsg struct {
 	data []byte
+	took int64 // of the sockets' room, given back once it is answered
 	err  error
 }
 
@@ -271,13 +285,9 @@ func (rs *responsesSocket) serve() {
 			}
 		}()
 		for {
-			typ, data, err := rs.c.Read(ctx)
-			if err == nil && typ != websocket.MessageText {
-				err = errors.New("binary frame")
-				rs.c.Close(websocket.StatusUnsupportedData, "text frames only")
-			}
+			data, took, err := rs.read(ctx)
 			select {
-			case in <- socketMsg{data, err}:
+			case in <- socketMsg{data, took, err}:
 			case <-ctx.Done():
 				return
 			}
@@ -287,10 +297,14 @@ func (rs *responsesSocket) serve() {
 		}
 	}()
 	var queued []socketMsg
+	var waits int64 // the bytes queued
+	var m socketMsg
 	for {
-		var m socketMsg
+		rs.s.sockets.give(rs, m.took) // the last one's, answered
+		m = socketMsg{}
 		if len(queued) > 0 {
-			m, queued = queued[0], queued[1:]
+			m, queued[0], queued = queued[0], socketMsg{}, queued[1:]
+			waits -= m.took
 		} else {
 			select {
 			case m = <-in:
@@ -329,10 +343,14 @@ func (rs *responsesSocket) serve() {
 			rs.turn(turnCtx, t, m.data)
 		}()
 		for waiting := true; waiting; {
+			next := in
+			if len(queued) >= socketQueued || waits >= socketQueuedBytes {
+				next = nil // the rest stays unread until the turn is over
+			}
 			select {
 			case <-done:
 				waiting = false
-			case n := <-in:
+			case n := <-next:
 				if n.err != nil {
 					// the client went: what is in flight ends with it
 					stop()
@@ -341,9 +359,11 @@ func (rs *responsesSocket) serve() {
 				}
 				if topGet(n.data, "type").String() != "response.interrupt" {
 					queued = append(queued, n)
+					waits += n.took
 					continue
 				}
 				id := topGet(n.data, "response_id").String()
+				rs.s.sockets.give(rs, n.took)
 				if !t.interrupt(id) {
 					rs.write(ctx, interruptReply("response.interrupt.failed", id))
 					continue
@@ -417,12 +437,19 @@ func (rs *responsesSocket) write(ctx context.Context, frame []byte) error {
 // the error object an HTTP reply would have carried.
 func (rs *responsesSocket) writeError(ctx context.Context, status int, typ, code, msg, param string) error {
 	e := map[string]any{"type": typ, "code": code, "message": msg}
+	if code == "" {
+		e["code"] = nil
+	}
 	if param != "" {
 		e["param"] = param
 	}
 	b, _ := json.Marshal(map[string]any{"type": "error", "status": status, "error": e})
 	return rs.write(ctx, b)
 }
+
+// turnIDsMost is how many of the ids a reply gave a turn is known by, the
+// latest: a reply has one, and one asked again another.
+const turnIDsMost = 32
 
 // socketTurnRun is what a turn in flight has said so far.
 type socketTurnRun struct {
@@ -447,6 +474,8 @@ func (t *socketTurnRun) interrupt(id string) bool {
 
 // held is the conversation a reply the socket holds ends.
 func (rs *responsesSocket) held(id string) ([]json.RawMessage, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	for i := len(rs.turns) - 1; i >= 0; i-- {
 		if rs.turns[i].id == id {
 			return rs.turns[i].items, true
@@ -465,9 +494,17 @@ func (rs *responsesSocket) keep(id string, prior, fresh, reply []json.RawMessage
 	t.items = append(t.items, prior...)
 	t.items = append(t.items, ownItems(fresh)...)
 	t.items = append(t.items, reply...)
+	rs.mu.Lock()
 	rs.turns = append(rs.turns, t)
 	if len(rs.turns) > socketKeep {
 		rs.turns = append(rs.turns[:0:0], rs.turns[len(rs.turns)-socketKeep:]...)
+	}
+	n := heldBytes(rs.turns)
+	rs.mu.Unlock()
+	if rs.s != nil && !rs.s.sockets.keeps(rs, n) {
+		rs.mu.Lock()
+		rs.turns = nil
+		rs.mu.Unlock()
 	}
 }
 
@@ -515,6 +552,10 @@ func ownItems(items []json.RawMessage) []json.RawMessage {
 func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []byte) {
 	rs.frames++
 	rs.got += int64(len(frame))
+	if err := tooManyValues(frame, valuesMost); err != nil {
+		rs.writeError(ctx, http.StatusRequestEntityTooLarge, errorTypeFor(http.StatusRequestEntityTooLarge), "", err.Error(), "input")
+		return
+	}
 	var q map[string]json.RawMessage
 	if decodeJSONView(frame, &q) != nil {
 		rs.writeError(ctx, http.StatusBadRequest, "invalid_request_error", "invalid_json", "response.create is not a JSON object", "")
@@ -539,6 +580,13 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		}
 		held, input = prior, append(prior[:len(prior):len(prior)], fresh...)
 		rs.continued++
+	}
+	// judged here too: a warmup makes no request whose body is, and a
+	// conversation of them grew without end
+	if bytesOf(input)-int64(len(input))*itemCost > rs.most {
+		rs.writeError(ctx, http.StatusRequestEntityTooLarge, errorTypeFor(http.StatusRequestEntityTooLarge), "",
+			overLimit(rs.most).Error()+" — "+requestBytesHint, "input")
+		return
 	}
 	// a warmup (generate false) asks for no reply: Codex sends it with
 	// the conversation ahead of its first turn, and that turn follows it
@@ -593,7 +641,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 		t.mu.Lock()
 		interruptedID := t.interruptedID
 		t.mu.Unlock()
-		if interruptedID != "" {
+		if interruptedID != "" && !out.long {
 			// A continuation can carry results for calls the client already ran,
 			// so those calls stay beside the input while other output is discarded
 			rs.keep(interruptedID, held, fresh, interruptedCalls(out.items))
@@ -607,7 +655,7 @@ func (rs *responsesSocket) turn(ctx context.Context, t *socketTurnRun, frame []b
 	if v := out.h.Get("X-Codex-Turn-State"); v != "" && turnID != "" {
 		rs.stateTurn, rs.turnState = turnID, v
 	}
-	if out.id != "" && out.completed {
+	if out.id != "" && out.completed && !out.long {
 		rs.keep(out.id, held, fresh, out.items)
 	}
 }
@@ -771,7 +819,9 @@ type socketTurnWriter struct {
 
 	// what the reply said
 	id               string
-	items            []json.RawMessage
+	items            []json.RawMessage // delivered, for the turn that goes on from it
+	size             int64             // what items take
+	long             bool              // over what a conversation may be: none are held
 	ended, completed bool
 	wroteErr         bool
 }
@@ -955,7 +1005,12 @@ func (w *socketTurnWriter) event(data []byte) error {
 		if err := w.send(data); err != nil {
 			return err
 		}
-		if len(e.Item) > 0 {
+		if len(e.Item) > 0 && !w.long {
+			// over what a conversation may be, no turn could go on from it
+			if w.size += int64(len(e.Item)) + itemCost; w.size > w.rs.most {
+				w.items, w.long = nil, true
+				return nil
+			}
 			w.items = append(w.items, append(json.RawMessage(nil), e.Item...))
 		}
 		return nil
@@ -982,14 +1037,14 @@ func (w *socketTurnWriter) note(id string) {
 	}
 	w.id = id
 	w.run.mu.Lock()
-	for _, have := range w.run.ids {
-		if have == id {
-			w.run.mu.Unlock()
-			return
-		}
+	defer w.run.mu.Unlock()
+	if slices.Contains(w.run.ids, id) {
+		return
+	}
+	if len(w.run.ids) >= turnIDsMost {
+		w.run.ids = slices.Delete(w.run.ids, 0, 1)
 	}
 	w.run.ids = append(w.run.ids, id)
-	w.run.mu.Unlock()
 }
 
 func (w *socketTurnWriter) send(frame []byte) error { return w.rs.write(w.ctx, frame) }

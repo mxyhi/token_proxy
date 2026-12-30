@@ -445,7 +445,11 @@ var (
 	// "rate_limit_error" for its type, every such 429 was, and rested a
 	// quarter of an hour rather than a minute (#153).
 	// "Frequency limit" is the English of 频率 (zoecats on Discord).
-	rateWords = lazyre.New(`(?i)rate.?limit|frequency.?limit|too many requests|per.?(second|sec|minute|min)\b|\b[rt]pm\b|频率|太频繁|过于频繁|速率`)
+	// A rate said exceeded, with no "limit" beside the word, is one too:
+	// DevEco's "New session request rate exceeded. Please retry later …"
+	// is typed UserSessionLimitExceeded, and usedUpWords' "exceeded.*limit"
+	// ran from the message into the type (plugins#3109).
+	rateWords = lazyre.New(`(?i)rate.?limit|\brate (?:is |was |has been )?exceeded|exceed(?:ed|s|ing)? (?:the |your )?(?:\w+ ){0,2}rate\b|frequency.?limit|too many requests|per.?(second|sec|minute|min)\b|\b[rt]pm\b|频率|太频繁|过于频繁|速率`)
 	// concurrentWords: an upstream's refusal for too many requests in flight
 	// at once, not a plan's usage window spent. Kimi Code answers 403
 	// access_terminated_error "You've reached your concurrent request limit.
@@ -1257,6 +1261,14 @@ func failureOf(c *candidate, status int, body []byte) string {
 		return failQuota
 	}
 	f := failureWords(status, raw, w)
+	if f == failCredit && status == 429 && antigravityPoolSpent(c, failQuota, raw) && !brokeWords.Match(w) {
+		// agy-tui puts the code insufficient_quota on a pool used up too, so
+		// the code alone read as the account out of credit and rested its
+		// other pool until this one's reset (#11935). The refusal is the
+		// model's pool, straight or through a relay, unless its words are of
+		// money
+		return failQuota
+	}
 	if f == failOther && unreached(c, status, raw) {
 		// no reply from the account's host: the way there, not the
 		// account (unreached.go)
@@ -1509,14 +1521,7 @@ func googleSignIn(p provider.Provider) bool {
 // isWorkBuddy is whether p is a WorkBuddy account, either build's: the
 // built-in's, or the WorkBuddy plugin's.
 func isWorkBuddy(p provider.Provider) bool {
-	if p.Account == nil {
-		return false
-	}
-	id := p.PluginProvider()
-	if id == "" {
-		id = p.Account.Agent
-	}
-	return id == "workbuddy" || id == provider.WorkBuddyAIID
+	return p.OnWorkBuddy()
 }
 
 // wbModelStateCode is WorkBuddy's 400 "Invalid request parameters".
@@ -4500,7 +4505,7 @@ func weighAs(p *provider.Provider, cs []candidate, model string, from provider.P
 // turn's mark, spreading a group's sessions, sending the rate limited back
 // and a group's heads.
 func routingOf(routing string) string {
-	if routing == "" || routing == provider.Manual || routes.Served(routing) {
+	if routing == "" || routing == provider.Manual || routing == provider.Dynamic || routes.Served(routing) {
 		return routing
 	}
 	return provider.Ordered
@@ -4534,6 +4539,9 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 	// told: the Routing page shows it (#1016)
 	known := map[string]map[string]provider.Allowance{}
 	var remoteFree map[allowanceKey]bool
+	// when a free model's own tokens are lost (Allowance.FreeEnds), for a
+	// routing that spends free quota by it (ByPlan)
+	var freeEnds map[allowanceKey]time.Time
 	now := time.Now()
 	wg.lefts = map[allowanceKey]left{}
 	for i := range cs {
@@ -4559,6 +4567,12 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 				known[ag] = allowances(ag)
 			}
 			a, ok = known[ag][c.p.Account.User]
+		}
+		if t := a.FreeEnds(m, now); ok && !t.IsZero() {
+			if freeEnds == nil {
+				freeEnds = map[allowanceKey]time.Time{}
+			}
+			freeEnds[c.allowanceKey()] = t
 		}
 		if ok && a.Applies(m) {
 			u, r := a.For(m, now)
@@ -4659,6 +4673,12 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 			seats[i].FreePlan = c.p.Account != nil && provider.FreePlan(c.p.Account.Plan) || wg.lefts[c.allowanceKey()].freePlan || remoteFree[c.allowanceKey()]
 			if seats[i].FreePlan {
 				wg.free[c.rest] = true
+			}
+			// a model that costs nothing there spends no credits: what it
+			// loses first is its own free tokens, where the account's
+			// plugin says when those end (Allowance.FreeEnds)
+			if t := freeEnds[c.allowanceKey()]; seats[i].Free && !t.IsZero() {
+				seats[i].Lost, seats[i].Lapse = t, time.Time{}
 			}
 			// and a paid one's too where its price is weighed with it
 			// (Free, then cheapest: of two alike, the soonest lost first)

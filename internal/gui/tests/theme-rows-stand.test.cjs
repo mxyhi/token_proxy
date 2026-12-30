@@ -60,8 +60,28 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const st = { theme: "light", keepAwake: false }, saves = [];
     await page.route("**/*", serve(st, saves));
     await watchSettingsReads(page);
+    // Browser access is read separately from /api/settings and replaces its
+    // row when that read lands. Finish startup before attributing a replaced
+    // row to the theme save; keep every row in the identity assertion.
+    await page.addInitScript(() => {
+      window.webPageReads = { asked: 0, drawn: 0 };
+      const fetch0 = window.fetch;
+      window.fetch = function (input) {
+        const p = fetch0.apply(this, arguments);
+        const url = new URL(typeof input === "string" ? input : input.url, location.href);
+        if (url.pathname !== "/api/web-page") return p;
+        webPageReads.asked++;
+        return p.then((res) => {
+          const text = res.text;
+          res.text = function () { return text.call(this).finally(() => setTimeout(() => webPageReads.drawn++)); };
+          return res;
+        });
+      };
+    });
     await page.goto("http://magpie.test/?view=settings&tab=general");
     await settingsDrawn(page);
+    await page.evaluate(() => modDrawing);
+    await page.waitForFunction(() => webPageReads.asked > 0 && webPageReads.asked === webPageReads.drawn);
     const pick = (id, of = "#themeSegs") => page.locator(`${of} .opt[data-seg="${id}"]`).click();
     const shows = async (theme, why) => {
       await page.waitForFunction((t) => document.documentElement.dataset.theme === t, theme, { timeout: 2000 }).catch(() => {});

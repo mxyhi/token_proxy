@@ -310,7 +310,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           to = sub;
         } else {
           to = page.locator('#view-plugins .lib-tabs > [data-seg="discover"]');
-          const d = await to.evaluate((b) => { const s = getComputedStyle(b, "::after"); return { c: s.content, w: s.width, pos: s.position, bg: s.backgroundColor }; });
+          // A pending plugin read can replace the tab between locating it
+          // and evaluate. Read the current tab in one call, never a detached
+          // node whose computed style is empty.
+          const d = await page.evaluate(() => { const b = document.querySelector('#view-plugins .lib-tabs > [data-seg="discover"]'); const s = getComputedStyle(b, "::after"); return { c: s.content, w: s.width, pos: s.position, bg: s.backgroundColor }; });
           assert.deepEqual(d, { c: '""', w: "5px", pos: "absolute", bg: colour.c });
         }
 

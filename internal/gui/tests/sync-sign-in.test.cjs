@@ -87,6 +87,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const first = page.locator("#syncList .row.pref").first();
         await first.waitFor({ state: "visible" });
         const line = first.locator(".sync-sign-in-stay");
+        await line.waitFor({ state: "visible" }); // syncfiles loads after the row
         assert.equal(await line.count(), 1, `${lang} ${width}px: the sync names the sign-ins that stayed`);
         const said = await line.textContent();
         assert.ok(said.startsWith(stayWords[lang]), `${lang}: ${said}`);
@@ -128,6 +129,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             continue;
           }
           assert.deepEqual(errors, [], "no page errors");
+          // The row precedes the lazy syncfiles module that adds this line.
+          // Wait for the observable result before counting its instances.
+          await line.waitFor({ state: "visible" });
           assert.equal(await line.count(), 1, "the sync names what to sign in to");
           const said = await line.textContent();
           assert.ok(said.startsWith(w.sync), said);

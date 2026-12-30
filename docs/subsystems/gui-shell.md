@@ -2953,7 +2953,9 @@ doesn't fit gives way in `fit`'s order, as little as will do: magpie's name,
 the words of the pills (Update and a plugin's page at work, `pagebusy.js`),
 the bird, then Find. Each step is a class on `.top`, measured with nothing
 shrinking (`ph-fit`). Until the module has loaded, `app.css` cuts the words
-short instead. `fitTop` still does nothing there. See
+short instead; `.actions` can shrink, while its icon buttons keep their size.
+Making the whole action row inflexible pushes Settings off a narrow screen
+when the module fails to load. `fitTop` still does nothing there. See
 `phone-update-pill.test.cjs`.
 
 An install click belongs to the app, so another panel or window sees it

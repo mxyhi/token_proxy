@@ -493,7 +493,7 @@ body:not(.side-nav) #nav button:is([data-view="groups"], [data-view="artifacts"]
   /* At a larger text size the name yields to the header's controls; the
      full name stays in the DOM, and the logo and buttons keep their size. */
   body.web .top .brand { min-width: 0; }
-  body.web .top .brand .logo, body.web .top .actions { flex: none; }
+  body.web .top .brand .logo { flex: none; }
   body.web .top .brand > span:not(.logo) { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
   body.web:not(.panel) .top #nav {
     position: fixed; z-index: 15; left: 0; right: 0; top: auto; bottom: 0; transform: none;

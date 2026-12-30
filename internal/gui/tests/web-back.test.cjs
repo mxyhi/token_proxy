@@ -249,10 +249,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await closes(".rt-gselect", ".rt-gsel");
       await closes(".rt-gimportbtn", ".rt-gimport");
       await closes(".rt-gnew", ".rt-gedit");
+      // Closing layers consumed the spare entries. Two page Backs must
+      // still work before another animation frame can replenish them.
+      await p.evaluate(() => { window.testFrames = []; window.testDraws = requestAnimationFrame; window.requestAnimationFrame = (f) => testFrames.push(f); });
       await back(p);
       await on(p, "routing");
       await back(p);
       await on(p, "providers");
+      await p.evaluate(() => { window.requestAnimationFrame = testDraws; testFrames.forEach((f) => testDraws(f)); });
       await leaves(p);
       assert.deepEqual(p.errors, []);
     });

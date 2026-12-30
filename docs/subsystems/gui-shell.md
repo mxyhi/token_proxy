@@ -2648,6 +2648,10 @@ something opens, on the reader's touch: Chrome, Safari and Firefox pass
 over entries added without one, which is also why a Back counts as one step
 however far it went. The state of each entry is `{mp, pages}`: how far it
 is from the first, and the pages before this one, so a reload keeps them.
+After going to a previous page, `before` replenishes a consumed first entry
+immediately when pages remain. Waiting for an animation frame there lets a
+second Back leave the app after closing a routing group's layers; the
+regression holds frames across those two page Backs.
 Forward opens nothing and comes back to where it was. A page keeps its own
 scroll (`scrollRestoration` is manual). See `web-back.test.cjs`.
 The page's New group goes through `newGroup`, which asks before replacing a

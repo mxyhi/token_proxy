@@ -100,7 +100,9 @@
     going = false;
     if (view === from) pages = had; // unsaved changes, kept
     cur = view;
-    soon();
+    // Back may have reached the first entry while pages still remain.
+    // Put their entry back before a second Back, even with no frame drawn.
+    sync();
   }
   function step(e) {
     const top = layers().at(-1);

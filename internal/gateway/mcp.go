@@ -172,6 +172,8 @@ func runMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
+	r, stop := mcpStreamHeld(r, r.PathValue("name"), nil)
+	defer stop()
 	RunMCP(w, r, r.PathValue("name"))
 }
 
@@ -230,6 +232,11 @@ func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
+	r, stop := mcpStreamHeld(r, name, func(r *http.Request) bool {
+		_, err := mcpRule(r, name)
+		return err == nil
+	})
+	defer stop()
 	rec, ok := mcpauth.Get(name)
 	if !ok {
 		http.Error(w, "magpie isn't signed in to an MCP server called "+name+": sign in to it in magpie's Library", http.StatusNotFound)
@@ -289,7 +296,7 @@ func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
-			log.Printf("mcp %s: %v", name, err)
+			log.Printf("mcp %s: %s", name, logWords(err.Error()))
 		}
 		http.Error(w, "couldn't reach the MCP server "+name+": "+err.Error(), http.StatusBadGateway)
 		return

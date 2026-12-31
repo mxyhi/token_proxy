@@ -40,6 +40,13 @@ pages that show it (`warmSteps`, `pageShown`, `TestWarmUpOnlyForPagesShown`).
 It reads the Usage page's calls first and counts the stats after them, so the
 stats it keeps aren't held beside the whole history's calls
 (`TestWarmUpCountsStatsLast`).
+It runs only when the indexes on disk may be far behind: when they were
+written in another format (`warmFormats`: `usage.IndexFormats` and
+`sessions.IndexFormat`, noted in the `warmed` file beside them), or more than
+a day ago. An update that writes them the same way isn't one
+(`TestWarmUpNotForAnUpdate`, `TestIndexFormatsNameEachIndex`,
+`TestIndexFormatNamesEachParse`). A new index with a format of its own is
+added to those names.
 
 WorkBuddy and CodeBuddy Code name their conversation in `X-Conversation-ID`.
 The gateway reads it as a native session header, after the existing native
@@ -205,8 +212,11 @@ they scroll (or for a word typed in the filter, which is looked for in every
 session); `total` is the agent's rows and `more` says there are rows after
 the page. A page gone back to names the list it has (`X-Magpie-Had`) and is
 sent the rows that changed since (`writeJSONRows`); an ask with `&offset=`
-doesn't, so older rows never stand for the list. The rows that come in can put
-two folders under one that wasn't
+doesn't, so older rows never stand for the list. What tells a changed row is
+its sum, read from its fields without encoding it (`rowSum.managed`): a field
+added to `managedJSON` or `sessions.Managed` must be read there too
+(`TestManagedSumSeesWhatJSONShows`, `TestReadRowsSumsAllocateNothing`).
+The rows that come in can put two folders under one that wasn't
 drawn before: folders in sight stay in sight, the new one over them open
 (`keepInSight`), and the rows in view stay where they are on screen
 (`inPlace`). The rows are placed by their last activity first, from what
@@ -343,8 +353,8 @@ which looks the natives' keys up in the projection and stops at the limit)
 and what the gateway sent (`ViaIndex.SeenOf`), in the order
 `sessions.MergedOrder` gives. A poll takes each row's sum (`rowSum`) and
 encodes only the rows the page doesn't have, so a field added to
-`sessionJSON` or to anything in it must be read by `rowSum.session` too, or
-a page goes on showing the old value. Before, each poll while a session grew
+`sessionJSON` or to anything in it must be read by `rowSum.listed` or
+`rowSum.session` too, or a page goes on showing the old value. Before, each poll while a session grew
 made all ~6,600 rows and encoded each for its hash. Verification:
 `TestSessionsListMakesOnlyTheGatewayRowsItShows`,
 `TestSessionsRowsAreWhatEachWasMadeOf`, `TestRowSumSeesWhatJSONShows`,
@@ -484,11 +494,27 @@ write (`requestDiskLeast`), or once a run for fewer files with 20,000 rows
 one file. Verification: `TestRequestDiskCountsAFileOnce`,
 `TestRequestDiskRowsOfAFileOnce`, `TestRequestDiskRowsWrittenOnce`.
 
+A period of days starts a day later every day, so the settled part of the
+Requests page is kept a day at a time too (page_days.go, page-days/, a file
+for each filter, at most eight). A day is kept under a name made of the
+digests of its own calls and of the three days on each side of it, as a
+call's two halves are paired within 48 hours. The key of the file names what
+all its days share: the filter, the zone, the prices, `settledCountVersion`
+and the format. A new day, a longer period or an old session written to
+again counts only the days with no counts under their name; the page is the
+sum of its days. chunk-days.bin (chunk_days.go) keeps the digest of each day
+of each session file, so naming the days opens no file read before. The
+efforts by model (effort_split.go) are kept the same way. A new format is
+named in `usage.IndexFormats`, which the warm-up's stamp reads.
+Verification: `TestNewDayCountsThatDay`, `TestDayTakesWhatCameAfterIt`,
+`TestResumedSessionCountsNoOldDay`, `TestChangedDayIsCountedAgain`,
+`TestDaysAreWhole`, `TestIndexFormatsNameTheDays`.
+
 The rows of the Requests page and the sums of finished days (page-v1.json,
-heat-v1.json, requests-v1.bin) hold the prices they were counted at. What
-they asked is kept beside them (`catalog_asks.go`, catalog-asks-v1.json),
-and they are counted again when one of those questions is answered
-otherwise. It is asked once more when the catalog's files change and by
+page-days/, heat-v1.json, requests-v1.bin) hold the prices they were counted
+at. What they asked is kept beside them (`catalog_asks.go`,
+catalog-asks-v1.json), and they are counted again when one of those questions
+is answered otherwise. It is asked once more when the catalog's files change and by
 each new build (`catalog.Build`, in `catalog.DiskKey`), so a magpie that
 prices what the one before had no price for corrects the days already
 counted without anyone raising a number. "No price" is an answer as a price
@@ -535,9 +561,11 @@ session that reaches into several of them once for each (`coldSpans`,
 unpacked: the longest seen, 114,000 calls, takes 33 MB. Such sessions are
 unpacked one at a time in one shared buffer (`openedIn`, `giantRows`), by the
 builds and by the hashes that name finished days (`sourceDigest`), and the
-buffer goes with the last of them (`holdGiants`). A build opens each once,
-before its first span is paired, and keeps it compressed (`giantParts`,
-`foldedGiant`), so no span is paired with the buffer held. A row is in the
+buffer goes with the last of them (`holdGiants`). Where a pass before has left
+a row buffer with the room (`keptRows`), that one is the shared buffer, and
+goes back after them (`giantBufferFor`). A build opens each once, before its
+first span is paired, and keeps it compressed (`giantParts`, `foldedGiant`),
+so no span is paired with the buffer held. A row is in the
 reach of two spans or three, and is kept once: rows and strings are folded in
 blocks, a block's rows turned first (`turnRows`: every row's first byte, then
 every row's second), each span opens the blocks its rows and their strings are
@@ -545,6 +573,20 @@ in, and a block goes with the last span that reads it. Verification:
 `TestGiantsShareOneBuffer`, `TestGiantsAreHashedInOneBuffer`,
 `TestGiantDigestUsesTheSharedBuffer`, `TestFirstBuildOpensGiantsInOneBuffer`,
 `TestGiantPartsAreWhatWithinGives`.
+
+The page's own pairing, of its last days and of the days its rows reach back
+over, reads such a session cut to its rows from 48 hours before those days on
+(`nearRows`, `near_rows.go`). A pairing passes over its sessions six times,
+and the page polls every few seconds. A cut is kept, compressed and under a
+serial of its own, while its session is as it was, for the 24 cuttings after
+its last use, and goes when the page has been idle for three minutes
+(`dropChunkParts`). A session most of whose rows are near is read as it is. A
+buffer that a session of this size was opened in goes when the page is built
+(`letGiantRows`), where the others, and one that the page's next pairing would
+fill again, stay for it. Verification:
+`TestPagePollsOpenNoGiant`, `TestNearRowsAreTheGiantsOwn`,
+`TestNearCutsOfAlikeSessions`, `TestPageLetsGiantBuffersGo`,
+`TestGiantTakesTheKeptBuffer`.
 
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
@@ -820,7 +862,10 @@ records it under (`usage.AgentOf`): `withGatewayTitles` and
 ids the index doesn't name go to `sessions.Titles` as `codex:` keys first,
 so a rollout's own first prompt names it. Nothing is read that the page
 couldn't already show on the Sessions page, and nothing leaves the local
-GUI. Verification: `TestSessionTitlesFallBackToFirstPrompt`,
+GUI. For an Alma `<thread>:subagent:<uuid>` without a title or recorded
+prompt of its own, Routing alone uses the local thread's title, under
+the child's own key (`routingTitles`, #11166). Each keeps its own group.
+Verification: `TestAlmaSubagentSessionTitles`, `TestSessionTitlesFallBackToFirstPrompt`,
 `routing-session-folder.test.cjs`.
 
 A gateway projection can be deleted (lc on Discord). `sessions.DeleteGateway`
@@ -3152,6 +3197,23 @@ follows such an entry with `os.Stat`; none of them recurses through one. A
 walk root that is a link is walked where it leads, its files still named
 under the agent's folder (`walkLinked`, #2233). `TestIsFolder` and the
 `*BehindALink` tests make real links, junctions on Windows (#2268).
+
+On Windows a folder's entry has the size and times a file had when it was last
+closed, so a session an agent holds open and writes to is listed as it was
+when opened, hours before (#12048). `dirent.Each` asks each file of a listing
+for its own there, but not on a share or in a WSL distro (`onShare`), where
+that is a round trip a file. A reader that needs to know what was written to
+lately and doesn't go through `dirent.Each` asks `os.Lstat`, not the entry's
+`Info` (`TestHeldOpen*`).
+
+`dirent.Stats` keeps each session folder's last listing at its size, and room
+for a second one (its spare) only while the folder is being read again: a
+spare unused for a minute goes (`spareFor`, `TestSpareGoesOnceUnread`), and
+at most eight rooms no folder has are kept (`keptRooms`).
+
+What requests-v1.bin says of each session file is found by the listing's own
+paths (`knownSources`, known_sources.go), so an open Requests page holds no
+second copy of them.
 
 Codex session identity is read from native thread metadata, rather than inferred
 from a shared session header or `Kind` (`x-openai-subagent`). The sessions API

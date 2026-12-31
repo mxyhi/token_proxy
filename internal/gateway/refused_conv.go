@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"sync"
@@ -35,9 +36,16 @@ type convRefusals struct {
 // whether it was Anthropic's safeguards (AUP) refusal, which every Claude
 // channel gives the same (#10216): then every Anthropic candidate is
 // passed over, as the request that was refused passed them over.
+//
+// fellBack is no refusal the client saw: Anthropic's safeguards stopped
+// the model and Claude Code answered on its own fallback model. It counts
+// for a group's rule on a conversation refused earlier and passes nobody
+// over: without such a rule the conversation stays where it was (#9705).
 type refusedBy struct {
 	provider, model string
 	anthropic       bool
+	google          bool // what Google refused is in the request (googleInputRefused)
+	fellBack        bool
 }
 
 // refusedKeyOf is the conversation a refusal is kept for: the agent's
@@ -47,8 +55,19 @@ func refusedKeyOf(in http.Header, body []byte) string {
 	return stickKeyOf("refused", in, affinityID(in, body))
 }
 
-// noteConvRefused remembers that c refused the conversation key is.
-func noteConvRefused(key string, c *candidate, anthropic bool) {
+// noteConvRefused remembers that c refused the conversation key is, note
+// being the refusal's (policyRefusal).
+func noteConvRefused(key string, c *candidate, note string) {
+	keepRefusal(key, refusedBy{provider: c.p.ID, model: c.model, anthropic: safeguardsAUPRefusal(note), google: googleInputRefused(note)})
+}
+
+// noteConvFellBack remembers that Claude Code answered the conversation
+// key is on its fallback model, as Anthropic's safeguards stopped c's.
+func noteConvFellBack(key string, c *candidate) {
+	keepRefusal(key, refusedBy{provider: c.p.ID, model: c.model, fellBack: true})
+}
+
+func keepRefusal(key string, by refusedBy) {
 	if key == "" {
 		return
 	}
@@ -69,7 +88,6 @@ func noteConvRefused(key string, c *candidate, anthropic bool) {
 	if now.Sub(was.at) > refusedKeep {
 		was.by = nil
 	}
-	by := refusedBy{provider: c.p.ID, model: c.model, anthropic: anthropic}
 	if !slices.Contains(was.by, by) {
 		was.by = append(slices.Clip(was.by), by)
 	}
@@ -97,13 +115,20 @@ func refusedIn(key string) []refusedBy {
 }
 
 // refusedOne reports whether c is one of those that refused, or, after
-// a safeguards refusal, an Anthropic candidate.
+// a safeguards refusal, an Anthropic candidate, or, after Google refused
+// what the conversation holds, one asking a Gemini model.
 func refusedOne(c *candidate, by []refusedBy, wires map[string]string) bool {
 	for _, b := range by {
+		if b.fellBack {
+			continue
+		}
 		if c.p.ID == b.provider && c.model == b.model {
 			return true
 		}
 		if b.anthropic && isAnthropicCandidate(c, &candidate{p: provider.Provider{ID: b.provider}, model: b.model}, wires) {
+			return true
+		}
+		if b.google && isGeminiCandidate(c, wires) {
 			return true
 		}
 	}
@@ -147,4 +172,20 @@ func passRefused(cs []candidate, pl planned, by []refusedBy, wires map[string]st
 		pl.order = append(keepW, backW...)
 	}
 	return out, pl, moved
+}
+
+// fellBackKey carries a request's try what is done once Claude Code's
+// fallback model goes on with its reply.
+type fellBackKey struct{}
+
+func withFellBack(ctx context.Context, note func()) context.Context {
+	return context.WithValue(ctx, fellBackKey{}, note)
+}
+
+// noteFellBack is called as the reply is read, before the client hears its
+// end and sends the conversation's next request.
+func noteFellBack(ctx context.Context) {
+	if note, ok := ctx.Value(fellBackKey{}).(func()); ok {
+		note()
+	}
 }

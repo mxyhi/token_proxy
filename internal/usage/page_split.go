@@ -38,6 +38,8 @@ type pageOld struct {
 	key        string
 	cells      *chunkPart
 	parts      map[uint64]*chunkPart
+	// back is the rows before cut the page showed, when it had some
+	back *pageBack
 }
 
 // pageSplitting, in tests, is told how many chunks a split page pairs.
@@ -87,6 +89,8 @@ func pageSplit(p Period, f Filter, now time.Time, take int, pass *cellPass, gate
 				old, kept = &pageOld{cut: cut, since: since, settled: serials, before: before, at: time.Now(), key: key, cells: c}, true
 			} else if c, found := pageAdvance(cache.disk, cut, since, until, f, pass, identities, sets, key); found {
 				old, kept = &pageOld{cut: cut, since: since, settled: serials, before: before, at: time.Now(), key: key, cells: c}, true
+			} else if c, found := pageDays(cache.disk, cut, since, f, pass, identities, sets, key, effortKeyOf(f, k)); found {
+				old, kept = &pageOld{cut: cut, since: since, settled: serials, before: before, at: time.Now(), key: key, cells: c}, true
 			} else if c, found := pageCold(cut, since, pass, identities, sets, key, effortKeyOf(f, k)); found {
 				old, kept = &pageOld{cut: cut, since: since, settled: serials, before: before, at: time.Now(), key: key, cells: c}, true
 			}
@@ -109,7 +113,8 @@ func pageSplit(p Period, f Filter, now time.Time, take int, pass *cellPass, gate
 	}
 	next := *old
 	next.parts = map[uint64]*chunkPart{}
-	ps = pairRowsIn(cut, until, recent[0], recent[1], recent[2], identities)
+	near := nearRows(cut, recent)
+	ps = pairRowsIn(cut, until, near[0], near[1], near[2], identities)
 	counted := ps.partsOf(pass, &partCache{old: old.parts, next: next.parts}, identities)
 	newest = counted
 	n := 0
@@ -124,13 +129,24 @@ func pageSplit(p Period, f Filter, now time.Time, take int, pass *cellPass, gate
 		// read from a pairing that reaches back as far as they are, which
 		// the cells' days say: as many as there are when fewer than take
 		need := min(take, n+old.cells.kept)
-		back, backParts, found := pageRowsBack(since, cut, until, need, f, sets, identities, pageKeptFrom(old.cells, pass, n, need))
-		if !found {
-			// older than every reach: every chunk is paired for it
-			cache.pageOldNext = old
-			return nil, nil, nil, false
+		if old.back.has(need-n, identities) {
+			ps, newest = old.back.with(ps, counted)
+		} else {
+			back, backParts, found := pageRowsBack(since, cut, until, need, f, sets, identities, pageKeptFrom(old.cells, pass, n, need))
+			if !found {
+				// older than every reach: every chunk is paired for it
+				if pageReaching != nil {
+					pageReaching(len(chunks))
+				}
+				back, cache.pairsNext = pairRowsMemo(p, now, gateways, chunks, others, identities, cache.pairs)
+				parts := back.partsOf(pass, cache, identities)
+				next.back = keepBack(f, cut, take, back, parts, ps, counted)
+				cache.pageOldNext = &next
+				return parts, back, parts, true
+			}
+			next.back = keepBack(f, cut, take, back, backParts, ps, counted)
+			ps, newest = back, backParts
 		}
-		ps, newest = back, backParts
 	}
 	cache.pageOldNext = &next
 	// the pairing of every chunk is not this page's, and stays the next's
@@ -183,6 +199,7 @@ func pageRowsBack(since, cut, until time.Time, take int, f Filter, sets [3][]*ro
 		if pageReaching != nil {
 			pageReaching(chunksIn(recent))
 		}
+		recent = nearRows(from, recent)
 		ps := pairRowsIn(from, until, recent[0], recent[1], recent[2], identities)
 		parts, n := ps.keptParts(f)
 		if n >= take {
@@ -382,50 +399,66 @@ func (ps *pairedRows) cellsBefore(pass *cellPass, cut time.Time) *chunkPart {
 	rows := lentRows() // part keeps unique's handles
 	defer rows.release()
 	var r Row
-	out := &chunkPart{}
-	at := map[pageCell]int{}
-	var last []int
-	seq := 0
+	var sum cellSum
 	for _, c := range ps.all {
-		part := pass.part(&before, &rows, c, &r)
-		out.kept += part.kept
-		out.keepBig(part.bigWrite())
-		if part.speeds != nil {
-			if out.speeds == nil {
-				out.speeds = speedRank{}
-			}
-			out.speeds.merge(part.speeds)
-		}
-		if !part.first.IsZero() && (out.first.IsZero() || part.first.Before(out.first)) {
-			out.first = part.first
-		}
-		for _, cell := range part.cells {
-			seq++
-			k := cell
-			k.n, k.d = 0, Totals{}
-			i, ok := at[k]
-			if !ok {
-				i = len(out.cells)
-				at[k] = i
-				out.cells = append(out.cells, k)
-				last = append(last, 0)
-			}
-			out.cells[i].n += cell.n
-			out.cells[i].d.plus(&cell.d)
-			last[i] = seq
-		}
+		sum.add(pass.part(&before, &rows, c, &r))
 	}
-	order := make([]int, len(out.cells))
+	return sum.done()
+}
+
+// cellSum adds chunks' cells up, in the order they are given.
+type cellSum struct {
+	out  chunkPart
+	at   map[pageCell]int
+	last []int // by cell, the newest place it was seen in
+	seq  int
+}
+
+func (s *cellSum) add(part *chunkPart) {
+	s.out.kept += part.kept
+	s.out.keepBig(part.bigWrite())
+	if part.speeds != nil {
+		if s.out.speeds == nil {
+			s.out.speeds = speedRank{}
+		}
+		s.out.speeds.merge(part.speeds)
+	}
+	if !part.first.IsZero() && (s.out.first.IsZero() || part.first.Before(s.out.first)) {
+		s.out.first = part.first
+	}
+	if s.at == nil {
+		s.at = map[pageCell]int{}
+	}
+	for _, cell := range part.cells {
+		s.seq++
+		k := cell
+		k.n, k.d = 0, Totals{}
+		i, ok := s.at[k]
+		if !ok {
+			i = len(s.out.cells)
+			s.at[k] = i
+			s.out.cells = append(s.out.cells, k)
+			s.last = append(s.last, 0)
+		}
+		s.out.cells[i].n += cell.n
+		s.out.cells[i].d.plus(&cell.d)
+		s.last[i] = s.seq
+	}
+}
+
+// done is the sum, its cells in the order each was last seen in.
+func (s *cellSum) done() *chunkPart {
+	order := make([]int, len(s.out.cells))
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(last[a], last[b]) })
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(s.last[a], s.last[b]) })
 	cells := make([]pageCell, len(order))
 	for i, j := range order {
-		cells[i] = out.cells[j]
+		cells[i] = s.out.cells[j]
 	}
-	out.cells = cells
-	return out
+	s.out.cells = cells
+	return &s.out
 }
 
 func pageDiskPath() string {
@@ -783,6 +816,20 @@ func pageDiskOlder(cut, since time.Time, read func(pageDiskHead, func() (pageDis
 	}
 }
 
+// pageDiskOf is a part as the file keeps it: what pageDiskPart reads back.
+func pageDiskOf(key string, cut, since time.Time, part *chunkPart) pageDiskEntry {
+	e := pageDiskEntry{Key: key, Cut: cut, Since: since, At: time.Now(), Kept: part.kept, First: part.first, Cells: make([]pageDiskCell, len(part.cells)), Speeds: part.speeds, Big: part.bigWrite()}
+	for i := range part.cells {
+		c := &part.cells[i]
+		e.Cells[i] = pageDiskCell{
+			Provider: c.provider.Value(), Agent: c.agent.Value(), Model: c.model.Value(), Kind: c.kind.Value(),
+			CallerID: c.callerID.Value(), CallerName: c.callerName.Value(), Account: c.account.Value(), Computer: c.computer.Value(),
+			Source: c.source, Bits: c.bits, Bucket: c.bucket, N: c.n, D: c.d,
+		}
+	}
+	return e
+}
+
 // pageDiskPart is e's cells as one part.
 func pageDiskPart(e pageDiskEntry) *chunkPart {
 	part := &chunkPart{kept: e.Kept, cells: make([]pageCell, len(e.Cells)), speeds: e.Speeds}
@@ -804,15 +851,7 @@ func pageDiskPart(e pageDiskEntry) *chunkPart {
 // key with the pages written last, through a file renamed over the last.
 func pageDiskWrite(key string, cut, since time.Time, part *chunkPart) error {
 	saveAsks() // the asks its rows were made of first (catalogBase)
-	e := pageDiskEntry{Key: key, Cut: cut, Since: since, At: time.Now(), Kept: part.kept, First: part.first, Cells: make([]pageDiskCell, len(part.cells)), Speeds: part.speeds, Big: part.bigWrite()}
-	for i := range part.cells {
-		c := &part.cells[i]
-		e.Cells[i] = pageDiskCell{
-			Provider: c.provider.Value(), Agent: c.agent.Value(), Model: c.model.Value(), Kind: c.kind.Value(),
-			CallerID: c.callerID.Value(), CallerName: c.callerName.Value(), Account: c.account.Value(), Computer: c.computer.Value(),
-			Source: c.source, Bits: c.bits, Bucket: c.bucket, N: c.n, D: c.d,
-		}
-	}
+	e := pageDiskOf(key, cut, since, part)
 	first, err := json.Marshal(e)
 	if err != nil {
 		return err

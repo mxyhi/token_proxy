@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/tidwall/gjson"
 
@@ -1051,6 +1052,10 @@ func (s *Server) record(c Call) {
 	s.calls++
 	c.ID = s.calls
 	s.recent = keepRecent(s.recent, c)
+	if hide {
+		// app.log is on the disk (kept_words.go)
+		c.Error = wordsUnkept(c.Error)
+	}
 	if s.debug {
 		log.Printf("%s %s → %s (%s→%s) %d %dms %s", c.Model, c.Provider, c.Provider, c.From, c.To, c.Status, c.Millis, c.Error)
 	} else if line, ok := failedCallLine(c, time.Now()); ok {
@@ -2018,6 +2023,39 @@ var remoteRefreshes = struct {
 
 const remoteRefreshGap = 30 * time.Second
 
+// remoteRefreshesMost is how many cards are remembered as read again at
+// once. The names are the caller's, a card there is or not, so without a
+// most anyone with a gateway key has them kept without end.
+const remoteRefreshesMost = 1024
+
+// remoteRefreshDue notes that the card id, of user, is read again now, and
+// is whether it is to be: not when it was within remoteRefreshGap, nor when
+// remoteRefreshesMost others were. What is older than the gap says nothing
+// any more and is let go. An account answers to its name in any letter case
+// (strings.EqualFold), so every spelling of it is one account here too.
+func remoteRefreshDue(id, user string, now time.Time) bool {
+	key := id + "|" + strings.Map(leastFold, user)
+	remoteRefreshes.Lock()
+	defer remoteRefreshes.Unlock()
+	maps.DeleteFunc(remoteRefreshes.at, func(_ string, at time.Time) bool { return now.Sub(at) >= remoteRefreshGap })
+	if _, asked := remoteRefreshes.at[key]; asked || len(remoteRefreshes.at) >= remoteRefreshesMost {
+		return false
+	}
+	remoteRefreshes.at[key] = now
+	return true
+}
+
+// leastFold is the one rune every letter case of r has in common, by the
+// rule strings.EqualFold compares with: ToLower alone keeps "ſ" apart from
+// "s".
+func leastFold(r rune) rune {
+	least := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		least = min(least, f)
+	}
+	return least
+}
+
 // quotaCardsRefresh is a card's refresh pressed on another magpie: the
 // card (?provider=, &user=) is read again here, or every card when none
 // is named, then the cards are answered as quotaCards answers them.
@@ -2031,6 +2069,12 @@ func (s *Server) quotaCardsRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, user := r.URL.Query().Get("provider"), r.URL.Query().Get("user")
+	// both are remembered for a while (remoteRefreshes), and no card's are
+	// near this long
+	if len(id) > budget.NameMost || len(user) > budget.NameMost {
+		writeError(w, provider.Chat, http.StatusBadRequest, fmt.Sprintf("a card's provider and account have at most %d bytes each", budget.NameMost))
+		return
+	}
 	// a card this magpie has from a Remote magpie of its own, which it
 	// passes on (provider.CachedCards), is read again there; the card
 	// standing for that remote itself, and any other id with a "/", is
@@ -2046,14 +2090,7 @@ func (s *Server) quotaCardsRefresh(w http.ResponseWriter, r *http.Request) {
 		refuseHeld(w, r, heldRefused)
 		return
 	}
-	key := id + "|" + strings.ToLower(user)
-	remoteRefreshes.Lock()
-	due := time.Since(remoteRefreshes.at[key]) >= remoteRefreshGap
-	if due {
-		remoteRefreshes.at[key] = time.Now()
-	}
-	remoteRefreshes.Unlock()
-	if due {
+	if remoteRefreshDue(id, user, time.Now()) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		switch {
 		case id != "":
@@ -3084,8 +3121,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(provider.DecidersHeader) != "" {
 		// the decision models its own pickers offer: of a provider with
 		// picks (OpenRouter's twenty-odd), the picked ones, so another
-		// magpie lists what its Gateway page shows (GokoShiki on Discord)
-		deciders := keyAllowed(r, provider.OfferedDeciders(nil))
+		// magpie lists what its Gateway page shows (GokoShiki on Discord),
+		// less those of a provider kept for routing groups alone
+		deciders := keyAllowed(r, provider.ListedDeciders())
 		for i := range deciders {
 			deciders[i].Name = cmp.Or(deciders[i].Name, deciders[i].Model)
 		}
@@ -3137,6 +3175,10 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 	id := unprefixed(r.PathValue("id"))
+	if err := nameFits(id); err != nil {
+		writeError(w, provider.Chat, 400, err.Error())
+		return
+	}
 	// the catalog the agent asking is listed from (/v1/models): Codex's
 	// own ChatGPT models a group listing alone keeps out of Catalog are
 	// still in Codex's, and found here too
@@ -4012,7 +4054,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	case "vision":
 		call.For = describedFor(r.Context())
 	}
-	sawAgent(agent)
+	sawRequest(r, agent)
 	finishCapture := func() {
 		call.ResponseBody = capture.body.text()
 		call.ResponseTruncated = capture.body.truncated
@@ -6868,6 +6910,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// the entry point its Claude Code run takes, for the
 				// try's row (Try.Entry)
 				ctx, entryOf = withEntry(ctx)
+				who := c
+				ctx = withFellBack(ctx, func() { noteConvFellBack(refusedKey(), &who) })
 			}
 			if autoPicks(&c) {
 				// the reply names the pick it went as last (#256: it
@@ -7834,7 +7878,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		} else if hw.failed() && hw.refused {
 			refusals++
 			// the conversation's later requests go to others first
-			noteConvRefused(refusedKey(), &c, safeguardsAUPRefusal(hw.failMsg))
+			noteConvRefused(refusedKey(), &c, hw.failMsg)
 			// the member's filter refused beside its thinking: its
 			// reasoning is held again (holdsThinking, #4512)
 			s.thoughtRefused(&c)
@@ -7843,20 +7887,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// refusal be: nobody else is, and the agent has it now
 				cands = cands[:i+1]
 				last = true
-			} else if safeguardsAUPRefusal(hw.failMsg) {
+			} else if aup := safeguardsAUPRefusal(hw.failMsg); aup || googleInputRefused(hw.failMsg) {
 				// Anthropic's safeguards/AUP refusal is about the conversation's
 				// content: asking other Claude accounts or Claude channels
 				// (local subscription, remote magpie, Devin, Kiro, Anthropic API)
 				// spreads AUP flags across clean accounts (#10216, oranguice).
 				// Skip every remaining Anthropic/Claude candidate; non-Claude
 				// vendors in the group may still answer under RefusalRetries.
+				// Google refusing what the request holds is the same for its
+				// Gemini models: every one of them refuses it (#12080)
 				wires := wiresOf(r.Context())
+				others := func(left []candidate) []candidate {
+					if aup {
+						return otherThanAnthropic(left, &c, wires)
+					}
+					return otherThanGemini(left, wires)
+				}
 				if last && len(strictLeft) > 0 && hw.mayAskAgain() {
-					left := otherThanAnthropic(strictLeft, &c, wires)
-					cands, strictLeft = append(slices.Clip(cands), left...), nil
+					cands, strictLeft = append(slices.Clip(cands), others(strictLeft)...), nil
 				} else {
-					cands = append(cands[:i+1:i+1], otherThanAnthropic(cands[i+1:], &c, wires)...)
-					strictLeft = otherThanAnthropic(strictLeft, &c, wires)
+					cands = append(cands[:i+1:i+1], others(cands[i+1:])...)
+					strictLeft = others(strictLeft)
 				}
 				last = i == len(cands)-1
 			} else if last && len(strictLeft) > 0 && hw.mayAskAgain() {
@@ -8148,8 +8199,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// candidate shares the same host, so none rests, no other plugin
 		// is asked next, nor this one retried in place; any non-plugin
 		// candidate left in the group may still answer. A plugin held back
-		// for its hole (failUnsafe) is alone in it: another plugin's
-		// candidate may answer too (pastHost)
+		// for its hole (failUnsafe) or not loaded (failNotLoaded) is alone
+		// in it: another plugin's candidate may answer too (pastHost)
 		hostFail := ""
 		if hw.failed() {
 			hostFail = pluginHostFail(hw.code(), hw.errBody())
@@ -8668,6 +8719,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 				skipped = append(skipped, c.label()+": "+call.Error)
 				rounds, busyNow = rounds+1, carriedOver(busyNow, next)
+				// A keepalive in the pause has no final member to name. Tell
+				// another magpie this request is already being retried here.
+				kept.retryingThere = magpieAsks(r) && hw.header.Get(providerHeader) != ""
+				kept.pauseRoute = hw.header.Get(routeHeader)
 				if pauseAlive(r.Context(), w, kept, streams, start, wait, readdressedOf(next)) {
 					cands = append(cands[:i+1:i+1], next...)
 					continue
@@ -12171,6 +12226,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			pending = nil
 		}
 	}
+	// halfData: the line still pending is an event's data the upstream
+	// stopped inside
+	halfData := func() bool {
+		d, ok := bytes.CutPrefix(bytes.TrimSpace(pending), []byte("data:"))
+		d = bytes.TrimSpace(d)
+		return ok && len(d) > 0 && string(d) != "[DONE]" && !json.Valid(d)
+	}
 	// dropHalf throws the line still pending away, unless it is a whole
 	// event's data the upstream stopped short of ending (its JSON parses,
 	// or [DONE]): that one is no half event, and goes out as before, with
@@ -12442,6 +12504,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	if sse {
 		sniff.drain()
+		if sniff.failedEvent != "" {
+			noteRemoteStreamError(client, p, res.Header, sniff.failedEvent)
+		}
 	} else {
 		sniff.settleWhole()
 	}
@@ -12522,6 +12587,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			f.Flush()
 		}
 		sniff.u.Stop, unfinished = fin, false
+	}
+	// one that ended inside an event's data was cut, whatever it says of
+	// its end: the half line went to the client as it was, and what it
+	// had was no reply and no error either (#7012)
+	if proto == provider.Chat && sniff.failed == "" && sniff.u.Stop == "" && !sniff.ended && halfData() {
+		unfinished = true
 	}
 	if sse && r.Context().Err() == nil && (!sniff.whole() || unfinished) {
 		// the upstream died mid-reply, or ended it short of its last
@@ -15404,13 +15475,28 @@ func decodeRequest(body []byte, dst any) error {
 	return nil
 }
 
+// nameFits is why a model's name can't be one: it is longer than any
+// vendor's (budget.NameMost). It is asked before a route looks the name up,
+// as looking one up, and saying the names near it, costs its length times
+// the catalog's. A JSON body's model is asked of it where every body is
+// read (readRequestBody); a form's, a URL's and a tool's where that is.
+// The name is measured as it was sent, spaces and all: most routes look
+// that up and say it back, so a short name after 60 KB of spaces would
+// pass a trimmed measure and be said back whole (#12043).
+func nameFits(model string) error {
+	if n := len(model); n > budget.NameMost {
+		return fmt.Errorf("invalid request: a model's name has at most %d bytes, this one %d", budget.NameMost, n)
+	}
+	return nil
+}
+
 func validateModel(model string) (string, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return "", errors.New("invalid request: model must be a nonempty string")
 	}
-	if len(model) > budget.NameMost {
-		return "", fmt.Errorf("invalid request: a model's name has at most %d bytes, this one %d", budget.NameMost, len(model))
+	if err := nameFits(model); err != nil {
+		return "", err
 	}
 	if p, m, ok := strings.Cut(model, "/"); ok && (p == "" || m == "") {
 		return "", errors.New("invalid request: expected provider/model with both parts nonempty")
@@ -16751,9 +16837,11 @@ func toldFail(o *Try) string {
 // writeForwardError writes a transport or local host error returned by
 // s.forward / s.forwardTranslated. A plugin host out of slots
 // (plugin.ErrTooManyCalls, #10946), without its Bun yet
-// (plugin.BunNotReadyError, #11615) or holding back a plugin with a hole
-// (plugin.UnsafeError) returns 503 Service Unavailable saying so instead of
-// 502 Bad Gateway blaming the provider.
+// (plugin.BunNotReadyError, #11615), holding back a plugin with a hole
+// (plugin.UnsafeError), without the provider's plugin
+// (plugin.NotLoadedError, #11746) or ended because a plugin held it
+// (plugin.ErrHostStuck) returns 503 Service Unavailable saying so
+// instead of 502 Bad Gateway blaming the provider.
 func writeForwardError(w http.ResponseWriter, proto provider.Protocol, p provider.Provider, err error) (int, string) {
 	if pluginHostErr(err) {
 		msg := err.Error()

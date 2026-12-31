@@ -395,6 +395,29 @@ agy, too old) are said in the user's words on the account's row, the Usage
 card and the tray card, and beside a kept reading's "As of" line, in all five
 languages on Chromium and WebKit. The API is faked.
 
+## Plugin page text size on macOS
+
+`plugin-page-zoom.swift` uses the system's WKWebView, the real `app.css`,
+and a sandboxed frame on `wails://`. It opens the page, hides it, changes
+`pageZoom`, and returns at 125%, 150%, 110% and 100%. It samples the actual
+painted right and bottom edges: DOM dimensions alone pass even when those
+edges are white. Playwright does not drive this native page-zoom API.
+The window stays offscreen, uses a nonpersistent website store, and serves
+only test data. Run it with a temporary home for WebKit's caches:
+
+```sh
+(
+  plugin_test_home=$(mktemp -d)
+  trap 'rm -rf "$plugin_test_home"' EXIT
+  HOME="$plugin_test_home" CFFIXED_USER_HOME="$plugin_test_home" \
+    xcrun swift internal/gui/tests/plugin-page-zoom.swift
+)
+node --test internal/gui/tests/plugin-page.test.cjs
+```
+
+The browser test also checks hidden pages take no room or focus and keep
+unsaved state on return, in both engines, all languages, at 1100 and 420px.
+
 ## Installed desktop fonts
 
 `fonts.test.cjs` exercises the interface/code font controls with installed
@@ -755,6 +778,18 @@ kept account says its day's twelve over the kept ten, and the note says
 the counts are today's. Chromium and WebKit, in English, Chinese,
 Traditional Chinese, Japanese and German.
 
+`routing-flow.test.cjs` checks Model flow, a session drawn as a timeline of
+the models a Dynamic group gave it to (`flow.js`; the session is
+`flow-session.cjs`'s, invented). Its model first, without a browser: which
+lane, turn and part each request has, the waits folded and back again,
+4000 requests laid out in time. Then the sheet: a task and the session,
+the tooltip and the details, zoom, drag and the overview, a request under
+way growing and the next joining it, another session, one that can't be
+read and one nothing is kept of, the page left as it was, and nothing cut
+off or left in English at 1280 and 380px. Chromium and WebKit, in English,
+Chinese, Traditional Chinese, Japanese, German and Korean; `BROWSER` and
+`LANGS` (`en,zh`) take some of them, `ASSET_DIR` points it at other assets.
+
 `routing-dots-on-wires.test.cjs` checks that every request's dot stays on a
 wire as the Routing stage moves (@shittosurunano on X): a request turned
 away 429 waits at magpie to be tried again, another is held at the key, a
@@ -980,6 +1015,13 @@ why one didn't load, updates one and removes one. The add sheet's
 "look for a plugin" link lead there. English and Chinese, Chromium and WebKit,
 with the API faked.
 
+`plugin-search-row.test.cjs` checks the Installed row of a plugin that gives
+a web search API: with no provider beside it, it wears the Tools chip and
+says nothing of signing in, and the strip of kinds counts it as Tools; one
+that signs in to a provider too keeps its Provider chip and says to what, and
+one that gives nothing says so as before. 1100px and 420px, every language,
+Chromium and WebKit, with the API faked.
+
 `plugin-page-remove.test.cjs` checks a plugin's page tab in the sidebar:
 a right-click opens the row menu with "View in Plugins" and then "Remove
 <plugin>…" (a built-in page's tab keeps the browser's own right-click).
@@ -990,6 +1032,14 @@ Plugins row's dialog and words, a subscription the plugin serves named in
 it; Cancel and Escape remove nothing, Remove calls plugins/remove with that
 plugin's spec and its tab goes. 1200px and the narrow sidebar (800px),
 every language, Chromium and WebKit, with the API faked.
+
+`plugin-remove-settings.test.cjs` checks the tick box Remove's dialog has for
+a plugin with options, from its row and from its page's tab: it says they are
+kept otherwise, is off each time the dialog opens, and is a stop of Tab's both
+ways round. Ticked, plugins/remove is sent `all: true` with the spec; not
+ticked, or for a plugin with no options (no box), the spec alone; cancelled,
+nothing. 1200px and 420px, every language, Chromium and WebKit, with the API
+faked.
 
 `plugin-npm-unknown.test.cjs` checks that a suggested plugin npm said
 nothing of (npm or the dist branch not read in time) offers Install, not
@@ -1165,6 +1215,13 @@ folds it, the head keeps how many computers; the 30s repaint with a new
 computer leaves it folded and the focus on the head, a reload keeps it, a
 click opens it again. zh and en, both engines, 1180 and 390 wide; the
 chevron turns in under 200ms on the strong ease-out curve.
+
+`gateway-draw-once.test.cjs` opens the Gateway page with the settings and the
+models turned off for agents read late, and counts every row put on it: each
+model's once, with its switch as the late answer has it; a switch pressed
+draws itself alone; the page opened again draws no key and no model, and the
+keys only when one was used. Both engines; `MAGPIE_ASSETS` selects older
+assets to see it fail.
 
 `gateway-models-open-steady.test.cjs` opens the Gateway page's folded models,
 with the open list running past the window, in both engines, en and zh, the
@@ -1594,6 +1651,11 @@ Chromium and WebKit, in all five languages, at 1100px and 420px.
 `MAGPIE_ASSETS` selects older assets to see it fail; `BROWSER`, `LANGS` and
 `WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each card.
 
+`sessions-workbuddy-chats.test.cjs` checks that WorkBuddy's chats without a
+project, each in a folder named for the second it began, stand in one group
+before the projects, told by the folder's path (a Windows and a WSL one
+too), and that no other agent's sessions join them.
+
 `sessions-context-line.test.cjs` opens a session's details on the Sessions
 page (liang_yongxiang on Discord): one the gateway sent calls of asks
 `/api/context/session` once, with its first and last, and draws a Context
@@ -1733,6 +1795,12 @@ label with nothing beside it, no row comes in after the tab first showed,
 and the modules that draw General are asked for beside the settings read,
 not after it. English and Chinese, Chromium and WebKit; `MAGPIE_ASSETS`
 selects older assets to see it fail.
+
+`settings-search-once.test.cjs` types in Settings' search and compares the
+whole page after each letter with what a search that keeps nothing draws,
+with rows renamed, added and taken away between letters: the same, in five
+languages. A letter runs one search, and writes only the marks and results
+that change. Chromium and WebKit.
 
 `settings-off-on-order.test.cjs` opens every Settings tab, in the app and
 in magpie web, and reads every segmented control on it (LeiCheng42 on X:
@@ -2677,6 +2745,15 @@ Test says the API it was asked on ("answered via Responses"). No click moves
 the page, nothing has a left-border accent, and every string has its
 Chinese. The API is faked.
 
+`provider-detect-tab.test.cjs` holds the Base URL's tab to the detection
+taken (the owner: a relay's root typed under OpenAI compatible, where only
+Anthropic answered), in Chromium and WebKit, in every language: "Use these"
+moves the tab, its thumb and the URL to an API that answered, and the Save
+carries it as baseAPI; the tab stays when its own API answered, and when one
+saved model alone is asked on another API; an API not found at …/v1 of the
+root typed loses that root. The click moves nothing on the page. The API is
+faked.
+
 `provider-add-test.test.cjs` tests a provider being added, before its Save
 (star_flow_ai on X: a model could be tested only once the provider was saved
 and its form opened again), in Chromium and WebKit, English and Chinese:
@@ -3379,6 +3456,16 @@ plugin's provider (axelburks on Discord): the add row says "Signs in with
 and each added one's row says how many of the provider's accounts are on, or,
 as an error, that none is signed in or none is on. All five languages, 980px
 and 420px, Chromium and WebKit, the API faked.
+
+`search-no-key.test.cjs` checks a plugin's search API that takes no key
+(`key: false`, as one whose keys are typed on the plugin's own page): the add
+row says "no key" in the key field's place, with no Get a key or base URL, the
+picker where it was, Add posts it with no key, one typed for the API picked
+before it not sent along, and its row lists no keys, unless it kept some from
+before. One that asks for an address still
+does, and one that answers with no key can still be given one. All five
+languages, 980px and 420px, Chromium and WebKit, the API faked;
+`MAGPIE_ASSETS` selects older assets to see it fail.
 
 `searcher-pick.test.cjs` checks the Web search section's "Searches for other
 models" row (01huadalang on Discord: pick which provider searches for a model

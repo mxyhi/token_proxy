@@ -177,7 +177,7 @@ func TestGiantDigestUsesTheSharedBuffer(t *testing.T) {
 	giantsAre(t, 200)
 	var rows chunkRows
 	defer rows.release()
-	if sum := sourceDigest(c, &rows); sum == [sha256.Size]byte{} {
+	if sum := sourceDigest(c, &rows, sourceDigestsPath()); sum == [sha256.Size]byte{} {
 		t.Error("no digest")
 	}
 	if rows.b != nil {
@@ -205,8 +205,8 @@ func TestFirstBuildOpensGiantsInOneBuffer(t *testing.T) {
 		codexEffortBuilding.Lock()
 		effortOlds = map[Period]*effortOld{}
 		codexEffortBuilding.Unlock()
-		for _, path := range []string{pageDiskPath(), heatDiskPath(), effortDiskPath()} {
-			os.Remove(path)
+		for _, path := range []string{pageDiskPath(), heatDiskPath(), effortDiskPath(), dayFileDir()} {
+			os.RemoveAll(path)
 		}
 	}
 	t.Cleanup(restart)

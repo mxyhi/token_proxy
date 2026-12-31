@@ -45,6 +45,9 @@ type Project struct {
 	// Calls are, by the project's file, the tool timeout magpie wrote in
 	// each server's entry there, as Applied's
 	Calls map[string]map[string]float64 `json:"calls,omitempty"`
+	// Direct are, by the project's file, the tools magpie declared whole in
+	// each server's entry there, as Applied's
+	Direct map[string]map[string][]string `json:"direct,omitempty"`
 	// MadeFiles are the files magpie made to write servers in, listed in
 	// the .gitignore and taken away again once nothing's left in them
 	MadeFiles []string `json:"madeFiles,omitempty"`
@@ -609,7 +612,32 @@ func (p *Project) insideRoot(root, abs string) error {
 	if real = filepath.Join(real, rest); !within(real, root) {
 		return fmt.Errorf("%s leads out of the project, to %s: magpie leaves it as it is", p.rel(abs), real)
 	}
+	if rest == "" {
+		if fi, err := os.Stat(real); err == nil {
+			if why := notOpened(fi); why != "" {
+				return fmt.Errorf("%s %s: magpie leaves it as it is", p.rel(abs), why)
+			}
+		}
+	}
 	return nil
+}
+
+// projectFileMost is the longest file of a project's that magpie opens.
+// The ones agents read are a few KB.
+const projectFileMost = 64 << 20
+
+// notOpened is why something in a project isn't opened, "" for a file or
+// a folder. An archive can carry a pipe, and opening one waits for ever for
+// somebody to write in it, the library's page with it; a file mostly of
+// nothing is small in an archive and as long as it likes once read.
+func notOpened(fi os.FileInfo) string {
+	switch {
+	case fi.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0:
+		return "is neither a file nor a folder"
+	case !fi.IsDir() && fi.Size() > projectFileMost:
+		return fmt.Sprintf("is over %d MB", projectFileMost>>20)
+	}
+	return ""
 }
 
 // mkdirs makes dir and the folders above it the project hasn't, noting

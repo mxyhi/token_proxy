@@ -27,6 +27,8 @@ const libraryUsage = `magpie library                     what the library gives 
   magpie library instructions        print the shared instructions
   magpie library instructions set <file|->   replace them with a file's text (- for stdin)
   magpie library instructions agents <a,b…|none>   the agents that get them
+  magpie library instructions take <agent>         take its file's edits into the library, for every agent
+  magpie library instructions rewrite <agent>      write the library's text over them, each file kept aside first
   magpie library instructions extra [--json]   the agents that get instructions of their own besides them
   magpie library instructions extra <agent> [--json]   what that agent gets besides them
   magpie library instructions extra <agent> <text…>|--file <f>|-|none   set it ("" or none takes it out; a text
@@ -49,6 +51,7 @@ const libraryUsage = `magpie library                     what the library gives 
   magpie library mcp router on|off   give each agent one MCP server, magpie, in place of the library's (magpie runs them, once for every agent)
   magpie library mcp router <name> shared|direct   with the router on, share the server through it (the default) or keep it each
                                      agent's own entry, as with the router off: for one that reads its project from the folder it starts in
+  magpie library mcp pin <name> <tool,tool…|none>   always give these tools of the server to the model, without a search first (none: search them all)
   magpie library skill agents <name> <a,b…|none>
   magpie library skill router on|off   give each agent one skill, magpie-skills, that lists the library's: it reads the one a task needs
   magpie library skill router-name <name>|--default   call that skill <name> in place of magpie-skills (lowercase letters,
@@ -150,6 +153,17 @@ func libraryCmd(args []string) error {
 			if as, err = libraryAgents(rest[1], "instructions"); err == nil {
 				res, err = library.SaveInstructions(library.InstructionsChange{Agents: as})
 			}
+		case (rest[0] == "take" || rest[0] == "rewrite") && len(rest) == 2:
+			var as []string
+			if as, err = libraryAgents(rest[1], "instructions"); err == nil && len(as) == 0 {
+				err = fmt.Errorf("name an agent: magpie library instructions %s <agent>", rest[0])
+			} else if err == nil {
+				c := library.InstructionsChange{Take: as}
+				if rest[0] == "rewrite" {
+					c = library.InstructionsChange{Rewrite: as}
+				}
+				res, err = library.SaveInstructions(c)
+			}
 		default:
 			return fmt.Errorf("usage:\n  %s", libraryUsage)
 		}
@@ -250,6 +264,13 @@ func libraryCmd(args []string) error {
 		case len(rest) == 3 && (rest[0] == "router" || rest[0] == "hub") && (rest[2] == "shared" || rest[2] == "direct") && !strings.HasPrefix(rest[1], "-"):
 			// a server out of the hub, each agent's own entry (#4382)
 			res, err = library.ServerHub(rest[1], rest[2] == "direct")
+		case len(rest) == 3 && rest[0] == "pin" && !strings.HasPrefix(rest[1], "-") && !strings.HasPrefix(rest[2], "-"):
+			// the tools always given to the model (nuzar_0 on X)
+			var tools []string
+			if rest[2] != "none" {
+				tools = splitList(rest[2])
+			}
+			res, err = library.ServerShownTools(rest[1], tools)
 		default:
 			return fmt.Errorf("usage:\n  %s", libraryUsage)
 		}

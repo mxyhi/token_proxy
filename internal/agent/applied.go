@@ -693,19 +693,34 @@ func (a *Agent) handWired() bool { return a.Native == nil && a.Spelled != nil &&
 // magpie's models, or on magpie itself (an app whose one setting is magpie
 // as its provider). A model on a provider of the agent's own config named
 // magpie counts only where magpie set the agent up (handWired).
+//
+// A Wire field is the connection itself, so it alone says so: a model
+// picked beside it doesn't. Claude Desktop's tiers are magpie's own record
+// and stay picked while Desktop is back on its Anthropic sign-in. Counted,
+// they had its switch say on there, and off and on again, which puts back
+// what was magpie's (reconnect), set the tiers and never the gateway: with
+// the provider row gone (#11659), no click on the page led back to magpie.
 func (a *Agent) Wired() bool {
 	if a.Native != nil {
 		return a.Native.Read().Provider == "connected"
 	}
+	return a.namesMagpie() && !a.handWired()
+}
+
+// namesMagpie: the agent's config has magpie in it, whoever put it there.
+func (a *Agent) namesMagpie() bool {
 	// joined by a provider named magpie in the agent's own config (Hermes's
 	// providers.magpie, VS Code's magpie group), as a model on it is
 	if a.Joined != nil && a.Joined() || a.Beside != nil && a.Beside() {
-		return !a.handWired()
+		return true
+	}
+	if i := slices.IndexFunc(a.Fields, func(f Field) bool { return f.Wire }); i >= 0 {
+		return a.Fields[i].Get() == magpieID
 	}
 	vals := a.Values()
 	for _, f := range a.Fields {
 		if v := vals[f.Key]; v == magpieID || magpieValue(a, f, v, vals) || a.Routed != nil && setAsGroup(a.ID, f.Key, v) && a.Routed() {
-			return !a.handWired()
+			return true
 		}
 	}
 	return false
@@ -1392,12 +1407,13 @@ func sameHost(a, b string) bool { return hostOf(a) == hostOf(b) }
 // holds, "" when all do. A URL is quoted; a key's value never is. A URL
 // that reaches magpie another way (reachesMagpie: a reverse proxy, #1985)
 // holds. So does a key of the gateway's own the user put in place of
-// magpie's (keyHolds).
+// magpie's (keyHolds), and another spelling of the agent's own name in the
+// keyless token (keyLetIn).
 func wiringOff(name, file string, get func(string) (string, bool), kvs ...string) string {
 	for i := 0; i+1 < len(kvs); i += 2 {
 		k, want := kvs[i], kvs[i+1]
 		v, _ := get(k)
-		if keyHolds(v, want) || v != "" && reachesMagpie(v, want) {
+		if keyHolds(v, want) || keyField(k) && keyLetIn(v, want) || v != "" && reachesMagpie(v, want) {
 			continue
 		}
 		return whatsOff(name, file, k, v, want)

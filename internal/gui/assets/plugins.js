@@ -760,11 +760,6 @@
     const sum = sumIn(el("p", "pm-sum", summary(l)), l);
     const meta = el("div", "pm-meta");
     if (kindOf(l)) meta.append(kindChip(kindOf(l), l.kind === "hooks" && "Request hook", l.tip));
-    if (l.own) {
-      const o = el("span", "pm-chip", t("Its own words"));
-      o.title = t("Its name and summary are what the package says of itself in its package.json: nobody reviewed them");
-      meta.append(o);
-    }
     window.pluginRisk?.(meta, l);
     if (l.github) meta.append(stars(l.github.stars));
     window.pmCounts?.chips(meta, l.package);
@@ -923,6 +918,9 @@
       const u = el("span", "pm-chip warn");
       u.append(el("span", "dot"), el("span", "", t("Unreviewed")));
       u.title = t("repositories their authors tagged {topic} — magpie doesn't review them; read the code before you install one", { topic });
+      // the name and summary may be the package's own (#3608): said here,
+      // not by a chip beside it, which read as a fault (LockUrLep on X)
+      if (l.own) u.title += "\n" + t("Its name and summary are what the package says of itself in its package.json: nobody reviewed them");
       by.append(u);
     }
     return by;
@@ -1473,9 +1471,13 @@
 
   // Remove: a plugin's row asks, and so does its page's tab in the
   // sidebar (pluginpagemenu.js, chen on Discord), in the same dialog,
-  // then removes it the same way
-  const removeIt = (e, n) => act(name(e.spec), "remove", { spec: e.spec }, () => status(t("{name} removed", { name: n }), "ok"));
-  const askRemove = async (e, n, why) => { if (await confirmRemoval(n, why)) removeIt(e, n); };
+  // then removes it the same way. One with options is asked whether they go
+  // too (pluginremove.js)
+  const removeIt = (e, n, all) => act(name(e.spec), "remove", { spec: e.spec, all }, () => status(t("{name} removed", { name: n }), "ok"));
+  const askRemove = async (e, n, why) => {
+    const yes = await (e.options ? import("./pluginremove.js").then((m) => m.ask(n, why), () => confirmRemoval(n, why)) : confirmRemoval(n, why));
+    if (yes) removeIt(e, n, yes.all);
+  };
   window.pmRemove = { askName, held: (e) => held(name(e.spec), e.spec), ask: askRemove };
 
   function installedRow(e) {
@@ -1542,16 +1544,17 @@
     if (gw || e.isGateway) nm.append(kindChip("mw", "Request hook"));
     if (e.isPrivacy) nm.append(kindChip("pm"));
     if (ag || e.isAgent) nm.append(kindChip("ag"));
-    // a plugin of tools alone signs in to nothing: no Provider chip
-    const toolsOnly = !!e.tools?.length && !e.providers?.length;
-    if (e.tools?.length) nm.append(kindChip("tl"));
+    // a plugin of tools alone, a web search API being one as Discover has
+    // it, signs in to nothing: no Provider chip
+    const gives = e.tools?.length || e.searches, toolsOnly = gives && !e.providers?.length;
+    if (gives) nm.append(kindChip("tl"));
     if (e.page) nm.append(kindChip("pg"));
     if (e.panels?.length) nm.append(kindChip("pn"));
     // a page or panels that are all it is, or a page whose module is its
     // page's service (isPage, as Discover reads it: NG_shiyu on X): no
     // Provider chip, no "signs in to nothing", a page's glyph
     const pg = (e.inMagpieOnly || e.isPage) && (e.page || e.panels?.length);
-    if (e.providers?.length || !(e.gatewayOnly || e.middlewareOnly || e.inMagpieOnly || pg || e.isAgent || toolsOnly || (mw && !e.isMiddleware) || (ag && !e.isAgent))) nm.append(kindChip("pv"));
+    if (e.providers?.length || !(e.gatewayOnly || e.middlewareOnly || e.inMagpieOnly || pg || ag || e.isAgent || toolsOnly || (mw && !e.isMiddleware))) nm.append(kindChip("pv"));
     who.append(nm);
     const subs = subsOf(pkg);
     const sub = el("div", "sub");

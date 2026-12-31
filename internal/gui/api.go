@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"io"
 	"io/fs"
 	"log"
@@ -58,6 +57,7 @@ import (
 	"github.com/yetone/magpie/internal/netfs"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/notices"
+	"github.com/yetone/magpie/internal/ownenv"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/profile"
 	"github.com/yetone/magpie/internal/provider"
@@ -1023,6 +1023,9 @@ type searchVendorJSON struct {
 	NeedURL bool   `json:"needURL,omitempty"` // one the user runs
 	// KeyOptional: it can be added with no key (You.com's free search, #1626)
 	KeyOptional bool `json:"keyOptional,omitempty"`
+	// NoKey: a plugin's API that takes no key at all
+	// (provider.SearchVendor.NoKey): there is no field for one
+	NoKey bool `json:"noKey,omitempty"`
 	// its own address, the one used while no base URL is set (#1580)
 	Base string `json:"base,omitempty"`
 	// Auth: a plugin's API that signs in as the plugin's provider, taking
@@ -1072,7 +1075,7 @@ func searchState(s *settingsJSON) {
 	// itself (Kayphoon on Discord)
 	apiSearches := map[string]bool{}
 	for _, v := range provider.AllSearchVendors() {
-		j := searchVendorJSON{ID: v.ID, Name: v.Name, KeysURL: v.KeysURL, NeedURL: v.WantsURL(), KeyOptional: v.KeyOptional, Base: v.Base, Reads: v.Plugin != "" && v.Reads}
+		j := searchVendorJSON{ID: v.ID, Name: v.Name, KeysURL: v.KeysURL, NeedURL: v.WantsURL(), KeyOptional: v.KeyOptional, NoKey: v.NoKey, Base: v.Base, Reads: v.Plugin != "" && v.Reads}
 		if v.Auth != "" {
 			name, p := provider.SearchSignIn(v)
 			j.Auth = &searchAuthJSON{Name: name}
@@ -1243,7 +1246,7 @@ func settingsState() settingsJSON {
 	s.Settings.Proxies, s.SavedProxies = nil, savedProxies() // passwords stay on disk
 	s.NoAccountsEnv = settings.AccountDiscoveryOff() && !s.NoAccountDiscovery
 	for _, name := range []string{"MAGPIE_OTEL_ENABLED", "MAGPIE_OTEL_ENDPOINT", "MAGPIE_OTEL_HEADERS", "MAGPIE_OTEL_METRICS", "MAGPIE_OTEL_BODIES", "MAGPIE_OTEL_BODIES_WHOLE", "MAGPIE_OTEL_SESSIONS"} {
-		if _, ok := os.LookupEnv(name); ok {
+		if _, ok := ownenv.Lookup(name); ok {
 			s.OTelEnv = true
 		}
 	}
@@ -5052,16 +5055,21 @@ type jsonRows interface {
 	Row(i int) any
 }
 
-// rowsOf is a list already made, for writeJSONRows.
-type rowsOf[T any] []T
-
-func (l rowsOf[T]) Len() int      { return len(l) }
-func (l rowsOf[T]) Row(i int) any { return &l[i] }
-
-func (l rowsOf[T]) Sum(i int) (uint64, error) {
-	b, err := json.Marshal(&l[i])
-	return maphash.Bytes(rowSeed, b), err
+// rowsOf is a list already made, for writeJSONRows: read gives a row's sum
+// everything its JSON is made of (rowSum).
+func rowsOf[T any](list []T, read func(*rowSum, *T)) jsonRows {
+	return &readRows[T]{list: list, read: read}
 }
+
+type readRows[T any] struct {
+	list []T
+	read func(*rowSum, *T)
+	sum  rowSum
+}
+
+func (l *readRows[T]) Len() int                  { return len(l.list) }
+func (l *readRows[T]) Row(i int) any             { return &l.list[i] }
+func (l *readRows[T]) Sum(i int) (uint64, error) { return sumRow(&l.list[i], &l.sum, l.read) }
 
 // sentRows is each row's sum in the last few lists writeJSONRows sent, by
 // the answer's tag, oldest first: a few of each route's, for a window and a
@@ -5351,6 +5359,12 @@ func fail(rw http.ResponseWriter, err error) {
 	if errors.As(err, &noHandler) {
 		out["code"], out["app"], out["exe"], out["said"] = "no_link_handler", noHandler.App, noHandler.Exe, linkSaid[noHandler.Exe != ""]
 	}
+	// Lody's own command, which adds magpie where there is no app to open a
+	// link, as on a server
+	var lodyImport *agent.LodyImportError
+	if errors.As(err, &lodyImport) {
+		out["code"], out["app"], out["command"], out["why"], out["said"] = "lody_import", "Lody", lodyImport.Command, lodyImport.Said, lodySaid(lodyImport)
+	}
 	// a save refused because a folder on the way to magpie's own isn't the
 	// user's: the window offers to make it theirs again
 	if permissionDenied(err) {
@@ -5548,8 +5562,8 @@ func editRedactRule(rules []redact.Rule, at int, was, to redact.Rule) ([]redact.
 
 // bindUsage is the user's UsageBound with from's cards shown inside to's
 // on the Overview, or on their own again when to is "". One level only: a
-// provider is not bound to itself, to one bound on, nor while others are
-// shown inside its own card.
+// provider is not bound to itself nor to one bound on, and the ones shown
+// inside from's own card go inside to's with it.
 func bindUsage(m map[string]string, from, to string) (map[string]string, error) {
 	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
 	if from == "" {
@@ -5571,7 +5585,7 @@ func bindUsage(m map[string]string, from, to string) (map[string]string, error) 
 	}
 	for k, v := range out {
 		if v == from {
-			return nil, fmt.Errorf("%s shows %s inside its card", from, k)
+			out[k] = to
 		}
 	}
 	out[from] = to
@@ -5740,6 +5754,27 @@ func sizeName(n int64) string {
 var linkSaid = map[bool]string{
 	false: "Nothing on this computer opens {app}'s links, so {app} didn't open: open {app} once or install it again, then click Add magpie again",
 	true:  "Nothing on this computer opens {app}'s links, so {app} didn't open: open {app} once or install it again, then click Add magpie again ({exe})",
+}
+
+// lodyAddedSaid is said when Lody's own command added magpie; lodyNoneSaid,
+// lodyWhySaid and lodyKeySaid when it didn't (agent.LodyImportError). They
+// are i18n.js keys like linkSaid's, with {app}, {command} and {why} filled
+// from the reply.
+const (
+	lodyAddedSaid = "Added magpie to {name}"
+	lodyNoneSaid  = "Nothing on this computer opens {app}'s links. With the {app} app here, open it once, then click Add magpie again; on a server, run {command}"
+	lodyWhySaid   = "{app} didn't add magpie: {why}. To try it yourself, run {command}"
+	lodyKeySaid   = "{app} can't add magpie while the gateway asks this computer's agents for a key: {app}'s import has no place for one"
+)
+
+func lodySaid(e *agent.LodyImportError) string {
+	switch {
+	case e.Key:
+		return lodyKeySaid
+	case e.Said != "":
+		return lodyWhySaid
+	}
+	return lodyNoneSaid
 }
 
 // appOutJSON is Codex on magpie while its ChatGPT account is used up: the

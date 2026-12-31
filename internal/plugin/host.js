@@ -39,6 +39,13 @@ import { Duplex } from "node:stream"
 import tls from "node:tls"
 import { pathToFileURL } from "node:url"
 
+// What magpie set for this Bun alone (oneTranspiler in host.go) is not for
+// the programs the plugins start.
+if (process.env.MAGPIE_HOST_ONLY) {
+  delete process.env[process.env.MAGPIE_HOST_ONLY]
+  delete process.env.MAGPIE_HOST_ONLY
+}
+
 const rpcWrite = process.stdout.write.bind(process.stdout)
 
 // Everything the child writes goes through one ordered queue: a line goes out
@@ -2766,12 +2773,14 @@ async function runTool({ spec, name, args, ms, agent, skills, skillsError }, sig
 // ---- web search APIs --------------------------------------------------------
 //
 // A plugin's search hook adds web search APIs to magpie's own list (Tavily,
-// Brave, …): {search: {<id>: {name, keysURL?, keyOptional?, url?, execute}}}.
+// Brave, …): {search: {<id>: {name, keysURL?, keyOptional?, key?, url?, execute}}}.
 // execute({query, count, key, url}, ctx) returns the pages found:
 // [{title, url, text?, age?}] (or {results: [...]}). A throw with a numeric
 // status (401, 402, 403, 429…) is the API refusing the key, which magpie
 // rests as it does a built-in's; retryAfter is its Retry-After.
 // magpie keeps the keys, order and limits, and masks the query before it.
+// key: false says the entry takes no key (its plugin's page has what it needs,
+// say): it is added with none, and Settings asks for none.
 //
 // An entry may name auth: "<provider id>", one this plugin's auth hook
 // signs in to (a model provider, or an auth hook with no models of its
@@ -2810,6 +2819,7 @@ function searchList(spec) {
       name: typeof def.name === "string" && def.name ? def.name : id,
       ...(typeof def.keysURL === "string" && /^https?:\/\//.test(def.keysURL) ? { keysURL: def.keysURL } : {}),
       ...(def.keyOptional === true ? { keyOptional: true } : {}),
+      ...(def.key === false ? { noKey: true } : {}),
       ...(def.url === true ? { needURL: true } : {}),
       ...(searchAuthOf(spec, def) ? { auth: def.auth } : {}),
       ...(typeof def.read === "function" ? { reads: true } : {}),
@@ -4793,18 +4803,34 @@ async function renewLocked(provider, key, a, was) {
 
 // ---- requests ----------------------------------------------------------------
 
+// NO_SERVER begins the error of a request for a provider no plugin here
+// signs in to (noServer in unloaded.go).
+const NO_SERVER = "no loaded plugin serves "
+
 // options is what the provider's auth loader returned for the account at
 // key, run once per sign-in as OpenCode runs it once per start. Run in
 // the account's scope, whatever the loader keeps (its fetch) saves to it.
 async function options(provider, key) {
+  // no plugin here signs in to provider: the one that does failed as it
+  // loaded, or its folder couldn't be read (magpie still lists the
+  // provider, from what it kept of it). Its fetch and its base URL are the
+  // plugin's to say, so the request has nowhere to go: sent with Bun's own
+  // fetch, the conversation and the account's key went to the address the
+  // plugin's config names, a placeholder its fetch never lets a request
+  // reach (#11746)
+  const served = auths().get(provider)
+  if (!served) throw new Error(NO_SERVER + provider)
   await fresh(provider, key)
   // read first: a sign-in another magpie saved since drops the loader
   // made from the one before (noteAuth)
   const stored = readAuth()[key]
   if (loaders.has(key)) return loaders.get(key)
-  const a = auths().get(provider)?.auth
+  const a = served.auth
+  // an account signed out since the request picked it: its loader, whose
+  // fetch the request is for, has no sign-in to run on
+  if (a.loader && !stored) throw new Error(`${provider}: this account is signed out, so its request was not sent`)
   let opts = {}
-  if (a?.loader && stored) {
+  if (a.loader) {
     const p = await infoOf(provider, key)
     opts = (await inScope(provider, key, () => a.loader(async () => authCopy(key), JSON.parse(JSON.stringify(p))))) ?? {}
   }
@@ -5232,13 +5258,15 @@ function callerOf(headers) {
 
 async function fetchAs(id, record, key, params) {
   const { controller: ctl, gate } = record
-  const { provider, model, npm, url, method, headers, body, session } = params
+  const { provider, model, npm, url, method, headers, body, session, bare } = params
   // the sign-in as the request found it, before its loader or magpie
   // renewed it: a 401 is judged against it (staleAccess)
   const before = key ? readAuth()[key] : undefined
   let replyURL
   try {
-    const o = await options(provider, key)
+    // a request of magpie's own (FetchRequest.Bare) is for no plugin's
+    // provider: Bun's fetch sends it as it is
+    const o = bare ? {} : await options(provider, key)
     checkFetch(record)
     const h = new Headers()
     for (const [k, v] of Object.entries(sdkHeaders(npm, o.apiKey))) h.set(k, v)
@@ -5560,6 +5588,11 @@ rl.on("line", (line) => {
     gatewayInflight.get(id)?.abort()
     signInInflight.get(id)?.abort()
     rpcInflight.get(id)?.abort()
+    return
+  }
+  // magpie asks whether this thread is free (stuck.go): that it is read says so
+  if (msg.method === "ping") {
+    send({ event: "pong" })
     return
   }
   if (msg.method === "born") {

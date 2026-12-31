@@ -715,6 +715,15 @@ const (
 	// command through (plugin.UnsafeError), and is sent nothing until it is
 	// updated — nothing reached the provider, so nobody rests
 	failUnsafe = "plugin_unsafe"
+	// failNotLoaded: the plugin host runs without the provider's plugin,
+	// which failed as it loaded or couldn't be read (plugin.NotLoadedError,
+	// #11746) — nothing left this computer, so nobody rests
+	failNotLoaded = "plugin_not_loaded"
+	// failStuck: a plugin, this provider's or another's, held the host they
+	// all run in, and magpie ended it (plugin.ErrHostStuck) — nobody rests,
+	// and no other plugin's account is asked the same at once: what the
+	// request says may be what a plugin was held by
+	failStuck = "plugin_stuck"
 )
 
 // pluginHostNoRoom reports whether a failed reply is magpie's own local plugin
@@ -726,9 +735,11 @@ func pluginHostNoRoom(status int, body []byte) bool {
 
 // pluginHostFail is why magpie's own plugin host didn't take a call, "" for
 // any other failed reply: no slot free (failLocalCapacity), no Bun to run
-// on yet (failRuntime), or a version of the plugin with a hole (failUnsafe).
-// Every account of it would have met the same, and no vendor was asked, so
-// none rests for it.
+// on yet (failRuntime), a version of the plugin with a hole (failUnsafe),
+// a plugin that didn't load (failNotLoaded), or the host ended because a
+// plugin held it (failStuck).
+// Every account of it would have met the same, and it is no vendor's word,
+// so none rests for it.
 //
 // Read as the account's own 502, a Bun being downloaded again rested each
 // WorkBuddy account in turn, and they were still set aside once it was there
@@ -741,6 +752,10 @@ func pluginHostFail(status int, body []byte) string {
 		return failRuntime
 	case status == http.StatusServiceUnavailable && bodyHas(body, plugin.UnsafeWords):
 		return failUnsafe
+	case status == http.StatusServiceUnavailable && bodyHas(body, plugin.NotLoadedWords):
+		return failNotLoaded
+	case status == http.StatusServiceUnavailable && bodyHas(body, plugin.ErrHostStuck.Error()):
+		return failStuck
 	}
 	return ""
 }
@@ -748,21 +763,23 @@ func pluginHostFail(status int, body []byte) string {
 // pluginHostErr is pluginHostFail for the error itself, before it is a reply.
 func pluginHostErr(err error) bool {
 	var noBun *plugin.BunNotReadyError
-	return errors.Is(err, plugin.ErrTooManyCalls) || errors.As(err, &noBun) || pluginUnsafeErr(err)
+	return errors.Is(err, plugin.ErrTooManyCalls) || errors.Is(err, plugin.ErrHostStuck) || errors.As(err, &noBun) || pluginAloneErr(err)
 }
 
-// pluginUnsafeErr is pluginHostErr for a plugin held back for its hole.
-func pluginUnsafeErr(err error) bool {
+// pluginAloneErr is pluginHostErr for a fault of one plugin's: a hole it is
+// held back for, or a load that failed.
+func pluginAloneErr(err error) bool {
 	var unsafe *plugin.UnsafeError
-	return errors.As(err, &unsafe)
+	var notLoaded *plugin.NotLoadedError
+	return errors.As(err, &unsafe) || errors.As(err, &notLoaded)
 }
 
 // pastHost is who of the candidates left may still answer after magpie's
 // plugin host didn't take c's call for why: any but a plugin's, as they
-// share the host, or, for a plugin with a hole (failUnsafe), any but c's
-// own provider's.
+// share the host, or, for a plugin with a hole or one that didn't load
+// (failUnsafe, failNotLoaded), any but c's own provider's.
 func pastHost(why string, left []candidate, c *candidate) []candidate {
-	if why == failUnsafe {
+	if why == failUnsafe || why == failNotLoaded {
 		return elsewhere(left, c)
 	}
 	return nonPluginCandidates(left)
@@ -2624,10 +2641,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// 451 is read (a System One group, a stream's late error frame)
 		return Rest{Why: failRefused, Status: status, By: "off", Until: now}
 	}
-	if host := pluginHostFail(status, body); host != "" || why == failLocalCapacity || why == failRuntime || why == failUnsafe {
+	if host := pluginHostFail(status, body); host != "" || why == failLocalCapacity || why == failRuntime || why == failUnsafe || why == failNotLoaded || why == failStuck {
 		// magpie's own plugin host, out of slots (#10946), without its
-		// Bun (#11615) or holding back a plugin with a hole: nothing
-		// reached the provider, so never rest or count failures
+		// Bun (#11615), holding back a plugin with a hole, without the
+		// plugin (#11746) or ended as stuck: not the provider's doing, so
+		// never rest or count failures
 		return Rest{Why: cmp.Or(host, why), Status: status, By: "off", Until: now}
 	}
 	if agyToolsUnloaded(&c, body) {
@@ -4692,6 +4710,7 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 	if st.BySpeed {
 		// a map lookup each (speed.go): what was measured as answers
 		// ended, never the usage history
+		speeds.look()
 		wg.speed = map[string][3]float64{}
 		for i := range cs {
 			c := &cs[i]

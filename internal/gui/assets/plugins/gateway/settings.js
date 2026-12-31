@@ -423,7 +423,7 @@ function renderMTLS(s) {
 // CA's row saves it to Downloads, and the rows under it say how another
 // computer fetches and trusts it. Asked of its own route (https.go), as
 // Browser access is.
-let httpsState = null, httpsAsking = false;
+let httpsState = null, httpsAsking = false, httpsDrawn = "";
 // the Network part shown, however it came to show (a tab, a key, a link
 // to one of its rows), asks for the rows it holds
 {
@@ -463,6 +463,12 @@ function renderHTTPS(s, asked) {
   const h = httpsState;
   if (!s || !h) return void box.replaceChildren();
   const far = s.lan || s.onNetwork;
+  // the same rows stay: each search that shows or hides the part comes here,
+  // and rows drawn anew had it search again. An answer always draws, as a
+  // switch turned down goes back
+  const says = JSON.stringify([document.documentElement.lang, !!far, lanSelectedURL, h]);
+  if (!asked && says === httpsDrawn && box.firstChild) return;
+  httpsDrawn = says;
   const post = (what, body) => writingPrefs(api("settings/https" + what, body))
     .then((nh) => {
       httpsState = nh; renderHTTPS(prefs, true);
@@ -980,6 +986,9 @@ function joinLink(s, box, url) {
 // browser without it gets nothing. The app's windows alone draw it; a
 // browser on the page can't turn it off under itself.
 let webPageState = null, webPagePort = null;
+// Network and sharing opened first shows with the rows its reads bring in
+// (setHold in app.js): Browser access or the passkeys, and Another magpie
+const netHold = (p) => setTab === "network" ? setHold(p) : p;
 // Each draw asks again, as a port another program held can come free; the
 // answer draws without asking.
 function renderWebPage(asked) {
@@ -988,10 +997,10 @@ function renderWebPage(asked) {
   head.hidden = box.hidden = web;
   // in a browser on the page, its passkeys stand in its place (passkeys.js)
   if (web) {
-    if (!asked) window.renderPasskeys ? renderPasskeys() : import(new URL("passkeys.js", document.baseURI).href).then(() => renderPasskeys(), () => {});
+    if (!asked) netHold(window.renderPasskeys ? renderPasskeys() : import(new URL("passkeys.js", document.baseURI).href).then(() => renderPasskeys(), () => {}));
     return;
   }
-  if (!asked) api("web-page").then((r) => { webPageState = r; renderWebPage(true); }).catch(() => {});
+  if (!asked) netHold(api("web-page").then((r) => { webPageState = r; renderWebPage(true); }).catch(() => {}));
   const s = webPageState;
   if (!s) return;
   const set = (body) => writingPrefs(api("web-page", body))
@@ -1076,7 +1085,7 @@ function renderRemote(asked) {
   if (!box) return;
   head.hidden = box.hidden = web;
   if (web) return;
-  if (!asked) api("remote").then((r) => { remoteState = r; renderRemote(true); }).catch(() => {});
+  if (!asked) netHold(api("remote").then((r) => { remoteState = r; renderRemote(true); }).catch(() => {}));
   const s = remoteState;
   if (!s) return;
   const row = (name, ...tools) => {

@@ -189,6 +189,7 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 	wrote := map[string][]string{}
 	startup := map[string]map[string]float64{}
 	calls := map[string]map[string]float64{}
+	direct := map[string]map[string][]string{}
 	for _, rel := range slices.Sorted(func(yield func(string) bool) {
 		for r := range files {
 			if !yield(r) {
@@ -203,8 +204,8 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 		abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
 		f := &mcpFile{Path: abs, Format: format, NoCmdRefs: rel == projectMCPFiles["droid"].rel}
 		had := p.Wrote[rel]
-		was := func(name string) timesWrote { return wroteOf(p.Startup[rel], p.Calls[rel], name) }
-		now := map[string]timesWrote{}
+		was := func(name string) entryWrote { return wroteOf(p.Startup[rel], p.Calls[rel], p.Direct[rel], name) }
+		now := map[string]entryWrote{}
 		err := p.inside(abs)
 		var entries map[string]map[string]any
 		if err == nil {
@@ -219,6 +220,9 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 				}
 				if v := p.Calls[rel]; v != nil {
 					calls[rel] = v
+				}
+				if v := p.Direct[rel]; v != nil {
+					direct[rel] = v
 				}
 			}
 			continue
@@ -237,6 +241,7 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 				now[name] = was(name)
 			}
 		}
+		var keyKept *error // asked once for the file, and only for a key
 		for _, s := range want[rel] {
 			s := withWrote(f.withCmdVars(s), was(s.Name))
 			old := entries[s.Name]
@@ -248,6 +253,25 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 				if cur, ok := f.current(s.Name, old, s); ok && cur.same(s) && !f.behind(s, old) {
 					mine = append(mine, s.Name)
 					now[s.Name] = f.written(s, old)
+					continue
+				}
+			}
+			if newKeys(s, old) {
+				// a key goes into no file the project's git keeps
+				if keyKept == nil {
+					err := p.keyKept(rel, !exists(abs) || slices.Contains(p.MadeFiles, rel))
+					keyKept = &err
+				}
+				if err := *keyKept; err != nil {
+					what := "mcp:" + s.Name
+					if s.Name == HubEntry { // magpie's own entry has no row to say it on
+						what = ""
+					}
+					fail(what, err)
+					if old != nil {
+						mine = append(mine, s.Name)
+						now[s.Name] = was(s.Name)
+					}
 					continue
 				}
 			}
@@ -272,13 +296,15 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 			now[s.Name] = f.written(s, old)
 		}
 		sort.Strings(mine)
-		if st, c := splitWrote(now); st != nil || c != nil {
-			if st != nil {
-				startup[rel] = st
-			}
-			if c != nil {
-				calls[rel] = c
-			}
+		st, c, d := splitWrote(now)
+		if st != nil {
+			startup[rel] = st
+		}
+		if c != nil {
+			calls[rel] = c
+		}
+		if d != nil {
+			direct[rel] = d
 		}
 		if len(mine) > 0 {
 			wrote[rel] = mine
@@ -314,6 +340,10 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail, unfi
 		calls = nil
 	}
 	p.Calls = calls
+	if len(direct) == 0 {
+		direct = nil
+	}
+	p.Direct = direct
 	sort.Strings(p.MadeFiles)
 }
 

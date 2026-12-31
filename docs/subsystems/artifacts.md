@@ -201,8 +201,11 @@ call for good.
 
 The server's `instructions` and the publish tool's description tell the
 agent when to make one: whenever a page would be clearer than text, or the
-user would use the page rather than only read it. They say neither magpie's
-limits nor a vendor's. Their first sentence carries the trigger (every HTML
+user would use the page rather than only read it. The tool's description
+sends a large page through a file (`file_path`) and keeps `html` for a small
+one: a page inlined in the call shows nothing until the whole call is
+written, in an agent that shows a call only when it is complete (#12044).
+They say neither magpie's limits nor a vendor's. Their first sentence carries the trigger (every HTML
 page, chart, tool or game made for the user goes to `publish_artifact`):
 Codex 0.172 defers MCP tools behind `tool_search` and shows a server only as
 the first ~250 characters of its instructions, so a trigger later in the
@@ -1682,7 +1685,17 @@ What the link's page does with them (asked for by GeorgeGogoC on X), in
   versions.
 - Bounds (live.js): 2,000 characters a comment, 1,000 comments a link and
   200 of one visitor's, 300 writes an hour an address, 80 characters of a
-  place's label and 512 of its quote. A visitor deletes their own; the
+  place's label and 512 of its quote. What a visitor writes keeps no
+  character that is drawn as nothing or turns the text around, tag
+  characters and variation selectors that spell a word among them, unless
+  it shapes the one before it (an emoji's look, a joiner in Persian):
+  `HIDDEN` in `live.js`, `Shown` in `visitors.go` for a local link's and
+  for what an older site kept, and once more in `visitorPrompt`, so the
+  owner's agent reads what the owner did (`TestVisitorTextShowsAll`,
+  `TestVisitorPromptHidesNothing`, "a comment keeps nothing hidden"). A
+  comment the viewer posts themselves is kept the same way, since a page
+  may write it for them (`CheckCommentText`, `TestCommentHidesNothing`). A
+  visitor deletes their own; the
   owner deletes any, or all of one visitor's (`purge`). Whoever started a
   thread resolves it, or the owner.
 - `list` answers `seq`, a count of all that was written, resolved or

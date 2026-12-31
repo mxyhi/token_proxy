@@ -46,6 +46,30 @@ type RemoteRoute struct {
 	Key string `json:"key,omitempty"`
 }
 
+// noteRemoteStreamError runs only for a failure read from the remote
+// stream. A locally generated error for an empty or broken stream looks
+// the same to holdWriter.scan, but the remote never gave its verdict.
+// said is the event's own words, its code among them.
+func noteRemoteStreamError(w http.ResponseWriter, p provider.Provider, header http.Header, said string) {
+	if !p.IsRemoteMagpie() || remoteTellsNext(said) {
+		return
+	}
+	if header.Get(providerHeader) == "" && !strings.EqualFold(strings.TrimSpace(header.Get("X-Should-Retry")), "false") {
+		return
+	}
+	if h := holdOf(w); h != nil {
+		h.noRetry = true
+	}
+}
+
+// remoteTellsNext reports a remote's stream error that is xAI's bare
+// permission-denied, with no line of a magpie's on what it means. The
+// remote holds the conversation from then on (xaiHeldError): asked again,
+// it says so itself and why, and xAI isn't sent the request.
+func remoteTellsNext(said string) bool {
+	return xaiNoPermission.MatchString(said) && !xaiConvLine.MatchString(said)
+}
+
 type thereSinkKey struct{}
 
 // thereSink takes what the replies of a try's Remote magpie say of its

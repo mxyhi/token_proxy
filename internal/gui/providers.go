@@ -2663,11 +2663,6 @@ func moveContext(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 }
 
-// sponsorMail is where the Add sheet's "Become a sponsor" writes to, the
-// same address and subject as usemagpie.ai's; /api/open opens this one
-// mailto: link and no other
-const sponsorMail = "mailto:yetoneful@gmail.com?subject=Sponsoring%20magpie"
-
 // appLink hands an app's import link over once something here opens it
 // (agent.OpenAppLink); tests stand in for the system's answer.
 var appLink = agent.OpenAppLink
@@ -3285,7 +3280,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// FreeOnly, for save: the editor's Free only, kept with no
 			// model picked; a save that leaves it out keeps it
 			FreeOnly *bool `json:"freeOnly"`
-			// ListOff, for save: Fetch the model list unticked; a save
+			// ListOff, for save and model preview: Fetch the model list unticked; a save
 			// that leaves it out keeps it
 			ListOff *bool `json:"listOff"`
 			// Hours, for off: switched off for that many hours, then on
@@ -5044,6 +5039,26 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if req.Typed {
 				ask = withCerts(typed(*p, in, req.Decisions, req.Proxy, req.InsecureTLS, req.HTTP1), p, req.ClientCert, req.ClientKey, req.ServerCA, req.ServerPin, req.Resolve, req.Addresses)
 			}
+			// Re-enabled before Save (#11022). Preview the list with the
+			// saved key and typed endpoints. Refetch would update the live
+			// catalog and could drop saved picks even if the user cancels.
+			if req.Typed && p.ListsOff() && req.ListOff != nil && !*req.ListOff {
+				ask.ListOff = false
+				ms, err := ask.List(ctx)
+				if err != nil {
+					fail(rw, provider.WithRemoteReachHint(ask, err))
+					return
+				}
+				preview := make([]modelJSON, 0, len(ms))
+				for _, m := range ms {
+					preview = append(preview, modelJSON{ID: m.ID, Name: m.Name})
+				}
+				writeJSON(rw, struct {
+					Count   int         `json:"count"`
+					Preview []modelJSON `json:"preview"`
+				}{len(preview), preview})
+				return
+			}
 			// the list before, for how the fetched one differs from it
 			before, had := p.ListedIDs()
 			ctx, keys := provider.CountKeysRead(ctx)
@@ -5853,10 +5868,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		var in struct{ URL string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		// and System Settings' Login Items, where Open at login is allowed
-		// again: that one pane, not System Settings' scheme at large; and
-		// the Add sheet's "Become a sponsor", that one address, not mailto:
-		if in.URL == sponsorMail || strings.HasPrefix(in.URL, "https://") || strings.HasPrefix(in.URL, "http://") || strings.HasPrefix(in.URL, agent.CindyScheme) || strings.HasPrefix(in.URL, agent.LodyScheme) || strings.HasPrefix(in.URL, agent.AionUiScheme) || strings.HasPrefix(in.URL, agent.CherryStudioScheme) || in.URL == autostart.LoginItemsURL {
-			open := w.OpenURL
+		// again: that one pane, not System Settings' scheme at large
+		if strings.HasPrefix(in.URL, "https://") || strings.HasPrefix(in.URL, "http://") || strings.HasPrefix(in.URL, agent.CindyScheme) || strings.HasPrefix(in.URL, agent.LodyScheme) || strings.HasPrefix(in.URL, agent.AionUiScheme) || strings.HasPrefix(in.URL, agent.CherryStudioScheme) || in.URL == autostart.LoginItemsURL {
+			open, said := w.OpenURL, ""
 			// an app's import link is handed over only when something
 			// here opens it: the system says nothing when nothing does,
 			// and Add magpie did nothing at all (sungt, 10-29)
@@ -5864,14 +5878,25 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			switch {
 			case strings.HasPrefix(in.URL, agent.LodyScheme):
 				// Lody on Linux is run with the link, which xdg-open
-				// turned away (agent.OpenLody)
-				open = func(u string) error { return agent.OpenLody(u, app) }
+				// turned away; on a server its own command adds magpie,
+				// with nothing left to confirm (agent.OpenLody)
+				open = func(u string) error {
+					added, err := agent.OpenLody(u, app)
+					if added {
+						said = lodyAddedSaid
+					}
+					return err
+				}
 			case strings.HasPrefix(in.URL, agent.CindyScheme), strings.HasPrefix(in.URL, agent.AionUiScheme), strings.HasPrefix(in.URL, agent.CherryStudioScheme):
 				open = app
 			}
 			// Open again on a sign-in says why it didn't open (#2043)
 			if err := open(in.URL); err != nil {
 				fail(rw, err)
+				return
+			}
+			if said != "" {
+				writeJSON(rw, map[string]string{"said": said})
 				return
 			}
 		}

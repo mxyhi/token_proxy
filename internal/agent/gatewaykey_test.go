@@ -309,6 +309,10 @@ func TestMigratedAgentUsesEnabledLocalKey(t *testing.T) {
 	if !ourKey(secret) || !keeping().ours(secret) || gateway.ClientToken() != secret || gateway.TokenFor("image") != secret || gateway.OwnKeyFor("image") != secret {
 		t.Fatal("local tool received a placeholder key")
 	}
+	// A config saved before migration can still name the old keyless agent.
+	if keyLetIn("magpie-opencodereview", gateway.Token+"-"+ocrID) {
+		t.Fatal("keyless alias counted as accepted after migration")
+	}
 	for _, base := range []string{"http://127.0.0.1:9208", "http://localhost:9208"} {
 		if ClientKeyAt(base) != secret {
 			t.Fatal("local tool did not receive the migrated gateway key")

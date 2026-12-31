@@ -97,7 +97,7 @@ func init() {
 	// names, as the built-in does: the homes stay where they are.
 	movers["grok"] = &mover{
 		pkg:    "@magpie-community/opencode-grok-auth",
-		min:    "0.2.19", // 0.2.19: a tool schema whose $refs multiply is held to a bound, so it no longer holds up the plugin host; 0.2.16: a replayed custom_tool_call or tool search item without an id gets one made from its call_id, which Grok requires (plugins#2150); the reasons for earlier mins are in this line's git history
+		min:    "0.2.22", // 0.2.22: an account synced from another computer finds its sign-in here; 0.2.19: a tool schema whose $refs multiply is held to a bound, so it no longer holds up the plugin host; 0.2.16: a replayed custom_tool_call or tool search item without an id gets one made from its call_id, which Grok requires (plugins#2150); the reasons for earlier mins are in this line's git history
 		agents: []string{"grok"},
 		out: func() ([]Moving, error) {
 			var out []Moving
@@ -139,7 +139,7 @@ func init() {
 
 	movers[CommandCodePlanID] = &mover{
 		pkg:    "@magpie-community/opencode-commandcode-auth",
-		min:    "0.1.42", // 0.1.42: Go's requests say command-code 1.100.3, the version npm has (plugins#3112); 0.1.41: a tool schema whose $refs multiply is held to a bound, so it no longer holds up the plugin host; 0.1.40: a tool name comes in without the white space round it (plugins#3002); 0.1.39: a streamed reply that breaks off is an error for an agent that doesn't speak Chat itself, so Claude Code and Codex ask again (jjaychen1e, plugins#2685); 0.1.38: a Codex thread with custom tool calls compacts; earlier mins in git history
+		min:    "0.1.46", // 0.1.46: a WebP says how large it is before it is decoded; 0.1.42: Go's requests say command-code 1.100.3, the version npm has (plugins#3112); 0.1.41: a tool schema whose $refs multiply is held to a bound, so it no longer holds up the plugin host; 0.1.40: a tool name comes in without the white space round it (plugins#3002); 0.1.39: a streamed reply that breaks off is an error for an agent that doesn't speak Chat itself, so Claude Code and Codex ask again (jjaychen1e, plugins#2685); 0.1.38: a Codex thread with custom tool calls compacts; earlier mins in git history
 		agents: []string{CommandCodePlanID},
 		out: func() ([]Moving, error) {
 			var out []Moving

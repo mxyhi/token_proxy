@@ -30,6 +30,26 @@ import (
 	"github.com/yetone/magpie/internal/usage"
 )
 
+// longerUAFirst is known with each agent whose User-Agent goes on from
+// another's put before that one. usage takes the first agent whose UA a
+// product's name begins with, and "opencodereview" is Open Code Review's,
+// though OpenCode's ("opencode") begins it too.
+func longerUAFirst(known []usage.Known) []usage.Known {
+	var out []usage.Known
+	for _, k := range known {
+		at := slices.IndexFunc(out, func(o usage.Known) bool {
+			return slices.ContainsFunc(k.UA, func(long string) bool {
+				return slices.ContainsFunc(o.UA, func(ua string) bool { return len(long) > len(ua) && strings.HasPrefix(long, ua) })
+			})
+		})
+		if at < 0 {
+			at = len(out)
+		}
+		out = slices.Insert(out, at, k)
+	}
+	return out
+}
+
 // The gateway knows each agent's requests by what this package says of it.
 func init() {
 	usage.Agents = func() []usage.Known {
@@ -37,7 +57,7 @@ func init() {
 		for _, a := range Clients() {
 			out = append(out, usage.Known{ID: a.ID, Name: a.Name, Names: append([]string{a.ID}, a.Aliases...), UA: a.UA})
 		}
-		return out
+		return longerUAFirst(out)
 	}
 	// the model that checks a Claude Code's actions in Manual mode
 	gateway.ClaudeCheckFor = claudeCheckFor
@@ -590,7 +610,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		aionui(),
 		cherryStudio(home),
 		lody(home),
-	}, append(append(append(ompProfiles(home), qwenpawAgents(home)...), hermesProfileAgents(home)...), claudeDirAgents(home)...)...)
+	}, append(append(append(append(ompProfiles(home), miniMaxProfiles(home)...), qwenpawAgents(home)...), hermesProfileAgents(home)...), claudeDirAgents(home)...)...)
 }
 
 // ---- accessors -------------------------------------------------------------
@@ -2603,6 +2623,17 @@ func crushIn(at place) *Agent {
 // crushAt is Crush with its config at path and its data file at data,
 // reaching the gateway as at does.
 func crushAt(at place, path, data string) *Agent {
+	// Windows keeps the provider and the picks in the same crush.json.
+	// Give them the same draft, including across Disconnect's fields (#11639).
+	if path == data {
+		return oneWrite(at, func() {}, func(at place, files []string) *Agent {
+			return crushOn(at, files[0], files[0])
+		}, path)
+	}
+	return crushOn(at, path, data)
+}
+
+func crushOn(at place, path, data string) *Agent {
 	// a type the user set for magpie's provider is theirs (protocolKept)
 	provider := theirsKept(path, "providers."+magpieID, protocolKept(path, "providers."+magpieID, "type", crushServed,
 		func() any { return magpieProviderJSONAt("crush", "crush", at.gw()) }), "models")
@@ -2617,6 +2648,10 @@ func crushAt(at place, path, data string) *Agent {
 	setPick := func(kvs ...edit.KV) error {
 		// Crush keeps API keys in its data file, so one magpie is first to
 		// make is made readable by its owner only
+		if data == path {
+			edit.Private(data)
+			return set(kvs...)
+		}
 		if _, err := os.Lstat(data); errors.Is(err, fs.ErrNotExist) {
 			if err := os.MkdirAll(filepath.Dir(data), 0o755); err != nil {
 				return err

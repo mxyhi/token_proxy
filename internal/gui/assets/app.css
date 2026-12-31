@@ -923,7 +923,10 @@ body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #v
 /* a view takes focus (tabIndex -1) only so the keys scroll it after a click;
    a ring round the whole list there marks nothing a reader can act on (#1601) */
 .view:focus { outline: none; }
-.view > .view-room { flex: none; pointer-events: none; } /* see "where the reader is" */
+/* see "where the reader is"; never the browser's scroll anchor: WebKit took
+   it for one and went down with it as a longer page came in above it, so
+   Settings' About opened at its end */
+.view > .view-room { flex: none; pointer-events: none; overflow-anchor: none; }
 /* Windows and Linux draw a classic scrollbar, arrows and all; a thin rounded
    thumb instead, like the overlay one macOS shows (left as it is there) */
 :where(body:not(.mac)) ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
@@ -5839,6 +5842,16 @@ body.panel #find { display: none; }
 .slot-error .sub { margin-top: 2px; color: var(--fg-2); overflow-wrap: anywhere; }
 /* a community plugin's page (pluginpages.js): its frame fills the page */
 .view.plugin-page { padding: 0; }
+/* WKWebView misses a display:none frame when the text size changes. On
+   return it paints at the old scale, leaving white along two edges (#2800).
+   Hidden plugin pages stay laid out, out of the flow and out of reach, so
+   the window's zoom reaches them and what they hold is kept. They stay
+   where the page is: a frame moved off the window has its timers slowed. */
+body.mac .view.plugin-page[hidden] {
+  display: flex !important; position: fixed; top: 0; left: 0;
+  width: var(--plugin-page-width, 100%); height: var(--plugin-page-height, 100%);
+  visibility: hidden; pointer-events: none;
+}
 .plugin-frame { flex: 1; display: block; width: 100%; min-height: 240px; border: 0; background: transparent; }
 .view.plugin-page > .slot-error { margin: 0 12px; }
 /* a plugin's panels in magpie's own pages (P5): each a card, as tall as
@@ -6063,7 +6076,8 @@ input.words.gateway-port { flex: none; width: 110px; font-variant-numeric: tabul
 input.words.search-key, input.words.search-url { flex: 1 1 120px; width: auto; min-width: 0; }
 input.words.remote-url { width: 280px; }
 input.words.remote-key { width: 160px; }
-/* a search API that signs in as a plugin's provider, in the key's place */
+/* a search API that signs in as a plugin's provider, or takes no key, in the
+   key's place */
 .search-signs { flex: 1 1 120px; min-width: 0; font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
 /* a search API's base URL (#1580): on a line of its own under the key */
 .prefs .row.search-add .val.rule-add { flex-wrap: wrap; row-gap: 6px; }
@@ -6303,6 +6317,8 @@ html.theming, html.theming *, html.theming *::before, html.theming *::after { tr
 .action-confirm::backdrop { background: rgba(0, 0, 0, .32); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 .action-confirm h2 { margin: 0 0 12px; font-size: 16px; overflow-wrap: anywhere; }
 .action-confirm p { margin: 0 0 20px; color: var(--fg-2); line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.action-confirm .confirm-also { display: flex; align-items: flex-start; gap: 8px; margin: -6px 0 20px; color: var(--fg-2); font-size: 13px; line-height: 1.5; }
+.action-confirm .confirm-also input { flex: none; margin: 3px 0 0; }
 .action-confirm .bar { display: flex; align-items: center; gap: 10px; margin: 0; }
 /* a page about to open (openKeysPage): its host as the address names it,
    then the whole address, which the reader checks before Open */

@@ -163,6 +163,9 @@ type Library struct {
 	// untouched are the agents' copies takeEdits found unchanged since
 	// magpie made them, for the sync not to look through them again
 	untouched map[string]bool
+	// subsWere are the sub-rules' texts before the change being saved, by
+	// set and name (rememberSubs)
+	subsWere map[string]string
 	// blockedSkills are copies takeEdits couldn't scan, kept in place for
 	// this sync rather than replaced or removed. Keys are physical paths.
 	blockedSkills map[string]bool
@@ -311,6 +314,10 @@ type Applied struct {
 	// entry, in the entry's unit (callKeys): one there other than this is
 	// the user's
 	Calls map[string]float64 `json:"calls,omitempty"`
+	// Direct are, for each server, the tools magpie declared whole in Pi's
+	// entry (its toolExposure, piDirect): one there other than these is the
+	// user's
+	Direct map[string][]string `json:"direct,omitempty"`
 	// Own is, for each server whose entry magpie took out of the agent's
 	// file, what the user had added to it, given back with the entry when
 	// the server is on again (own_fields.go)
@@ -341,7 +348,7 @@ type Applied struct {
 func (a *Applied) empty() bool {
 	return !a.Instructions && a.InstrHash == "" && len(a.MCP) == 0 && len(a.Managed) == 0 && len(a.Skills) == 0 &&
 		len(a.ToolsOff) == 0 && len(a.ToolRules) == 0 && !a.ArtifactOwn && len(a.Hooks) == 0 && len(a.Env) == 0 &&
-		len(a.Subagents) == 0 && len(a.Commands) == 0 && len(a.Rules) == 0 && len(a.InstrFiles) == 0 && len(a.Startup) == 0 && len(a.Calls) == 0 && len(a.Own) == 0 && len(a.Picked) == 0 && !a.Router && len(a.RouterRules) == 0 && len(a.RouterCommands) == 0
+		len(a.Subagents) == 0 && len(a.Commands) == 0 && len(a.Rules) == 0 && len(a.InstrFiles) == 0 && len(a.Startup) == 0 && len(a.Calls) == 0 && len(a.Direct) == 0 && len(a.Own) == 0 && len(a.Picked) == 0 && !a.Router && len(a.RouterRules) == 0 && len(a.RouterCommands) == 0
 }
 
 var mu lock // one change at a time, from the page or the CLI's process

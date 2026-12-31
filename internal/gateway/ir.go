@@ -242,8 +242,7 @@ type Request struct {
 	// translated to an Anthropic upstream (parseTranslated, #4571).
 	clientCache *clientCache
 	// cacheTTL is how long a Claude bridge run started for the request
-	// keeps its prompt cache (claudeRunTTL), which the marks magpie adds
-	// follow (runMark); "" is an hour
+	// keeps its prompt cache (claudeRunTTL); "" is an hour
 	cacheTTL string
 	// askedTTL is the longest TTL the request's own cache marks ask for
 	// (askedCacheTTL), "" for one that marks nothing or came in another API
@@ -802,6 +801,9 @@ type Usage struct {
 	// began (after): its prompt counts are the reply's from now on, a
 	// zero too, as what the earlier one counted is the reply's Deferred
 	restart bool
+	// fellBack: Claude Code's fallback model goes on with a reply
+	// Anthropic's safeguards stopped (noteFellBack)
+	fellBack bool
 	// reasoningContext: the reasoning.context a Responses reply's response
 	// named, "-" for a reasoning object naming none; "" for no reasoning
 	// object at all (reasoning_included.go)

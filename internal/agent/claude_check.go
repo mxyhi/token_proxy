@@ -35,6 +35,7 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/jsonread"
 	"github.com/yetone/magpie/internal/uncpath"
 )
 
@@ -454,9 +455,17 @@ func claudeManagedFiles() []string {
 	return append([]string{f}, more...)
 }
 
+// claudeSettingsMost is the largest settings file read.
+const claudeSettingsMost = 64 << 20
+
 // claudeSettingsRead is a settings file, or a plugin's; empty when it isn't
-// there. An error is one that can't be read, not an empty one.
+// there. An error is one that can't be read, not an empty one. It is asked
+// for files in the folder a session works in, which someone else may have
+// written: a pipe there would hold whoever opens it for ever.
 func claudeSettingsRead(path string) (gjson.Result, error) {
+	if fi, err := os.Stat(path); err == nil && (!fi.Mode().IsRegular() || fi.Size() > claudeSettingsMost) {
+		return gjson.Result{}, fmt.Errorf("%s isn't a file of at most %d MB", path, claudeSettingsMost>>20)
+	}
 	raw, err := edit.Read(path)
 	if err != nil {
 		return gjson.Result{}, err
@@ -465,7 +474,7 @@ func claudeSettingsRead(path string) (gjson.Result, error) {
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return gjson.Result{}, nil
 	}
-	if !gjson.ValidBytes(b) || !gjson.ParseBytes(b).IsObject() {
+	if !jsonread.ValidBytes(b) || !gjson.ParseBytes(b).IsObject() {
 		return gjson.Result{}, fmt.Errorf("%s isn't valid JSON", path)
 	}
 	return gjson.ParseBytes(b), nil

@@ -38,6 +38,7 @@ type DynamicDecision struct {
 	EscalateWhy        string             `json:"escalateWhy,omitempty"` // loop, classifier, retry, outgrown
 	CacheKept          bool               `json:"cacheKept,omitempty"`
 	CacheTokens        int                `json:"cacheTokens,omitempty"`
+	Probe              bool               `json:"probe,omitempty"` // picked to have its speed measured (dynamicProbe)
 	ClassifierBy       string             `json:"classifierBy,omitempty"`
 	ClassifierVia      string             `json:"classifierVia,omitempty"`
 	ClassifierMs       int                `json:"classifierMs,omitempty"`
@@ -57,6 +58,9 @@ type DynamicCandidate struct {
 	Cost    float64 `json:"cost"`
 	Health  float64 `json:"health"`
 	Cache   float64 `json:"cache,omitempty"`
+	// Learned is the part of Quality the user's own turns added or took off
+	// (learnedFit).
+	Learned float64 `json:"learned,omitempty"`
 }
 
 type dynamicSession struct {
@@ -69,7 +73,10 @@ type dynamicSession struct {
 	task        string
 	difficulty  float64
 	lastOutcome string // "", "ok", "loop", "aborted", "error"
+	byProvider  string // who answered last, after any failover
+	byModel     string
 	loopedUnit  string // unit that hit failLoop on previous turn
+	probed      bool   // unitKey was picked to have its speed measured
 	at          time.Time
 }
 
@@ -283,19 +290,6 @@ func fitScore(pr dynamicProfile, task, targetTier, goal string, difficulty float
 	return clamp01(s)
 }
 
-func speedScore(c *candidate, now time.Time) float64 {
-	ttft, tps := speedOf(c, now)
-	sTTFT := 0.60 // neutral prior when unmeasured
-	if ttft > 0 {
-		sTTFT = clamp01(1.0 - math.Log(math.Max(ttft, 500)/500)/math.Log(15000.0/500.0))
-	}
-	sTPS := 0.60
-	if tps > 0 {
-		sTPS = clamp01(tps / 100.0)
-	}
-	return 0.70*sTTFT + 0.30*sTPS
-}
-
 func costScore(u dynamicUnit) float64 {
 	if u.free {
 		return 1.0
@@ -325,8 +319,9 @@ func costScore(u dynamicUnit) float64 {
 
 func scoreDynamicUnit(u dynamicUnit, targetTier, floor, goal, task string, difficulty float64, warmKey string, warmTokens int, allowCache bool, loopedPenalty bool, now time.Time) DynamicCandidate {
 	w := weightsForGoal(goal)
-	sQ := fitScore(u.profile, task, targetTier, goal, difficulty)
-	sS := speedScore(&u.head, now)
+	fit := learnedFit(u.head.p.ID, u.head.model, task, now)
+	sQ := clamp01(fitScore(u.profile, task, targetTier, goal, difficulty) + fit)
+	sS, _, _ := speedGuess(&u.head, now)
 	sC := costScore(u)
 	sH, _, _, _, _ := dynamicHealth(u.head.p.ID, u.head.model, now)
 
@@ -357,6 +352,7 @@ func scoreDynamicUnit(u dynamicUnit, targetTier, floor, goal, task string, diffi
 		Cost:    sC,
 		Health:  sH,
 		Cache:   bCache,
+		Learned: fit,
 	}
 }
 
@@ -552,6 +548,8 @@ func (s *Server) planDynamic(
 		return res
 	}
 	now := dynamicClock()
+	learned.look()
+	speeds.look()
 	goal := g.Dynamic.EffectiveGoal()
 	floor := g.Dynamic.EffectiveFloor()
 	set := settings.Ref()
@@ -584,11 +582,8 @@ func (s *Server) planDynamic(
 	} else {
 		sKey = provider.GroupPrefix + g.ID + "|" + conversationID(in, nil)
 	}
-	res.sessionKey = sKey
 
-	dynSessions.Lock()
-	prev, hadPrev := dynSessions.m[sKey]
-	dynSessions.Unlock()
+	prev, hadPrev := dynamicSessionOf(sKey)
 	if hadPrev && now.Sub(prev.at) > stickKeep {
 		hadPrev = false
 		prev = dynamicSession{}
@@ -628,6 +623,10 @@ func (s *Server) planDynamic(
 		}
 		return res
 	}
+
+	// How a side call goes says nothing of the turn it came between: a
+	// compaction that went well would hide that the turn before it looped.
+	res.sessionKey = sKey
 
 	// 2. Within-turn lock: keep the model & effort chosen at turn start unless
 	//    it was removed by roomy (outgrown context) or unavailable.
@@ -712,6 +711,9 @@ func (s *Server) planDynamic(
 		Before:      bPrev,
 	}
 	verdict := s.classifyDynamic(ctx, g, ms, req, pCtx, text, noAsk)
+	if hadPrev {
+		judgeLast(prev, turn, verdict, now)
+	}
 
 	targetTier, targetEffort := mapDifficultyToTierAndEffort(verdict.Difficulty, verdict.Task, goal)
 
@@ -762,7 +764,11 @@ func (s *Server) planDynamic(
 		}
 	}
 
-	orderIdx, scored := rankDynamicUnits(units, targetTier, floor, goal, verdict.Task, verdict.Difficulty, warmKey, warmTokens, allowCache, avoidUnit, now)
+	// A model that took the turn before to be timed keeps the conversation
+	// only if what was measured makes it the pick: its cache, made in that
+	// one turn, doesn't hold it there.
+	cacheCounts := allowCache && !(hadPrev && prev.probed && prev.unitKey == warmKey)
+	orderIdx, scored := rankDynamicUnits(units, targetTier, floor, goal, verdict.Task, verdict.Difficulty, warmKey, warmTokens, cacheCounts, avoidUnit, now)
 	win := units[orderIdx[0]]
 	cacheKept := allowCache && win.key == warmKey
 
@@ -787,6 +793,17 @@ func (s *Server) planDynamic(
 			orderIdx = slices.Insert(orderIdx, 1, idx)
 			scored = slices.Delete(scored, bestOther, bestOther+1)
 			scored = slices.Insert(scored, 1, sc)
+		}
+	}
+
+	probe := false
+	if !cacheKept && !escalated && req != nil && req.Stream && cands[0].size <= probeBytes {
+		if k := dynamicProbe(g.ID, units, orderIdx, scored, weightsForGoal(goal).wS, floor, now); k > 0 {
+			// the one it takes the turn from is next, should it fail
+			probe, win = true, units[orderIdx[k]]
+			sc := scored[k]
+			orderIdx = moveToFront(orderIdx, orderIdx[k])
+			scored = slices.Insert(slices.Delete(scored, k, k+1), 0, sc)
 		}
 	}
 
@@ -819,6 +836,7 @@ func (s *Server) planDynamic(
 		EscalateWhy:        escWhy,
 		CacheKept:          cacheKept,
 		CacheTokens:        warmTokens,
+		Probe:              probe,
 		ClassifierBy:       verdict.Model,
 		ClassifierVia:      verdict.Via,
 		ClassifierMs:       verdict.Ms,
@@ -837,6 +855,7 @@ func (s *Server) planDynamic(
 		wanted:     res.wanted,
 		task:       verdict.Task,
 		difficulty: verdict.Difficulty,
+		probed:     probe,
 		at:         now,
 	})
 	return res
@@ -872,6 +891,7 @@ func roundCandidate(c DynamicCandidate) DynamicCandidate {
 	c.Cost = round3(c.Cost)
 	c.Health = round3(c.Health)
 	c.Cache = round3(c.Cache)
+	c.Learned = round3(c.Learned)
 	return c
 }
 
@@ -895,6 +915,13 @@ func moveToFront(order []int, want int) []int {
 	out = append(out, order[:i]...)
 	out = append(out, order[i+1:]...)
 	return out
+}
+
+func dynamicSessionOf(key string) (dynamicSession, bool) {
+	dynSessions.Lock()
+	defer dynSessions.Unlock()
+	s, ok := dynSessions.m[key]
+	return s, ok
 }
 
 func saveDynamicSession(key string, s dynamicSession) {
@@ -925,8 +952,9 @@ func saveDynamicSession(key string, s dynamicSession) {
 }
 
 // noteDynamicSessionOutcome records whether a Dynamic turn completed cleanly,
-// looped, was aborted, or errored so the next turn can auto-escalate.
-func noteDynamicSessionOutcome(key, unitKey, fail string, status int, millis int64) {
+// looped, was aborted, or errored so the next turn can auto-escalate, and
+// which model it was that did.
+func noteDynamicSessionOutcome(key, unitKey, providerID, model, fail string, status int, millis int64) {
 	if key == "" {
 		return
 	}
@@ -936,6 +964,7 @@ func noteDynamicSessionOutcome(key, unitKey, fail string, status int, millis int
 	if !ok {
 		return
 	}
+	s.byProvider, s.byModel = providerID, model
 	switch {
 	case fail == failLoop:
 		s.lastOutcome = "loop"

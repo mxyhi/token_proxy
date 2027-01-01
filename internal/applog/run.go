@@ -3,8 +3,10 @@ package applog
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -43,6 +45,7 @@ type runMark struct {
 const (
 	markPrefix = "app."
 	markSuffix = ".run"
+	saidSuffix = ".said" // beside a marker while its line is said (sayOnce)
 )
 
 // markPath is where pid's marker is, in dir.
@@ -121,14 +124,26 @@ func Ended(why string) {
 	_ = os.Remove(markPath(c.dir, c.PID))
 }
 
+// saying is the lines unendedRuns has yet to write.
+var saying sync.WaitGroup
+
 // unendedRuns logs each run whose marker is in dir but whose process is
 // gone, and removes its marker. The log at logPath is read for what the
-// runtime wrote of its crash.
+// runtime wrote of its crash, before it returns (CrashedIn). The lines
+// come later: Windows is asked what it recorded by a child process, 0.1 s
+// and up to 5 for each, and the app's window waited for it. A marker goes
+// with its line, so a run that ends before the answer leaves it to the
+// next start.
 func unendedRuns(dir, logPath string, self int) {
 	names, err := filepath.Glob(filepath.Join(dir, markPrefix+"*"+markSuffix))
 	if err != nil {
 		return
 	}
+	type goneRun struct {
+		runMark
+		marker, crash string
+	}
+	var gone []goneRun
 	var tail []byte
 	for _, name := range names {
 		pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(name), markPrefix), markSuffix))
@@ -154,9 +169,62 @@ func unendedRuns(dir, logPath string, self int) {
 			crashedMu.Lock()
 			crashed = append(crashed, crashTrace(tail, pid))
 			crashedMu.Unlock()
+			crash += crashWhere(tail, pid)
 		}
-		log.Print(unendedLine(m, crash, systemRecord(m)))
-		_ = os.Remove(name)
+		gone = append(gone, goneRun{m, name, crash})
+	}
+	leftSaid(dir)
+	if len(gone) == 0 {
+		return
+	}
+	saying.Go(func() {
+		for _, r := range gone {
+			system := endRecord(r.runMark)
+			if sayOnce(r.marker) {
+				log.Print(unendedLine(r.runMark, r.crash, system))
+			}
+		}
+	})
+}
+
+// sayOnce removes marker for the start that says its line, false when
+// another magpie, started beside this one, says it (#12148). Which one
+// says it can't be told by who removed the marker: two removes of one
+// file at once both succeed on APFS and on NTFS, and so do two renames
+// on NTFS. Only making a file that isn't there yet (O_EXCL) has one
+// winner, so the marker is removed by whoever makes its .said beside
+// it. One left by a start that ended holding it goes after a minute,
+// for the start after that (leftSaid, when the marker went too).
+func sayOnce(marker string) bool {
+	hold := marker + saidSuffix
+	f, err := os.OpenFile(hold, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		if fi, err := os.Stat(hold); err == nil && time.Since(fi.ModTime()).Abs() > time.Minute {
+			_ = os.Remove(hold)
+		}
+		return false
+	}
+	if err == nil {
+		f.Close()
+		defer os.Remove(hold)
+	}
+	// with no .said (a folder it can't be made in), the marker is said
+	// as before, at each start until it can be removed
+	return !errors.Is(os.Remove(marker), fs.ErrNotExist)
+}
+
+// leftSaid removes each .said in dir whose marker is gone, a minute
+// after it was made: its start ended after removing the marker, and no
+// marker brings another start to it.
+func leftSaid(dir string) {
+	names, _ := filepath.Glob(filepath.Join(dir, markPrefix+"*"+markSuffix+saidSuffix))
+	for _, name := range names {
+		if _, err := os.Stat(strings.TrimSuffix(name, saidSuffix)); !errors.Is(err, fs.ErrNotExist) {
+			continue // sayOnce's, or its start's still saying it
+		}
+		if fi, err := os.Stat(name); err == nil && time.Since(fi.ModTime()).Abs() > time.Minute {
+			_ = os.Remove(name)
+		}
 	}
 }
 
@@ -186,11 +254,12 @@ const (
 	procUnknown
 )
 
-// procState and procStarted are pidState and proc.Started; vars for the
-// tests.
+// procState, procStarted and endRecord are pidState, proc.Started and
+// systemRecord; vars for the tests.
 var (
 	procState   = pidState
 	procStarted = proc.Started
+	endRecord   = systemRecord
 )
 
 // tailRead is how much of the log's end is read for a crash.
@@ -220,6 +289,10 @@ func logTail(path string, n int64) []byte {
 var (
 	crashFirst = lazyre.New(`(?m)^(panic: .*|fatal error: .*|runtime: out of memory.*|Exception 0x[0-9a-fA-F]+ .*|unexpected signal .*|SIG[A-Z]+: .*)$`)
 	traceFirst = lazyre.New(`(?m)^(runtime stack:|goroutine \d+ .*\[running\]:\n[^\n]*)$`)
+	// signalLine is the signal, or Windows' exception, a crash came from,
+	// written between its first line and its trace
+	signalLine = lazyre.New(`(?m)^\[signal .*\]$`)
+	traceHead  = lazyre.New(`(?m)^goroutine \d+ .*:$`)
 )
 
 // crashIn is the first line of a crash's trace written after pid's start
@@ -239,6 +312,53 @@ func crashIn(b []byte, pid int) string {
 		}
 	}
 	return ""
+}
+
+// crashWhere is what the log b has beside the first line of pid's crash
+// that tells one crash from another: the signal it came from and the first
+// frame outside Go's runtime of the goroutine that crashed. The trace
+// itself is thousands of lines, and who sends the log's last 200 sends
+// neither (infiniter on Discord). On Windows the signal is the exception's
+// code, which tells a bad address (0xc0000005) from a page of magpie.exe
+// the system couldn't read (0xc0000006): Go's first line is "fatal error:
+// fault" for both.
+func crashWhere(b []byte, pid int) string {
+	i := bytes.LastIndex(b, []byte(fmt.Sprintf(", pid %d, ", pid)))
+	if i < 0 {
+		return ""
+	}
+	t := b[i:]
+	if loc := crashFirst.FindIndex(t); loc != nil {
+		t = t[loc[1]:]
+	}
+	var frames []byte
+	for _, loc := range traceHead.FindAllIndex(t, -1) {
+		if f := t[loc[1]:]; !bytes.HasPrefix(f, []byte("\nruntime/debug.Stack(")) {
+			t, frames = t[:loc[0]], f
+			break
+		}
+	}
+	where := ""
+	if sig := signalLine.Find(t); sig != nil {
+		where = " " + string(sig)
+	}
+	// each frame is two lines: the function with its arguments, and its
+	// file, line and offset
+	lines := strings.SplitN(strings.TrimPrefix(string(frames[:min(len(frames), crashTraceMax)]), "\n"), "\n", 200)
+	for n := 0; n+1 < len(lines) && strings.HasPrefix(lines[n+1], "\t"); n += 2 {
+		fn, file := lines[n], strings.Fields(lines[n+1])
+		if strings.HasPrefix(fn, "created by ") || len(file) == 0 {
+			break
+		}
+		if strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "internal/runtime/") || strings.HasPrefix(fn, "panic(") {
+			continue
+		}
+		if at := strings.LastIndex(fn, "("); at > 0 && strings.HasSuffix(fn, ")") {
+			fn = fn[:at]
+		}
+		return where + ", in " + fn + " (" + file[0][strings.LastIndexAny(file[0], `/\`)+1:] + ")"
+	}
+	return where
 }
 
 // crashed are the traces of the runs found crashed at this start.
@@ -292,8 +412,8 @@ func crashTrace(b []byte, pid int) string {
 }
 
 // unendedLine is what the log says of the run m, which ended without
-// quitting: crash is its trace's first line in the log, system what the
-// system recorded of its end.
+// quitting: crash is its trace's first line in the log and where it was
+// (crashWhere), system what the system recorded of its end.
 func unendedLine(m runMark, crash, system string) string {
 	var who strings.Builder
 	who.WriteString("magpie")

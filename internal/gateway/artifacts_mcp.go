@@ -23,6 +23,7 @@ import (
 
 	"github.com/yetone/magpie/internal/artifact"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/mcprelay"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/uncpath"
@@ -47,7 +48,7 @@ import (
 
 const (
 	// ArtifactsMCPPath is where the artifacts' MCP server is served.
-	ArtifactsMCPPath = "/mcp/magpie/artifacts"
+	ArtifactsMCPPath = mcprelay.ArtifactsPath
 	// ArtifactPagePath is where an artifact's page is: <id>/, or
 	// <id>@<version>/ for one version, and its files beside it.
 	ArtifactPagePath = "/a/"
@@ -566,6 +567,7 @@ type artifactCaller struct {
 	agent string
 	base  string
 	far   bool // away
+	sent  *heldRun
 }
 
 func newArtifactCaller(r *http.Request, rawMeta json.RawMessage) *artifactCaller {
@@ -573,6 +575,7 @@ func newArtifactCaller(r *http.Request, rawMeta json.RawMessage) *artifactCaller
 	var extra struct {
 		Client string `json:"magpie/client"`
 		Base   string `json:"magpie/base"`
+		Sent   string `json:"magpie/sent"`
 	}
 	json.Unmarshal(rawMeta, &extra)
 	c.base, c.far = artifactBase(extra.Base), strings.TrimSpace(extra.Base) != ""
@@ -587,6 +590,7 @@ func newArtifactCaller(r *http.Request, rawMeta json.RawMessage) *artifactCaller
 	if c.agent == "" {
 		c.agent = memoryClients.of(r.Header.Get("Mcp-Session-Id"))
 	}
+	c.sent = sentRunOf(r, c.agent, extra.Sent)
 	return c
 }
 
@@ -643,6 +647,9 @@ func (c *artifactCaller) dir() string {
 
 // dirs are the folders the caller works in, dir's first.
 func (c *artifactCaller) dirs() []string {
+	if c.sent != nil {
+		return c.sent.dirs()
+	}
 	var meta hubCallMeta
 	var extra struct {
 		Roots *[]string `json:"magpie/roots"`
@@ -716,6 +723,13 @@ func (c *artifactCaller) fileAt(p string) (string, fs.FileInfo, error) {
 		if err := farPrivate(p); err != nil {
 			return "", nil, err
 		}
+	} else if err := c.herePrivate(p); err != nil {
+		return "", nil, err
+	}
+	if c.sent != nil {
+		if err := c.sent.mayPut(p); err != nil {
+			return "", nil, err
+		}
 	}
 	return p, fi, nil
 }
@@ -771,6 +785,9 @@ func (s *Server) artifactsMCPCall(r *http.Request, m mcpMessage) (any, map[strin
 		}
 		if a.ID == "" {
 			a.ID = a.URL
+		}
+		if err := c.held(p.Name, a); err != nil {
+			return answer(err.Error(), true), nil
 		}
 		if err := c.unreadMoved(p.Name, a); err != nil {
 			return answer(err.Error(), true), nil
@@ -1220,7 +1237,13 @@ func artifactPublish(c *artifactCaller, a artifactArgs) (string, error) {
 			p.Files[name] = []byte{}
 		}
 	}
+	if err := c.heldPublish(&p); err != nil {
+		return "", err
+	}
 	art, err := artifact.PublishPage(p)
+	if err == nil && c.sent != nil {
+		c.sent.has(art)
+	}
 	if errors.Is(err, artifact.ErrNotFound) {
 		return "", fmt.Errorf("there is no artifact %s on this computer (%s lists them); leave id out to make a new one", p.ID, artifactListTool)
 	}
@@ -1590,6 +1613,11 @@ func artifactList(c *artifactCaller, a artifactArgs) (string, error) {
 	words := strings.Fields(strings.ToLower(a.Query))
 	matched := make([]*artifact.Artifact, 0, len(all))
 	for _, art := range all {
+		if c.sent != nil {
+			if _, ok := c.sent.page(art.ID); !ok {
+				continue
+			}
+		}
 		if scope == "pinned" && !art.Pinned {
 			continue
 		}

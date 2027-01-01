@@ -45,7 +45,7 @@
 <url><loc>https://usemagpie.ai/docs/free-models</loc><lastmod>2026-11-13</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/fx</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/gemini-cli-models</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/gemini</loc><lastmod>2026-11-13</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/gemini</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/glm</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/goose</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/grok-app</loc><lastmod>2026-11-12</lastmod></url>
@@ -63,11 +63,11 @@
 <url><loc>https://usemagpie.ai/docs/kimi</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/kirocrew</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/kun</loc><lastmod>2026-11-12</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/library</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/library</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/local-models</loc><lastmod>2026-12-21</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/lody</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/longcat</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/masking</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/masking</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/mcp-router</loc><lastmod>2026-12-30</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/minimax</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/miniq</loc><lastmod>2026-11-12</lastmod></url>
@@ -92,7 +92,7 @@
 <url><loc>https://usemagpie.ai/docs/openhanako</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/openmausbot</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/openpencil</loc><lastmod>2026-11-12</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/openrouter</loc><lastmod>2026-12-09</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/openrouter</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/paimon</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/paseo</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/pencil</loc><lastmod>2026-11-12</lastmod></url>
@@ -108,7 +108,7 @@
 <url><loc>https://usemagpie.ai/docs/raycast</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/reasonix</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/relay</loc><lastmod>2026-12-22</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/remote</loc><lastmod>2026-12-27</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/remote</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/routing-groups</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/shelley</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/siliconflow</loc><lastmod>2026-11-11</lastmod></url>
@@ -116,7 +116,7 @@
 <url><loc>https://usemagpie.ai/docs/start</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/stepcode</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/stepfun</loc><lastmod>2026-11-29</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/subscriptions</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/subscriptions</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/sync</loc><lastmod>2026-12-29</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/t3-code</loc><lastmod>2026-11-28</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/tencent-cloud</loc><lastmod>2026-11-28</lastmod></url>
@@ -172,7 +172,7 @@
 <url><loc>https://usemagpie.ai/docs/zh/free-models</loc><lastmod>2026-11-13</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/fx</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/gemini-cli-models</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/gemini</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/gemini</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/glm</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/goose</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/grok-app</loc><lastmod>2026-12-25</lastmod></url>
@@ -190,11 +190,11 @@
 <url><loc>https://usemagpie.ai/docs/zh/kimi</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/kirocrew</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/kun</loc><lastmod>2026-12-25</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/library</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/library</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/local-models</loc><lastmod>2026-12-21</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/lody</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/longcat</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/masking</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/masking</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/mcp-router</loc><lastmod>2026-12-30</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/minimax</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/miniq</loc><lastmod>2026-11-12</lastmod></url>
@@ -219,7 +219,7 @@
 <url><loc>https://usemagpie.ai/docs/zh/openhanako</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/openmausbot</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/openpencil</loc><lastmod>2026-11-12</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/openrouter</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/openrouter</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/paimon</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/paseo</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/pencil</loc><lastmod>2026-11-12</lastmod></url>
@@ -235,7 +235,7 @@
 <url><loc>https://usemagpie.ai/docs/zh/raycast</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/reasonix</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/relay</loc><lastmod>2026-12-22</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/remote</loc><lastmod>2026-12-27</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/remote</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/routing-groups</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/shelley</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/siliconflow</loc><lastmod>2026-11-11</lastmod></url>
@@ -243,7 +243,7 @@
 <url><loc>https://usemagpie.ai/docs/zh/start</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/stepcode</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/stepfun</loc><lastmod>2026-11-29</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/zh/subscriptions</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/zh/subscriptions</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/sync</loc><lastmod>2026-12-29</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/t3-code</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/zh/tencent-cloud</loc><lastmod>2026-11-28</lastmod></url>
@@ -299,7 +299,7 @@
 <url><loc>https://usemagpie.ai/docs/ja/free-models</loc><lastmod>2026-11-13</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/fx</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/gemini-cli-models</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/gemini</loc><lastmod>2026-11-13</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/gemini</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/glm</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/goose</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/grok-app</loc><lastmod>2026-11-12</lastmod></url>
@@ -316,11 +316,11 @@
 <url><loc>https://usemagpie.ai/docs/ja/kimi</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/kirocrew</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/kun</loc><lastmod>2026-11-12</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/library</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/library</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/local-models</loc><lastmod>2026-12-21</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/lody</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/longcat</loc><lastmod>2026-11-11</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/masking</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/masking</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/mcp-router</loc><lastmod>2026-12-30</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/minimax</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/miniq</loc><lastmod>2026-11-12</lastmod></url>
@@ -345,7 +345,7 @@
 <url><loc>https://usemagpie.ai/docs/ja/openhanako</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/openmausbot</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/openpencil</loc><lastmod>2026-11-12</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/openrouter</loc><lastmod>2026-12-09</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/openrouter</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/paimon</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/paseo</loc><lastmod>2026-12-05</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/pencil</loc><lastmod>2026-11-12</lastmod></url>
@@ -361,7 +361,7 @@
 <url><loc>https://usemagpie.ai/docs/ja/raycast</loc><lastmod>2026-11-11</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/reasonix</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/relay</loc><lastmod>2026-12-22</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/remote</loc><lastmod>2026-12-27</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/remote</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/routing-groups</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/shelley</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/siliconflow</loc><lastmod>2026-11-11</lastmod></url>
@@ -369,7 +369,7 @@
 <url><loc>https://usemagpie.ai/docs/ja/start</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/stepcode</loc><lastmod>2026-11-12</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/stepfun</loc><lastmod>2026-11-29</lastmod></url>
-<url><loc>https://usemagpie.ai/docs/ja/subscriptions</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://usemagpie.ai/docs/ja/subscriptions</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/sync</loc><lastmod>2026-12-29</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/t3-code</loc><lastmod>2026-11-28</lastmod></url>
 <url><loc>https://usemagpie.ai/docs/ja/tencent-cloud</loc><lastmod>2026-11-28</lastmod></url>

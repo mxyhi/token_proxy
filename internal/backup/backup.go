@@ -481,6 +481,8 @@ func Collect(keys bool, app string) (Bundle, error) {
 		s.Proxies = nil
 		// as is the update webhook, whose address and token are its keys
 		s.UpdateHook, s.UpdateHookToken = "", ""
+		// and the project folders sent unmasked, which are paths here
+		s.UnmaskedProjects = nil
 		if !keys {
 			s.LANKey, s.LANKeyID = "", ""
 			s.OTel.Headers = nil
@@ -938,7 +940,7 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 				b.AccountGroups = &all
 			}
 		}
-		if err := settings.Save(s); err != nil {
+		if err := settings.SaveOver(cur, s); err != nil {
 			return r, err
 		}
 		// the groups before the keys that name them

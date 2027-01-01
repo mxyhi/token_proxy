@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // parseMemoBody is a Claude Code conversation in a folder, long enough to
@@ -260,7 +261,10 @@ func TestChatAndMessagesFactsLeaveTheHistory(t *testing.T) {
 // and different bytes, or the same bytes in another protocol, are read
 // again.
 func TestShortBodyFactsParsedOnce(t *testing.T) {
-	body := []byte(`{"model":"m","system":" - Primary working directory: /work/` + t.Name() + `\n","messages":[` +
+	// a name of its own each run: with -count=2 the memo still had the first
+	// run's facts
+	name := t.Name() + strconv.FormatInt(time.Now().UnixNano(), 36)
+	body := []byte(`{"model":"m","system":" - Primary working directory: /work/` + name + `\n","messages":[` +
 		`{"role":"user","content":"fix it"},` +
 		`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"path":"a"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + strings.Repeat("line of a file\\n", 800) + `"}]}]}`)
@@ -272,7 +276,7 @@ func TestShortBodyFactsParsedOnce(t *testing.T) {
 	factsParsed.Store(&seen)
 	defer factsParsed.Store(nil)
 	want := readFacts(provider.Anthropic, bytes.Clone(body))
-	if want.dir != "/work/"+t.Name() || want.turn != 1 {
+	if want.dir != "/work/"+name || want.turn != 1 {
 		t.Fatalf("the fixture reads %+v", want)
 	}
 	parsed.Store(0)
@@ -289,7 +293,7 @@ func TestShortBodyFactsParsedOnce(t *testing.T) {
 	if len(other) != len(body) {
 		t.Fatal("the other body isn't the same length")
 	}
-	if got := factsOf(provider.Anthropic, other); got.dir != "/wirk/"+t.Name() {
+	if got := factsOf(provider.Anthropic, other); got.dir != "/wirk/"+name {
 		t.Fatalf("other bytes of the same length read %+v", got)
 	}
 	// another protocol's reading is its own
@@ -364,8 +368,8 @@ func TestFactsDecodeSharesPlainStrings(t *testing.T) {
 			`],"messages":[{"role":"user","content":"fix it"},{"role":"assistant","content":"ok"},{"role":"user","content":"and this"}]}`)
 	}
 	bare, tooled := conv(0), conv(30)
-	grew := testing.AllocsPerRun(20, func() { readFacts(provider.Anthropic, tooled) }) -
-		testing.AllocsPerRun(20, func() { readFacts(provider.Anthropic, bare) })
+	grew := testenv.AllocsPerRun(20, func() { readFacts(provider.Anthropic, tooled) }) -
+		testenv.AllocsPerRun(20, func() { readFacts(provider.Anthropic, bare) })
 	if grew >= 30 {
 		t.Fatalf("30 tools cost readFacts %.0f allocations more, a copy of each one's text", grew)
 	}

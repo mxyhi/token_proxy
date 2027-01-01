@@ -162,10 +162,22 @@ most, the path a proxy serves magpie under kept (`artifactBase`):
   (`artifactFarFile`). An absolute path magpie has is read as before,
   except the ones no mounted folder holds (`farPrivate`, links followed):
   anything hidden (`~/.ssh`, a project's `.env`), magpie's own folders, the
-  home's Library or AppData, and the system's (`/etc`, `/proc`, …);
+  home's Library, AppData or snap, and the system's (`/etc`, `/proc`, …).
+  A folder is told by what it is on the disk (`inFolder`), since a Mac
+  takes `/USERS/me/library` for `/Users/me/Library`;
 - `out_dir` is refused: an agent away writes no file on this computer;
 - `open_artifact` opens no browser on magpie's computer and answers the
   address to give the user.
+
+An agent on this computer isn't read a file it may have no right to
+itself: magpie opens it with the user's own, and a page can send what it
+holds anywhere (`herePrivate`, links followed). Read for it are the
+folders it works in (never the home as a whole, or one above it), the
+temporary folder, whatever isn't private in `farPrivate`'s sense, the
+user's iCloud Drive and other cloud drives under `~/Library`, and the
+kinds of file pages are made of wherever they are (`pageFile`), since
+agents keep the pages and pictures they make in hidden folders of their
+own. The refusal says to copy the file into the folder or pass its text.
 
 An agent on this computer is told no base and answered as before.
 
@@ -865,8 +877,14 @@ Sending to the agent:
 - The publisher's session is found among the agent's sessions, in its
   folder, active when it published, with the artifact's id in its file,
   and resumed without a window: `claude -p --resume` (acceptEdits, the
-  artifacts tools and Read/Glob/Grep/Edit/Write only), `codex exec
-  resume` (workspace-write), `opencode run --session`, `pi -p
+  artifact tools of `sendArtifactTools`, under the server's own entry and
+  as the MCP router names them (`sendTools`), and no file tool by name:
+  Read, Edit or Write named bare hold for the whole disk, while the run
+  reads its folder unasked and acceptEdits lets it write there; deleting a
+  page, sharing it and its endpoints, secrets and scripts
+  are never allowed unasked, since the page's own words reach the agent and
+  may be someone else's), `codex exec
+  resume` (a permission profile, below), `opencode run --session`, `pi -p
   --session`, `dsh --profile headless --session-id`, `agy
   --conversation`. None found: a new session, in the publisher's folder
   or one of the artifact's own under `.runs`. dsh won't take up a
@@ -875,16 +893,70 @@ Sending to the agent:
   "<id>" …`, and a new session in the same folder takes the comment;
   so does a new agy conversation when agy says `conversation "<id>" not
   found`.
+- Whatever the agent, the gateway holds such a run to its page
+  (`artifacts_send_held.go`, #12166): the tools of `sendArtifactTools`
+  only; no page but the comment's and those the run published itself, by
+  id, address, `from_id` or a file's `artifact`, and no other in
+  `list_artifacts`; no capability the page didn't declare or with another
+  value, but an empty `db`, `assets` or `downloads` (`reads` and `files`
+  reach the user's other things, and a page can send what it has
+  anywhere); no change to the code magpie runs for the page, which is given
+  its secrets; and no local file from outside the run's folder. A call is
+  the run's when its connection is held by the run's process or one that
+  process started (`sentRunOf`); the MCP router asks the same and passes
+  the answer on as `_meta["magpie/sent"]`. When the system can't say who
+  holds the connection, a call by the run's agent's name counts as the
+  run's. The user's own window of the same agent isn't held.
+- A call made by a server the comment didn't start can't be told from that
+  server's other work, so a run never shares one: OpenCode 2 is started
+  with `--standalone` (its background service takes every run otherwise)
+  and Antigravity from 1.6.0 with `--no-server` (`ownServer`). Whether the
+  one installed has the flag is read from its own help, since an older one
+  refuses it; when the help can't be read the comment isn't sent. What the
+  user put between an agent and magpie themselves, a bridge kept running
+  as a service, is still not told apart.
 - agy runs with `--input-format stream-json --output-format
   stream-json` (`-p` reads no stdin), started as `magpie agy run`
   starts it (`SendStart`, set by internal/agent: the gateway's
   variables and `--model`). Its permission rules come from a settings
   file of the run's: magpie-settings.json, settings.json's allow rules
-  and `agySendAllow` (write_file and the artifact tools, on
-  magpie-artifacts and through the hub; never a command), since a second
-  `--settings` would replace the first and its allow rules take the
-  place of settings.json's; settings.json's deny rules still hold. What
-  agy is refused without a window is named in the error posted.
+  and `agySendAllow` (the same artifact tools, on magpie-artifacts and
+  through the hub; never a command), since a second `--settings` would
+  replace the first and its allow rules take the place of
+  settings.json's, whose deny rules are given again beside the run's.
+  `agySendFiles` adds `write_file(<the folder>)`, as it is spelled and with
+  its links followed, never `write_file(*)`, and denies what git, an editor
+  or an agent runs from it (`agyKept`). What agy is refused without a window
+  is named in the error posted.
+- A comment's agent gets nothing from magpie outside the folder it works
+  in: the page's words may be someone else's and nobody is there to ask.
+  When that folder is the user's home (`homeIn`), its hidden entries and
+  the apps' own folders (`appHomes`) are denied, Claude Code has no
+  commands (a pattern such as `cat .ss?/id` passes its Read rules) and agy
+  writes nothing. A folder the home is in (`/`, which an app starts its
+  servers in) is no project's: the run is in the artifact's own, in a new
+  session.
+- Codex's own sandbox keeps its commands from writing outside the folder
+  and lets them read the whole disk, so the run has a permission profile of
+  its own (`codexProfile`, [artifacts_send_codex.go](../../internal/gateway/artifacts_send_codex.go)):
+  the folder (only read in the home, as above), a temp folder of the run's
+  and the system's own files. What can't be held to it has neither commands
+  nor `view_image`, which opens any image: Codex before 0.138, and Codex on
+  Windows without its elevated sandbox, which refuses to start under the
+  profile and is started again without it. `codex features list` has to say
+  both are off (`codexOpensNothing`); one that doesn't, as any before 0.150,
+  isn't sent the comment. What OpenCode,
+  Pi and dsh may read and write is their own rules'
+  ([#12173](https://github.com/yetone/magpie/issues/12173)).
+- Of magpie's own MCP servers the run may call the artifact tools and web
+  search (`sentOpen`): memory, past sessions, settings, mail, the browser,
+  image generation and image recognition answer `SentClosed`, at their own
+  addresses (`closedToSent`), through the router (`hubMCPRun`, and the
+  Library's `openToSent` for a server run by a command) and where magpie
+  runs the server for Codex (`ServeRun`). There the server is magpie's own
+  process, so `ServeRun` asks whose call it is and names the run in
+  `_meta`, in place of any name the caller gave. An MCP server the user
+  added is the agent's own rules'.
 - The run signs in on its own. Claude Desktop marks the whole tree it
   starts as signed in by the host (`CLAUDE_CODE_HOST_AUTH_ENV_VAR`,
   `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`) and hands the credential only

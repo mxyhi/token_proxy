@@ -146,9 +146,13 @@ type Route struct {
 	// Masked: what masking swapped in the request before it went, nil
 	// for nothing (noteMasked)
 	Masked *Masked `json:"masked,omitempty"`
-	Done   bool    `json:"done"`
-	Status int     `json:"status,omitempty"`
-	Error  string  `json:"error,omitempty"`
+	// Unmasked: the project the user sends unmasked that the request is of,
+	// the last two levels of its folder, when it went as written for it
+	// (unmaskedProject)
+	Unmasked string `json:"unmasked,omitempty"`
+	Done     bool   `json:"done"`
+	Status   int    `json:"status,omitempty"`
+	Error    string `json:"error,omitempty"`
 	// CapHeld: the one account magpie's own 429 held at the usage cap
 	// set on it (Call.CapHeld), for the page to say in the reader's
 	// language which window, its use and the cap, and where to change it
@@ -509,9 +513,13 @@ type Weighed struct {
 	CapOwn    bool   `json:"capOwn,omitempty"`
 	CapSpends string `json:"capSpends,omitempty"`
 	// CapPace: held as CapWindow is kept to its pace and more of it is
-	// used than its time gone by (provider/cap_pace.go): Capped is then
-	// the share of its time gone by, CapBack when time has caught up
+	// used than is free so far (provider/cap_pace.go): Capped is then the
+	// share of it that is, CapBack when more is
 	CapPace bool `json:"capPace,omitempty"`
+	// CapSome: the cap that holds it stops the models the user chose, this
+	// one among them, and the account goes on for its others
+	// (provider/cap_models.go)
+	CapSome bool `json:"capSome,omitempty"`
 	// PastCap: at or past the usage cap set on it, and not held there as
 	// the request is one the caps don't hold, Claude Code's auto mode
 	// check (capsPass, maoye_eth on X)
@@ -519,6 +527,11 @@ type Weighed struct {
 	// NoCredits: held at 100% (Capped), a Codex account the user set not
 	// to spend its credits once its allowance is used up
 	NoCredits bool `json:"noCredits,omitempty"`
+	// CreditsLeft: beside NoCredits, its last reading says it still holds
+	// credits, which only that setting keeps from being spent. For the
+	// answer on this computer only: the record isn't written it, as a
+	// gateway key's holder can read that
+	CreditsLeft bool `json:"-"`
 	// ExtraUsage: beside NoCredits, a Claude account held so as it is set
 	// not to spend extra usage, or its extra usage is at the cap set on
 	// its Usage credits (provider.ClaudeExtraUsage)
@@ -578,6 +591,12 @@ type Weighed struct {
 	// place up, nil while each has a request out (saidSessionsFull)
 	SessionsFull int        `json:"sessionsFull,omitempty"`
 	SessionsFree *time.Time `json:"sessionsFree,omitempty"`
+	// WindowFull: its provider's requests in WindowMinutes, when it has been
+	// sent that many: tried after every ready candidate until WindowFree,
+	// when a quarter of them are free again (restLast, request_window.go)
+	WindowFull    int        `json:"windowFull,omitempty"`
+	WindowMinutes int        `json:"windowMinutes,omitempty"`
+	WindowFree    *time.Time `json:"windowFree,omitempty"`
 	// Busy: the load its plugin reported for the model, a percent over
 	// the user's settings.BusyLoad, so it was tried after every ready
 	// candidate that isn't (restLast)

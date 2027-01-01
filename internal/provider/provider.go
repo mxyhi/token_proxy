@@ -334,6 +334,15 @@ type Provider struct {
 	// can't keep to); one more waits for room (see RPMLimit). 0 is no
 	// limit.
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// WindowRequests is how many requests each of its keys or accounts
+	// sends the vendor in any WindowMinutes minutes (CryptoSarom on X: a
+	// number of requests an account may take in minutes or hours, the
+	// next account serving after it). One that has sent them is passed
+	// over at once for the next key, account or group member until its
+	// oldest is that old (see WindowLimit). Both 0 is no limit; one alone
+	// is none.
+	WindowRequests int `json:"windowRequests,omitempty"`
+	WindowMinutes  int `json:"windowMinutes,omitempty"`
 	// MaxSessions is how many conversations each of its keys or accounts
 	// serves at once (gakiclin1 on X): one active there (a request in the
 	// last 30 minutes) goes on, and a new one past it goes to another of
@@ -796,12 +805,18 @@ type Provider struct {
 	// one or the other.
 	AccountWindowAmounts map[string]map[string]float64 `json:"accountWindowAmounts,omitempty"`
 	// AccountWindowPaces is, for a subscription, the usage windows an
-	// account is held in once it has used more of them than the share of
-	// their time gone by (chet030714 on X), by account and window as
+	// account is held in once it has used more of them than their pace has
+	// freed so far (chet030714 on X), by account and window as
 	// AccountWindowCaps: true, or not there. A window may have a share or
 	// an amount beside it (cap_pace.go). An older magpie doesn't know the
 	// field and drops it when it saves the provider.
 	AccountWindowPaces map[string]map[string]bool `json:"accountWindowPaces,omitempty"`
+	// AccountCapModels is, by account as AccountCaps, the models alone all
+	// of an account's caps stop, its windows' included (qzcn2 on X); one
+	// not in it has its caps stop every model (cap_models.go). An older
+	// magpie doesn't know the field, stops every model, and drops it when
+	// it saves the provider.
+	AccountCapModels map[string][]string `json:"accountCapModels,omitempty"`
 	// CapStop, for a subscription whose accounts are capped, ends there
 	// (plugins#349): while every account is held at its cap, a request is
 	// answered 429, as the vendor would, rather than sent on to Fallback.
@@ -1550,6 +1565,13 @@ func (p *Provider) unshare() {
 		}
 		p.AccountAdded = m
 	}
+	if p.AccountCapModels != nil {
+		m := make(map[string][]string, len(p.AccountCapModels))
+		for k, v := range p.AccountCapModels {
+			m[k] = slices.Clone(v)
+		}
+		p.AccountCapModels = m
+	}
 	p.RateWindows = slices.Clone(p.RateWindows)
 	p.Addresses = slices.Clone(p.Addresses)
 	p.HiddenDrawers = slices.Clone(p.HiddenDrawers)
@@ -1730,7 +1752,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.Proxy, a.AccountProxies, a.AccountModels, a.AccountModelsAll, a.AccountModelsSeen = pk.Proxy, pk.AccountProxies, pk.AccountModels, pk.AccountModelsAll, pk.AccountModelsSeen
 	a.AccountAdded = pk.AccountAdded
 	a.AccountCaps, a.AccountWindowCaps, a.AccountWindowAmounts = pk.AccountCaps, pk.AccountWindowCaps, pk.AccountWindowAmounts
-	a.AccountWindowPaces = pk.AccountWindowPaces
+	a.AccountWindowPaces, a.AccountCapModels = pk.AccountWindowPaces, pk.AccountCapModels
 	a.AccountCapsPermille, a.AccountWindowCapsPermille = pk.AccountCapsPermille, pk.AccountWindowCapsPermille
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.UseFirst = pk.UseFirst
@@ -1743,6 +1765,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait, a.NoQueue = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait, pk.NoQueue
 	a.AccountWeights, a.AccountWeightTenths = pk.AccountWeights, pk.AccountWeightTenths
 	a.MaxRPM = pk.MaxRPM
+	a.WindowRequests, a.WindowMinutes = pk.WindowRequests, pk.WindowMinutes
 	a.MaxSessions = pk.MaxSessions
 	a.MaxImages = pk.MaxImages
 	a.ImageSide = pk.ImageSide
@@ -2883,6 +2906,7 @@ func normalize(p Provider) Provider {
 	p.AccountWindowCapsPermille = normalWindowCapsPermille(p.AccountWindowCapsPermille, p.AccountWindowCaps)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
 	p.AccountWindowPaces = normalWindowPaces(p.AccountWindowPaces)
+	p.AccountCapModels = normalAccountModels(p.AccountCapModels)
 	p.AccountNames = normalAccountNames(p.AccountNames)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
 	p.Budgets = normalBudgets(p.Budgets)
@@ -3045,6 +3069,7 @@ func normalize(p Provider) Provider {
 	p.AccountWeights, p.AccountWeightTenths = normalAccountWeights(p.AccountWeights, p.AccountWeightTenths)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
+	p.WindowRequests, p.WindowMinutes = normalWindow(p.WindowRequests, p.WindowMinutes)
 	p.MaxSessions = min(max(p.MaxSessions, 0), MaxSessionsLimit)
 	p.MaxImages = normalMaxImages(p.MaxImages)
 	p.ImageSide = NormalImageSide(p.ImageSide)

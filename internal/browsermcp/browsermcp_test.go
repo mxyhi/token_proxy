@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/mcprelay"
 )
 
 // Each line goes to the gateway's browser server with this process's
@@ -101,8 +103,8 @@ func TestBridgeUsesLANKeyForNonLoopbackGateway(t *testing.T) {
 		return http.DefaultTransport.RoundTrip(r)
 	})}
 	var out bytes.Buffer
-	b := &bridge{base: "http://192.0.2.1:3425", path: gateway.SearchMCPPath, title: "Magpie Web Search", client: client, out: &out}
-	if err := relay(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`+"\n"), b); err != nil {
+	b := &mcprelay.Bridge{Base: "http://192.0.2.1:3425", Path: gateway.SearchMCPPath, Title: "Magpie Web Search", Key: agent.ClientKeyAt, Ask: askWith(client), Out: &out}
+	if err := mcprelay.Relay(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`+"\n"), b); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"id":1`) || strings.Contains(out.String(), "401") {
@@ -322,7 +324,10 @@ func TestVisionBridgeReadsWSLPaths(t *testing.T) {
 func TestPathFromLeavesTheRest(t *testing.T) {
 	wd := t.TempDir()
 	imageFrom := func(b []byte, wd string, toLocal func(string) string) []byte {
-		return pathFrom(b, "analyze_image", "image", wd, toLocal)
+		if toLocal == nil {
+			return mcprelay.PathFrom(b, "analyze_image", "image", wd, nil)
+		}
+		return mcprelay.PathFrom(b, "analyze_image", "image", wd, func(p string) string { return wslFilePath(p, toLocal) })
 	}
 	call := func(name, image string) string {
 		return `{"jsonrpc":"2.0","id":"x-1","method":"tools/call","params":{"name":"` + name + `","arguments":{"image":"` + image + `"}}}`
@@ -450,7 +455,7 @@ func TestBridgeTakesTheRoutersCaller(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"magpie/session":"hub-claude-1"}}}`, own},
 		{`not json`, own},
 	} {
-		if got := callerSession([]byte(c.body), own); got != c.want {
+		if got := mcprelay.CallerSession([]byte(c.body), own); got != c.want {
 			t.Errorf("%s: %q, want %q", c.body, got, c.want)
 		}
 	}
@@ -507,7 +512,7 @@ func TestClientName(t *testing.T) {
 		`{"method":"initialize","params":{"clientInfo":{"name":"a\nb"}}}`:               "",
 		`not json`: "",
 	} {
-		if got := clientName([]byte(in)); got != want {
+		if got := mcprelay.ClientName([]byte(in)); got != want {
 			t.Errorf("clientName(%s) = %q, want %q", in, got, want)
 		}
 	}
@@ -647,8 +652,8 @@ func TestBridgeKeepsTheSharingKeyFromAnotherComputer(t *testing.T) {
 	for _, base := range []string{"http://198.51.100.7:3425", "http://friend.example:3425", "https://magpie.example.com"} {
 		got = ""
 		var out bytes.Buffer
-		b := &bridge{base: base, path: gateway.MemoryMCPPath, title: "Magpie Memory", client: client, out: &out}
-		if err := relay(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`+"\n"), b); err != nil {
+		b := &mcprelay.Bridge{Base: base, Path: gateway.MemoryMCPPath, Title: "Magpie Memory", Key: agent.ClientKeyAt, Ask: askWith(client), Out: &out}
+		if err := mcprelay.Relay(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`+"\n"), b); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(got, key) || got != "Bearer "+gateway.Token {
@@ -1050,12 +1055,84 @@ func TestHubBridgePassesListChanged(t *testing.T) {
 	}
 }
 
-// `magpie mcp hub` takes one agent, and says how it is run otherwise.
+// `magpie mcp hub` takes one agent or none, and says how it is run
+// otherwise.
 func TestRunHubArgs(t *testing.T) {
-	for _, args := range [][]string{nil, {""}, {"--x"}, {"codex", "claude"}} {
+	for _, args := range [][]string{{""}, {"--x"}, {"codex", "claude"}} {
 		if err := RunHub(args); err == nil || !strings.Contains(err.Error(), "usage: magpie mcp hub") {
 			t.Errorf("RunHub(%q) = %v", args, err)
 		}
+	}
+}
+
+// Without an agent, `magpie mcp hub` is the router any other app is given
+// (Gemini's desktop app takes MCP servers as commands only, lei on
+// Discord): its messages and its event stream are both asked of
+// gateway.HubMCPAll.
+func TestRunHubForAnyApp(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	streamed := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			select {
+			case streamed <- struct{}{}:
+			default:
+			}
+			return
+		}
+		var m struct {
+			ID json.RawMessage `json:"id"`
+		}
+		json.NewDecoder(r.Body).Decode(&m)
+		w.Header().Set("Mcp-Session-Id", "s3")
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{}})
+	}))
+	defer srv.Close()
+	t.Setenv("MAGPIE_GATEWAY", srv.URL)
+	stdin, in, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, stdout, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wasIn, wasOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = stdin, stdout
+	done := make(chan error, 1)
+	go func() { done <- RunHub(nil) }()
+	line := make(chan string, 1)
+	go func() {
+		l, _ := bufio.NewReader(out).ReadString('\n')
+		line <- l
+	}()
+	io.WriteString(in, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`+"\n")
+	var ran error
+	ended := false
+	select {
+	case <-streamed:
+	case ran = <-done:
+		ended = true
+	case <-time.After(10 * time.Second):
+	}
+	in.Close()
+	if !ended {
+		ran = <-done
+	}
+	os.Stdin, os.Stdout = wasIn, wasOut
+	stdout.Close()
+	if l := <-line; ran != nil || !strings.Contains(l, `"id":1`) {
+		t.Fatalf("RunHub(nil) = %v, stdout %q", ran, l)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"POST " + gateway.HubMCPAll, "GET " + gateway.HubMCPAll}; !slices.Equal(asked, want) {
+		t.Errorf("asked %q, want %q", asked, want)
 	}
 }
 

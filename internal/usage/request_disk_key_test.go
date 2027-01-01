@@ -19,8 +19,11 @@ import "testing"
 // with the level in their model are read again. The probes listed by
 // their blocks (12-26) marked a chunk in request_page.go, and moved what
 // only asks the rows out of it to request_query.go: a page's sums and
-// pairings no longer move the key.
-const rowSourceKey = "source 665ff7eff0287aa42dbf8bcc2bc8646f9faf19286789a8176776b22c977b0777"
+// pairings no longer move the key. What has no prompt cache (Uncached,
+// 01-01) moved it on purpose: the hit rate kept in the index counted it.
+// Qoder and Qoder CN inclusive input_tokens subtraction raised their
+// callParseVersions to 1 so cached calls rebuild with uncached input.
+const rowSourceKey = "source ab8153f079d9a38726b180d23bcbcbe1bca49e79c87dd563382d0e495aca4b93"
 
 // When this is red, the change touched a file in rowSource's go:embed.
 // Move the change out of it if it can live elsewhere (log_index.go and

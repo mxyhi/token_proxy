@@ -233,7 +233,8 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 		l.markDangling()
 		l.dropRemovedByCLI()
 		l.followSubagentFiles()
-		l.takeInstrEdits(all, b, res) // one in a sub-rule's file (instr_edits.go)
+		l.putMainEdits(l.readMainEdits(all), b, res) // one in an agent's own instructions (instr_take.go)
+		l.takeInstrEdits(all, b, res)                // one in a sub-rule's file (instr_edits.go)
 	}}
 	for _, t := range all {
 		steps = append(steps, func(l *Library) {
@@ -806,6 +807,9 @@ type AgentView struct {
 	// can't be shown or changed until the distro runs
 	Asleep string `json:"asleep,omitempty"`
 	Unseen bool   `json:"unseen,omitempty"`
+	// PickOnly: it is given only what the user picks it for, so nothing new
+	// starts ticked for it (pickOnly)
+	PickOnly bool `json:"pickOnly,omitempty"`
 	// Elsewhere are the other computers syncing this library that the
 	// agent is on, not being on this one (elsewhere.go): it is listed by
 	// what its computer told of it, and what is ticked for it is given it
@@ -1242,6 +1246,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 	v.Agents = append(v.Agents, l.remoteViews(v.Agents)...)
 	// an agent on another computer syncing this library (elsewhere.go)
 	v.Agents = append(v.Agents, l.elsewhereViews(v.Agents)...)
+	for i := range v.Agents {
+		v.Agents[i].PickOnly = pickOnly(v.Agents[i].ID)
+	}
 	of := func(what string) map[string]string {
 		m := map[string]string{}
 		for _, p := range problems {

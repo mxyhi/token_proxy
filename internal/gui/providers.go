@@ -407,6 +407,9 @@ type providerJSON struct {
 	// AccountWindowPaces: the windows kept to their pace, with or without
 	// a share or an amount (provider.AccountWindowPaces)
 	AccountWindowPaces map[string]map[string]bool `json:"accountWindowPaces,omitempty"`
+	// AccountCapModels: the models alone an account's or key's caps stop,
+	// where they don't stop every one (provider.AccountCapModels)
+	AccountCapModels map[string][]string `json:"accountCapModels,omitempty"`
 	// the names the user gave its accounts, by the account in lower
 	// case (provider.AccountNames, #1515), and the name of the key plan
 	// each account was found to stand in for (provider.SeatNameOf): the
@@ -684,6 +687,11 @@ type providerJSON struct {
 	// how many requests each key or account sends the vendor in any
 	// minute, 0 for no limit (coeo91 on Discord)
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// how many requests each key or account sends the vendor in any
+	// stretch of so many minutes, both 0 for no limit
+	// (provider.Provider.WindowRequests)
+	WindowRequests int `json:"windowRequests,omitempty"`
+	WindowMinutes  int `json:"windowMinutes,omitempty"`
 	// how many conversations each key or account serves at once, 0 for
 	// no limit (provider.Provider.MaxSessions)
 	MaxSessions int `json:"maxSessions,omitempty"`
@@ -934,7 +942,7 @@ type accountJSON struct {
 	// (provider.UsageWithheld), so each row says why, not "No allowance
 	// reported" (KorwinTeo on X)
 	NoUsage bool `json:"noUsage,omitempty"`
-	// agy-cli's: the account agy and the Antigravity app are really
+	// agy-cli's or agy-tui's: the account agy and the Antigravity app are really
 	// signed in to, which its row is marked by (provider.MarkAgyOn, #1762)
 	provider.AgySignIn
 }
@@ -1580,6 +1588,14 @@ func (infoSets) empty(m *map[string]bool, n int) map[string]bool {
 	return *m
 }
 
+// capAsked is the cap a request names, 0, none, for one left out.
+func capAsked(share *float64) float64 {
+	if share == nil {
+		return 0
+	}
+	return *share
+}
+
 func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse, desktop map[string]string, sets *infoSets) providerJSON {
 	avail := ls.Available
 	accountCaps, windowCaps := p.CapShares()
@@ -1587,12 +1603,12 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 		ID: p.ID, Name: p.Shown(), DisplayName: p.DisplayName, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Decisions: p.Decisions, TakesDecisions: p.TakesDecisions(), Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountWindowPaces: p.AccountWindowPaces, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, ReplayReasoning: p.ReplayReasoning, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), SocketDefault: p.SocketByDefault(), SocketFallback: socketFallbackFor(p), LimitRestOff: p.LimitRestOff, RateRestOff: p.RateRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, StreamOnly: p.StreamOnly, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, BalanceEvery: p.BalanceEvery, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountAdded: p.AccountAdded, AccountCaps: accountCaps, AccountWindowCaps: windowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountWindowPaces: p.AccountWindowPaces, AccountCapModels: p.AccountCapModels, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, ReplayReasoning: p.ReplayReasoning, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, TakesAddresses: p.TakesAddresses(), Socket: p.Socket, TakesSocket: p.TakesSocket(), SocketDefault: p.SocketByDefault(), SocketFallback: socketFallbackFor(p), LimitRestOff: p.LimitRestOff, RateRestOff: p.RateRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), LimitRestCap: p.LimitRestCap, RetryInPlaceOff: p.RetryInPlaceOff, RetryCount: p.RetryCount, RetryCodes: p.RetryCodes, PassCodes: p.PassCodes, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeFetch: p.NativeFetch, TakesNativeFetch: p.TakesNativeFetch(), Flex: p.Flex, TakesFlex: p.TakesFlex(), TakesCheckin: provider.RelayCheckinTakes(p), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, StreamOnly: p.StreamOnly, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, BalanceEvery: p.BalanceEvery, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, Isolated: p.Isolated, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitchOn(), SwitchNext: p.SwitchNext, PiAutoSwitch: p.PiAutoSwitch, PiPool: p.PiPool, CodexContinue: p.CodexContinue, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.OnThisDevice(), CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, HideGrouped: p.HideGrouped, NoModels: p.ServesNone(), PicksAway: p.PicksAway(), BestInFamily: p.BestInFamily && !p.Picking() && !p.NoModels, FreeOnly: p.FreeOnly && !p.Picking() && !p.NoModels, Off: p.Off, OffUntil: p.OffUntilAt(), Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
-		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeightsShown(), QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, NoQueue: p.NoQueue, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages, ImageSide: p.ImageSide,
+		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeightsShown(), QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, NoQueue: p.NoQueue, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM, WindowRequests: p.WindowRequests, WindowMinutes: p.WindowMinutes, MaxSessions: p.MaxSessions, MaxImages: p.MaxImages, ImageSide: p.ImageSide,
 		RestCap: p.RestCap,
 		Outputs: provider.OutputsOf(p.ID), Compacts: provider.CompactsOf(p.ID),
 	}
@@ -1610,7 +1626,7 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 	if p.KeptToAgent() {
 		out.KeptTo = p.KeptAgentName()
 	}
-	if p.AutoSwitch && p.ID == "agy-cli" {
+	if p.AutoSwitch && (p.ID == provider.AgyCLIID || p.ID == provider.AgyTUIID) {
 		out.AgyWait = provider.AgyWaiting()
 	}
 	out.AgentChoices, out.OnlyAgents = agentChoicesOf(p), p.OnlyAgents
@@ -1786,6 +1802,13 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 				if h.Pace {
 					out.KeyList[i].CapHeld.Window = h.Window
 				}
+			} else if h, stops := p.KeyCapStops(ka, now, keyAllowance); h != nil {
+				// a cap on chosen models (AccountCapModels) holds those
+				// alone: the key itself isn't held
+				out.KeyList[i].CapHeld = &provider.KeyCapState{Used: h.Used, Cap: h.Cap, Back: h.Back, Stops: stops, Pace: h.Pace}
+				if h.Pace {
+					out.KeyList[i].CapHeld.Window = h.Window
+				}
 			}
 		}
 	}
@@ -1843,7 +1866,10 @@ func providerInfoIn(p provider.Provider, ls provider.Listing, agents []agentUse,
 			asked := provider.UsageReadWhenAsked(p.ID) && (pp.ID == provider.AgyCLIID || pp.Usage)
 			out.Account.NoUsage = provider.UsageWithheld(pp.ID) && !asked
 			out.Account.Logins = provider.Logins(p.ID)
-			if pp.ID == provider.AgyCLIID {
+			// agy's sign-in is marked on the rows of the plugin that
+			// switches it: agy-tui's while its Only switch agy's sign-in is
+			// on, or else agy-cli's
+			if s := provider.AgySwitcher(); pp.ID == s || s == "" && pp.ID == provider.AgyCLIID {
 				out.Account.AgySignIn = markAgyOn(out.Account.Logins)
 			}
 			if out.Icon == "" || out.Icon == "generic" {
@@ -3054,6 +3080,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// It stands over the embedded Provider's, so a save that leaves
 			// it out keeps it, as `magpie provider rest-cap` set it
 			RestCap *int `json:"restCap"`
+			// WindowRequests and WindowMinutes are how many it sends in
+			// any stretch of so many minutes: two numbers, both 0 or null
+			// for no limit; a save that leaves one out keeps it
+			WindowRequests json.RawMessage `json:"windowRequests"`
+			WindowMinutes  json.RawMessage `json:"windowMinutes"`
 			// MaxSessions is how many conversations each key or account
 			// serves at once: a number, 0 or null for no limit; a save
 			// that leaves it out keeps it
@@ -3215,9 +3246,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// at most) of its windows the account is used to at most, 0
 			// for no cap; for windowcap, the share of Window alone
 			// (0.1–99.9, 100 for none on it), 0 to have it follow the
-			// account's cap
-			Cap    float64 `json:"cap"`
-			Window string  `json:"window"`
+			// account's cap. Left out it is 0, but beside CapModels, which
+			// then leaves the cap as it is
+			Cap    *float64 `json:"cap"`
+			Window string   `json:"window"`
+			// CapModels, for accountcap: the models alone every cap of the
+			// account stops, none for every model; left out, the list
+			// stays (provider.AccountCapModels)
+			CapModels *[]string `json:"capModels"`
 			// Windows, for windowcap, in place of Window: a family's
 			// windows, which the GUI shows as one meter
 			Windows []string `json:"windows"`
@@ -3550,6 +3586,23 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					return
 				}
 				in.RestCap = *req.RestCap
+			}
+			window, keepWindow, err := queueOf(req.WindowRequests, "requests in a window")
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			minutes, keepMinutes, err := queueOf(req.WindowMinutes, "window's minutes")
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			in.WindowRequests, in.WindowMinutes = window, minutes
+			if req.New { // one saved before is checked with what it keeps
+				if err := provider.CheckWindow(window, minutes); err != nil {
+					fail(rw, err)
+					return
+				}
 			}
 			sessions, keepSessions, err := queueOf(req.MaxSessions, "conversations at once")
 			if err != nil {
@@ -3896,6 +3949,18 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				if keepRPM && old != nil {
 					in.MaxRPM = old.MaxRPM
 				}
+				if keepWindow && old != nil {
+					in.WindowRequests = old.WindowRequests
+				}
+				if keepMinutes && old != nil {
+					in.WindowMinutes = old.WindowMinutes
+				}
+				// checked once the one left out is the provider's: neither
+				// says a limit without the other
+				if err := provider.CheckWindow(in.WindowRequests, in.WindowMinutes); err != nil {
+					fail(rw, err)
+					return
+				}
 				if keepSessions && old != nil {
 					in.MaxSessions = old.MaxSessions
 				}
@@ -3983,7 +4048,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 				// their weights, with accountweight
 				if old != nil {
 					in.AccountCaps, in.AccountWindowCaps, in.AccountWindowAmounts = old.AccountCaps, old.AccountWindowCaps, old.AccountWindowAmounts
-					in.AccountWindowPaces = old.AccountWindowPaces
+					in.AccountWindowPaces, in.AccountCapModels = old.AccountWindowPaces, old.AccountCapModels
 					in.AccountCapsPermille, in.AccountWindowCapsPermille = old.AccountCapsPermille, old.AccountWindowCapsPermille
 					in.AccountConcurrency = old.AccountConcurrency
 					in.AccountWeights, in.AccountWeightTenths = old.AccountWeights, old.AccountWeightTenths
@@ -4408,9 +4473,17 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			writeJSON(rw, map[string]any{"models": ms, "known": ms != nil})
 			return
 		case "accountcap":
-			if err := provider.SetAccountCap(in.ID, req.Account, req.Cap); err != nil {
-				fail(rw, err)
-				return
+			if req.CapModels != nil {
+				if err := provider.SetAccountCapModels(in.ID, req.Account, *req.CapModels); err != nil {
+					fail(rw, err)
+					return
+				}
+			}
+			if req.Cap != nil || req.CapModels == nil {
+				if err := provider.SetAccountCap(in.ID, req.Account, capAsked(req.Cap)); err != nil {
+					fail(rw, err)
+					return
+				}
 			}
 		case "accountname":
 			if err := provider.SetAccountName(in.ID, req.Account, req.Alias); err != nil {
@@ -4421,7 +4494,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if len(req.Windows) == 0 {
 				req.Windows = []string{req.Window}
 			}
-			set := func() error { return provider.SetWindowCaps(in.ID, req.Account, req.Windows, req.Cap) }
+			set := func() error { return provider.SetWindowCaps(in.ID, req.Account, req.Windows, capAsked(req.Cap)) }
 			if req.Amount != nil {
 				// a fixed amount of the window's unit, 0 to lift it
 				set = func() error { return provider.SetWindowAmount(in.ID, req.Account, req.Windows, *req.Amount) }

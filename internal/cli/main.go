@@ -175,7 +175,8 @@ const usage = `TPX · Token Proxy — one place to pick every agent's model
   magpie accounts switch-only codex [on|off]   only switch Codex's own sign-in to an account with room; its requests go straight to OpenAI, never through magpie
   magpie accounts switch-only claude [on|off]  only switch Claude Code's own sign-in to an account with room; magpie serves no requests on the Claude accounts
   magpie accounts switch-only agy-cli [on|off] picking an Antigravity CLI account signs agy and the Antigravity app in to it; magpie serves no requests on them
-  magpie accounts auto-switch agy-cli [on|off] with switch-only on, sign agy in to the next account with room when the one it is on runs low (off by default)
+  magpie accounts switch-only agy-tui [on|off] the same for Antigravity (agy TUI)'s accounts, which magpie goes on serving requests on; one of the two is on at a time
+  magpie accounts auto-switch agy-cli|agy-tui [on|off] with switch-only on, sign agy in to the next account with room when the one it is on runs low (off by default)
   magpie accounts auto-switch <codex|claude> [on|off|soonest|in-order]  with switch-only on, sign the agent in to the next account with room when the one it is on runs low (on till turned off); soonest: to the one whose weekly allowance resets soonest
   magpie accounts apart claude [on|off]        keep every Claude account in magpie's own folders; Claude Code's sign-in here is never read or switched
   magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]   the accounts the WorkBuddy app has been signed in to; switch signs the app in to one again, with no request through magpie
@@ -486,11 +487,28 @@ var startUp = func() {
 	// the providers and settings read once for every agent's fields, which
 	// the moves below look at (a write among them reads them again)
 	release := provider.Hold()
-	agent.RenameLegacy()
-	agent.MoveCursorEfforts()
-	agent.MoveAntigravityEfforts()
-	agent.MoveOffAccountIDs()
+	agent.StartMoves(version, opening)
 	release()
+}
+
+// opening is whether this magpie opens the app (opensApp), whose window
+// the agents' moves needn't hold up (agent.StartMoves).
+var opening bool
+
+// opensApp is whether magpie run with args opens the app, with its window
+// or in the tray.
+func opensApp(args []string) bool {
+	if !hasGUI {
+		return false
+	}
+	if len(args) == 0 || strings.HasPrefix(strings.ToLower(args[0]), "magpie:") {
+		return true
+	}
+	switch args[0] {
+	case "tray", "app", "gui", "panel", "-Embedding":
+		return true
+	}
+	return false
 }
 
 // servesPages is whether magpie run with args serves plugins' pages,
@@ -724,6 +742,7 @@ func run(args []string) error {
 	if servesPages(args) {
 		movePending()
 	}
+	opening = opensApp(args)
 	startUp()
 	// a provider added, edited or removed, or a list fetched anew, reaches
 	// the model lists agents keep in files of their own, behind the save

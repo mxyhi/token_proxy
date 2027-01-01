@@ -56,6 +56,8 @@ func TestMain(m *testing.M) {
 	// every other one knows of its conversations (promptPast, bodyPasts,
 	// factsPast), under a test that counts what is kept
 	idleRelease = time.Hour
+	// nor has the heap collected under a test that counts what it holds
+	settleAfter = time.Hour
 	code, err := isolatedTests(m)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -93,6 +95,7 @@ func isolatedTests(m *testing.M) (int, error) {
 	// an ask still going when its test ended wrote cli-identity.json into
 	// the next test's folder as that was removed (#1524, again after
 	// 9c377231 dropped this package's own switch).
+	again := os.Getenv(testenv.Marker) != "" // started again by one of the tests
 	if err := os.Setenv(testenv.Marker, home); err != nil {
 		return 1, err
 	}
@@ -107,6 +110,14 @@ func isolatedTests(m *testing.M) (int, error) {
 	// searcher goes out through a proxy that cannot reach the test's
 	// servers.
 	testenv.ClearProxy()
+	// and the address of a magpie the machine runs (testenv.Offline), not the
+	// one a test gives the process it starts: its own gateway's, which
+	// TestReadingBesideServeAsksItsRestAgain's reading is told to
+	if !again {
+		if err := os.Unsetenv("MAGPIE_ADDR"); err != nil {
+			return 1, err
+		}
+	}
 	// The folder kept images go to is worked out once a process: here, in
 	// the package's home. Left to the first test that keeps an image, it was
 	// in that test's own folder, and the later tests' images made that folder

@@ -80,7 +80,11 @@ var sendRun = func(ctx context.Context, dir string, stdin string, env []string, 
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		startedAs(ctx, cmd.Process.Pid, dir)
+		err = cmd.Wait()
+	}
 	return out.Bytes(), errb.Bytes(), err
 }
 
@@ -424,7 +428,9 @@ func (s *Server) sendOne(ctx context.Context, id string, job sendJob, before hea
 	artifact.SetRun(id, tid, run)
 	was := a.Latest().N
 	looked := endWhenGone(ctx, cancel, askedGone(id, tid, ask))
-	answer, err := sendAgent(ctx, a, t, ag, ask...)
+	held, over := startSentRun(ag, a)
+	answer, err := sendAgent(context.WithValue(ctx, sentRunKey{}, held), a, t, ag, ask...)
+	over()
 	after := was
 	if b, gerr := artifact.Get(id); gerr == nil {
 		after = b.Latest().N
@@ -650,12 +656,46 @@ func fileNames(p, id string) bool {
 	}
 }
 
+// sendArtifactTools are the artifact tools a sent agent may use without
+// asking, whichever entry it has them under. The agent reads the page's
+// own words, which may be someone else's (an imported page's), so what
+// can't be taken back or leaves this computer is not among them: deleting
+// and sharing a page, its secrets and its scripts (artifactEndpointsTool).
+var sendArtifactTools = []string{artifactPublishTool, artifactReadTool, artifactListTool, artifactGuideTool, artifactDataTool, artifactCheckTool}
+
 // sendTools are the tools a resumed Claude Code may use without asking:
-// the artifacts server's, under its own name and behind the router, and
-// reading and editing in its folder.
-var sendTools = []string{
-	"mcp__magpie-artifacts", "mcp__magpie__publish_artifact", "mcp__magpie__read_artifact", "mcp__magpie__list_artifacts",
-	"mcp__magpie__artifact_guide", "mcp__magpie__artifact_data", "Read", "Glob", "Grep", "Edit", "Write",
+// the artifacts server's, under its own name and behind the router. The
+// router's are named by HubToolName, as its tools/list names them: a run
+// without a window is turned down for a name that isn't here (czr on
+// Discord). The router's call_tool and run_code reach every server's
+// tools, so they stay out. Read, Edit and Write stay out too: named bare
+// they hold everywhere on the disk (~/.ssh, a login item), while the run
+// reads its own folder unasked and acceptEdits lets it write there.
+// They are made when a run is sent, not at start: HubToolName compiles
+// the router's name pattern, which every launch would otherwise pay for
+// (TestInitLeavesLazyTables).
+func sendTools() []string {
+	var out []string
+	for _, t := range sendArtifactTools {
+		out = append(out, "mcp__"+artifactsServerName+"__"+t, "mcp__"+HubEntry+"__"+HubToolName(artifactsServerName, t))
+	}
+	return out
+}
+
+// sendHomeOff are the tools and files a sent Claude Code is kept from
+// when the folder it works in is the user's home, where "its own folder"
+// is every sign-in, key and startup file the user has: the home's hidden
+// entries and the folders apps keep their own files in. Commands go whole,
+// since one that reads takes a pattern no rule sees (cat .ss?/id).
+func sendHomeOff() []string {
+	out := []string{"Bash", "PowerShell"}
+	for _, p := range append([]string{".*"}, appHomes()...) {
+		if p != ".*" {
+			p += "/**"
+		}
+		out = append(out, "Read(~/"+p+")", "Edit(~/"+p+")")
+	}
+	return out
 }
 
 // sendAgent runs agent on thread t, and is what it said at the end.
@@ -670,12 +710,19 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 			dir = v.Cwd
 		}
 	}
-	if fi, err := os.Stat(dir); dir == "" || err != nil || !fi.IsDir() || desktopFolder(dir) {
+	home, above := homeIn(dir)
+	if fi, err := os.Stat(dir); dir == "" || err != nil || !fi.IsDir() || above || desktopFolder(dir) {
 		// no folder of its own: one for the artifact's runs. Claude
 		// Desktop starts its MCP servers in its install folder, which is
 		// no project's, and has its claude.exe: a bare claude asked for
 		// there by cmd.exe or a child of the run is the app's
-		// (czr on Discord).
+		// (czr on Discord). A folder the user's home is in (/, which an
+		// app starts its servers in) is no project's either, and a run
+		// there has the whole home for its own; the session belongs to
+		// that folder, so a new one takes the comment.
+		if above {
+			sid = ""
+		}
 		dir = artifact.RunsDir(a.ID)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", err
@@ -687,7 +734,10 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 	var args []string
 	switch agent {
 	case "claude":
-		args = []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", strings.Join(sendTools, ",")}
+		args = []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", strings.Join(sendTools(), ",")}
+		if home {
+			args = append(args, "--disallowedTools", strings.Join(sendHomeOff(), ","))
+		}
 		if sid != "" {
 			args = append(args, "--resume", sid)
 		}
@@ -704,25 +754,13 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 		}
 		return res.Result, nil
 	case "codex":
-		last, err := appdir.CreateTemp("", "magpie-send-*.txt")
+		return sendCodex(ctx, dir, prompt, bin, sid, home)
+	case "opencode":
+		own, err := ownServer(ctx, agent, bin)
 		if err != nil {
 			return "", err
 		}
-		last.Close()
-		defer os.Remove(last.Name())
-		args = []string{"exec"}
-		if sid != "" {
-			args = append(args, "resume", sid)
-		}
-		args = append(args, "--skip-git-repo-check", "-c", `sandbox_mode="workspace-write"`, "-o", last.Name(), "-")
-		out, errb, err := sendRun(ctx, dir, prompt, nil, bin, args...)
-		said, _ := os.ReadFile(last.Name())
-		if len(bytes.TrimSpace(said)) == 0 {
-			return "", runError(err, errb, out)
-		}
-		return string(said), nil
-	case "opencode":
-		args = []string{"run", "--format", "json"}
+		args = append(append([]string{"run"}, own...), "--format", "json")
 		if sid != "" {
 			args = append(args, "--session", sid)
 		}
@@ -773,19 +811,79 @@ func sendDsh(ctx context.Context, dir, prompt, bin, sid string) (string, error) 
 }
 
 // agySendAllow are the tools a sent agy may use without asking, as
-// sendTools are Claude Code's: editing files (agy asks write_file for
-// edit_file too, and reads without asking) and the artifact tools, on
-// magpie-artifacts and through the hub, where they are named
-// magpie-artifacts__<tool>. Never a command: agy run without a window
-// turns down what it would ask for. Its rules take a whole tool name or
-// *, no other pattern.
-var agySendAllow = func() []string {
-	out := []string{"write_file(*)", "mcp(" + artifactsServerName + "/*)"}
-	for _, t := range []string{"publish_artifact", "read_artifact", "list_artifacts", "artifact_guide", "artifact_data"} {
-		out = append(out, "mcp(magpie/"+t+")", "mcp(magpie/"+artifactsServerName+hubSep+t+")")
+// sendTools are Claude Code's: the artifact tools, on magpie-artifacts
+// and through the hub, where they are named magpie-artifacts__<tool>.
+// Writing in its folder is agySendFiles'. Never a command: agy run
+// without a window turns down what it would ask for.
+func agySendAllow() []string {
+	var out []string
+	for _, t := range sendArtifactTools {
+		out = append(out, "mcp("+artifactsServerName+"/"+t+")", "mcp(magpie/"+t+")", "mcp(magpie/"+artifactsServerName+hubSep+t+")")
 	}
 	return out
-}()
+}
+
+// agyKept are what git, an editor or an agent runs or obeys in a folder:
+// a sent agy writes none of them, as Claude Code and Codex don't unasked.
+var agyKept = []string{".git", ".githooks", ".husky", ".vscode", ".idea", ".agents", ".agent", ".gemini", ".claude", ".codex", ".cursor", ".mcp.json"}
+
+// agySendFiles are the file rules of an agy sent to dir. It reads dir
+// without asking and nothing else; what it writes it asks for, dir
+// included (write_file is edit_file's too). A rule holds for a path and
+// all below it, and is judged by the path agy gives, so dir is named as
+// it is spelled and as it is with its links followed. In the user's home
+// it writes nothing, and the home's own files (sendHomeOff) aren't read.
+func agySendFiles(dir string, home bool) (allow, deny []string) {
+	dirs := []string{filepath.Clean(dir)}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dirs[0] {
+		dirs = append(dirs, real)
+	}
+	rule := func(tool, p string) []string {
+		out := []string{tool + "(" + p + ")"}
+		if s := filepath.ToSlash(p); s != p {
+			out = append(out, tool+"("+s+")")
+		}
+		return out
+	}
+	for _, d := range dirs {
+		if home {
+			for _, n := range homeOwnFiles(d) {
+				deny = append(deny, rule("read_file", filepath.Join(d, n))...)
+				deny = append(deny, rule("write_file", filepath.Join(d, n))...)
+			}
+			continue
+		}
+		allow = append(allow, rule("write_file", d)...)
+		for _, n := range agyKept {
+			deny = append(deny, rule("write_file", filepath.Join(d, n))...)
+		}
+	}
+	return allow, deny
+}
+
+// homeOwnFiles are the entries of home that are the user's keys, settings
+// and apps' (appHomes), but for what agy keeps of its own conversations.
+func homeOwnFiles(home string) []string {
+	var out []string
+	var in func(rel string, keep ...string)
+	in = func(rel string, keep ...string) {
+		es, _ := os.ReadDir(filepath.Join(home, rel))
+		for _, e := range es {
+			p := filepath.Join(rel, e.Name())
+			switch {
+			case rel == "" && !strings.HasPrefix(e.Name(), ".") && !slices.ContainsFunc(appHomes(), func(a string) bool { return strings.EqualFold(a, e.Name()) }):
+			case len(keep) > 0 && e.Name() == keep[0]:
+				if len(keep) > 1 {
+					in(p, keep[1:]...)
+				}
+			default:
+				out = append(out, p)
+			}
+		}
+	}
+	in("", ".gemini", "antigravity-cli", "brain")
+	return out
+}
 
 // sendAgy runs agy without a window: the comment as a stream-json user
 // event on stdin (-p takes its prompt as an argument and reads no
@@ -795,10 +893,14 @@ var agySendAllow = func() []string {
 // to a new one. On magpie it is started as `magpie agy run` starts it
 // (SendStart). Its permission rules come from a settings file of the
 // run's: magpie's settings (its --settings) with settings.json's allow
-// rules and agySendAllow added. A second --settings would replace the
-// first, and the file's allow rules take the place of settings.json's
-// while its deny rules still hold.
+// rules, agySendAllow and agySendFiles added. A second --settings would
+// replace the first, and the file's allow rules take the place of
+// settings.json's; its deny rules are given again beside the run's.
 func sendAgy(ctx context.Context, dir, prompt, bin, sid string) (string, error) {
+	alone, err := ownServer(ctx, "agy", bin)
+	if err != nil {
+		return "", err
+	}
 	var env, pre []string
 	if SendStart != nil {
 		env, pre = SendStart("agy")
@@ -821,26 +923,34 @@ func sendAgy(ctx context.Context, dir, prompt, bin, sid string) (string, error) 
 	if perm == nil {
 		perm = map[string]any{}
 	}
-	// the user's own allow rules, which this file's would take the place of
+	// the user's own rules, which this file's would take the place of
 	var ownSettings struct {
-		Permissions struct{ Allow []string }
+		Permissions struct{ Allow, Deny []string }
 	}
 	if b, err := os.ReadFile(own); err == nil {
 		json.Unmarshal(b, &ownSettings)
 	}
-	var allow []any
-	for _, r := range ownSettings.Permissions.Allow {
-		allow = append(allow, r)
-	}
-	if more, _ := perm["allow"].([]any); len(more) > 0 {
-		allow = append(allow, more...)
-	}
-	for _, r := range agySendAllow {
-		if !slices.Contains(allow, any(r)) {
-			allow = append(allow, r)
+	rules := func(key string, own, run []string) {
+		var out []any
+		for _, r := range own {
+			out = append(out, r)
+		}
+		more, _ := perm[key].([]any)
+		out = append(out, more...)
+		for _, r := range run {
+			if !slices.Contains(out, any(r)) {
+				out = append(out, r)
+			}
+		}
+		if len(out) > 0 {
+			perm[key] = out
 		}
 	}
-	perm["allow"], settings["permissions"] = allow, perm
+	atHome, _ := homeIn(dir)
+	mayWrite, mayNot := agySendFiles(dir, atHome)
+	rules("allow", ownSettings.Permissions.Allow, append(mayWrite, agySendAllow()...))
+	rules("deny", ownSettings.Permissions.Deny, mayNot)
+	settings["permissions"] = perm
 	f, err := appdir.CreateTemp("", "magpie-send-agy-*.json")
 	if err != nil {
 		return "", err
@@ -854,7 +964,7 @@ func sendAgy(ctx context.Context, dir, prompt, bin, sid string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	args := append(pre, "--settings", f.Name(), "--input-format", "stream-json", "--output-format", "stream-json")
+	args := append(append(pre, alone...), "--settings", f.Name(), "--input-format", "stream-json", "--output-format", "stream-json")
 	line, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": prompt}})
 	var out, errb []byte
 	var r agyResultEvent

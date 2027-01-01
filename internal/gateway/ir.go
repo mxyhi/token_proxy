@@ -491,13 +491,16 @@ type Request struct {
 	Messages   []Message
 	Tools      []Tool
 	ToolChoice string // "" | auto | none | required | name:<tool>
-	MaxTokens  int
-	Temp       *float64
-	TopP       *float64
-	Stop       []string
-	Stream     bool
-	Effort     string // low | medium | high | xhigh | max, when the client asked
-	Thinking   bool   // the client asked for visible reasoning
+	// Listed is a client that held the model to the Tools here, out of more
+	// it declared (allowed_tools.go): nothing may be added to them.
+	Listed    bool
+	MaxTokens int
+	Temp      *float64
+	TopP      *float64
+	Stop      []string
+	Stream    bool
+	Effort    string // low | medium | high | xhigh | max, when the client asked
+	Thinking  bool   // the client asked for visible reasoning
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.
@@ -511,9 +514,16 @@ type Request struct {
 	// it is not Effort, which would turn thinking on, and it goes on to a
 	// Claude that takes it alone (#6621).
 	OutputEffort string
-	// WebSearchScoped is set when the client's web_search tool named
-	// allowed_domains or blocked_domains (search_deepseek.go).
+	// WebSearchScoped is set when the client's web_search tool named the
+	// sites to search or to leave out: SearchAllowed and SearchBlocked, as
+	// readSites reads them (search_sites.go).
 	WebSearchScoped bool
+	SearchAllowed   []string
+	SearchBlocked   []string
+	sitesMisread    string // a site named there that can't be read (sitesRefused)
+	// siteShape is how the upstream this copy is built for is told them,
+	// set where its body is built (siteShapeOf)
+	siteShape siteShape
 	// GoogleTools are Gemini's own tools other than googleSearch (which
 	// is WebSearch) that the client offered, each one tool object as
 	// Google spells it — {"urlContext":{}}, {"codeExecution":{}},
@@ -603,6 +613,11 @@ type Request struct {
 	// (parseGemini, #10851). Carried onto native Gemini/Vertex builds
 	// (geminiRequest) and never translated to other protocols or Code Assist.
 	GeminiServiceTier string
+	// GeminiSafety is a Gemini client's safetySettings as it sent them:
+	// how much harm of each kind it lets through. Left out, the model
+	// answered under Google's defaults, whatever the client had set.
+	// Carried where GenConfig is, and for the same reason no further.
+	GeminiSafety json.RawMessage
 	// Safeguards are the caller's safety context, opaque to the gateway.
 	Safeguards    json.RawMessage
 	SafeguardBeta string

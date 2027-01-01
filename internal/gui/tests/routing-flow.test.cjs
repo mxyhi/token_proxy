@@ -9,7 +9,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { MODELS, session, beside, serve } = require("./flow-session.cjs");
+const { MODELS, cand, session, beside, serve } = require("./flow-session.cjs");
 
 const assets = path.resolve(process.env.ASSET_DIR || path.resolve(__dirname, "../assets"));
 const flow = (() => {
@@ -153,13 +153,23 @@ async function sheet(browser, { width = 1280, lang = "en", still = true, open = 
 }
 const state = (page, f, arg) => page.evaluate(([f, arg]) => new Function("s", "arg", `return (${f})(s, arg)`)(window.routeFlow.shown.state, arg), [String(f), arg]);
 const until = (page, f, arg) => page.waitForFunction(([f, arg]) => { const s = window.routeFlow?.shown?.state; return s && new Function("s", "arg", `return (${f})(s, arg)`)(s, arg); }, [String(f), arg], { polling: 50 });
-// where a request's bar is on the screen
-async function barOf(page, id) {
-  await until(page, (s, id) => !s.move && !s.dirty && s.hits.some((h) => h.s.r.id === id && h.s.end), id);
+// where a request's bar is on the screen: its last try's, or its nth
+async function barOf(page, id, n = -1) {
+  await until(page, (s, [id, n]) => !s.move && !s.dirty && s.hits.some((h) => h.s.r.id === id && (n < 0 ? h.s.end : h.s.i === n)), [id, n]);
   const box = await page.locator(".rt-flow-lanes").boundingBox();
-  const h = await state(page, (s, id) => { const h = s.hits.find((h) => h.s.r.id === id && h.s.end); return { x: (h.a + h.b) / 2 + 4, y: h.y + h.h / 2 }; }, id);
+  const h = await state(page, (s, [id, n]) => { const h = s.hits.find((h) => h.s.r.id === id && (n < 0 ? h.s.end : h.s.i === n)); return { x: (h.a + h.b) / 2 + 4, y: h.y + h.h / 2 }; }, [id, n]);
   return { x: box.x + h.x, y: box.y + h.y };
 }
+// the card of a request: its words on what it took, and why it went there
+async function cardOf(page, id, n) {
+  const at = await barOf(page, id, n), tip = page.locator(".rt-flow-tip");
+  await page.mouse.move(at.x, at.y);
+  await page.waitForFunction((id) => { const s = window.routeFlow.shown.state; return s.hot?.r.id === id; }, id, { polling: 50 });
+  await tip.waitFor();
+  return { say: await tip.locator(":scope > p").allTextContents(), why: await tip.locator("section p").allTextContents() };
+}
+
+const BEST = "Best score, 0.88 to 0.79 for kimi-k3: ahead on cost and response speed.";
 
 for (const [engine, launch] of engines) {
   test(`${engine}: the session is read whole and told in every language, wide and narrow`, async (t) => {
@@ -259,6 +269,103 @@ for (const [engine, launch] of engines) {
     assert.deepEqual(errors, []);
   });
 
+  test(`${engine}: the card says why this model was chosen`, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const { page, all, errors } = await sheet(browser, {});
+    await until(page, (s) => s.had.size === 21 && !s.loading);
+    const d = (f) => all.find((r) => f(r.dynamic, r)).id;
+    const qa = d((d) => d.task === "qa"), debug = d((d) => d.task === "debug" && d.phase === "main"), two = d((d, r) => r.tries.length === 2);
+    const asks = "Debugging, difficulty 1.6: asks for a Workhorse model.", close = "Best score, 0.81 to 0.80 for kimi-k3: ahead on task fit.";
+    assert.deepEqual(await cardOf(page, qa), { say: ["Fast"], why: ["Question, difficulty 0.4: asks for a Fast model.", BEST] });
+    assert.deepEqual(await cardOf(page, debug), { say: ["Workhorse · medium"], why: [asks, close] });
+    // the turn's other requests stay on it, for the same reason
+    assert.deepEqual((await cardOf(page, debug + 1)).why, ["Stays for the rest of the turn.", asks, close]);
+    assert.deepEqual((await cardOf(page, debug + 2)).why, ["Side work: a fast model is enough."]);
+    const loop = d((d) => d.escalateWhy === "loop");
+    assert.deepEqual(await cardOf(page, loop), { say: ["Frontier · high"], why: ["The last turn got stuck: asks for a Frontier model."] });
+    assert.deepEqual((await cardOf(page, loop + 1)).why, ["Stays for the rest of the turn.", "The last turn got stuck: asks for a Frontier model."]);
+    // level on all but the total: nothing is said to be ahead
+    assert.equal((await cardOf(page, d((d) => d.task === "coding"))).why[1], "Best score, 0.84 to 0.84 for claude-sonnet-5-6.");
+    // a try that failed was the pick; the one after it took over from it
+    const first = await cardOf(page, two, 0);
+    assert.match(first.say[0], /^Frontier · .*rate limited$/);
+    assert.deepEqual(first.why, ["Architecture, difficulty 2.8: asks for a Frontier model.", "Best score, 0.78 to 0.74 for gpt-6.3-astra: ahead on response speed."]);
+    assert.deepEqual(await cardOf(page, two), { say: ["Frontier · xhigh"], why: ["Took over from claude-opus-5-6: rate limited."] });
+    assert.deepEqual((await cardOf(page, two + 1)).why, ["Stays for the rest of the turn.", "Took over from claude-opus-5-6: rate limited."], "not the reason the one before it was picked for");
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: the card says what else decided it, and reads the route of one no classifier picked`, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    // turns of one request each, ids from 300, each picked for another reason
+    const [a] = session(Date.now() - 3600e3, { turns: 1, live: false }), rows = [], full = [];
+    const add = (says, o = {}) => {
+      const n = rows.length, time = new Date(Date.parse(a.time) + n * 9e3).toISOString();
+      rows.push({ ...a, id: 300 + n, time, tries: a.tries.map((tr) => ({ ...tr, start: time })), affinity: { mode: "turn", turn: n + 1, within: false }, dynamic: { ...a.dynamic, ...says }, ...o });
+    };
+    const warm = [cand("flash", .8, .9, .7, .9, .9, .1), cand("kimi", .75, .95, .7, .9)];
+    add({ probe: true });
+    add({ cacheKept: true, cacheTokens: 5000, top: warm });
+    add({ cacheKept: true, cacheTokens: 5000, top: [{ ...warm[0], total: .9 }, warm[1]] });
+    add({ floor: "workhorse", targetTier: "workhorse" });
+    add({ phase: "outgrown", escalated: true, escalateWhy: "outgrown" });
+    add({}, { dynamic: undefined });
+    add({ top: [cand("flash", .7, .9, .7, .9), cand("kimi", .8, .95, .7, .9)] });
+    // its pick failed and one of a lower tier, picked by nothing here, took over
+    const [tr] = a.tries, at = (n) => new Date(Date.parse(a.time) + 7 * 9e3 + n).toISOString();
+    add({ pickedModel: "claude/claude-opus-5-6", pickedTier: "frontier", targetTier: "frontier", top: [cand("opus", .8, .9, .7, .9), cand("kimi", .7, .9, .7, .9)] }, {
+      provider: "kimi", order: [a.order[0], ...["claude claude-opus-5-6", "kimi kimi-k3"].map((v) => { const [id, model] = v.split(" "); return { ...a.order[0], id, provider: id, name: id, model }; })],
+      tries: [{ ...tr, id: "claude", model: "claude-opus-5-6", start: at(0), ms: 900, status: 402, fail: "credit" }, { ...tr, id: "kimi", model: "kimi-k3", start: at(1000) }],
+    });
+    const ruled = { ...rows[5], rule: { n: 2, turn: 6, begins: true, use: "google/gemini-3.5-flash", when: [] } };
+    const { page, errors } = await sheet(browser, {
+      whole: { "s-1": rows },
+      before: (page) => page.route("**/api/gateway/route?*", (route) => { full.push(new URL(route.request().url()).searchParams.get("id")); return route.fulfill({ json: ruled }); }),
+    });
+    await until(page, (s) => s.had.size >= 8 && !s.loading);
+    const why = async (n) => (await cardOf(page, 300 + n)).why, q = "Question, difficulty 0.4: asks for a Fast model.";
+    assert.deepEqual(await why(0), [q, "Its speed wasn't measured lately, so it takes this turn to be timed."]);
+    assert.deepEqual(await why(1), [q, "It has this conversation cached."], "its cache is what put it ahead");
+    assert.deepEqual(await why(2), [q, "Best score, 0.90 to 0.75 for kimi-k3."], "ahead without its cache");
+    assert.deepEqual(await why(3), ["Question, difficulty 0.4: the group asks for Workhorse or stronger.", BEST]);
+    assert.deepEqual(await why(4), ["The conversation outgrew the model before."]);
+    assert.deepEqual(await why(6), [q], "another scored higher, so it isn't said to be the best");
+    assert.deepEqual(await cardOf(page, 307), { say: ["Workhorse"], why: ["Took over from claude-opus-5-6: out of credit."] }, "its own tier, not the pick's");
+    assert.deepEqual(full, [], "a pick of the classifier's needs nothing more read");
+    // the card under the still pointer says it once the route has been read
+    await why(5);
+    await page.waitForFunction(() => /rule 2/i.test(document.querySelector(".rt-flow-tip section")?.textContent || ""));
+    await why(4);
+    assert.match((await why(5)).join(" "), /rule 2/i);
+    assert.deepEqual(full, ["305"], "read once");
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: why it was chosen is told in every language, and the card stays in the sheet`, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    for (const lang of LANGS) for (const width of [1280, 380]) await t.test(`${lang} at ${width}px`, async () => {
+      const { page, context, all, errors } = await sheet(browser, { lang, width });
+      await until(page, (s) => s.had.size === 21 && !s.loading);
+      const two = all.find((r) => r.tries.length === 2).id, loop = all.find((r) => r.dynamic.escalateWhy === "loop").id, debug = all.find((r) => r.dynamic.task === "debug").id;
+      for (const [id, n] of [[all[0].id], [debug], [debug + 1], [debug + 2], [loop], [two, 0], [two]]) {
+        const { why } = await cardOf(page, id, n);
+        assert.ok(why.length && why.every((w) => w && !/[{}]|undefined|NaN/.test(w)), why.join(" | "));
+        if (lang !== "en") assert.ok(!/asks for|Best score|ahead on|Took over|Side work|got stuck|Stays for|difficulty|task fit|response speed|stability/.test(why.join(" ")), why.join(" | "));
+        if (lang === "zh" && id === all[0].id) assert.deepEqual(why, ["问答，难度 0.4，要用快速模型。", "得分最高：0.88，kimi-k3 是 0.79。赢在费用和速度。"]);
+        const out = await page.locator(".rt-flow-tip").evaluate((e) => {
+          const b = e.getBoundingClientRect(), m = document.querySelector(".rt-flow").getBoundingClientRect();
+          return [m.left - b.left, b.right - m.right, m.top - b.top, b.bottom - innerHeight, e.scrollWidth - e.clientWidth];
+        });
+        assert.ok(out.every((v) => v <= .5), `${id}: ${out}`);
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+  });
+
   test(`${engine}: a part of it is looked at closer, and all of it is a key away`, async (t) => {
     const browser = await launch();
     t.after(() => browser.close());
@@ -301,6 +408,50 @@ for (const [engine, launch] of engines) {
     assert.deepEqual(errors, []);
   });
 
+  test(`${engine}: the overview's marks are worked out once, and again for a new width or a new request`, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    // everything has ended, so nothing but the hand moves it
+    const long = session(Date.now() - 3600e3, { first: 100, turns: 60, live: false });
+    let give, once = false;
+    const fed = new Promise((ok) => { give = ok; });
+    const { page, errors } = await sheet(browser, { whole: { "s-1": long }, feed: async () => { if (once) return null; once = true; return fed; } });
+    await until(page, (s, n) => s.had.size >= n && !s.loading && !s.move, long.length);
+    // the next draw of the overview: its marks and their places, where the
+    // last one ends, and how often a moment was looked up for the whole draw
+    const drawn = (f) => page.evaluate(async (f) => {
+      const g = document.querySelector(".rt-flow-over").getContext("2d"), s = window.routeFlow.shown.state, own = Object.getPrototypeOf(g), { axis } = s.m, at = axis.at;
+      const n = { marks: 0, places: 0, right: 0, asked: 0, wide: 0 };
+      g.fillRect = function (x, y, w, h) { n.marks++; n.places += n.marks * x; n.right = Math.max(n.right, x + w); return own.fillRect.call(this, x, y, w, h); };
+      axis.at = (ms) => { n.asked++; return at(ms); };
+      new Function("s", f)(s);
+      while (!n.marks) await new Promise(requestAnimationFrame);
+      delete g.fillRect; axis.at = at;
+      n.wide = g.canvas.clientWidth; n.spans = s.m.spans.length;
+      return n;
+    }, f);
+    // the hand looks at another part, near enough to see one task
+    const move = (k) => drawn(`document.querySelector(".rt-flow-field").dispatchEvent(new KeyboardEvent("keydown", { key: "${k}", bubbles: true }));`);
+    for (let i = 0; i < 12; i++) await page.locator(".rt-flow-field").press("+");
+    const one = await move("d"), two = await move("a");
+    assert.ok(one.marks > 60 && one.marks === two.marks && one.places === two.places, JSON.stringify([one, two]));
+    // the lanes look up where each request begins and the axis its ticks;
+    // the overview, worked out again, would take two for a request on top
+    assert.ok(two.asked < 1.5 * two.spans, `${two.asked} moments looked up in a draw of ${two.spans} requests`);
+    assert.ok(Math.abs(two.right - (two.wide - 1)) < 1.5, JSON.stringify(two));
+    await page.setViewportSize({ width: 1000, height: 860 });
+    await page.waitForFunction((w) => document.querySelector(".rt-flow-over").clientWidth < w - 100, two.wide);
+    const slim = await move("d");
+    assert.ok(slim.wide < two.wide - 100 && Math.abs(slim.right - (slim.wide - 1)) < 1.5, JSON.stringify(slim));
+    // one more request, an hour on
+    const last = long[long.length - 1], time = new Date(Date.now() - 20e3).toISOString(), n = await state(page, (s) => s.had.size);
+    give([{ ...last, id: last.id + 1000, time, tries: [{ ...last.tries[0], start: time }] }]);
+    await until(page, (s, n) => s.had.size === n + 1, n);
+    const more = await move("a");
+    assert.ok(more.spans === slim.spans + 1 && more.places !== slim.places && Math.abs(more.right - (more.wide - 1)) < 1.5, JSON.stringify([slim, more]));
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: a request under way grows, and the next one joins it`, async (t) => {
     const browser = await launch();
     t.after(() => browser.close());
@@ -325,6 +476,47 @@ for (const [engine, launch] of engines) {
     // closed, it draws and listens no more
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector(".rt-flow") && !window.routeFlow.shown);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${engine}: a long session with a request under way is drawn as the time shows, not with every beat`, async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const long = session(Date.now(), { first: 100, turns: 60 });
+    const { page, errors } = await sheet(browser, { still: false, whole: { "s-1": long } });
+    await until(page, (s, n) => s.had.size === n && !s.loading && !s.move && s.m.spans.some((x) => x.live), long.length);
+    // what goes by in ms: draws, the times the session was laid out and the
+    // width was asked for, how much longer the request is, how far that is
+    // on the screen
+    const watch = (ms) => page.evaluate(async (ms) => {
+      const lanes = document.querySelector(".rt-flow-lanes"), main = lanes.closest(".rt-flow-main"), n = { draws: 0, built: 0, widths: 0 };
+      const own = (o, k) => { while (o && !Object.getOwnPropertyDescriptor(o, k)) o = Object.getPrototypeOf(o); return Object.getOwnPropertyDescriptor(o, k); };
+      const g = lanes.getContext("2d"), wide = own(main, "clientWidth"), s = window.routeFlow.shown.state;
+      const len = () => s.m.spans[s.m.spans.length - 1].e, said = () => document.querySelector(".rt-flow-parts .ph:last-of-type em").textContent;
+      g.clearRect = function (...a) { n.draws++; return Object.getPrototypeOf(g).clearRect.apply(this, a); };
+      Object.defineProperty(main, "clientWidth", { configurable: true, get() { n.widths++; return wide.get.call(this); } });
+      let m = s.m;
+      Object.defineProperty(s, "m", { configurable: true, enumerable: true, get: () => m, set(v) { n.built++; m = v; } });
+      const from = len(), word = said(), t0 = performance.now();
+      await new Promise((ok) => setTimeout(ok, ms));
+      const took = performance.now() - t0;
+      delete g.clearRect; delete main.clientWidth;
+      Object.defineProperty(s, "m", { configurable: true, enumerable: true, writable: true, value: m });
+      return { ...n, grew: len() - from, took, word, now: said(), px: took / (s.b - s.a) * main.clientWidth * devicePixelRatio, beats: took / 80 };
+    }, ms);
+    const far = await watch(4000);
+    // its seconds go on, and nothing is drawn in between that nobody can see
+    assert.ok(far.grew > far.took - 2000 && far.word !== far.now, `it stood still: ${JSON.stringify(far)}`);
+    assert.ok(far.px < 1 && far.draws <= 3, `${far.draws} draws for ${far.px.toFixed(2)} px, of ${Math.round(far.beats)} beats`);
+    // the words alone take no new layout of the whole session
+    assert.ok(far.built <= 3, `laid out ${far.built} times for ${far.draws} draws`);
+    // its own task fills the sheet, and there it is seen to grow
+    await page.locator(".rt-flow-scope .opt").first().click();
+    await until(page, (s) => s.scope === "turn" && !s.move);
+    const near = await watch(2000);
+    assert.ok(near.px > 10 && near.draws >= 4 && near.built >= 4, `${near.draws} draws and ${near.built} layouts for ${near.px.toFixed(1)} px`);
+    // a draw places thousands of points by the sheet's width and asks for it once
+    assert.ok(near.widths <= near.beats * 4 + near.draws * 8, `the width was asked for ${near.widths} times in ${near.draws} draws`);
     assert.deepEqual(errors, []);
   });
 

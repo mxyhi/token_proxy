@@ -801,3 +801,39 @@ func TestSkillCheckOffKeptUnlessSent(t *testing.T) {
 		t.Error("off by default")
 	}
 }
+
+// A save from a page that doesn't know the setting (an older tab) leaves a
+// request held back until the local model has read it all.
+func TestRedactModelStrictKeptUnlessSent(t *testing.T) {
+	cur := settings.Settings{RedactModelStrict: true}
+	in, err := Merge([]byte(`{"theme":"dark","redactImagesStrict":false}`), cur, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.RedactModelStrict {
+		t.Error("a save without it turned it off")
+	}
+	in, err = Merge([]byte(`{"theme":"dark","redactModelStrict":false}`), cur, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.RedactModelStrict {
+		t.Error("turned off, it stayed on")
+	}
+}
+
+// The projects sent unmasked are listed on their own route, which checks each
+// folder, never by a settings save.
+func TestUnmaskedProjectsAreNotASettingsSave(t *testing.T) {
+	cur := settings.Defaults()
+	cur.UnmaskedProjects = []string{"/work/site"}
+	for _, body := range []string{`{"theme":"dark"}`, `{"theme":"dark","unmaskedProjects":["/"]}`, `{"theme":"dark","unmaskedProjects":[]}`} {
+		in, err := Merge([]byte(body), cur, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(in.UnmaskedProjects, []string{"/work/site"}) {
+			t.Errorf("%s made the list %q", body, in.UnmaskedProjects)
+		}
+	}
+}

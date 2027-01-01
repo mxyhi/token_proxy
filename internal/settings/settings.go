@@ -80,6 +80,8 @@ const (
 
 // Settings is what the user chose. "" and "system" both mean "follow the OS".
 type Settings struct {
+	from *origin // what it was read from, for Save; no setting, so two Settings are compared as JSON, not by reflect.DeepEqual
+
 	Theme string `json:"theme,omitempty"` // system | light | dark
 	// Colorblind switches chart series (--c1…--c7) to an Okabe–Ito palette
 	// and gives each quota curve window, and its legend key, a dash of its
@@ -444,6 +446,12 @@ type Settings struct {
 	// such an image goes as written and the request's record says so.
 	RedactImagesOff    bool `json:"redactImagesOff,omitempty"`
 	RedactImagesStrict bool `json:"redactImagesStrict,omitempty"`
+	// RedactModelStrict holds a request back until the local model has
+	// read all of it (#12019). Off, the default, a model that runs out of
+	// its time (masking's strictWait) leaves the rest to the rules, the
+	// request goes and its record says so; a model not on this computer
+	// yet leaves it all to them. This computer's, as the model is.
+	RedactModelStrict bool `json:"redactModelStrict,omitempty"`
 	// RedactNewGroups makes a routing group start as Always masked
 	// (provider.RedactOn) instead of following its providers (bxgz233 on
 	// X, who makes groups often). It is read as a group is made
@@ -464,6 +472,13 @@ type Settings struct {
 	// as written whatever finds them, each whole, in any case (#1977).
 	RedactActions map[string]string `json:"redactActions,omitempty"`
 	RedactAllow   []string          `json:"redactAllow,omitempty"`
+	// UnmaskedProjects are the project folders whose requests go to the
+	// vendor as written while masking is on (#10565): a request whose
+	// folder is one of them or in one, each a whole path of this
+	// computer's. Package projectmask judges a folder and changes the
+	// list; the gateway's project_mask.go says whose request may name
+	// one. None by default, and a request it can't tell is masked.
+	UnmaskedProjects []string `json:"unmaskedProjects,omitempty"`
 	// RedactRouteTo is the model an agent's request goes to, as written,
 	// when masking would change it (jessyoungyu on X: 「百度这家公司怎么样」
 	// reached a cloud model as a placeholder): "" masks it as before. Only
@@ -2853,7 +2868,8 @@ func (s Settings) Compact() int {
 // looked in, whether agents' sign-ins are read, when allowances are read, the terminal app a session resumes
 // in, the quick panel's shortcut, the names and icons given to clients
 // (ClientLooks), whether the local masking model is on
-// (it is downloaded on this computer alone), how many Claude Code processes may run (its memory),
+// (it is downloaded on this computer alone), the project folders that go unmasked (UnmaskedProjects),
+// how many Claude Code processes may run (its memory),
 // whether magpie downloads Claude Code here,
 // whether Skydive may be used here,
 // whether every agent's telemetry is off (in this computer's files),
@@ -2901,7 +2917,9 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.PanelShortcut = cur.PanelShortcut
 	s.RedactModel, s.RedactModelName, s.RedactModelScore = cur.RedactModel, cur.RedactModelName, cur.RedactModelScore
 	s.RedactModelOff, s.RedactModelAuto = cur.RedactModelOff, cur.RedactModelAuto
+	s.RedactModelStrict = cur.RedactModelStrict
 	s.RedactModelDir = cur.RedactModelDir       // a folder of this computer's
+	s.UnmaskedProjects = cur.UnmaskedProjects   // folders of this computer's: another's never unmasks one here
 	s.RedactModelDevice = cur.RedactModelDevice // a GPU of this computer's
 	s.ImageReaderSystem = cur.ImageReaderSystem // as PP-OCR's download is
 	s.ClaudeRunsMost = cur.ClaudeRunsMost
@@ -3361,11 +3379,18 @@ func loadChecked() (Settings, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			// a new install: With window is its default
-			return defaultSettingsOwned(), nil
+			s = defaultSettingsOwned()
+			s.from = &origin{path: path, was: defaultsRef()}
+			return s, nil
 		}
-		return s.settleDock().normal(), fmt.Errorf("could not read settings at %s: %w", Path(), err)
+		was := s.settleDock().normal()
+		s = was.clone()
+		s.from = &origin{path: path, was: &was}
+		return s, fmt.Errorf("could not read settings at %s: %w", Path(), err)
 	}
-	return parse(b)
+	s, err = parse(b)
+	s.from = &origin{path: path, raw: b}
+	return s, err
 }
 
 // Defaults are the settings of a new install, with no settings.json:
@@ -3415,12 +3440,9 @@ func parse(b []byte) (Settings, error) {
 		return s.clone().normal(), nil
 	}
 	parsed.Unlock()
-	var s Settings
-	var err error
 	parses.Add(1)
-	perr := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &s)
-	if perr == nil {
-		s = s.settleDock()
+	s, whole, err := decode(b)
+	if whole {
 		// only what parsed whole is kept: a last good generation read in
 		// its place is read again, as is a file that can't be read at all
 		parsed.Lock()
@@ -3428,6 +3450,16 @@ func parse(b []byte) (Settings, error) {
 		sharedLast.Store(nil)
 		parsed.Unlock()
 		return s.clone().normal(), nil
+	}
+	return s.normal(), err
+}
+
+// decode is parse before normal, with nothing kept: whole says b itself
+// parsed.
+func decode(b []byte) (s Settings, whole bool, err error) {
+	perr := json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &s)
+	if perr == nil {
+		return s.settleDock(), true, nil
 	}
 	// one left all zero by a crash (#1505) is its last good generation
 	bak, ferr := lastgood.Fallback(Path(), b, validSettings)
@@ -3437,7 +3469,7 @@ func parse(b []byte) (Settings, error) {
 	} else if len(bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))) != 0 {
 		err = fmt.Errorf("could not read settings at %s: %w", Path(), perr)
 	}
-	return s.settleDock().normal(), err
+	return s.settleDock(), false, err
 }
 
 // parses counts settings.json's parses (Parses).
@@ -3553,10 +3585,13 @@ type portAddr struct {
 var savedAddr atomic.Pointer[portAddr]
 
 // Save validates and writes the settings, preserving current recording
-// consent and which agents' sessions may be read.
+// consent and which agents' sessions may be read. Of a Settings Load gave,
+// it writes what was changed in it, onto what the file holds now (over.go):
+// a save elsewhere since that Load stays. One made without reading the
+// file is written whole.
 func Save(s Settings) error {
 	defer lockFile()()
-	return save(s, false)
+	return saveOnto(s)
 }
 
 // ProviderGroup is one of the user's groups on the Providers page: a name,
@@ -4035,7 +4070,7 @@ func Edit(edit func(*Settings) error) error {
 	if err := edit(&s); err != nil {
 		return err
 	}
-	return save(s, false)
+	return save(s, false) // whole, whatever edit put in its place
 }
 
 // save is called under fileMu. Only the consent setter may replace recording.
@@ -4424,6 +4459,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return err
 	}
 	if s.RedactAllow, err = redactAllow(s.RedactAllow); err != nil {
+		return err
+	}
+	if s.UnmaskedProjects, err = unmaskedProjects(s.UnmaskedProjects); err != nil {
 		return err
 	}
 	s.AgentOrder, s.AgentsHidden, s.AgentsShown = ids(s.AgentOrder), ids(s.AgentsHidden), ids(s.AgentsShown)

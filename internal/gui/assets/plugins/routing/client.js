@@ -917,6 +917,8 @@ function routingPage(part) {
     "free-cheap": ["Free, then cheapest", "Free, then cheapest: the accounts on a free plan, or whose model costs nothing there, go first, the one whose free quota is lost soonest first. Once no free one has quota left, the member whose model costs least now, by its price a million tokens in and out at this hour; of those that cost the same, the one whose quota renews or expires soonest. One with no known price goes after those that have one."],
     fit: ["Small context first", "Small context first: each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests; one whose window it is longer than is left out."],
     fast: ["Speed first", "Requests go to the one that has answered this model fastest lately, by its time to the first token and how fast it writes; those within a tenth of each other keep their listed order. One not measured lately gets one request in five, so it is measured again, and one that fails is passed over while it rests."],
+    // a group's only, as manual is
+    dynamic: ["Dynamic", "Dynamic: Magpie compiles your model pool into live Frontier, Workhorse, and Fast lanes, classifies each new turn, and picks the best model and reasoning effort from task difficulty, live speed, health, quota pace, and prompt cache. Saved rules wait while Dynamic routing is active."],
   };
   // modeOf: a routing's name and what it does, a JS gateway plugin's
   // ("<plugin>/<name>", app.js jsRoutings) as it is named, served or not
@@ -949,6 +951,7 @@ function routingPage(part) {
     "free-cheap": "Free quota first, then the cheapest paid model.",
     fit: "Each request goes to the smallest context window that holds it.",
     fast: "The one that answered fastest lately goes first.",
+    dynamic: "Each turn goes to the model that suits it best.",
     keys: "Keys that suit the request go first, then in their order.",
   };
   const LONE = "Only one account or key is on for this, so routing has nothing to choose between. Turn on a second in the provider's editor, and how it routes is set under Several accounts or keys below.";
@@ -960,8 +963,13 @@ function routingPage(part) {
   // named "magpie" (eiyuuzaki2333 on X). The stage and the rows keep
   // "magpie": there it is the caller, and a row's tag says what it asked.
   const ownNamed = (a) => a && ownAgentName(a.id) ? { ...a, name: ownAgentName(a.id) } : a;
-  const agentOf = (id) => (state.clients || state.agents).find((a) => a.id === id)
-    || (state.settings?.clientLooks?.[id] && { id, name: state.settings.clientLooks[id].name, icon: state.settings.clientLooks[id].icon || "generic" });
+  // and one that goes by its gateway key has the key's name and picture
+  // (state.callers), where the user gave it none of its own
+  const agentOf = (id) => (state.clients || state.agents).find((a) => a.id === id) || lookOf(id);
+  const lookOf = (id) => {
+    const l = state.settings?.clientLooks?.[id], k = state.callers?.find((c) => c.id === id);
+    return l ? { id, name: l.name || k?.name, icon: l.icon || k?.icon || "generic" } : k;
+  };
   // uaName is a client as the gateway names one it doesn't know
   // (usage.AgentOf): its User-Agent's product name, before the first / or
   // space, in lower case as a rule keeps it. "SillyTavern/1.12" is
@@ -1641,9 +1649,9 @@ function routingPage(part) {
     : x.capped && x.unread && !cardOf(x)
     ? t("{who} is left out: a usage cap is set on it and what it has left can't be read, so it isn't asked until a reading shows it has room.", { who: who(x) })
     : x.capped && x.capPace
-    ? t("{who} is left out: {window} is {n} used with {gone}% of its time gone by, and is kept to its pace, so it goes on once time has caught up.", { who: who(x), window: winWord(x.capWindow), n: pct(x.used), gone: x.capped })
+    ? t("{who} is left out: {window} is {n} used with {gone}% of it free so far, and is kept to its pace, so it goes on once more is free.", { who: who(x), window: winWord(x.capWindow), n: pct(x.used), gone: x.capped }) + capSomeWord(x)
     : x.capped
-    ? t("{who} is left out: a usage window is at {n}, past the {cap}% cap set on the account, so it counts as used up until that window renews.", { who: who(x), n: pct(x.used), cap: x.capped })
+    ? t("{who} is left out: a usage window is at {n}, past the {cap}% cap set on the account, so it counts as used up until that window renews.", { who: who(x), n: pct(x.used), cap: x.capped }) + capSomeWord(x)
     : x.standIn
     ? t("{who} is left out: it is set never to be a fallback for another model.", { who: who(x) })
     : x.barred
@@ -1701,6 +1709,8 @@ function routingPage(part) {
     for (const x of r.order.filter((x) => x.sessionsFull)) of(x, x.sessionsFree
       ? t("{who} has no room for another session ({n} at once): a place is free at {time}.", { who: who(x), n: x.sessionsFull, time: freeClock(x.sessionsFree) })
       : t("{who} has no room for another session ({n} at once): each has a request running.", { who: who(x), n: x.sessionsFull }));
+    // sent as many requests as its Requests in a window lets it have
+    for (const x of r.order.filter((x) => x.windowFull)) of(x, t("{who} has been sent its {n} requests in {d}: the others go before it until {time}.", { who: who(x), n: x.windowFull, d: dur(x.windowMinutes * 60e3), time: freeClock(x.windowFree) }));
     for (const x of r.order.slice(1).filter((x) => !x.signedOut)) {
       // behind the first by a group's weights or its order, which take
       // each member whole: not by what x has left (Creat.wu: a group in
@@ -1773,6 +1783,7 @@ function routingPage(part) {
     switch (a.why) {
       case "resting": return t("{who} answered this conversation last, but it is resting, so the conversation moves.", { who: last });
       case "spent": return t("{who} answered this conversation last, but its allowance is all but used up, so the conversation moves.", { who: last });
+      case "window": return t("{who} answered this conversation last, but it has been sent all the requests its window allows, so the conversation moves.", { who: last });
       case "reserve": return t("{who} answered this conversation last, but it is in reserve while those before it in the list can take requests, so the conversation moves back to them.", { who: last });
       case "credits": return t("{who} answered this conversation last, but it is on its credits now, set to spend them only after everything else, so the conversation moves to {first}.", { who: last, first: who(r.order[0]) });
       case "gone": return t("{who} answered this conversation last, but it is no longer one to route to.", { who: last });
@@ -3139,7 +3150,7 @@ function routingPage(part) {
   let flowAsked = 0, sight = null, scrolled = 0;
   // The copies' dashes move 8px each .7s (--rt-dash on flows), and a dot
   // held at an account while it answers fades to .45 and back each 1.2s
-  // (the opacity of the group they are in), both set from a timer 15
+  // (the opacity of the group they are in), both set from a timer 14
   // times a second, not by CSS animations: Chromium draws an animated
   // dash offset, or an SVG dot's opacity under its drop shadow, on the
   // main thread every frame, and each flowing wire spans the stage. With
@@ -3153,8 +3164,12 @@ function routingPage(part) {
   // dot fading in a loop instead (50eec4994, vantiboolean) kept the timer
   // going 15 times a second with "Reduce motion" on: 氘氚 on Discord turned
   // animations off and the Routing page still moved and kept the CPU busy.
-  const SLOW_EVERY = 1000 / 15;
-  let slowTimer = 0;
+  // A tick is one of ten steps of the dashes' 8px and one of seventeen of
+  // the fade and back, counted: read off the clock, each was at a phase
+  // none had been at before, and what was drawn for it was of no use to
+  // the next time round.
+  const SLOW_EVERY = 70;
+  let slowTimer = 0, slowStep = 0;
   const slowNeeded = () => (flowing.size > 0 || holds.size > 0) && shown() && !still();
   function slowTick() {
     if (!slowNeeded()) {
@@ -3164,12 +3179,13 @@ function routingPage(part) {
       heldG.style.removeProperty("opacity");
       return;
     }
-    const now_ = performance.now(), fade = (1 - .55 * (1 - Math.cos(2 * Math.PI * (now_ % 1200) / 1200)) / 2).toFixed(3);
+    slowStep = (slowStep + 1) % 170;
+    const fade = (1 - .55 * (1 - Math.cos(2 * Math.PI * slowStep / 17)) / 2).toFixed(3);
     // a fade is the opacity of the one group it fades: a custom property
     // set on the layer is inherited, and Chromium worked out the style of
     // every wire and dot under it again 15 times a second, a cost that
     // grew with the requests in flight (9Unscientific on X)
-    if (flowing.size) flows.style.setProperty("--rt-dash", (-(now_ % 700) / 700 * 8).toFixed(2) + "px");
+    if (flowing.size) flows.style.setProperty("--rt-dash", (-(slowStep % 10) * .8).toFixed(2) + "px");
     if (holds.size) heldG.style.opacity = fade;
     else heldG.style.removeProperty("opacity");
   }
@@ -9576,7 +9592,7 @@ function routingPage(part) {
     "free-cheap": MODES["free-cheap"][1],
     fit: "Small context first: each request goes to the member with the smallest context window that holds it, so the big ones are kept for long requests; a member whose window the request is longer than is left out. Members of one size go as Quota first orders them, and one whose window isn't known goes last.",
     manual: "Manual: every request goes to the model you pick on the group's card, over its own accounts or keys; the others, and the rules, wait until you pick another — none takes over when it fails.",
-    dynamic: "Dynamic: Magpie compiles your model pool into live Frontier, Workhorse, and Fast lanes, classifies each new turn, and picks the best model and reasoning effort from task difficulty, live speed, health, quota pace, and prompt cache. Saved rules wait while Dynamic routing is active.",
+    dynamic: MODES.dynamic[1],
   };
   // a group no chat goes to is ordered by what is known of such requests
   // (GroupPlan.Media): their count, behind an account or key whose

@@ -158,7 +158,7 @@ func capWatched(c *candidate) (provider.Allowance, provider.WindowCaps, bool) {
 	if a == nil {
 		return nil, provider.WindowCaps{}, false
 	}
-	caps := provider.HoldCaps(c.p, a.Agent, a.User)
+	caps := c.p.CapsOn(provider.HoldCaps(c.p, a.Agent, a.User), c.model)
 	if a.Agent == "codex" && freeOnChatGPT(c.model, a.Plan) {
 		return nil, provider.WindowCaps{}, false // spends nothing a cap keeps (capHeld)
 	}
@@ -166,7 +166,8 @@ func capWatched(c *candidate) (provider.Allowance, provider.WindowCaps, bool) {
 		return nil, provider.WindowCaps{}, false
 	}
 	// a window kept to its pace is held by its reading alone: a turn past
-	// its line costs a wait of minutes, not the rest of the window
+	// its line costs a wait of minutes or a little of the next day's
+	// share, not the rest of the window
 	caps.Paces = nil
 	al, ok := allowances(a.UsageAgent())[a.User]
 	return al, caps, ok
@@ -296,7 +297,7 @@ func (s turnSpend) guess() float64 {
 // (tmr11235 on X: one account at 95%, no cap, queued).
 func userCapped(c *candidate) bool {
 	a := c.p.Account
-	return a != nil && c.p.CapsOf(a.User).HoldsAt()
+	return a != nil && c.p.CapsOn(c.p.CapsOf(a.User), c.model).HoldsAt()
 }
 
 // nearCapAgain reads the usage of c's account, near its cap and at used
@@ -366,7 +367,7 @@ func (s *Server) nearCapHeld(c *candidate, now time.Time) *capHold {
 	if h == nil {
 		return nil
 	}
-	held := capHoldOf(h, c.p.Account, caps)
+	held := capHoldOf(h, c.p.Account, al, caps)
 	held.turn, held.ahead = turn+ahead, ahead
 	return held
 }

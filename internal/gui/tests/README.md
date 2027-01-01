@@ -656,6 +656,18 @@ is still following, and no unsaved change from the default alone. The row in
 every language, the editor in en, zh and zh-TW, at 1100 and 420 wide, in
 Chromium and WebKit, with the API faked.
 
+`unmasked-projects.test.cjs` checks Projects not masked in Settings › Privacy
+& Security (#10565): the row by Never mask, None to begin with and then the
+folders' names, there only while masking is on; a folder typed, picked in the
+app or taken from the Library's projects, a refusal said in the page's
+language with what was typed kept, and × taking one off. Then a request's
+detail in Usage: the Masking line names the project for one sent unmasked,
+and there is none for one that was masked, one with no Route and another
+computer's. The row in every language at 980, in English and Chinese at 1280,
+980 and 420 too, the detail in English and Chinese, in Chromium and WebKit,
+with the API faked; `BROWSER` narrows a run and `ARTIFACT_DIR` keeps
+screenshots.
+
 `local-address.test.cjs` checks the Address of a local server's provider
 (Ollama, LM Studio, oMLX, MLX-Serve): under the key in a Server address
 section, folded unless the provider is away from the preset's default or an address typed or
@@ -783,8 +795,10 @@ the models a Dynamic group gave it to (`flow.js`; the session is
 `flow-session.cjs`'s, invented). Its model first, without a browser: which
 lane, turn and part each request has, the waits folded and back again,
 4000 requests laid out in time. Then the sheet: a task and the session,
-the tooltip and the details, zoom, drag and the overview, a request under
-way growing and the next joining it, another session, one that can't be
+the tooltip and the details, why each model was chosen (a turn's pick, its
+other requests, side work, an escalation, a try that took over, a probe, a
+cached conversation, a group's floor, a rule's), zoom, drag and the
+overview, a request under way growing and the next joining it, another session, one that can't be
 read and one nothing is kept of, the page left as it was, and nothing cut
 off or left in English at 1280 and 380px. Chromium and WebKit, in English,
 Chinese, Traditional Chinese, Japanese, German and Korean; `BROWSER` and

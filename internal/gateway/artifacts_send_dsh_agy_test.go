@@ -97,6 +97,7 @@ func TestSendDshTakesUpTheSessionOrStartsOne(t *testing.T) {
 // and the user's settings.json have; a second --settings would replace
 // the first.
 func TestSendAgyOnMagpie(t *testing.T) {
+	helpSays(t, allFlags)
 	look, ses, run, start := sendLook, sendSessions, sendRun, SendStart
 	t.Cleanup(func() { sendLook, sendSessions, sendRun, SendStart = look, ses, run, start })
 	dir := t.TempDir()
@@ -151,18 +152,26 @@ func TestSendAgyOnMagpie(t *testing.T) {
 	for _, r := range perm["allow"].([]any) {
 		allow = append(allow, r.(string))
 	}
-	for _, want := range []string{"command(git status)", "read_file(*)", "write_file(*)", "mcp(magpie-artifacts/*)", "mcp(magpie/magpie-artifacts__publish_artifact)", "mcp(magpie/magpie-artifacts__read_artifact)"} {
+	for _, want := range []string{"command(git status)", "read_file(*)", "write_file(" + dir + ")", "mcp(magpie-artifacts/publish_artifact)", "mcp(magpie/magpie-artifacts__publish_artifact)", "mcp(magpie/magpie-artifacts__read_artifact)"} {
 		if !slices.Contains(allow, want) {
 			t.Errorf("the run's allow rules %q have no %q", allow, want)
 		}
 	}
 	for _, r := range allow {
-		if r == "command(*)" || strings.HasPrefix(r, "run_command") || r == "mcp(*)" || r == "mcp(magpie/*)" {
+		if r == "command(*)" || r == "write_file(*)" || strings.HasPrefix(r, "run_command") || strings.HasPrefix(r, "mcp(") && strings.Contains(r, "*") {
 			t.Errorf("the run may %s without asking", r)
 		}
+		for _, never := range []string{"delete_artifact", "share_artifact", "artifact_endpoints"} {
+			if strings.Contains(r, never) {
+				t.Errorf("the run may %s without asking", r)
+			}
+		}
 	}
-	if d, _ := perm["deny"].([]any); len(d) != 1 || d[0] != "write_file(.env)" {
-		t.Errorf("magpie's deny rules: %v", perm["deny"])
+	// the user's deny rules, magpie's, and what git or an editor would run
+	for _, want := range []string{"command(rm *)", "write_file(.env)", "write_file(" + filepath.Join(dir, ".git") + ")"} {
+		if d, _ := perm["deny"].([]any); !slices.Contains(d, any(want)) {
+			t.Errorf("the run's deny rules %v have no %q", d, want)
+		}
 	}
 	if _, err := os.Stat(gotArgs[slices.Index(gotArgs, "--settings")+1]); err == nil {
 		t.Error("the run's settings file outlived it")
@@ -173,6 +182,7 @@ func TestSendAgyOnMagpie(t *testing.T) {
 // its error, or the tools it was refused, which a run without a window
 // can't ask for.
 func TestSendAgyNoAnswer(t *testing.T) {
+	helpSays(t, allFlags)
 	look, ses, run, start := sendLook, sendSessions, sendRun, SendStart
 	t.Cleanup(func() { sendLook, sendSessions, sendRun, SendStart = look, ses, run, start })
 	SendStart = nil
@@ -208,6 +218,7 @@ func TestWithEnv(t *testing.T) {
 // A conversation agy no longer has is not a reason to drop the comment:
 // agy says `conversation "<id>" not found`, and a new one takes it.
 func TestSendAgyConversationGone(t *testing.T) {
+	helpSays(t, allFlags)
 	look, run, start := sendLook, sendRun, SendStart
 	t.Cleanup(func() { sendLook, sendRun, SendStart = look, run, start })
 	SendStart = nil

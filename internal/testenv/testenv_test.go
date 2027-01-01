@@ -49,6 +49,7 @@ func TestIsolate(t *testing.T) {
 	t.Setenv("PNPM_HOME", filepath.Join(t.TempDir(), "pnpm"))
 	// the machine's system folders, where a package keeps its autostart entry
 	os.Setenv("XDG_CONFIG_DIRS", "/etc/xdg")
+	t.Setenv("MAGPIE_ADDR", "127.0.0.1:4999")     // the machine's own magpie's
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9") // the machine's own, which net/http would freeze into its first read
 	home, err := Isolate()
 	if err != nil {
@@ -68,7 +69,7 @@ func TestIsolate(t *testing.T) {
 	if p := os.Getenv("XDG_CONFIG_DIRS"); !within(p, home) {
 		t.Errorf("XDG_CONFIG_DIRS is %q, outside %q", p, home)
 	}
-	for _, k := range []string{"CODEX_HOME", "PNPM_HOME"} {
+	for _, k := range []string{"CODEX_HOME", "PNPM_HOME", "MAGPIE_ADDR"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s is still set", k)
 		}

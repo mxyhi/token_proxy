@@ -121,18 +121,30 @@ function renderGatewayPrefs() {
   if (drawnFrom) Object.assign(drawnFrom, { says: pageSays(), hid: !!prefs?.requestTextHidden });
 }
 
+// alike tells whether two answers of the server say the same but for when a
+// thing was last seen. It goes through them side by side: to write two
+// lists of some hundred models out as text and compare that was ten times
+// the work.
+function alike(a, b) {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => x === b[i] || alike(x, b[i]));
+  for (const k in a) if (a[k] !== b[k] && k !== "seen" && !alike(a[k], b[k])) return false;
+  for (const k in b) if (!(k in a) && k !== "seen") return false;
+  return true;
+}
+
 // followGateway draws the page again when something on it changed since it
 // was drawn, and when only the calls did, only them (an account's last
 // sign-in check isn't on it). It says whether all of it was drawn.
 function followGateway() {
   const was = drawnFrom;
-  const rest = (p) => JSON.stringify({ ...p, gateway: { ...p.gateway, calls: 0 } }, (k, v) => (k === "seen" ? undefined : v));
-  if (!was || was.says !== pageSays() || was.list !== providers && rest(was.list) !== rest(providers)) {
+  const rest = (p) => ({ ...p, gateway: { ...p.gateway, calls: 0 } });
+  if (!was || was.says !== pageSays() || was.list !== providers && !alike(rest(was.list), rest(providers))) {
     renderGatewayView();
     return true;
   }
   const hid = !!prefs?.requestTextHidden;
-  const calls = was.hid !== hid || JSON.stringify(was.list.gateway.calls) !== JSON.stringify(providers.gateway.calls);
+  const calls = was.hid !== hid || was.list.gateway.calls !== providers.gateway.calls && !alike(was.list.gateway.calls, providers.gateway.calls);
   drawnFrom = { ...was, list: providers, hid };
   if (calls && !gatewayHeld(renderActivity)) renderActivity();
   return false;
@@ -1139,6 +1151,10 @@ function paceOffAt(h) {
   return cap ? t("Cap {n}%", { n: capNum(cap) }) : t("Caps by window");
 }
 
+// capSomeWord: after why a cap holds an account, that it stops the models
+// chosen for it alone (Weighed.CapSome, the Routing page's too)
+const capSomeWord = (h) => h.capSome ? (/^(zh|ja)/.test(locale) ? "" : " ") + t("The cap stops only the models chosen for it: this account's other models go on.") : "";
+
 // capHeldSaid (the Routing page's too): why magpie's own 429 held one
 // account at the cap the user set (a route's or call's capHeld, the gateway's capHeldOne), in the
 // reader's words: short for a request's row, which window, its use and the
@@ -1148,20 +1164,21 @@ function paceOffAt(h) {
 // the cap holds it before them, and where that cap is changed (zwm_vincent
 // on X: "every account at its usage cap" at 98% of a 99% cap said none).
 // One held as its window is kept to its pace (capPace) has the share of
-// the window's time gone by for its cap
+// the share of the window free so far for its cap
 function capHeldSaid(h, who) {
   if (!h?.capped) return null;
   const cap = h.capShare || h.capped, whole = Number.isInteger(cap);
   const used = whole ? Math.floor(h.used || 0) : Math.floor((h.used || 0) * 10) / 10;
   const v = { window: h.capWindow ? winWord(h.capWindow) : t("A usage window"), used, cap: capNum(cap) };
-  const short = t(h.capPace ? "{window} at {used}%, past its pace: {cap}% of its time gone by" : h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
+  const short = t(h.capPace ? "{window} at {used}%, past its pace: {cap}% free so far" : h.capTurn > 0 && (h.used || 0) < cap ? "{window} at {used}%, its next turn would pass the {cap}% cap you set" : "{window} at {used}%, reached the {cap}% cap you set", v);
   const lines = [who ? t("{who} is held: {why}.", { who, why: short }) : short];
   if (h.capSpends === "credits") lines.push(t("Its credits are spent only past 100%, so this cap holds it before any are used."));
   else if (h.capSpends === "extra usage") lines.push(t("Its extra usage is spent only past 100%, so this cap holds it before any is used."));
   else if (h.capSpends === "wallet balance") lines.push(t("Its wallet balance is spent only past 100%, so this cap holds it before any is used."));
+  if (h.capSome) lines.push(capSomeWord(h).trim());
   const pill = h.capPace && paceOffAt(h);
-  lines.push(pill ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account's “{pill}”", { pill })
-    : h.capPace ? t("It goes on once time has caught up. To use it now, turn off Keep pace: Providers → the account → click its “{window}” meter", v) : h.capOwn && h.capWindow
+  lines.push(pill ? t("It goes on once more of it is free. To use it now, turn off Keep pace: Providers → the account's “{pill}”", { pill })
+    : h.capPace ? t("It goes on once more of it is free. To use it now, turn off Keep pace: Providers → the account → click its “{window}” meter", v) : h.capOwn && h.capWindow
     ? t("To use it now, raise or lift the cap: Providers → the account → click its “{window}” meter", v)
     : t("To use it now, raise or lift the cap: Providers → the account's “{pill}”", { pill: t("Cap {n}%", { n: capNum(cap) }) }));
   return { short, long: lines.join(" "), title: lines.join("\n") };

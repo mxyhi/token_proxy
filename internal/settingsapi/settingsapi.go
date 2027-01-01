@@ -41,7 +41,7 @@ var Keys = []string{
 	// network
 	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
-	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict", "redactNewGroups",
+	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict", "redactModelStrict", "redactNewGroups",
 	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB", "skillCheckOff",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts", "codexWarmQuiet", "claudeWarmQuiet",
@@ -154,7 +154,7 @@ func Apply(body []byte, web bool) (in, cur settings.Settings, err error) {
 	if err != nil {
 		return in, cur, err
 	}
-	if err := settings.Save(in); err != nil {
+	if err := settings.SaveOver(cur, in); err != nil {
 		return in, cur, err
 	}
 	// whether agents are told every model takes images follows Vision
@@ -282,6 +282,9 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	}
 	if _, sent := fields["redactImagesStrict"]; !sent {
 		in.RedactImagesStrict = cur.RedactImagesStrict
+	}
+	if _, sent := fields["redactModelStrict"]; !sent {
+		in.RedactModelStrict = cur.RedactModelStrict
 	}
 	// nor how a routing group made from now on is masked
 	if _, sent := fields["redactNewGroups"]; !sent {
@@ -566,6 +569,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ImageReaderSystem = cur.ImageReaderSystem       // set on its own (image-reader's on and off)
 	in.RedactActions = cur.RedactActions               // set on their own (redact-actions)
 	in.RedactAllow = cur.RedactAllow                   // set on its own (redact-allow)
+	in.UnmaskedProjects = cur.UnmaskedProjects         // set on its own (unmasked-projects)
 	in.DisabledModels = cur.DisabledModels             // set on their own (disabled-models, #1867)
 	in.AgentTelemetryOff = cur.AgentTelemetryOff       // set on its own (agent-telemetry), which writes the agents' files
 	// the request archive on this computer: the archive's switch while no

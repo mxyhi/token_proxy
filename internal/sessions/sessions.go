@@ -88,6 +88,18 @@ func ccTokens(in, out, read, write int, c *ccCacheCreation) Tokens {
 	return t
 }
 
+// ccAgentTokens is ccTokens for agent. Qoder and Qoder CN write Claude Code's
+// field names, but their input_tokens already includes cached input (as Codex
+// and WorkBuddy do), so cached reads and writes are subtracted after CacheWrite
+// is normalized.
+func ccAgentTokens(agent string, in, out, read, write int, c *ccCacheCreation) Tokens {
+	t := ccTokens(in, out, read, write, c)
+	if isQoder(agent) {
+		t.Input = max(0, t.Input-t.CacheRead-t.CacheWrite)
+	}
+	return t
+}
+
 func (t Tokens) zero() bool { return t == Tokens{} }
 
 // Model is one model's share of a session.
@@ -932,14 +944,25 @@ func stat(f *file) bool {
 // is read in one listing where the system has one (dirent.Stats), and the
 // rest are stat()ed on a few goroutines.
 func statFiles(files []file, follow bool) []file {
-	dirs := map[string]dirent.Listing{}
+	// each file's folder, by its place in order: a file in the folder of
+	// the one before it, as a listing gives them, is told so without
+	// filepath.Dir, which allocates on Windows (#6071)
+	at := map[string]int32{}
 	var order []string
-	for _, f := range files {
-		d := filepath.Dir(f.path)
-		if _, seen := dirs[d]; !seen {
-			dirs[d] = nil
-			order = append(order, d)
+	folderOf := make([]int32, len(files))
+	last := int32(-1)
+	for i, f := range files {
+		if last < 0 || !directlyIn(f.path, order[last]) {
+			d := filepath.Dir(f.path)
+			n, seen := at[d]
+			if !seen {
+				n = int32(len(order))
+				at[d] = n
+				order = append(order, d)
+			}
+			last = n
 		}
+		folderOf[i] = last
 	}
 	listed := make([]dirent.Listing, len(order))
 	parallel(len(order), 8, func(i int) {
@@ -947,13 +970,10 @@ func statFiles(files []file, follow bool) []file {
 			listed[i] = s
 		}
 	})
-	for i, d := range order {
-		dirs[d] = listed[i]
-	}
 	ok := make([]bool, len(files))
 	parallel(len(files), 256, func(i int) {
 		f := &files[i]
-		if in := dirs[filepath.Dir(f.path)]; in != nil {
+		if in := listed[folderOf[i]]; in != nil {
 			s, there := in.Get(filepath.Base(f.path))
 			if !there || s.Mode != 0 && (s.Mode != fs.ModeSymlink || !follow) {
 				return
@@ -993,6 +1013,26 @@ func statFiles(files []file, follow bool) []file {
 		}
 	}
 	return kept
+}
+
+// directlyIn says path is a name in dir, a folder filepath.Dir gave:
+// filepath.Dir(path) == dir, without making the string.
+func directlyIn(path, dir string) bool {
+	if len(path) <= len(dir)+1 || path[:len(dir)] != dir || !os.IsPathSeparator(path[len(dir)]) {
+		return false
+	}
+	// a share's root (\\host\share) is a name's folder with its
+	// separator, \\host\share\; and under a root that ends in one (\),
+	// a second one starts another volume on Windows: \\x's folder is \\x
+	if len(filepath.VolumeName(dir)) == len(dir) || os.IsPathSeparator(dir[len(dir)-1]) {
+		return false
+	}
+	for i := len(dir) + 1; i < len(path); i++ {
+		if os.IsPathSeparator(path[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // statGood is a file's size and time as statFiles last read them; statMemo
@@ -1132,6 +1172,15 @@ func joinedIs(s, a, b string, sep ...byte) bool {
 // It is the id alone that tells, so it holds wherever the run saved it: an
 // account's folder or the user's own, a caller's project or magpie's, WSL.
 func bridged(agent, id string) bool { return agent == "claude" && bridgesid.Is(id) }
+
+// bridgedIn is bridged for agent, its key looked up once for a walk of
+// one project folder (#6071).
+func bridgedIn(agent string) func(id string) bool {
+	if agent != "claude" {
+		return func(string) bool { return false }
+	}
+	return bridgesid.Check()
+}
 
 func listCCFiles(agent, dir string) []file {
 	projects := filepath.Join(dir, "projects")
@@ -1763,7 +1812,9 @@ func readsVersion(v int) bool { return v == cacheVersion || v == cacheBeforePeak
 // dim 1: the id the gateway keys its requests by, from its first prompt
 // (Convs, DimConv).
 // antigravity 4: the calls named by a response id, for listing-wide de-duplication.
-var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 2, "workbuddy-ai": 2, "codebuddy": 2, "claude": 1, "dim": 1}
+// qoder 1, qoder-cn 1: input_tokens includes cached input, subtracted to
+// match Tokens.Input (ccAgentTokens).
+var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 4, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 2, "workbuddy-ai": 2, "codebuddy": 2, "claude": 1, "dim": 1, "qoder": 1, "qoder-cn": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -3496,9 +3547,9 @@ func resumeCommand(distro, agent, id, cwd, path string) string {
 		}
 	case "codex":
 		run = "codex resume " + id
-		if dir := codexResumeFolder(path); dir != "" && distro == "" {
+		if distro == "" {
 			home, _ := os.UserHomeDir()
-			run = folderLine("CODEX_HOME", dir, "codex", home, runtime.GOOS) + " resume " + id
+			run = codexHere(id, path, home)
 		}
 	case "opencode":
 		run = "opencode --session " + id

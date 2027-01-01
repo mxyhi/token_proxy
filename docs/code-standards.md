@@ -12,6 +12,8 @@ describe and review a change to a subsystem is in the
 | A change does only what its goal needs. | Every change in behavior has a reason. Unrelated refactors, extra features and policy changes go in a PR of their own. |
 | A fix covers exactly the cases it means to. | Which cases change, and which neighboring ones stay the same. Different errors are not handled as one. |
 | A change holds on the whole path. | Follow it from the user's input to the end result, through the callers, the state it changes and the side effects. One correct function doesn't make the whole operation correct. For example, an agent's model picks are saved under one id and read under another (#926). An update button doesn't update the binary that actually runs (#930). |
+| A restriction covers every route that reaches what it guards. | List each way to the guarded thing and hold each one: every endpoint and second model a request can name, every entry a tool is allowed by, and what an allowed tool can grant. 46f03154 (#882) held keys to some models, and count_tokens and System One's decision model weren't covered until d7a8ddc8. On 11-13 db9a5ec7c asked Claude Code's advisor model past the key's models list (0b38eb21c, 23 minutes later). On 01-01 efdc7a5ff2 said a comment's agent may not delete or share pages, while its allow list still began with `mcp__magpie-artifacts`, which Claude Code takes as every tool of that server, and Antigravity's with `mcp(magpie-artifacts/*)`; both came from before it, and 6b283576bf (v0.1.8218, Urgent) named the tools 9 minutes later. The publish it left allowed can still declare capabilities the page never had (#12166). |
+| A security gap a doc names is an open bug. | A sentence in a doc, a comment or a workflow that says what a guard lets through is a bug report: reproduce it, fix it, or file an issue in the same commit. A secret it says is exposed is revoked at the vendor that hour, and the commit says so; removing the job doesn't take it back. On 10-10 docs/subsystems/gateway-routing.md said there was no `Host` check, and a DNS-rebound page got 200 on /v1/chat/completions without a key until c431225a. On 12-30 ui-preview.yml said its job held the DeepSeek key and ran any PR's code; 1,161 runs from 105 forks had finished when 04b955eecb removed it. On 01-02 bbd110b361 wrote in docs/subsystems/artifacts.md that a comment's agent handing its work to a running service isn't told apart from it, and filed nothing (#12172). |
 | A fix reaches every sibling of the bug. | Grep for the same pattern: every agent, subcommand, guard of the same shape and caller of a changed predicate gets the fix in the same change. That includes the other branches of the same operation and the other messages that name the same endpoint or rule. On 2026-10-05 six fixes needed a second release because they covered only the case in the report. On 10-06 #933's Codex models followed an hour after its sign-in. On 10-07 cd8d64a9 (#1059) offered sub2api's balance URL in one hint, while the error shown after a failed balance read still names only new-api's. Pi's whole-file move of mcp.json had no backup until d40fee80 (#1097), though the merge branch beside it already had one. |
 | A change re-derives everything built on what it changes. | When a change alters a formula, a list, a layout breakpoint or the timing of an async step, find every caller, saved copy and test that assumed the old meaning, and run it. 12cba74a kept Zed's old clamp under a new max_tokens. 5d871723 (#860) moved the Requests page's columns to 1150px, and click-scroll was red on main for most of 10-07 (82a36a35). ee2588c2 added an immediate re-read, and the test's assertion about the state in between became a race on Linux CI (3e38bd76). |
 | A failed read, parse or hash means "unknown". | It never means "empty", "none" or "equal". Keep what was read before, copy a file that doesn't parse aside before writing over it, and fix the shared reader rather than writing a strict one beside it. A list that guards access (an allow list, a key limit) fails closed when its file can't be read. Test with the file unreadable. readLogins wrote a parse error back as "no accounts" (b363327d), and agent/stash.go had the same bug two days later (270b5257). On 10-12 7a9490638's IP allow list read an unreadable settings.json as an empty list and let every address in (7d9382db2). On 10-13 #2017's patch read an unreadable codex-autoreset.json as "no reset spent" (e297a8ab2). |
@@ -134,6 +136,15 @@ listed as not run, never left out.
    5ec2c360e5 went red on ubuntu, that test alone, only after the fix
    had landed. A change that moves, renames or adds a function that
    makes a request runs internal/redirect.
+   Six hours later 7c8219dcd3 (magpie's MCP servers as the small helper
+   program, 2603 lines) ran 21 packages whole on three systems, but not
+   internal/redirect or internal/proc. It moved the relays' client into
+   one function, and TestEveryClientHasARule went red on it; its two
+   syscall.Exec calls turned internal/proc's TestNoExecBypassesExec red.
+   Main was red for 27 minutes, under v0.1.8177 and v0.1.8178, until
+   4640cb04f7 (#12118) and 27ac1146ae (#12119). A change that adds an
+   exec or moves a request runs internal/proc and internal/redirect,
+   whichever packages it names.
    The same day 6bde2175f6 (the session trace, 2474 lines) ran
    internal/gateway's SessionRoute and HistoryRoute tests and said "Not
    run: the whole Go suite". Its reader started a goroutine that
@@ -144,9 +155,21 @@ listed as not run, never left out.
    in internal/gui, another package it touched, was red for 80 minutes,
    until 9f2777f6f9, under nine tags (v0.1.8159 to v0.1.8167). Three
    whole runs of internal/gui for other changes met that red before it
-   was fixed, and none of them filed it. Saying what wasn't run is not a
-   reason to skip it: a change runs each package it touches whole, and
-   a reviewer who reads "Not run" runs those packages before passing it.
+   was fixed, and none of them filed it. A CSS, JS or fixture change
+   runs `go test ./internal/gui` too, because its Go tests read the
+   assets. On 12-06 313cb0281d said "No Go files changed" and ran GUI
+   files only, and on 12-07 3c91ae8a74 ran its new GUI file in both
+   engines; after each, TestWallOverlaysStayOpaque, which reads every
+   stylesheet, was red on ubuntu and macOS CI (fixed in 75e3fe1132 and
+   4c8d27218a). A filter named after the change finds the change's own
+   tests: 1dda50ce2a (12-06) ran -race of "the FirstToken, slow-rest and
+   group-budget tests", and TestGroupSlowMemberAsksTheMemberLeftOut, in
+   the same package, was red on all three CI jobs (#9166). Name the
+   tests that reach what changed (`grep -ln` its callers' names in the
+   package's tests), or run the package whole. Saying what wasn't run
+   is not a reason to skip it: a change runs each package it touches
+   whole, and a reviewer who reads "Not run" runs those packages before
+   passing it.
    A change to Windows behaviour runs, on the Windows box (`win-run`),
    every package that uses what it changed: Windows CI only compiles
    the tests, so a Windows-only red shows nowhere else. On 12-11

@@ -1869,14 +1869,16 @@ let accountSwitched = null, panelAccts = null;
 // between Antigravity CLI's accounts with Only switch on (#1908)
 const agyShares = (a) => /^(agy|antigravity)$/.test(a.id);
 const switchesAccounts = (a) => !a.wired && /^(claude|codex|agy|antigravity)$/.test(a.id);
-const switchesVia = (a) => agyShares(a) ? "agy-cli" : a.id;
 
 function switchable(a) {
   if (!switchesAccounts(a)) return null;
-  const id = switchesVia(a), p = (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers?.find((x) => x.id === id && x.account?.agent === id);
+  const at = (id) => (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers?.find((x) => x.id === id && x.account?.agent === id && !x.isolated && loginsInOrder(x.account, x)[0]?.user) || null;
+  if (!agyShares(a)) return at(a.id);
   // agy's with Only switch off too, so the switch is found where agy is:
-  // a pick there turns it on first (switchEntry)
-  return p && !p.isolated && loginsInOrder(p.account, p)[0]?.user ? p : null;
+  // a pick there turns it on first (switchEntry). One plugin switches it at a
+  // time (provider.AgySwitcher): agy TUI's with it on, or with no agy CLI's
+  const cli = at("agy-cli"), tui = at("agy-tui");
+  return tui?.switchOnly || !cli ? tui : cli;
 }
 
 function switchEntry(a) {
@@ -1892,7 +1894,7 @@ function switchEntry(a) {
   const ls = loginsInOrder(p.account, p), cur = held ? "" : ls.find((l) => l.active)?.user || (agyShares(a) && p.account.agyOn) || "", ag = { agent: a.name };
   const pn = mode === "panel", cx = a.id === "codex";
   const opts = ls.filter((l) => !l.token && !l.accessOnly && !l.pi).map((l) => ({ v: "u:" + l.user, name: shownText(p, l.user), literalName: true, note: l.lapsed ? "Sign-in required" : accountPlan({ ...l, agent: a.id }) }));
-  const on = cx ? t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag) : t("magpie serves no requests on these accounts");
+  const on = cx ? t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag) : t(p.id === "agy-tui" ? "magpie goes on serving requests on these accounts" : "magpie serves no requests on these accounts");
   // agy's sign-in is agy's own, whichever row (agy, or the Antigravity app) it is picked from
   if (agyShares(a)) ag.agent = "agy";
   // the Only switch setting, where the accounts page offers it
@@ -1907,12 +1909,9 @@ function switchEntry(a) {
     }
     openProtoMenu(b, opts, "u:" + cur, (v) => {
       const l = ls.find((x) => "u:" + x.user === v);
-      if (v === "only") accountAction("provider/switchonly", { id: p.id, switchOnly: !p.switchOnly }, !p.switchOnly ? on
-        : cx ? t("A connected {agent} fails over to your other accounts through magpie again", ag) : t("magpie serves requests on these accounts again"));
-      else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(a.id);
-      // agy's alone, in switchticks.js
-      else if (l && held) import("./switchticks.js").then(() => switchTurningOn(a, p, l.user, ag), statusErr);
-      else if (l && l.user !== cur) import("./switchticks.js").then(() => switchAccountTo(a, p, l.user), statusErr);
+      if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(a.id);
+      // held is agy's alone, and has no cur
+      else if (v === "only" || l && l.user !== cur) import("./switchticks.js").then(() => l ? held ? switchTurningOn(a, p, l.user, ag) : switchAccountTo(a, p, l.user) : switchOnlyPicked(p, on, ag), statusErr);
     }, "Switch accounts only", "sess-menu", "right");
   }, held && "Switch accounts only", p) };
 }
@@ -7888,8 +7887,8 @@ function concurrencyField(p) {
   // the rest wait in reserve (01huadalang: ZCode bans 3 per IP)
   const accounts = input(draft.maxAccounts ?? "", p?.pluginAccounts ? t("{n}, as its plugin says", { n: p.pluginAccounts }) : t("No limit"), "number");
   accounts.classList.add("max-accounts");
-  // conversations at once (gakiclin1 on X), and what a limit typed wrong
-  // says, from provlimits.js, fetched with advgroups.js (advMod) so the
+  // requests in a longer window (CryptoSarom on X), conversations at once
+  // (gakiclin1 on X), and what a limit typed wrong says, from provlimits.js, fetched with advgroups.js (advMod) so the
   // rows are drawn whole and Advanced measured once
   const ses = self.sessionsField ? sessionsField() : [el("span")];
   if (!self.sessionsField) ses[0].hidden = 1, import("./provlimits.js").then(() => ses[0].isConnected && ses[0].replaceWith(...sessionsField()), () => {});
@@ -8138,7 +8137,7 @@ function limitRestBody(body, d) {
 function advancedSet(d, p) {
   return (d.headers || []).some(([k]) => (k || "").trim()) || !!(d.extraBody || "").trim() || !!(d.replyHeaders || d.passHeaders || "").trim() ||
     !!d.proxyMode || Object.values(d.accountProxies || {}).some((x) => x?.mode) || Object.values({ ...d.keyPriceRates, ...(d.endpointPriceRates || p?.endpointPriceRates) }).some((v) => String(v).trim()) ||
-    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts, p?.displayName].some((v) => String(v ?? "").trim()) ||
+    [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.windowRequests, d.maxSessions, d.priceRate, d.topUpRate ?? p?.topUpRate, d.contexts, d.outputs, d.compacts, p?.displayName].some((v) => String(v ?? "").trim()) ||
     !!d.rateWindows?.length ||
     !!(d.searches || d.authHeader || d.passUserAgent === false || d.unredacted || d.countFree || d.billing || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff || d.rateRestOff || d.limitRestCap || d.noQueue || d.retryInPlaceOff || d.retryCount != null || d.retryCodes || d.passCodes || d.noBalanceProbe || d.http1 || d.socket || d.imageFilesOff || d.nativeFetch || d.flex || d.passErrors || p?.streamOff || p?.streamOnly || p?.replayReasoning || d.clientCert || d.serverCA || d.serverPin || d.resolve) ||
     !!d.fallback?.length || !!(p?.balanceToken?.set || p?.decisions || p?.connectAgents || p?.maxImages || p?.imageSide || p?.budgets || p?.restCap) ||
@@ -8156,21 +8155,26 @@ function priceRateError(ed) {
 // on X).
 function concurrencyDraft(p) {
   const s = (k, z) => (z ? p?.[k] != null : p?.[k]) ? String(p[k]) : "";
-  return { concurrency: s("maxConcurrency", 1), priceRate: s("priceRate"), queueLimit: s("queueLimit"), queueWait: s("queueWait"), noQueue: !!p?.noQueue,
-    firstToken: s("firstToken"), maxRPM: s("maxRPM"), maxSessions: s("maxSessions"), maxAccounts: s("maxAccounts", 1), keyPriceRates: { ...p?.keyPriceRates },
+  return { concurrency: s("maxConcurrency", 1), priceRate: s("priceRate"), noQueue: !!p?.noQueue,
+    ...Object.fromEntries(Object.keys(QUEUE_MOST).map((k) => [k, s(k)])), maxAccounts: s("maxAccounts", 1), keyPriceRates: { ...p?.keyPriceRates },
     endpointPriceRates: { ...p?.endpointPriceRates } };
 }
-// queueOfDraft: { queueLimit, queueWait, firstToken, maxRPM, maxSessions } as saved, 0 for none, or { bad },
+// QUEUE_MOST: the limits typed as a whole number, each with the most it takes
+const QUEUE_MOST = { queueLimit: 10000, queueWait: 3600, firstToken: 600, maxRPM: 10000, windowRequests: 10000, windowMinutes: 10080, maxSessions: 1000 };
+// queueOfDraft: QUEUE_MOST's limits as saved, 0 for none, or { bad },
 // with noQueue and restCap when set (left out, a save keeps them)
 function queueOfDraft() {
   const out = { restCap: draft.restCap };
   if (draft.noQueue != null) out.noQueue = !!draft.noQueue;
-  for (const [k, max] of [["queueLimit", 10000], ["queueWait", 3600], ["firstToken", 600], ["maxRPM", 10000], ["maxSessions", 1000]]) {
+  for (const [k, max] of Object.entries(QUEUE_MOST)) {
     const v = String(draft[k] ?? "").trim();
     if (!v) { out[k] = 0; continue; }
     if (!/^\d+$/.test(v) || +v > max) return { bad: k };
     out[k] = +v;
   }
+  // no number of requests is no window, whatever its time says
+  if (!out.windowRequests) out.windowMinutes = 0;
+  else if (!out.windowMinutes) return { bad: "windowMinutes" };
   return out;
 }
 // queueError, what a limit typed wrong says, is in provlimits.js, which
@@ -9817,7 +9821,7 @@ function drawEditor(p, presetID) {
       // a subscription whose agent keeps a sign-in of its own says so,
       // moved onto its plugin too (#4393)
       const ownSays = sub.own && (a.logins || []).some((l) => l.own) ? " " + t("{agent} itself stays signed in as it is.", { agent: a.agentName && a.agentName !== a.agent ? a.agentName : p.name }) : "";
-      ed.append(...field(t(sub.plugin?.keys ? "Keys" : "Accounts"), renderAccounts(a, p), via + (p.switchOnly && (p.routing || sub.own || sub.plugin) ? t("magpie only switches {agent}'s own sign-in between these accounts; no requests go through magpie.", { agent: a.agentName || p.name }) : p.routing ? t("Tick every account to use; Routing says how requests spread over them.") + (sub.own ? " " + t("Only requests through magpie use them; {agent} itself stays signed in as it is.", { agent: a.agentName || p.name }) : "") : sub.single ? t("{agent} keeps one account; the gateway runs it for every request. Signing in to another replaces it.", { agent: a.agentName }) : sub.plugin ? t("The gateway tries the ticked accounts that list the model first, in order, and moves on to the next when one is out of quota or fails.") + ownSays : sub.own || p.isolated ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota.") + ownSays : a.agent === "claude" ? t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota.", { agent: a.agentName }) : t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota. Sessions already running keep theirs until restarted.", { agent: a.agentName })) + (a.agent === "claude" && p.signInMoves?.byMagpie ? " " + t("A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.") : "") + (p.switchOnly || p.isolated ? "" : alone)));
+      ed.append(...field(t(sub.plugin?.keys ? "Keys" : "Accounts"), renderAccounts(a, p), via + (p.switchOnly && p.id !== "agy-tui" && (p.routing || sub.own || sub.plugin) ? t("magpie only switches {agent}'s own sign-in between these accounts; no requests go through magpie.", { agent: a.agentName || p.name }) : p.routing ? t("Tick every account to use; Routing says how requests spread over them.") + (sub.own ? " " + t("Only requests through magpie use them; {agent} itself stays signed in as it is.", { agent: a.agentName || p.name }) : "") : sub.single ? t("{agent} keeps one account; the gateway runs it for every request. Signing in to another replaces it.", { agent: a.agentName }) : sub.plugin ? t("The gateway tries the ticked accounts that list the model first, in order, and moves on to the next when one is out of quota or fails.") + ownSays : sub.own || p.isolated ? t("The gateway uses the first. Tick more and it moves on to the next when the one before it is out of quota.") + ownSays : a.agent === "claude" ? t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota.", { agent: a.agentName }) : t("{agent} signs in to the first. Tick more and magpie moves on to the next when the one before it is out of quota. Sessions already running keep theirs until restarted.", { agent: a.agentName })) + (a.agent === "claude" && p.signInMoves?.byMagpie ? " " + t("A session begun on another account may ask: Copy to … goes on in a copy; switch back to resume it.") : "") + (p.switchOnly || p.isolated ? "" : alone)));
       ed.append(...pluginOptionsField(sub, true));
       if ((a.logins || []).filter((l) => l.active || l.on).length > 1) advIn.append(...routingAdvanced(p));
       if (p.move) ed.append(...renderMove(p));
@@ -13521,11 +13525,14 @@ function renderAccounts(a, p) {
       at.hidden = 1, (l.accessOnly || l.pi ? line : tools).append(at);
       modDraw("codexTicks", () => import("./codexticks.js"), () => codexTicks(a, l, at));
     }
-    const held = capHeldOf(quota?.[l.user], capFor, (w) => windowPacedOf(p, l.user, w));
+    const held = capHeldOf(quota?.[l.user], capFor, (w) => windowPacedOf(p, l.user, w), capStopsOf(p, l.user));
     // ahead of its pace, when it goes on again is what matters: a line of its
     // own, under its windows, as a key's (keySpendFill)
     const heldLine = held?.pace ? el("div", "key-rest-line key-cap-line") : line;
-    if (held) heldLine.append(capHeldNote(held, held.cap, several, direct, !p?.capStop && p?.fallback?.length));
+    if (held) {
+      const at = heldLine.appendChild(el("span"));
+      modDraw("capHeldNote", () => import("./capheld.js"), () => at.replaceWith(capHeldNote(held, held.cap, several, direct, !p?.capStop && p?.fallback?.length, p)));
+    }
     // stopped for a while: when it is used again
     if (l.offUntil) line.append(el("span", "using", t("Back at {time}", { time: restBack(l.offUntil) })));
     line.append(el("span", "grow"));
@@ -13662,7 +13669,7 @@ function renderAccounts(a, p) {
   // Only switch {agent}'s sign-in, agy's Switch automatically (#1908) and
   // Restart the Codex app, in switchticks.js: drawn here alone
   const cx = a.agent === "codex";
-  if (p && !p.isolated && (cx && several || a.agent === "claude" || a.agent === "agy-cli" || cx && p.restartApp)) {
+  if (p && !p.isolated && (cx && several || /^(claude|agy-cli|agy-tui)$/.test(a.agent) || cx && p.restartApp)) {
     const at = el("div");
     if (window.switchTicks) list.append(...switchTicks(a, p, several));
     else list.append(at), import("./switchticks.js").then(() => at.isConnected && at.replaceWith(...switchTicks(a, p, several)), () => {});
@@ -14165,6 +14172,13 @@ function windowOwnCapOf(p, user, w) {
   return (w?.capId && p?.accountWindowCaps?.[String(user).toLowerCase()]?.[w.capId]) || 0;
 }
 function windowCapsOf(p, user) { const k = String(user).toLowerCase(); return Object.keys({ ...p?.accountWindowCaps?.[k], ...p?.accountWindowAmounts?.[k], ...p?.accountWindowPaces?.[k] }).length; }
+// the models alone the account's caps stop, none for every model
+// (provider.AccountCapModels, qzcn2 on X)
+const capStopsOf = (p, user) => p?.accountCapModels?.[String(user).toLowerCase()];
+// whether it has a cap that list goes by (WindowCaps.StopsSome): one on
+// Claude's usage credits is money, and holds every model
+const capsByModel = (p, user) => !!accountCapOf(p, user) || Object.entries({ accountWindowCaps: 100, accountWindowAmounts: 1 / 0, accountWindowPaces: 2 }).some(([m, max]) => Object.entries(p[m]?.[String(user).toLowerCase()] || {}).some(([w, v]) => v < max && w != "usage credits"));
+const modelNames = (p, ids) => ids.map((id) => p.models?.find((m) => m.id == id)?.name || id).join(", ");
 // a window kept to its pace (provider.AccountWindowPaces, chet030714 on X)
 const windowPacedOf = (p, user, w) => !!p?.accountWindowPaces?.[String(user).toLowerCase()]?.[w.capId];
 // a window's cap at an amount of its unit (provider.AccountWindowAmounts), 0 for none
@@ -14185,19 +14199,22 @@ const capNum = (v, up) => Math.abs(v * 10 - Math.round(v * 10)) < 1e-9 ? Math.ro
 // capHeldOf: the fullest window at its cap, its cap and renewal, or null.
 // One kept to its pace (paced) and ahead of it is held as well (aheadUntil,
 // by the reckoning routing goes by): the one that goes on last is said, as
-// provider.CapHeldWithin picks it
-function capHeldOf(q, capFor, paced = () => 0) {
+// provider.CapHeldWithin picks it. Caps that stop chosen models only
+// (stops) hold those the window counts (forModels, every one with none);
+// one on Claude's usage credits (extra) is money, and holds every model
+function capHeldOf(q, capFor, paced = () => 0, stops) {
   if (!q || q.error || !q.windows?.length) return null;
   const now = Date.now();
   // a window of some models holds only for those (#760)
   const none = () => ({ used: 0, cap: 0, back: 0, unknown: false, n: 0, names: [] }), all = none(), some = none();
   for (const w of q.windows) {
-    if (!w.capped) continue;
-    const h = w.capsSome ? some : all, nm = w.pool && !w.family ? w.pool + " · " + winName(w) : w.name, until = paced(w) && Date.parse(w.aheadUntil);
+    const on = !w.extra && stops?.filter((m) => w.forModels?.includes(m) ?? 1);
+    if (!w.capped || on && !on[0]) continue;
+    const h = w.capsSome || on ? some : all, nm = w.pool && !w.family ? w.pool + " · " + winName(w) : w.name, until = paced(w) && Date.parse(w.aheadUntil);
+    const add = (to = []) => [...new Set([...to, ...on || [nm]])];
     if (until > now) {
-      const names = h.pace?.some || [];
-      if (!names.includes(nm)) names.push(nm);
-      h.pace = { ...(h.pace?.back >= until ? h.pace : { pace: 1, name: nm == w.name ? winName(w) : nm, used: w.used, cap: quotaElapsed(w), back: until, all: h === all }), some: names };
+      const names = add(h.pace?.some);
+      h.pace = { ...(h.pace?.back >= until ? h.pace : { pace: 1, stops: on, name: nm == w.name ? winName(w) : nm, used: w.used, cap: w.paceFree, back: until, all: h === all }), some: names };
     }
     const cap = capFor(w);
     if (!cap || w.used < cap) continue;
@@ -14205,51 +14222,16 @@ function capHeldOf(q, capFor, paced = () => 0) {
     if (r && r <= now) continue; // renewed since it was read
     h.n++;
     if (w.used >= h.used) { h.used = w.used; h.cap = cap; }
-    if (!h.names.includes(nm)) h.names.push(nm);
+    h.names = add(h.names);
     if (!r) h.unknown = true; else h.back = Math.max(h.back, r);
   }
   const h = all.n || all.pace ? all : some;
   if (h.pace && (!h.n || !h.unknown && h.pace.back > h.back)) return h.pace;
-  return h.n ? { used: h.used, cap: capNum(h.cap, 1), back: h.unknown ? 0 : h.back, all: h === all, some: h.names } : null;
+  return h.n ? { used: h.used, cap: capNum(h.cap, 1), back: h.unknown ? 0 : h.back, all: h === all, some: h.names, stops: h === some && stops } : null;
 }
 // directNote: why the cap can't stop an agent signed in itself
 function directNote(agent) {
   return t("{agent} is signed in to this account and asks its vendor itself, not through magpie, so with no other account on to move it to, {agent} goes on using it past the cap. Add another account, or pick {agent}'s models via magpie, for the cap to hold it", { agent });
-}
-// fallsBack: past every account's cap, requests go on to the provider's
-// fallbacks (Stop at the caps off)
-function capHeldNote(held, cap, several, direct, fallsBack) {
-  const alone = several ? "" : "\n" + (fallsBack ? t("With no other account on, requests go to this provider's fallbacks until then") : t("With no other account on, requests are refused with a usage-cap error until then"));
-  if (held.pace) {
-    // ahead of its pace: when time has caught up, the date once that is
-    // over a day away
-    const at = new Date(held.back), far = held.back - Date.now() > 864e5;
-    const n = el("span", "using acap-held" + (direct ? " acap-direct" : ""), (held.all ? "" : held.some.join(", ") + " · ")
-      + (direct ? t("Ahead of its pace · {agent} still uses it", { agent: direct }) : far ? t("Ahead of its pace · back {when}", { when: resetClock(at) }) : t("Ahead of its pace · back {in}", { in: untilText(at) })));
-    n.title = t("{window} is {n}% used with {gone}% of its time gone by, and is kept to its pace: magpie sends this account nothing {window} counts until {when}, when time has caught up", { window: held.name, n: Math.round(held.used), gone: Math.floor(held.cap), when: at.toLocaleString(intlLang()) })
-      + (direct ? "\n" + directNote(direct) : alone);
-    return n;
-  }
-  const back = held.back ? " · " + resetTip(new Date(held.back)) : "";
-  if (direct) {
-    const n = el("span", "using acap-held acap-direct", t("At its cap · {agent} still uses it", { agent: direct }));
-    n.title = t("A usage window is at {n}%, past this account's {cap}% cap: requests through magpie are refused with a usage-cap error until it renews", { n: Math.round(held.used), cap })
-      + back
-      + "\n" + directNote(direct);
-    return n;
-  }
-  if (!held.all) {
-    const names = held.some.join(", ");
-    const n = el("span", "using acap-held", held.back ? t("{names} at its cap · back {in}", { names, in: untilText(held.back) }) : t("{names} at its cap", { names }));
-    n.title = t("{names} is at {n}%, past this account's {cap}% cap, so magpie sends the requests it counts to the other accounts until it renews; other models still use this account", { names, n: Math.round(held.used), cap })
-      + back
-      + (several ? "" : "\n" + (fallsBack ? t("With no other account on, those requests go to this provider's fallbacks until then") : t("With no other account on, those requests are refused with a usage-cap error until then")));
-    return n;
-  }
-  const n = el("span", "using acap-held", held.back ? t("At its cap · back {in}", { in: untilText(held.back) }) : t("At its cap"));
-  n.title = t("A usage window is at {n}%, past this account's {cap}% cap, so magpie counts it as used up and sends requests to the other accounts until that window renews", { n: Math.round(held.used), cap })
-    + back + alone;
-  return n;
 }
 function capMark(track, w, cap) {
   if (!cap || !w.capped) return;
@@ -14302,7 +14284,7 @@ function windowCapMeter(m, p, user, w) {
     : own >= 100 ? t("No cap on {window}: it is used to 100%, whatever this account's cap. Click to change", { window: name })
     : own ? t("{window} has a cap of its own: magpie counts this account as used up once {window} is at {n}%, until it renews. Click to change", { window: name, n: own })
     : !paced && t("Click to give {window} a cap of its own, apart from this account's", { window: name }),
-    paced && t("{window} is kept to its pace: magpie stops using this account while more of it is used than its time gone by, and goes on once time has caught up. Its first 5% is always free to use. Click to change", { window: name })].filter(Boolean).join("\n");
+    paced && t("{window} is kept to its pace: magpie stops using this account once what is free so far is used, and goes on when more is. Over a day long, it frees an even share each day, and unused shares stay free; a shorter one frees it as time goes by. Click to change", { window: name })].filter(Boolean).join("\n");
   menuOpener(b);
   b.onclick = (e) => {
     e.stopPropagation();
@@ -14314,10 +14296,13 @@ function windowCapMeter(m, p, user, w) {
 function accountCapPill(p, user, cap, direct, forKey, claudeCode) {
   // with no cap of its own but some windows', it says so
   const byWindow = !cap && windowCapsOf(p, user) > 0;
-  const pill = el("button", "acap" + (cap || byWindow ? " set" : ""), cap ? t("Cap {n}%", { n: cap }) : byWindow ? t("Caps by window") : t("No cap"));
+  const stops = capsByModel(p, user) && capStopsOf(p, user);
+  const pill = el("button", "acap" + (cap || byWindow ? " set" : ""), (cap ? t("Cap {n}%", { n: cap }) : byWindow ? t("Caps by window") : t("No cap"))
+    + (stops ? " · " + t(stops.length == 1 ? "1 model" : "{n} models", { n: stops.length }) : ""));
   pill.type = "button";
   pill.title = (cap ? t("Stops at {n}% of each usage window: once magpie reads a window at {n}% or past it, it counts this account as used up and sends it nothing more until the window renews. A turn already under way can still take it past {n}%, so the cap doesn't promise the rest is left. Click to change", { n: cap })
     : t("Used to 100% of its usage windows. Click to cap it at a share of each, so magpie goes on to the other accounts past it"))
+    + (stops ? "\n" + t("Stops only {models}: this account's other models go on past the cap", { models: modelNames(p, stops) }) : "")
     + (forKey ? "" : "\n" + t("A window can have a cap of its own: click its meter below"))
     // the room a cap keeps on a Claude account is Claude Code's auto mode
     // check's (maoye_eth on X)
@@ -18681,7 +18666,7 @@ const hitTip = (r, p) => p > 0 ? t("{a} of {b} prompt tokens read from the cache
 const cacheHitTip = (x) => hitTip(x.cache_read || 0, cachePrompt(x));
 // what a hit rate leaves out, when it leaves anything out
 const cacheLeftOut = (x) => x.cache_unknown_calls
-  ? t(x.cache_unknown_calls === 1 ? "{n} request left out: its vendor doesn't count the cache" : "{n} requests left out: their vendor doesn't count the cache", { n: ledNum(x.cache_unknown_calls) })
+  ? t(x.cache_unknown_calls === 1 ? "{n} request left out: no cache is counted for it" : "{n} requests left out: no cache is counted for them", { n: ledNum(x.cache_unknown_calls) })
   : "";
 // the median of a histogram of 2% bins (usage.speedHist, as JSON: bin to
 // count; bin 400 holds 1), the two middle values' mean for an even count,
@@ -18867,7 +18852,7 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   if (selectable && selected >= 0) g.append(sv("rect", { class: "hot", x: M.l + slot * selected, y: M.t, height: ph, rx: 3, width: slot }));
   // each column: what the top of the ranking had of it, from the bottom up,
   // and what is left of its total as "Other"
-  const segs = [];
+  const segs = [], lone = [];
   pts.forEach((p, i) => {
     const x = M.l + slot * (i + 0.5) - bw / 2;
     let y0 = 0;
@@ -18896,12 +18881,13 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
       }
       return;
     }
-    let stacked = 0;
-    for (const c of top) { const v = ledPart(metric, by[c.id] || {}); stacked += v; draw(c.id, c.color, v); }
-    draw("\0other", "var(--faint)", Math.max(0, totals[i] - stacked));
+    for (const c of top) draw(c.id, c.color, ledPart(metric, by[c.id] || {}));
+    const own = y0;
+    draw("\0other", "var(--faint)", totals[i] - own);
+    lone.push((k) => { y0 = own; draw(k, "var(--faint)", ledPart(metric, by[k] || {})); });
   });
   // the Usage page's lines take the columns' place (ledLines)
-  box.drawn?.(g, Y, M.l + slot / 2, slot, segs);
+  const line = box.drawn?.(g, Y, M.l + slot / 2, slot, segs), drawn = segs.length;
   if (selectable) pts.forEach((p, i) => {
     const day = p.time.slice(0, 10);
     const hit = sv("rect", { class: "led-day", x: M.l + slot * i, y: M.t, width: slot, height: ph, fill: "transparent", role: "button", tabindex: 0, "aria-label": ledWhen(p, l.bucket), "aria-pressed": day === l.day, "data-day": day });
@@ -18965,14 +18951,16 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   g.onpointerleave = () => { hot.style.display = "none"; tip.hidden = true; };
   // the ranking asks for one thing to stand out
   box.emphasize = (key) => {
-    // one folded into Other has no colour of its own: Other stands out
-    if (key != null && !segs.some((r) => r.dataset.k === key)) key = "\0other";
+    // one folded into Other has no colour of its own: what it had of Other
+    // is drawn over it while it stands out, not all of Other, which is the
+    // others' too (shangyuan0818 on Discord)
+    for (const r of segs.splice(drawn)) r.remove();
+    if (key != null && !segs.some((r) => r.dataset.k === key)) for (const f of line ? [line] : lone) f(key);
     for (const r of segs) {
       const dimDay = l.day && r.dataset.day !== l.day;
-      const color = dimDay ? "var(--faint)" : r.dataset.color;
       r.style.opacity = dimDay || key != null && r.dataset.k !== key ? ".22" : "";
       // a leader line or a line chart's series is stroked, not filled
-      r.style[r.tagName == "rect" ? "fill" : "stroke"] = color;
+      r.style[r.tagName == "rect" ? "fill" : "stroke"] = dimDay ? "var(--faint)" : r.dataset.color;
     }
   };
   box.emphasize(null);
@@ -19718,7 +19706,8 @@ function modDraw(name, load, f, e = () => {}) {
 // import map, moduleMap in api.go), which a reload has at hand, and asked
 // for beside the first read; the pages, kept in the layout, are shown once
 // their first draw's modules and the open tab's reads (setHold) are in, or
-// after 1.5s at most; the head shows at once.
+// after 0.4s at most, as About waited 1.5s for a slow update feed
+// (AXmake110 on X); the head shows at once.
 let setHolds = null;
 const setHold = (p) => (setHolds && $("#view-settings.set-wait") && setHolds.push(p), p);
 function setPreload() {
@@ -19730,7 +19719,7 @@ function setPreload() {
     document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", fetchPriority: "low", href: new URL(map[`./${n}.js`] || `./${n}.js`, location.href).href }));
 }
 async function setShow() {
-  const v = $("#view-settings"), end = Date.now() + 1500;
+  const v = $("#view-settings"), end = Date.now() + 400;
   if (setShow.on || !v.classList.contains("set-wait")) return;
   setShow.on = 1;
   for (let m, n; (m !== modDrawing || n !== setHolds.length) && Date.now() < end; ) {
@@ -21348,7 +21337,9 @@ async function renderUpdate(r, u) {
       sub.textContent = t(u.ahead ? "Newer than {c}'s {d}; it updates once {c} passes it" : u.channel == "daily" ? "Up to date on Daily" : u.channel ? "Up to date on Stable" : "Up to date", { c: t(u.channel == "daily" ? "Daily" : "Stable"), d: u.latest }) + (u.newest ? " · " + t("{v} is out on Every version", { v: u.newest }) : "");
       if (u.held) sub.textContent = heldBack(u.held);
       if (u.ahead || u.held) sub.classList.add("wraps");
-      if (u.newest) btn(t("Switch to Every version"), () => savePrefs({}, { updateChannel: "" }));
+      // in front of the version: it came up under the pointer that had just
+      // clicked Check (tw2k on X)
+      if (u.newest) val.prepend(btn(t("Switch to Every version"), () => savePrefs({}, { updateChannel: "" })));
       btn(t("Check"), check);
       break;
     case "error":
@@ -21384,8 +21375,9 @@ async function renderUpdate(r, u) {
   // not beside an update on offer, whose own path restarts, nor past a
   // narrow row's room. Named for what it does: a bare Restart beside
   // Check read as installing an update (realfxw on X restarted again and
-  // again on a version newer than Daily's)
-  if (!/^(ready|downloading|found|available|blocked)$/.test(u.state) && !u.newest && !(u.state === "error" && u.latest)) btn(t("Restart only"), () => import("./versionrow.js").then(() => restartSelf(r, u)), u.state === "checking");
+  // again on a version newer than Daily's). In front of Check, which so
+  // stays at the row's end under the pointer that clicked it
+  if (!/^(ready|downloading|found|available|blocked)$/.test(u.state) && !u.newest && !(u.state === "error" && u.latest)) val.insertBefore(btn(t("Restart only"), () => import("./versionrow.js").then(() => restartSelf(r, u)), u.state === "checking"), val.querySelector("button"));
   if (kept && !pageShown) kept.remove();
 }
 
@@ -21441,7 +21433,7 @@ function prefsKeep(s) {
     uiFont: s.uiFont || null, codeFont: s.codeFont || null, fallbackFont: s.fallbackFont || "",
     otel: s.otel || {},
     trayUsages: s.trayUsages || [],
-    redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, redactImagesOff: !!s.redactImagesOff, redactImagesStrict: !!s.redactImagesStrict, codexWarmup: s.codexWarmup || "",
+    redact: !!s.redact, redactPersonal: !!s.redactPersonal, redactKinds: s.redactKinds || {}, redactWords: s.redactWords || [], redactWordsAnyCase: !!s.redactWordsAnyCase, redactWordsWhole: !!s.redactWordsWhole, redactShape: !!s.redactShape, redactImagesOff: !!s.redactImagesOff, redactImagesStrict: !!s.redactImagesStrict, redactModelStrict: !!s.redactModelStrict, codexWarmup: s.codexWarmup || "",
     claudeWarmup: s.claudeWarmup || "", codexWarmAt: s.codexWarmAt || "", claudeWarmAt: s.claudeWarmAt || "",
     codexWarmAts: warmTimes(s.codexWarmAts, s.codexWarmAt), claudeWarmAts: warmTimes(s.claudeWarmAts, s.claudeWarmAt), codexWarmQuiet: s.codexWarmQuiet || "", claudeWarmQuiet: s.claudeWarmQuiet || "", workbuddyCheckin: !!s.workbuddyCheckin, traeCheckin: !!s.traeCheckin, minimaxCheckin: !!s.minimaxCheckin, qoderCheckin: !!s.qoderCheckin, checkinAt: s.checkinAt || "", noStats: !!s.noStats, noUsageStats: !!s.noUsageStats, signInLinkOnly: !!s.signInLinkOnly, skillCheckOff: !!s.skillCheckOff,
     replyModel: s.replyModel || "", noLoopGuard: !!s.noLoopGuard, claudeLeanPrompt: !!s.claudeLeanPrompt, claudeNoExtraUsage: !!s.claudeNoExtraUsage, claudeRegionHold: !!s.claudeRegionHold, claudeWaysOut: s.claudeWaysOut || [], claudePrintMode: !!s.claudePrintMode, refusalRetries: s.refusalRetries ?? null, retryAfterCap: s.retryAfterCap ?? null, keepHeldAfter: s.keepHeldAfter ?? null, retryCount: s.retryCount ?? null, retryCodes: s.retryCodes || "", passCodes: s.passCodes || "",

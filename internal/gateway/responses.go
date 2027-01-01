@@ -77,22 +77,35 @@ type rText struct {
 	Text string `json:"text"`
 }
 
+// nestedName is the function a tool_choice names in Chat's shape, which a
+// client declaring its tools so uses there too (#12015).
+type nestedName struct {
+	Name string `json:"name"`
+}
+
 type rTool struct {
 	Type        string          `json:"type"`
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 	Strict      *bool           `json:"strict,omitempty"`
-	Tools       []rTool         `json:"tools,omitempty"` // a namespace's
-	Execution   string          `json:"execution,omitempty"`
-	Format      *rFormat        `json:"format,omitempty"` // a custom tool's
+	Function    *struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+		Strict      *bool           `json:"strict"`
+	} `json:"function,omitempty"`
+	Tools     []rTool  `json:"tools,omitempty"` // a namespace's
+	Execution string   `json:"execution,omitempty"`
+	Format    *rFormat `json:"format,omitempty"` // a custom tool's
 	// ExternalWebAccess is a web_search tool's mode: false is Codex's
 	// "cached", true its "live"
 	ExternalWebAccess json.RawMessage `json:"external_web_access,omitempty"`
 	// Filters / AllowedDomains / BlockedDomains scope a web_search tool by domain.
 	Filters *struct {
-		AllowedDomains []string `json:"allowed_domains,omitempty"`
-		BlockedDomains []string `json:"blocked_domains,omitempty"`
+		AllowedDomains  []string `json:"allowed_domains,omitempty"`
+		BlockedDomains  []string `json:"blocked_domains,omitempty"`
+		ExcludedDomains []string `json:"excluded_domains,omitempty"` // xAI's name for them
 	} `json:"filters,omitempty"`
 	AllowedDomains []string `json:"allowed_domains,omitempty"`
 	BlockedDomains []string `json:"blocked_domains,omitempty"`
@@ -561,7 +574,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 					// sealed: the item goes back to a Responses API as it
 					// came, id, summary and all (#1445)
 					if rawItems == nil {
-						_ = decodeJSON(q.Input, &rawItems)
+						_ = decode(q.Input, &rawItems)
 					}
 					if i < len(rawItems) {
 						part.Sealed, part.SealedBy = rawItems[i], sealResponses
@@ -619,9 +632,10 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 			if len(t.ExternalWebAccess) > 0 {
 				r.WebAccess = t.ExternalWebAccess
 			}
-			if len(t.AllowedDomains) > 0 || len(t.BlockedDomains) > 0 ||
-				(t.Filters != nil && (len(t.Filters.AllowedDomains) > 0 || len(t.Filters.BlockedDomains) > 0)) {
-				r.WebSearchScoped = true
+			r.holdSearch(t.AllowedDomains, t.BlockedDomains)
+			if f := t.Filters; f != nil {
+				r.holdSearch(f.AllowedDomains, f.BlockedDomains)
+				r.holdSearch(nil, f.ExcludedDomains)
 			}
 		}
 		// a tool a search found is loaded where its result is
@@ -629,6 +643,11 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 		searched := i >= sent
 		switch t.Type {
 		case "function":
+			// Some Responses clients reuse Chat's nested declaration (#12015).
+			// A named Responses declaration still wins when both are present.
+			if f := t.Function; !searched && t.Name == "" && f != nil && f.Name != "" {
+				t.Name, t.Description, t.Parameters, t.Strict = f.Name, f.Description, f.Parameters, f.Strict
+			}
 			offer(i, Tool{Name: t.Name, Description: t.Description, Schema: unsealed(t.Parameters), Strict: t.Strict != nil && *t.Strict, Deferred: searched}, nsTool{})
 		case "custom":
 			offer(i, Tool{Name: t.Name, Description: customDescription(t), Schema: customSchema, Deferred: searched}, nsTool{Name: t.Name, Custom: true})
@@ -654,54 +673,23 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 	if decodeJSON(q.ToolChoice, &tc) == nil {
 		r.ToolChoice = tc
 	} else {
-		var o struct {
-			Type  string `json:"type"`
-			Name  string `json:"name"`
-			Mode  string `json:"mode"`
-			Tools []struct {
-				Type      string `json:"type"`
-				Name      string `json:"name"`
-				Namespace string `json:"namespace"`
-			} `json:"tools"`
+		a, listed, err := allowedToolsOf(q.ToolChoice)
+		if err != nil {
+			return nil, err
 		}
-		if decodeJSON(q.ToolChoice, &o) == nil {
-			switch o.Type {
-			case "allowed_tools":
-				if o.Mode != "auto" && o.Mode != "required" {
-					return nil, fmt.Errorf("invalid allowed_tools mode %q", o.Mode)
-				}
-				r.ToolChoice = o.Mode
-				allowed := make(map[string]bool, len(o.Tools))
-				webSearch := false
-				for _, tool := range o.Tools {
-					switch {
-					case (tool.Type == "function" || tool.Type == "custom") && tool.Name != "":
-						if tool.Namespace != "" {
-							allowed[flatName(tool.Namespace, tool.Name)] = true
-						} else {
-							allowed[tool.Name] = true
-						}
-					case strings.HasPrefix(tool.Type, "web_search"):
-						webSearch = true
-					}
-				}
-				r.WebSearch = r.WebSearch && webSearch
-				var tools []Tool
-				for _, tool := range r.Tools {
-					if allowed[tool.Name] {
-						tools = append(tools, tool)
-					}
-				}
-				r.Tools = tools
-				for name := range r.Namespaced {
-					if !allowed[name] {
-						delete(r.Namespaced, name)
-					}
-				}
-			case "function":
-				if o.Name != "" {
-					r.ToolChoice = "name:" + o.Name
-				}
+		var o struct {
+			Type     string     `json:"type"`
+			Name     string     `json:"name"`
+			Function nestedName `json:"function"`
+			Custom   nestedName `json:"custom"`
+		}
+		if listed {
+			a.narrow(r)
+		} else if decodeJSON(q.ToolChoice, &o) == nil && (o.Type == "function" || o.Type == "custom") {
+			// a custom tool is offered as a function of its name, so the
+			// choice of one is a function's (#12146)
+			if name := cmp.Or(o.Name, o.Function.Name, o.Custom.Name); name != "" {
+				r.ToolChoice = "name:" + name
 			}
 		}
 	}
@@ -2226,7 +2214,7 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 		asked[v] = true
 		include = append(include, v)
 	}
-	if len(r.Tools) > 0 || r.WebSearch {
+	if len(r.Tools) > 0 || r.hostedSearch() {
 		var tools []map[string]any
 		for _, t := range r.Tools {
 			if placed[t.Name] {
@@ -2234,8 +2222,8 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 			}
 			tools = append(tools, responsesTool(t))
 		}
-		if r.WebSearch {
-			tools = append(tools, map[string]any{"type": "web_search"})
+		if r.hostedSearch() {
+			tools = append(tools, r.withSites(map[string]any{"type": "web_search"}))
 			// the pages it found, which a client of another protocol is
 			// told of (OpenAI's option; xAI's API isn't known to take it,
 			// and Ark's refuses it, arkIncludes)

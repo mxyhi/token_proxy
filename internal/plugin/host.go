@@ -761,8 +761,8 @@ type ctrl struct {
 // sender needs it (a control abort, whose slot comes back once it is written).
 type writeReq struct {
 	b []byte
-	// body goes after b in base64, encoded as it is written (fetchLine):
-	// the caller's own bytes, which nothing writes into
+	// body goes after b as it is (fetchLine): the caller's own bytes, which
+	// nothing writes into
 	body []byte
 	// rest is what of the line comes after b, nil for a line that is all in
 	// b: a long value of the caller's own, and the line's end (hostLine)
@@ -794,17 +794,10 @@ func (r writeReq) writeTo(w io.Writer) error {
 	}()
 	buf.Reset(w)
 	buf.Write(r.b)
-	for b := r.body; len(b) > 0; {
-		// a whole number of three bytes, so that only the last is padded
-		n := min(len(b), buf.Available()/4*3)
-		if n == 0 {
-			if err := buf.Flush(); err != nil {
-				return err
-			}
-			continue
+	for b := range slices.Chunk(r.body, piece) {
+		if _, err := buf.Write(b); err != nil {
+			return err
 		}
-		buf.Write(base64.StdEncoding.AppendEncode(buf.AvailableBuffer(), b[:n]))
-		b = b[n:]
 	}
 	for _, b := range r.rest {
 		buf.Write(b)
@@ -2292,27 +2285,27 @@ func creditLine(id int64, n int) []byte {
 	return append(b, "}}\n"...)
 }
 
-// fetchLine is Fetch's call id for r, as the line the host reads, byte
-// for byte what json.Marshal wrote of it. Its body is encoded as the line
-// is written (writeTo): in the line, a 1 MB request was 1.3 MB more held
-// until the host had read it, an eighth of all the gateway allocated for
-// a request through a plugin.
+// fetchLine is Fetch's call id for r, as the line the host reads, and its
+// body after the line as the bytes it is, params.bytes of them and a
+// newline. In the line, in base64, a body was a third more to write and to
+// read, and the host held it as the line, the string parsed out of it and the
+// bytes of that, all before it had the text a plugin's fetch is given.
 func fetchLine(id int64, r FetchRequest) (writeReq, error) {
 	head, err := json.Marshal(map[string]any{"id": id, "method": "fetch", "params": r})
 	if err != nil {
 		return writeReq{}, err
 	}
-	// head ends in params' "}" and the call's: body and window go before
-	// them, in the order the params struct gave them
-	head = head[:len(head)-2]
-	tail := []byte(`,"window":` + strconv.Itoa(streamWindow) + "}}\n")
+	// head ends in params' "}" and the call's: window and bytes go before
+	// them
+	head = append(head[:len(head)-2], `,"window":`+strconv.Itoa(streamWindow)...)
 	if len(r.Body) == 0 {
-		return writeReq{b: append(head, tail...)}, nil
+		return writeReq{b: append(head, "}}\n"...)}, nil
 	}
+	head = append(head, `,"bytes":`+strconv.Itoa(len(r.Body))...)
 	return writeReq{
-		b:    append(head, `,"body":"`...),
+		b:    append(head, "}}\n"...),
 		body: r.Body,
-		rest: [2][]byte{append([]byte{'"'}, tail...)},
+		rest: [2][]byte{[]byte("\n")},
 	}, nil
 }
 
@@ -2852,6 +2845,37 @@ func (h *host) releaseSlot(c *call) {
 	}
 }
 
+// keepsSignIn are the calls that end in an account being kept.
+var keepsSignIn = map[string]bool{"callback": true, "apiKey": true, "importFiles": true}
+
+// lastWordWait is how long a sign-in given up waits for the host to say
+// what became of it. The host answers as it reads the abort; only one whose
+// thread is held takes longer.
+var lastWordWait = 5 * time.Second
+
+// lastWord gives up c, a sign-in's last step, and waits for what the host
+// says of it: nil when it says nothing in time. The step's account is kept
+// in the host, so a caller told "cancelled" while the abort was still on
+// its way could find the account kept after that (#5532). Whichever comes
+// first is what the caller is told: the abort, and nothing is kept, or the
+// account, and the cancel came too late.
+func (h *host) lastWord(c *call) *message {
+	ctx, cancel := context.WithTimeout(context.Background(), lastWordWait)
+	defer cancel()
+	if err := h.enqueueOwned(ctx, map[string]any{"method": "abort", "params": map[string]any{"id": c.id}}, nil, c, callActive); err != nil {
+		// answered as the caller gave up, or the host is gone
+		return c.result()
+	}
+	select {
+	case m := <-c.done:
+		return &m
+	case <-h.dead:
+		return c.result()
+	case <-ctx.Done():
+		return nil
+	}
+}
+
 // call asks the host method with params and reads its answer into out.
 func (h *host) call(ctx context.Context, method string, params, out any) error {
 	id, c, err := h.beginWait(ctx, false)
@@ -2888,6 +2912,15 @@ func (h *host) call(ctx context.Context, method string, params, out any) error {
 		}
 		return nil
 	case <-ctx.Done():
+		if keepsSignIn[method] {
+			if m := h.lastWord(c); m != nil && m.Error == nil {
+				c.release()
+				if out != nil && len(m.Result) > 0 {
+					return json.Unmarshal(m.Result, out)
+				}
+				return nil
+			}
+		}
 		c.settle(ctx.Err())
 		return ctx.Err()
 	case <-h.dead:
